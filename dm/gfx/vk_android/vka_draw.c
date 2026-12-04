@@ -1134,6 +1134,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     }
     if (sp) sp = &sa;
     {   // TBDR load/store optimizations (dynamic rendering, full render area, single-sample, non-aliased attachments only)
+        vka_exec_tbdr_scan();
         vka_pass_hints ph = g_pass_hints;
         memset(&g_pass_hints, 0, sizeof g_pass_hints);
         int classic = vka_classic_rp();
@@ -1846,16 +1847,14 @@ static int ssbo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
 // Graphics stages only: an indirect dispatch's counts are copied into its c0 by the GPU (vka_dispatch). A span lives until the submission's fence (vka_scratch_retire at
 // its commit), so the memo is forgotten at each submission's start (vka_draw_sub_begin)
 typedef struct { VkBuffer buf; VkDeviceSize off; } c0_at;
-// Four ways a segment kind: a draw sequence that alternates between a few layouts (the stage's textures or storage buffers change between draws) keeps them all. The hot
-// metadata (k: what the bytes were filled from (drv_key), the span, valid) is split from the cold 2.5 KB buffers, which only the fill-and-compare fallback reads
-enum { DM_WAYS = 4 };
-static struct { uint64_t k[3]; vka_span s; uint8_t valid; } g_dm_meta[VKA_NSTAGE][3][DM_WAYS];
-static uint8_t g_dm_next[VKA_NSTAGE][3];   // the way a miss replaces next (round robin)
-static uint8_t g_dm_buf[VKA_NSTAGE][3][DM_WAYS][DMSH_DRV_SIZE];
+// One slot a segment kind. The hot metadata (k: what the bytes were filled from (drv_key), the span, valid) is split from the cold 2.5 KB buffers, which only the
+// fill-and-compare fallback reads
+static struct { uint64_t k[3]; vka_span s; uint8_t valid; } g_dm_meta[VKA_NSTAGE][3];
+static uint8_t g_dm_buf[VKA_NSTAGE][3][DMSH_DRV_SIZE];
 static struct { int valid; uint64_t gen; vka_span s; } g_gm;
 static struct { int valid; uint32_t ref; vka_span s; } g_sm_ref;   // the support buffer with the alpha test's reference (stage_writes)
 static int g_drv_memo = 1, g_drv_stamp = 1; static uint64_t g_dm_hit, g_dm_miss, g_dm_stamp;
-static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) { g_dm_next[st][b] = 0; for (int w = 0; w < DM_WAYS; w++) g_dm_meta[st][b][w].valid = 0; } g_gm.valid = 0; g_sm_ref.valid = 0; g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1); }
+static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm_meta[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1); }
 // What a graphics stage's segment is filled from (vka_bind.c vka_drv_fill), as stamps and values: c0 from the stage's storage buffers, the base instance and the sample
 // count; c2 from the stage's texture, sampler and image handles (and the pools' bases when the shader reads the pools); the push bank from the pushed constants. The same
 // key as the memo's: the same bytes, so the draw binds the memo's span without filling the segment and comparing it (DM_VK_DRV_STAMP, live from the next submission,
@@ -1872,21 +1871,15 @@ static int drv_seg(const vka_dstate *d, int st, int bank, int pool, VkDescriptor
     int bi_ = bank == 0 ? 0 : bank == 2 ? 1 : bank == DMSH_PUSH_BANK ? 2 : -1;
     if (g_drv_memo && bi_ >= 0 && st != 5 && sz <= DMSH_DRV_SIZE) {
         static uint8_t tmp[DMSH_DRV_SIZE];
-        typeof(g_dm_meta[0][0][0]) *ms = g_dm_meta[st][bi_];
+        typeof(g_dm_meta[0][0]) *m = &g_dm_meta[st][bi_];
+        uint8_t *buf = g_dm_buf[st][bi_];
         uint64_t key[3]; drv_key(d, st, bi_, pool, key);
-        if (g_drv_stamp) for (int w = 0; w < DM_WAYS; w++) {
-            typeof(ms[0]) *m = &ms[w];
-            if (m->valid && !memcmp(m->k, key, sizeof key)) { g_dm_hit++; g_dm_stamp++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
-        }
+        if (g_drv_stamp && m->valid && !memcmp(m->k, key, sizeof key)) { g_dm_hit++; g_dm_stamp++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
         vka_drv_fill(&d->b, st, bank, pool, tmp);
-        for (int w = 0; w < DM_WAYS; w++) {
-            typeof(ms[0]) *m = &ms[w];
-            if (m->valid && !memcmp(g_dm_buf[st][bi_][w], tmp, sz)) { memcpy(m->k, key, sizeof key); g_dm_hit++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
-        }
-        int w = g_dm_next[st][bi_]; g_dm_next[st][bi_] = (uint8_t)((w + 1) & (DM_WAYS - 1));
+        if (m->valid && !memcmp(buf, tmp, sz)) { memcpy(m->k, key, sizeof key); g_dm_hit++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
         if (!vka_scratch(sz, V.ub_align, &s)) return 0;
-        memcpy(s.ptr, tmp, sz); memcpy(g_dm_buf[st][bi_][w], tmp, sz);
-        memcpy(ms[w].k, key, sizeof key); ms[w].s = s; ms[w].valid = 1; g_dm_miss++;
+        memcpy(s.ptr, tmp, sz); memcpy(buf, tmp, sz);
+        memcpy(m->k, key, sizeof key); m->s = s; m->valid = 1; g_dm_miss++;
         *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz};
         return 1;
     }
@@ -2038,16 +2031,14 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             if (m->tgen == tgen && m->mgen == mgen && m->tw_gen == tw_gen && m->sgen == sgen) {
                 uint32_t base = g_w.n;
                 memcpy(g_w.w + base, m->w, (size_t)m->nw * sizeof m->w[0]);
-                memcpy(g_w.bi + base, m->bi, (size_t)m->nw * sizeof m->bi[0]);
-                memcpy(g_w.ii + base, m->ii, (size_t)m->nw * sizeof m->ii[0]);
-                memcpy(g_w.bv + base, m->bv, (size_t)m->nw * sizeof m->bv[0]);
-                memcpy(g_w.ad + base, m->ad, (size_t)m->nw * sizeof m->ad[0]);
                 memcpy(g_w.dim + base, m->dim, (size_t)m->nw * sizeof m->dim[0]);
                 for (int j = 0; j < m->nw; j++) {
                     uint32_t idx = base + (uint32_t)j;
-                    if (m->pkind[j] == 1) g_w.w[idx].pBufferInfo = &g_w.bi[idx];
-                    else if (m->pkind[j] == 2) g_w.w[idx].pImageInfo = &g_w.ii[idx];
-                    else if (m->pkind[j] == 3) g_w.w[idx].pTexelBufferView = &g_w.bv[idx];
+                    uint8_t pk = m->pkind[j];
+                    if (pk == 1) { g_w.bi[idx] = m->bi[j]; g_w.ad[idx] = m->ad[j]; g_w.w[idx].pBufferInfo = &g_w.bi[idx]; }
+                    else if (pk == 2) { g_w.ii[idx] = m->ii[j]; g_w.ad[idx] = 0; g_w.w[idx].pImageInfo = &g_w.ii[idx]; }
+                    else if (pk == 3) { g_w.bv[idx] = m->bv[j]; g_w.ad[idx] = 0; g_w.w[idx].pTexelBufferView = &g_w.bv[idx]; }
+                    else { g_w.ad[idx] = 0; }
                 }
                 if (ubo_patch) {
                     for (uint32_t u = 0; u < m->ubo_n; u++) {
@@ -2222,14 +2213,13 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         if (m->ubo_n) memcpy(m->ubo_wi, g_wk_prev[st].ubo_ri, (size_t)m->ubo_n * sizeof m->ubo_wi[0]);
         if (nw) {
             memcpy(m->w, g_w.w + start_n, (size_t)nw * sizeof m->w[0]);
-            memcpy(m->bi, g_w.bi + start_n, (size_t)nw * sizeof m->bi[0]);
-            memcpy(m->ii, g_w.ii + start_n, (size_t)nw * sizeof m->ii[0]);
-            memcpy(m->bv, g_w.bv + start_n, (size_t)nw * sizeof m->bv[0]);
-            memcpy(m->ad, g_w.ad + start_n, (size_t)nw * sizeof m->ad[0]);
             memcpy(m->dim, g_w.dim + start_n, (size_t)nw * sizeof m->dim[0]);
             for (uint32_t j = 0; j < nw; j++) {
                 uint32_t idx = start_n + j;
-                m->pkind[j] = g_w.w[idx].pBufferInfo ? 1 : g_w.w[idx].pImageInfo ? 2 : g_w.w[idx].pTexelBufferView ? 3 : 0;
+                if (g_w.w[idx].pBufferInfo) { m->pkind[j] = 1; m->bi[j] = g_w.bi[idx]; m->ad[j] = g_w.ad[idx]; }
+                else if (g_w.w[idx].pImageInfo) { m->pkind[j] = 2; m->ii[j] = g_w.ii[idx]; }
+                else if (g_w.w[idx].pTexelBufferView) { m->pkind[j] = 3; m->bv[j] = g_w.bv[idx]; }
+                else m->pkind[j] = 0;
             }
         }
         m->valid = 1;
