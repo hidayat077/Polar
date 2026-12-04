@@ -485,8 +485,9 @@ static inline int rc_oq_settled(const rc_ent *e, uint64_t min_live) {
     if (rc_sub_done(e->sub)) return 1;
     return e->kind == RCK_OQ && e->sub < g_n_sub && e->oq_q1 > e->oq_q0 && e->oq_q1 <= min_live;
 }
+static int cr_peek_enabled(void) { return VKA_ENV("DM_VK_CR_CPU_PEEK", 0) != 0; }
 static int cr_peek_oq(uint64_t q, uint64_t *val) {
-    if (!VKA_ENV("DM_VK_CR_CPU_PEEK", 1) || !OQ.get || !OQ.pool || q >= g_oq_head) return 0;
+    if (!cr_peek_enabled() || !OQ.get || !OQ.pool || q >= g_oq_head) return 0;
     if (pthread_mutex_trylock(&g_oq_mu) != 0) return 0;
     int ok = 0;
     uint64_t ready = atomic_load_explicit(&g_oq_ready, memory_order_acquire);
@@ -2248,6 +2249,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             int cpu_skip_on = cr_cpu_skip_enabled();
             if (!DM_GAME_RENDER_COND && !gpu_on) { S.rc_skip = 0; g_cr_fallback++; break; }
             // CPU-known evaluation when completed/readable (for render_cond profiles, or settled OQ reports with no pending GPU writes)
+            const rc_ent *e0 = NULL, *e1 = NULL; int e_loaded = 0;
             if (DM_GAME_RENDER_COND) {
                 uint64_t x, y; int known = rc_known(rc->addr, &x) && rc_known(rc->addr + 16, &y);
                 if (known) {
@@ -2256,7 +2258,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                     break;
                 }
             } else if (cpu_skip_on) {
-                const rc_ent *e0 = rcm_find(rc->addr), *e1 = rcm_find(rc->addr + 16);
+                e0 = rcm_find(rc->addr); e1 = rcm_find(rc->addr + 16); e_loaded = 1;
                 int has_oq = (e0 && e0->kind == RCK_OQ) || (e1 && e1->kind == RCK_OQ);
                 int bad = (e0 && (e0->kind == RCK_TS || e0->kind == RCK_CONST)) || (e1 && (e1->kind == RCK_TS || e1->kind == RCK_CONST));
                 uint64_t ready = atomic_load_explicit(&g_oq_ready, memory_order_acquire);
@@ -2272,19 +2274,24 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             }
             // Extract single-query index and originating submission for non-blocking host peek or GPU conditional rendering
             if (g_oq == 1) {
-                const rc_ent *e0 = rcm_find(rc->addr), *e1 = rcm_find(rc->addr + 16);
+                if (!e_loaded) { e0 = rcm_find(rc->addr); e1 = rcm_find(rc->addr + 16); }
                 uint64_t q = UINT64_MAX;
-                int gw_pend = vka_tex_gw_pending(rc->addr, 24);
+                int gw_pend = -1;
                 if (e0 && e0->kind == RCK_OQ && e0->oq_fresh && !e0->oq_lost && e0->oq_q1 == e0->oq_q0 + 1 && !e1) {
-                    uint64_t y = 1; if (!gw_pend && vka_cpu_read(rc->addr + 16, &y, 8) && y == 0) q = e0->oq_q0;
+                    uint64_t y = 1;
+                    gw_pend = vka_tex_gw_pending(rc->addr, 24);
+                    if (!gw_pend && vka_cpu_read(rc->addr + 16, &y, 8) && y == 0) q = e0->oq_q0;
                 } else if (e0 && e1 && e0->kind == RCK_OQ && e1->kind == RCK_OQ && !e1->oq_fresh && !e1->oq_lost &&
                            e1->oq_q0 == e0->oq_q1 && e1->oq_q1 == e1->oq_q0 + 1) {
                     q = e1->oq_q0;
                 } else if (e1 && e1->kind == RCK_OQ && e1->oq_fresh && !e1->oq_lost && e1->oq_q1 == e1->oq_q0 + 1 && !e0) {
-                    uint64_t x = 1; if (!gw_pend && vka_cpu_read(rc->addr, &x, 8) && x == 0) q = e1->oq_q0;
+                    uint64_t x = 1;
+                    gw_pend = vka_tex_gw_pending(rc->addr, 24);
+                    if (!gw_pend && vka_cpu_read(rc->addr, &x, 8) && x == 0) q = e1->oq_q0;
                 }
                 uint64_t qv = 0;
-                if (cpu_skip_on && !DM_GAME_RENDER_COND && q != UINT64_MAX && q < CR.submitted_q_hi && !gw_pend && cr_peek_oq(q, &qv)) {
+                if (cpu_skip_on && cr_peek_enabled() && !DM_GAME_RENDER_COND && q != UINT64_MAX && q < CR.submitted_q_hi &&
+                    (gw_pend < 0 ? !(gw_pend = vka_tex_gw_pending(rc->addr, 24)) : !gw_pend) && cr_peek_oq(q, &qv)) {
                     S.rc_skip = (rc->mode ? qv == 0 : qv != 0);
                     if (S.rc_skip) g_cr_cpu_skip++; else g_cr_cpu_draw++;
                     break;
