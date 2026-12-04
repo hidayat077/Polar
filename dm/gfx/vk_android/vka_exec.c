@@ -486,21 +486,56 @@ static inline int rc_oq_settled(const rc_ent *e, uint64_t min_live) {
     if (rc_sub_done(e->sub)) return 1;
     return e->kind == RCK_OQ && e->sub < g_n_sub && e->oq_q1 > e->oq_q0 && e->oq_q1 <= min_live;
 }
-static int cr_peek_enabled(void) { return VKA_ENV("DM_VK_CR_CPU_PEEK", 0) != 0; }
-static int cr_peek_oq(uint64_t q, uint64_t *val) {
-    if (!cr_peek_enabled() || !OQ.get || !OQ.pool || q >= g_oq_head) return 0;
-    if (pthread_mutex_trylock(&g_oq_mu) != 0) return 0;
-    int ok = 0;
+static int cr_peek_enabled(void) { return VKA_ENV("DM_VK_CR_CPU_PEEK", 1) != 0; }
+enum { CR_PEEK_MAX = 2048 };
+static struct {
+    uint64_t lo, hi;
+    uint32_t unavail;
+    uint64_t res[2 * CR_PEEK_MAX];   // {value, avail} pairs from VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT
+} CR_PEEK;
+
+static void cr_peek_refresh(int reset_cache) {
+    if (reset_cache) { CR_PEEK.lo = 0; CR_PEEK.hi = 0; CR_PEEK.unavail = 0; }
+    if (g_oq != 1 || !cr_cpu_skip_enabled() || !cr_peek_enabled() || !OQ.get || !OQ.pool || DM_GAME_RENDER_COND) return;
+    uint64_t hi = CR.sub_q0 < CR.submitted_q_hi ? CR.sub_q0 : CR.submitted_q_hi;
+    if (!reset_cache && CR_PEEK.hi == hi && CR_PEEK.unavail == 0) return;   // all prior-submission queries already ready
+    if (pthread_mutex_trylock(&g_oq_mu) != 0) return;
     uint64_t ready = atomic_load_explicit(&g_oq_ready, memory_order_acquire);
     uint64_t min_live = ready > OQ_N ? ready - OQ_N : 0;
-    if (q >= min_live && q < g_oq_head) {
-        uint64_t res[2] = {0, 0};
-        VkResult r = OQ.get(V.dev, OQ.pool, (uint32_t)(q % OQ_N), 1, sizeof res, res, sizeof res,
+    if (hi <= min_live) {
+        CR_PEEK.lo = hi; CR_PEEK.hi = hi; CR_PEEK.unavail = 0;
+        pthread_mutex_unlock(&g_oq_mu);
+        return;
+    }
+    uint64_t lo = min_live;
+    if (hi - lo > CR_PEEK_MAX) lo = hi - CR_PEEK_MAX;
+    uint32_t total = (uint32_t)(hi - lo), done_k = 0;
+    memset(CR_PEEK.res, 0, (size_t)total * 16);
+    int ok = 1;
+    for (uint64_t q = lo; q < hi;) {
+        uint32_t s = (uint32_t)(q % OQ_N);
+        uint32_t k = (uint32_t)(hi - q < OQ_N - s ? hi - q : OQ_N - s);
+        VkResult r = OQ.get(V.dev, OQ.pool, s, k, (size_t)k * 16, &CR_PEEK.res[2 * done_k], 16,
                             VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-        if (r == VK_SUCCESS && res[1] != 0) { *val = res[0]; ok = 1; }
+        if (r < 0) { ok = 0; break; }   // accept both VK_SUCCESS (0) and VK_NOT_READY (>0)
+        q += k;
+        done_k += k;
+    }
+    if (ok) {
+        uint32_t unav = 0;
+        for (uint32_t i = 0; i < total; i++) if (!CR_PEEK.res[2 * i + 1]) unav++;
+        CR_PEEK.lo = lo; CR_PEEK.hi = hi; CR_PEEK.unavail = unav;
+    } else {
+        CR_PEEK.lo = 0; CR_PEEK.hi = 0; CR_PEEK.unavail = 0;
     }
     pthread_mutex_unlock(&g_oq_mu);
-    return ok;
+}
+static inline int cr_peek_oq(uint64_t q, uint64_t *val) {
+    if (q < CR_PEEK.lo || q >= CR_PEEK.hi) return 0;
+    uint32_t off = (uint32_t)(q - CR_PEEK.lo);
+    if (!CR_PEEK.res[2 * off + 1]) return 0;
+    *val = CR_PEEK.res[2 * off];
+    return 1;
 }
 static void cr_emit_begin(void) {
     if (!CR.ok || !CR.want || CR.in_cb || !g_cb) return;
@@ -929,6 +964,7 @@ void vka_rp_sub_begin(void) {
     CR.in_cb = 0; CR.want = 0; CR.need_copy = 0;   // fresh submission command buffer
     CR.sub_q0 = g_oq_head;
     if (CR.copied_hi < CR.sub_q0) { CR.buf_lo = CR.sub_q0; CR.copied_hi = CR.sub_q0; }
+    cr_peek_refresh(1);
     g_partlog = VKA_ENV("DM_VK_PARTLOG", 0);
     g_nx = 0; g_chunk_d0 = g_stat_draws;
     g_t_begin += now_ns() - tb0;
@@ -998,6 +1034,7 @@ static void chunk(void) {
     if (vka_enc_call(part_submit, &pe, sizeof pe)) { vka_enc_call(part_begin, &pb, sizeof pb); vka_enc_switch(next); }
     else { part_submit(&pe); part_begin(&pb); }
     if (g_oq_head > CR.submitted_q_hi) CR.submitted_q_hi = g_oq_head;
+    cr_peek_refresh(0);
     vka_qtrace(QT_PART, S.serial, g_cur_fence, 0, part, 0, 0, 0, NULL);
     g_cb = next; vka_gbar_cb(g_cb);
     vka_draw_cb_switch(g_cb); vka_gp_part(g_cb);
@@ -2293,7 +2330,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                 }
                 uint64_t qv = 0;
                 if (cpu_skip_on && cr_peek_enabled() && !DM_GAME_RENDER_COND && q != UINT64_MAX && q < CR.submitted_q_hi &&
-                    (gw_pend < 0 ? !(gw_pend = vka_tex_gw_pending(rc->addr, 24)) : !gw_pend) && cr_peek_oq(q, &qv)) {
+                    cr_peek_oq(q, &qv) && (gw_pend < 0 ? !(gw_pend = vka_tex_gw_pending(rc->addr, 24)) : !gw_pend)) {
                     S.rc_skip = (rc->mode ? qv == 0 : qv != 0);
                     if (S.rc_skip) g_cr_cpu_skip++; else g_cr_cpu_draw++;
                     break;
