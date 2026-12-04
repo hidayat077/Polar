@@ -1345,9 +1345,10 @@ static VkPipeline full_pipeline(pstate *P, vka_shader *const sh[VKA_NSTAGE], con
                 break;
             }
         }
-        // Turnip frequently reports HIT_BIT on fb_all even for 200+ ms cold monolithic compiles; treat any
-        // first-run build, uncached stage, missing hit bit, or >5 ms compile as populating g_pc_mono.
-        if (!g_mono_cache_loaded || !valid || !hit || !all_st_hit || dns > 5000000ull) {
+        // Turnip frequently reports HIT_BIT on fb_all even for 200+ ms cold monolithic compiles, and conversely
+        // may omit per-stage HIT_BIT on sub-2ms warm monolithic cache hits. Treat any first-run build, missing
+        // top-level hit, >5 ms compile, or uncached stage taking >2 ms as populating g_pc_mono.
+        if (!g_mono_cache_loaded || !valid || !hit || dns > 5000000ull || (!all_st_hit && dns > 2000000ull)) {
             atomic_fetch_add_explicit(&g_mono_made, 1, memory_order_relaxed);
             atomic_store_explicit(&g_mono_dirty, 1, memory_order_relaxed);
         }
@@ -2723,6 +2724,7 @@ static uint64_t gate_hold(int tok, uint64_t key) {
 typedef struct opt_job { struct opt_job *next; gval *g; vka_shader *sh[VKA_NSTAGE]; vka_layout lay; vka_gkey k; } opt_job;
 static opt_job *g_opt_head, **g_opt_tail = &g_opt_head; static pthread_mutex_t g_opt_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_opt_cv = PTHREAD_COND_INITIALIZER;
 static uint64_t g_opt_waiting;
+static _Atomic uint32_t g_pw_done; static int g_pw_threads;   // prewarm threads started / finished (defined here for opt_main; used by pw_main below)
 static void *opt_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-psopt"); vka_fp_host("vk-psopt");
     pso_pin_bg(1);
@@ -2732,6 +2734,10 @@ static void *opt_main(void *a) {
     setpriority(PRIO_PROCESS, 0, 10);
     for (;;) {
         pause_point();
+        while (g_pw_threads > 0 && atomic_load(&g_pw_done) < (uint32_t)g_pw_threads) {
+            usleep(50000);
+            pause_point();
+        }
         pthread_mutex_lock(&g_opt_mu);
         while (!g_opt_head) pthread_cond_wait(&g_opt_cv, &g_opt_mu);
         opt_job *j = g_opt_head; g_opt_head = j->next; if (!g_opt_head) g_opt_tail = &g_opt_head;
@@ -2822,7 +2828,7 @@ static pthread_mutex_t g_pw_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t *g_pw_buf; static size_t g_pw_len, g_pw_cap; static uint32_t g_pw_n; static int g_pw_dirty;   // every record (loaded, then new), under g_pw_mu
 static int pw_dirty(void) { return __atomic_load_n(&g_pw_dirty, __ATOMIC_RELAXED) != 0; }
 static uint64_t *g_pw_set; static size_t g_pw_setcap, g_pw_setn;   // their hashes
-static _Atomic uint32_t g_pw_next, g_pw_next_mesh, g_pw_tix, g_pw_done, g_pw_made, g_pw_had, g_pw_bad; static int g_pw_threads; static uint64_t g_pw_t0; static uint32_t g_pw_seed_n;
+static _Atomic uint32_t g_pw_next, g_pw_next_mesh, g_pw_tix, g_pw_made, g_pw_had, g_pw_bad; static uint64_t g_pw_t0; static uint32_t g_pw_seed_n;
 static size_t pw_size(const pwrec *r) { return vka_pw_size(r); }
 static int pw_set_add(uint64_t h) {   // 1 = new
     if (!h) h = 1;
@@ -3320,7 +3326,7 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
     int pw_gpl = prewarm && V.gpl_indep && !V.gpl_lto && VKA_ENV("DM_VK_PREWARM_GPL", 1);
     if (P) {
         if ((!prewarm || pw_gpl) && gpl_on() && !sh[7]) {
-            if (!prewarm && g_gpl_cache_on && g_pc_mono && g_mono_cache_loaded && V.cache_ctl && pstate_fill_ex(P, sh, lay_mono, k_canon, 1)) {
+            if (g_gpl_cache_on && g_pc_mono && g_mono_cache_loaded && V.cache_ctl && pstate_fill_ex(P, sh, lay_mono, k_canon, 1)) {
                 P->ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
                 uint64_t tm0 = now_ns();
                 VkResult mr = vk.vkCreateGraphicsPipelines(V.dev, g_pc_mono, 1, &P->ci, NULL, &p);
@@ -3328,7 +3334,7 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
                 P->ci.flags &= ~VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
                 if (mr == VK_SUCCESS && p) {
                     pthread_mutex_lock(&g_mu);
-                    g_ngfx++; g_made++; if (!async) g_frame_made++; g_probe_hit++; g_create_ms += mdns / 1e6; if (!async) g_create_ns += mdns;
+                    g_ngfx++; g_made++; if (!async && !prewarm) g_frame_made++; g_probe_hit++; g_create_ms += mdns / 1e6; if (!async && !prewarm) g_create_ns += mdns;
                     pthread_mutex_unlock(&g_mu);
                     atomic_fetch_add_explicit(&g_ram_rehydrate, 1, memory_order_relaxed);
                 } else {
@@ -3393,7 +3399,7 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
     __atomic_store_n(&g->busy, 0, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&g_busy_cv);
     pthread_mutex_unlock(&g_mu);
-    if (linked && !prewarm && (!V.gpl_indep || V.gpl_lto || (g_gpl_cache_on && VKA_ENV("DM_VK_GPL_OPT", 1)))) opt_queue(g, sh, lay_mono, k_canon);
+    if (linked && (!V.gpl_indep || V.gpl_lto || (g_gpl_cache_on && VKA_ENV("DM_VK_GPL_OPT", 1)))) opt_queue(g, sh, lay_mono, k_canon);
 }
 _Thread_local int vka_pso_wait;   // set by the pipeline calls of a draw or dispatch: the NULL they return is a pipeline still being made on the asynchronous threads (not a refusal), vka.h
 static inline VkPipeline gval_use_ex(gval *g, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay_mono, int *out_hybrid, vka_layout *out_lay) {
