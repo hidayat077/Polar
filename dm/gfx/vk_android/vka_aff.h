@@ -7,7 +7,7 @@
 #include <unistd.h>
 
 typedef struct {
-    uint32_t replay;   // default replay mask: fast cores (big + prime, never little cores)
+    uint32_t replay;   // default replay mask: exclusive prime cluster on 3-cluster SoCs (else fast cores, never little)
     uint32_t enc;      // big/mid cores when >= 2 exist, else fast (keeps encoder off prime contention on 1+3+4 SoCs)
     uint32_t mid;      // middle cluster (f > lo && f < hi); 0 on 1- or 2-cluster SoCs
     uint32_t prime;    // highest-clock cluster (f == hi); 0 on homogeneous/unknown
@@ -46,7 +46,7 @@ static inline vka_aff_masks vka_aff_compute(const long *khz, int n) {
     r.prime = prime;
     r.little = little;
     r.fast = fast;
-    r.replay = fast;
+    r.replay = prime ? prime : fast;
     r.enc = nmid >= 2 ? mid : fast;
     return r;
 }

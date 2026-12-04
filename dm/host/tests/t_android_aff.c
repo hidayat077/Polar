@@ -10,7 +10,7 @@ int main(void) {
     // 1+3+4 SoC (Snapdragon 870: 4x1804 + 3x2419 + 1x3187 MHz)
     long sd870[8] = {1804800, 1804800, 1804800, 1804800, 2419200, 2419200, 2419200, 3187200};
     vka_aff_masks m = vka_aff_compute(sd870, 8);
-    CHECK(m.replay == 0xf0u, "SD870 replay mask: want 0xf0 (fast), got %#x", m.replay);
+    CHECK(m.replay == m.prime && m.replay == 0x80u, "SD870 replay mask: want 0x80 (exclusive prime), got %#x", m.replay);
     CHECK(m.enc == 0x70u, "SD870 enc mask: want 0x70, got %#x", m.enc);
     CHECK(m.mid == 0x70u, "SD870 mid mask: want 0x70, got %#x", m.mid);
     CHECK(m.prime == 0x80u, "SD870 prime mask: want 0x80, got %#x", m.prime);
@@ -20,14 +20,14 @@ int main(void) {
     // 4+4 big.LITTLE (only two tiers: 0 mid cores -> replay/enc both get fast_mask)
     long bl44[8] = {1800000, 1800000, 1800000, 1800000, 2800000, 2800000, 2800000, 2800000};
     m = vka_aff_compute(bl44, 8);
-    CHECK(m.replay == 0xf0u && m.enc == 0xf0u, "4+4 big.LITTLE: want 0xf0/0xf0, got %#x/%#x", m.replay, m.enc);
+    CHECK(m.replay == m.fast && m.replay == 0xf0u && m.enc == 0xf0u, "4+4 big.LITTLE: want replay=fast 0xf0, enc 0xf0, got %#x/%#x", m.replay, m.enc);
     CHECK(m.mid == 0 && m.prime == 0xf0u && m.little == 0x0fu && m.fast == 0xf0u,
           "4+4 tiers: mid=%#x prime=%#x little=%#x fast=%#x", m.mid, m.prime, m.little, m.fast);
 
-    // 4+1+1 (only 1 mid core -> replay/enc fall back to fast_mask so neither bottlenecks on a single core)
+    // 4+1+1 (3 clusters, only 1 mid core -> replay is the exclusive prime core, enc falls back to fast_mask)
     long t411[6] = {1500000, 1500000, 1500000, 1500000, 2400000, 3000000};
     m = vka_aff_compute(t411, 6);
-    CHECK(m.replay == 0x30u && m.enc == 0x30u, "4+1+1: want 0x30/0x30, got %#x/%#x", m.replay, m.enc);
+    CHECK(m.replay == m.prime && m.replay == 0x20u && m.enc == 0x30u, "4+1+1: want replay=prime 0x20, enc 0x30, got %#x/%#x", m.replay, m.enc);
     CHECK(m.mid == 0x10u && m.prime == 0x20u && m.little == 0x0fu && m.fast == 0x30u,
           "4+1+1 tiers: mid=%#x prime=%#x little=%#x fast=%#x", m.mid, m.prime, m.little, m.fast);
 

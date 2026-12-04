@@ -61,9 +61,10 @@ int vka_worker_on(void) {
 #include <errno.h>
 #include "vka_aff.h"
 int nxhost_adpf_state(void);
-static void aff_set(pid_t tid, unsigned mask) {
+static int aff_set(pid_t tid, unsigned mask) {
     cpu_set_t cs; CPU_ZERO(&cs); for (int c = 0; c < 32; c++) if (mask >> c & 1) CPU_SET(c, &cs);
-    if (sched_setaffinity(tid, sizeof cs, &cs)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("sched_setaffinity(%d, %#x): errno %d", (int)tid, mask, errno); }
+    if (sched_setaffinity(tid, sizeof cs, &cs)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("sched_setaffinity(%d, %#x): errno %d", (int)tid, mask, errno); return -1; }
+    return 0;
 }
 static void aff_check(void) {
     static unsigned r_was, a_was, auto_cur;
@@ -81,10 +82,11 @@ static void aff_check(void) {
     if (!a && !r && auto_on && nxhost_adpf_state() < 0) {
         if (!auto_done) {
             if (!topo_read) { topo = vka_aff_topology(); topo_read = 1; }
-            auto_done = 1;
             uint32_t init_mask = (mid_first && topo.mid && topo.prime) ? topo.mid : topo.replay;
-            if (init_mask) {
-                aff_set(0, init_mask); auto_cur = init_mask;
+            if (!init_mask) {
+                auto_done = 1;
+            } else if (aff_set(0, init_mask) == 0) {
+                auto_done = 1; auto_cur = init_mask;
                 VLOG("DM_VK_AFF_AUTO: ADPF unavailable, replay thread pinned to CPU mask %#x (mid %#x, prime %#x, little %#x)",
                      init_mask, topo.mid, topo.prime, topo.little);
             }
