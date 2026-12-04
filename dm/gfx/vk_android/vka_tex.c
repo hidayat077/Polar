@@ -4698,12 +4698,13 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     int vid_new = vw != vw_seen || ve != ve_seen;
     static int g_wbf_wait; static uint64_t g_wbf_up, g_wbf_waits; int g_wbf_on = VKA_ENV("DM_VK_WB_FOLLOW", 1) != 0; uint64_t done = vka_done();   // g_wbf_wait: a GPU-written linear texture waited for its copy-back in the last scan
     int full_scan = now != seen || vnow != vseen || vid_new;   // (else the scan runs only for the images that waited for a copy-back: vka_wbfollow.h wbf_visit)
-    int hot_prom = VKA_ENV("DM_VK_TEX_HOT_PROMOTE", 4), hot_dem = VKA_ENV("DM_VK_TEX_HOT_DEMOTE", 30);
+    int hot_prom = VKA_ENV("DM_VK_TEX_HOT_PROMOTE", 6), hot_dem = VKA_ENV("DM_VK_TEX_HOT_DEMOTE", 8);
     int hot_min_pages = VKA_ENV("DM_VK_TEX_HOT_MIN_PAGES", 4);
     uint64_t hot_max_span = (uint64_t)VKA_ENV("DM_VK_TEX_HOT_MAX_SPAN_KB", 4096) << 10;
     uint64_t hot_max_poll = (uint64_t)VKA_ENV("DM_VK_TEX_HOT_MAX_POLL_KB", 8192) << 10;
     int wb_skip_clean = VKA_ENV("DM_VK_WB_SKIP_CLEAN", 1) != 0;
     uint64_t cur_fr = vka_frame();
+    int rows = VKA_ENV("DM_VK_ROWS", 1);   // read once per scan, not per texture
     if (full_scan || g_wbf_wait || g_hot_n > 0) {
         seen = now; vseen = vnow; vw_seen = vw; ve_seen = ve; g_wbf_wait = 0;
         for (int i = 0; i < g_nlive; i++) {
@@ -4769,7 +4770,6 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                     if (im->span) { im->stamp = nvn_dirty_now(); nvn_dirty_protect(im->mem, size); img_edges_take(im); }
                     continue;
                 }
-                int rows = VKA_ENV("DM_VK_ROWS", 1);
                 uint64_t hspan = vka_hot_span(&im->hot);
                 int ext_dirty = (im->hot.lo > 0 || im->hot.hi < size) && im->span &&
                                 nvn_dirty_since_span(im->span, im->mem, size, im->stamp);
@@ -4852,7 +4852,6 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             tex_t t = {0}; t.serial = im->serial; t.d = im->d; t.L = im->L; t.mem = (uint8_t *)im->mem;
             if (wbf) { uint64_t k = ++g_wbf_up; if (k <= 4 || !(k & (k - 1))) VLOG("texture serial %llu %ux%u format %#x: the CPU wrote it after its copy-back, its written part uploaded (%llu so far; %llu scans waited for a copy-back; DM_VK_WB_FOLLOW=0 turns this off)",
                                                                          (unsigned long long)im->serial, im->w, im->h, im->d.format, (unsigned long long)k, (unsigned long long)g_wbf_waits); }
-            int rows = VKA_ENV("DM_VK_ROWS", 1);
             if (rows && upload_rows_tracked(im, &t, cb, lo, hi)) continue;
             if (upload_bands_tracked(im, &t, cb, lo, hi, im->stamp, 0)) { if (g_reup++ < 8) VLOG("texture serial %llu %ux%u format %#x: the bands of its storage that changed re-uploaded", (unsigned long long)im->serial, im->w, im->h, im->d.format); continue; }
             upload_tracked(im, &t, cb);

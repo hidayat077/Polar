@@ -28,7 +28,7 @@ static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_fi
 static int g_prof_all, g_prof_every;   // DM_VK_PROF: every draw timed; the pace line's sample (DM_VK_PACE_PROF): one draw in g_prof_every
 static int g_vin_skip = 1;             // DM_VK_VIN_SKIP (vin_build_kept)
 static int g_inst_on;   // DM_VK_INSTANCE (the instanced runs below)
-static int g_push_dedup = 1, g_push_delta = 1, g_tex_retype = 1, g_fout_retype = 1, g_shader_stats;
+static int g_push_dedup = 1, g_push_delta = 1, g_tex_retype = 1, g_fout_retype = 1, g_shader_stats, g_table_premake = 1;
 static int g_ub_defer = 1, g_bc_rt = 1, g_rp_area = 1, g_lrz_touch, g_bar_keep = 1, g_xp_scissor, g_img_retype = 1, g_class_log, g_walk_memo = 1, g_write_memo = 1, g_ubo_split = 1, g_discard_ops = 1, g_ds_store_none = 1, g_tbdr_load_dc_en = 1, g_tbdr_store_dc_en = 1, g_tbdr_clear_promote = 1, g_rd_gw = 1;
 enum { NDISC = 32 };
 static struct { uint64_t serial; uint8_t mask; } g_disc[NDISC];   // bit 0: colour/depth discarded, bit 1: stencil discarded
@@ -519,6 +519,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_push_delta = VKA_ENV("DM_VK_PUSH_DELTA", 1);
     g_tex_retype = VKA_ENV("DM_VK_TEX_RETYPE", 1);
     g_fout_retype = VKA_ENV("DM_VK_FOUT_RETYPE", 1);
+    g_table_premake = VKA_ENV("DM_VK_TABLE_PREMAKE", 1) != 0;   // latched per submission (make_images, per draw)
     g_shader_stats = VKA_ENV("DM_VK_SHADER_STATS", 0);
     g_ub_defer = VKA_ENV("DM_VK_UB_DEFER", 1);
     g_bc_rt = VKA_ENV("DM_VK_BC_RT", 1);
@@ -2655,7 +2656,7 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
         // made them: the pool reads' feedback alone makes a texture, or names one made already (by a copy into it: a streamed texture) in its slot, a frame
         // after its first read (black for that frame). One made already gets its slot and is stamped used through the memo, as its binding did.
         // DM_VK_TABLE_PREMAKE=0 (live): the feedback alone, as before
-        if (sh[st]->tp_ubo_mask && (g_wk.pool[st] & VKA_POOL_READS) && VKA_ENV("DM_VK_TABLE_PREMAKE", 1)) {
+        if (sh[st]->tp_ubo_mask && (g_wk.pool[st] & VKA_POOL_READS) && g_table_premake) {
             uint64_t uh = 0x9e3779b97f4a7c15ull ^ (uint64_t)st;
             uint16_t m = sh[st]->tp_ubo_mask;
             while (m) {
@@ -2663,7 +2664,7 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
                 uh ^= d->b.ubo[st][r0].addr * 0xff51afd7ed558ccdull ^ d->b.ubo[st][r0].size;
                 uh = ((uh << 27) | (uh >> 37)) * 0xc4ceb9fe1a85ec53ull;
             }
-            uint64_t tgen = vka_tex_tabpool_gen();
+            uint64_t tgen = mi_gens_ok ? mi_tgen_now : vka_tex_tabpool_gen();
             uint32_t mslot = (uint32_t)(((uintptr_t)sh[st] >> 4) ^ uh) & 63u;
             if (dry && g_tp_memo[mslot].sh == sh[st] && g_tp_memo[mslot].ubo_hash == uh &&
                 g_tp_memo[mslot].ub_gen == g_ub_gen && g_tp_memo[mslot].tgen == tgen &&
@@ -3670,7 +3671,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     if (R.on && UB.n && ub_hazard(d, sh, mesh, dw, di)) vka_rp_end();
     int ds_checked = 0, ds_val = 0;
-    if (R.on && (R.df || R.sf) && rt_same(rt, has_rt, &R.rt, R.has_rt)) {   // SetRenderTargets of the same targets between a depth write and sampling depth (or sampling depth then writing it)
+    int same_rt = (R.on && (g_pass_keep || R.df || R.sf)) ? rt_same(rt, has_rt, &R.rt, R.has_rt) : 0;
+    if (R.on && (R.df || R.sf) && same_rt) {   // SetRenderTargets of the same targets between a depth write and sampling depth (or sampling depth then writing it)
         if (R.rt_cont || !R.dread) { ds_checked = 1; ds_val = depth_sampled(sh, d); }
         int hd_ = R.df != VK_FORMAT_UNDEFINED, hs_ = R.sf != VK_FORMAT_UNDEFINED;
         int dw_ = !d->rast_discard && ((hd_ && d->ds.dt && d->ds.dw) || (hs_ && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
@@ -3705,7 +3707,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         vka_rp_end();
         diag_snap_record(sh[1]->key, ind, 39u * 20u, 0, 0, 0, 1);
     }
-    if (!rp_begin(rt, has_rt, sc, has_sc, d)) { g_skipped++; return; }
+    if (!(R.on && (!g_pass_keep || (same_rt && rp_area_fits(sc, has_sc, d, rt, has_rt))))) {   // the steady state of rp_begin, inline: the pass stays open
+        if (!rp_begin(rt, has_rt, sc, has_sc, d)) { g_skipped++; return; }
+    }
     if ((R.df || R.sf) && !R.dread && (ds_checked ? ds_val : depth_sampled(sh, d))) R.dread = 1;
     if (!R.swrite && draw_writes(sh, d)) R.swrite = 1;   // (a game barrier in this pass from now on ends it: vka_rp_game_barrier)
     d->b.samples = R.samples;
@@ -3722,8 +3726,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     const vka_shader *fs = d->rast_discard ? NULL : sh[1];
     // The pixel shader's module (android/SHADERS.md "Variants"): MOD_UINT when every target it writes is a UINT attachment, MOD_UINT_MIXED when the UINT ones are exactly its
     // uint_mask, MOD_DUAL when target 0 blends with a SRC1 factor; else the base. The alpha test is the base's specialization constant in every variant
-    uint32_t umask = 0, amask = 0;
-    for (uint32_t i = 0; i < R.ncolor; i++) if (R.cf[i]) { amask |= 1u << i; if (R.ckind[i] == 1) umask |= 1u << i; }
+    uint32_t umask = 0, smask = 0, amask = 0;
+    for (uint32_t i = 0; i < R.ncolor; i++) if (R.cf[i]) { amask |= 1u << i; if (R.ckind[i] == 1) umask |= 1u << i; else if (R.ckind[i] == 2) smask |= 1u << i; }
     int variant = DMSH_VK_MOD_BASE;
     if (fs && !g_fs_sub) {   // (prepass_draw's pixel shader has only its base module, moved inputs; it writes no colour)
         uint32_t fm = fs->e->fout_mask;
@@ -3741,7 +3745,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // with those outputs retyped as the integer vectors of their bits (VKA_FS_RETYPE, vka_spv_fout_retype), which is what the hardware writes. DM_VK_FOUT_RETYPE=0: not written, as before
     // Only a module that was rewritten is used (one the rewrite refuses falls back to the base module, whose float outputs those targets then do not take: written = 0 below).
     // MOD_UINT_MIXED / MOD_DUAL pipelines keep their variant; a float output there into another integer target stays unwritten (open)
-    if (fs && !g_fs_sub && variant == DMSH_VK_MOD_BASE && g_fout_retype) {
+    if (fs && !g_fs_sub && variant == DMSH_VK_MOD_BASE && g_fout_retype && (umask | smask)) {   // (vka_fout_retype_masks sets fu / fsm only for a UINT / SINT colour attachment)
         uint8_t ckind_eff[8] = {0};
         for (uint32_t i = 0; i < R.ncolor && i < 8; i++) ckind_eff[i] = R.cf[i] ? R.ckind[i] : 0;
         uint32_t fu = 0, fsm = 0;
