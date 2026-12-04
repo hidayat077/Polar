@@ -273,6 +273,7 @@ int vka_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, VkDe
 int vka_read(uint64_t addr, void *out, size_t len);   // 1 = [addr, addr + len) lies in placed physical memory (resolving virtual pool aliases) and was copied to out
 uint64_t vka_canon(uint64_t addr);                    // resolves a mapped virtual pool address to its physical guest address, else returns addr
 int vka_mem_release(uintptr_t lo, uintptr_t hi);    // the host gives [lo, hi) back: segments there are given back first; 0 = the host releases the range itself
+uint64_t vka_addr_run_ex(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, int *is_vmap);   // vka_addr_run, and *is_vmap = 1 when addr lies in a virtual-pool mapping (vka_canon(addr) != addr), else 0 (is_vmap may be NULL)
 uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // bytes from addr (at most len) in the segment that holds addr, 0 = none
 int vka_addr_next(uint64_t cur, uint64_t end, uint64_t *run_lo, uint64_t *run_len, VkBuffer *buf, VkDeviceSize *off);   // next placed (physical or virtual-aliased) run in [cur, end); 0 = none
 int vka_addr_next_phys(uint64_t cur, uint64_t end, uint64_t *run_lo, uint64_t *run_len, VkBuffer *buf, VkDeviceSize *off, uint64_t *phys_addr);   // same, also returns backing physical guest address

@@ -959,10 +959,17 @@ void vka_mem_describe(uint64_t addr, char *out, size_t n) {
     }
     pthread_rwlock_unlock(&g_rw);
 }
-uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
+uint64_t vka_addr_run_ex(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, int *is_vmap) {
     vseg_t tmp; const vseg_t *g = lookup((uintptr_t)addr, &tmp); uint64_t n = 0;
-    if (g) { n = g->hi - addr; if (n > len) n = len; *buf = g->buf; *off = g->boff + (addr - g->lo); }
+    if (g) {
+        n = g->hi - addr; if (n > len) n = len;
+        *buf = g->buf; *off = g->boff + (addr - g->lo);
+        if (is_vmap) *is_vmap = (g->cpu != g->lo);
+    } else if (is_vmap) *is_vmap = 0;
     return n;
+}
+uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
+    return vka_addr_run_ex(addr, len, buf, off, NULL);
 }
 int vka_addr_next_phys(uint64_t cur, uint64_t end, uint64_t *run_lo, uint64_t *run_len, VkBuffer *buf, VkDeviceSize *off, uint64_t *phys_addr) {
     if (cur >= end) return 0;

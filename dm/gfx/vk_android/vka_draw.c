@@ -1563,8 +1563,9 @@ int vka_mesh_on(void) { return V.mesh && !V.memu; }
 static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     if (!size || size > V.ub_range) size = size ? V.ub_range : 65536 < V.ub_range ? 65536 : V.ub_range;
     VkBuffer b; VkDeviceSize o;
-    uint64_t run = vka_addr_run(addr, size, &b, &o);
-    if (run && run < size && vka_canon(addr) != addr) { g_vpd.ubo_trunc++; vpd_note(VPD_UBO, addr, size, run); }
+    int is_vmap = 0;
+    uint64_t run = vka_addr_run_ex(addr, size, &b, &o, &is_vmap);
+    if (run && run < size && is_vmap) { g_vpd.ubo_trunc++; vpd_note(VPD_UBO, addr, size, run); }
     if (UB.n && ub_overlaps(addr, run ? run : size)) {
         uint64_t sz = run && run < size ? run : size;
         if (UB.m_valid && UB.m_seq == UB.seq && UB.m_addr == addr && UB.m_size == sz) { *bi = (VkDescriptorBufferInfo){UB.m_span.buf, UB.m_span.off, sz}; return 1; }
@@ -1821,7 +1822,7 @@ static void rt_peek(const char *what, int i, const tex_t *t, const vka_img *im, 
 static int ssbo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     VkBuffer b; VkDeviceSize o;
     uint64_t req = size ? size : V.sb_range;
-    uint64_t run = vka_addr_run(addr, req, &b, &o);
+    int is_vmap = 0; uint64_t run = vka_addr_run_ex(addr, req, &b, &o, &is_vmap);
     if (!run) {
         g_vpd.ssbo_null++;
         static _Atomic int logged;
@@ -1832,7 +1833,7 @@ static int ssbo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
         }
         return 0;
     }
-    if (vka_canon(addr) != addr) {
+    if (is_vmap) {
         g_vpd.ssbo_vpool++;
         if (run < req) { g_vpd.ssbo_trunc++; vpd_note(VPD_SSBO, addr, size, run); }
     }
@@ -1845,11 +1846,16 @@ static int ssbo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
 // Graphics stages only: an indirect dispatch's counts are copied into its c0 by the GPU (vka_dispatch). A span lives until the submission's fence (vka_scratch_retire at
 // its commit), so the memo is forgotten at each submission's start (vka_draw_sub_begin)
 typedef struct { VkBuffer buf; VkDeviceSize off; } c0_at;
-static struct { int valid; vka_span s; uint64_t k[3]; uint8_t b[DMSH_DRV_SIZE]; } g_dm[VKA_NSTAGE][3];   // k: what the bytes were filled from (drv_key)
+// Four ways a segment kind: a draw sequence that alternates between a few layouts (the stage's textures or storage buffers change between draws) keeps them all. The hot
+// metadata (k: what the bytes were filled from (drv_key), the span, valid) is split from the cold 2.5 KB buffers, which only the fill-and-compare fallback reads
+enum { DM_WAYS = 4 };
+static struct { uint64_t k[3]; vka_span s; uint8_t valid; } g_dm_meta[VKA_NSTAGE][3][DM_WAYS];
+static uint8_t g_dm_next[VKA_NSTAGE][3];   // the way a miss replaces next (round robin)
+static uint8_t g_dm_buf[VKA_NSTAGE][3][DM_WAYS][DMSH_DRV_SIZE];
 static struct { int valid; uint64_t gen; vka_span s; } g_gm;
 static struct { int valid; uint32_t ref; vka_span s; } g_sm_ref;   // the support buffer with the alpha test's reference (stage_writes)
 static int g_drv_memo = 1, g_drv_stamp = 1; static uint64_t g_dm_hit, g_dm_miss, g_dm_stamp;
-static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1); }
+static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) { g_dm_next[st][b] = 0; for (int w = 0; w < DM_WAYS; w++) g_dm_meta[st][b][w].valid = 0; } g_gm.valid = 0; g_sm_ref.valid = 0; g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1); }
 // What a graphics stage's segment is filled from (vka_bind.c vka_drv_fill), as stamps and values: c0 from the stage's storage buffers, the base instance and the sample
 // count; c2 from the stage's texture, sampler and image handles (and the pools' bases when the shader reads the pools); the push bank from the pushed constants. The same
 // key as the memo's: the same bytes, so the draw binds the memo's span without filling the segment and comparing it (DM_VK_DRV_STAMP, live from the next submission,
@@ -1866,13 +1872,21 @@ static int drv_seg(const vka_dstate *d, int st, int bank, int pool, VkDescriptor
     int bi_ = bank == 0 ? 0 : bank == 2 ? 1 : bank == DMSH_PUSH_BANK ? 2 : -1;
     if (g_drv_memo && bi_ >= 0 && st != 5 && sz <= DMSH_DRV_SIZE) {
         static uint8_t tmp[DMSH_DRV_SIZE];
-        typeof(g_dm[0][0]) *m = &g_dm[st][bi_];
+        typeof(g_dm_meta[0][0][0]) *ms = g_dm_meta[st][bi_];
         uint64_t key[3]; drv_key(d, st, bi_, pool, key);
-        if (g_drv_stamp && m->valid && !memcmp(m->k, key, sizeof key)) { g_dm_hit++; g_dm_stamp++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
+        if (g_drv_stamp) for (int w = 0; w < DM_WAYS; w++) {
+            typeof(ms[0]) *m = &ms[w];
+            if (m->valid && !memcmp(m->k, key, sizeof key)) { g_dm_hit++; g_dm_stamp++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
+        }
         vka_drv_fill(&d->b, st, bank, pool, tmp);
-        if (m->valid && !memcmp(m->b, tmp, sz)) { memcpy(m->k, key, sizeof key); g_dm_hit++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
+        for (int w = 0; w < DM_WAYS; w++) {
+            typeof(ms[0]) *m = &ms[w];
+            if (m->valid && !memcmp(g_dm_buf[st][bi_][w], tmp, sz)) { memcpy(m->k, key, sizeof key); g_dm_hit++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
+        }
+        int w = g_dm_next[st][bi_]; g_dm_next[st][bi_] = (uint8_t)((w + 1) & (DM_WAYS - 1));
         if (!vka_scratch(sz, V.ub_align, &s)) return 0;
-        memcpy(s.ptr, tmp, sz); memcpy(m->b, tmp, sz); memcpy(m->k, key, sizeof key); m->s = s; m->valid = 1; g_dm_miss++;
+        memcpy(s.ptr, tmp, sz); memcpy(g_dm_buf[st][bi_][w], tmp, sz);
+        memcpy(ms[w].k, key, sizeof key); ms[w].s = s; ms[w].valid = 1; g_dm_miss++;
         *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz};
         return 1;
     }
@@ -2068,7 +2082,8 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         mgen = vka_mem_gen();
         tw_gen = vka_tbuf_wrote_gen();
     }
-    uint32_t fbl_prev = V.fb_loop ? vka_tex_fb_loop_take() : 0;
+    int fbl_track = V.fb_loop && cacheable;   // only a cacheable stage stores its feedback-loop mask (m->fb_loop); otherwise the thread's mask is left as it is
+    uint32_t fbl_prev = fbl_track ? vka_tex_fb_loop_take() : 0;
     for (int i = 0; i < n; i++) {
         if (g_w.n >= VKA_MAX_DESCS) { VRED_ONCE("more than %d descriptors in one draw", VKA_MAX_DESCS); return 0; }
         uint32_t k = g_w.n;
@@ -2175,8 +2190,8 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         }
         g_w.n++;
     }
-    uint32_t fbl_stage = V.fb_loop ? vka_tex_fb_loop_take() : 0;
-    if (V.fb_loop && (fbl_prev | fbl_stage)) vka_tex_fb_loop_or(fbl_prev | fbl_stage);
+    uint32_t fbl_stage = fbl_track ? vka_tex_fb_loop_take() : 0;
+    if (fbl_track && (fbl_prev | fbl_stage)) vka_tex_fb_loop_or(fbl_prev | fbl_stage);
     if (cacheable && g_w.n >= start_n && g_w.n - start_n <= SWM_MAX && vka_tex_tabpool_gen() == tgen &&
         vka_tex_sreg_gen() == sgen && vka_mem_gen() == mgen && vka_tbuf_wrote_gen() == tw_gen) {
         typeof(g_swm[0]) *m = &g_swm[st];
