@@ -1482,8 +1482,12 @@ NVN(nvnCommandBufferSignalEvent, void, NVNcommandBuffer *c, const NVNevent *e, N
     memcpy(p + 8, &val, 8); memcpy(p + 16, &mm, 4); memcpy(p + 20, &v, 4);
 }
 // A fence recorded in a command buffer: the replay fences the sync with the submission that reaches this point (OP_FENCE_SYNC). Unreal Engine's NVN RHI fences its command buffers this way (Octopath Traveler 0); Pokémon Legends: Z-A fences once a frame this way and waits on it
+// DM_VK_CMDFENCE_PASS=1 (default 0, profile opt-in): record no fence, so a following nvnSyncWait on the sync returns already-signaled at once (the !o->fenced path in nvnSyncWait) instead of waiting for this submission's GPU work. For games that fence once a frame and poll the sync to completion (Dying Light: its frame then waits out recording + GPU one after the other); risks command-buffer reuse and CPU-readback hazards, so it stays off unless a profile asks for it
 NVN(nvnCommandBufferFenceSync, void, NVNcommandBuffer *c, NVNsync *s, NVNsyncCondition cond, int flags) {
     (void)cond; (void)flags;
+    static int pass = -1;
+    if (pass < 0) { const char *e = getenv("DM_VK_CMDFENCE_PASS"); pass = e && atoi(e) != 0; if (pass) LOG("[nvn] DM_VK_CMDFENCE_PASS=1: skipping CommandBufferFenceSync (profile opt-in)"); }
+    if (pass) return;
     uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_FENCE_SYNC, 16); memcpy(p + 8, &s, 8);
 }
 NVN(nvnCommandBufferResetCounter, void, NVNcommandBuffer *c, NVNcounterType t) {
