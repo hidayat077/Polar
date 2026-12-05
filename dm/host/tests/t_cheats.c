@@ -37,6 +37,8 @@ static uint8_t *gas;
 int dm_guest_as_contains(uintptr_t a) { uintptr_t b = (uintptr_t)gas; return gas && a >= b && a - b < GAS; }
 static int as_ready = 1;   // 0: the block is not reserved yet (a pass before hle_svc.c's mem_init): svc_guest_range answers NULL
 void svc_guest_range(uint8_t **base, size_t *size) { *base = as_ready ? gas : NULL; *size = as_ready ? GAS : 0; }
+// hle_svc.c dm_guest_alias_range: the alias region (region 2). This fixture's alias region is not block + 256 MB, so region 2 stays refused in the test.
+void dm_guest_alias_range(uint64_t *base, size_t *cap) { *base = as_ready ? (uint64_t)(uintptr_t)gas : 0; *cap = as_ready ? GAS : 0; }
 static uint64_t held;                            // the keys "held" for the key-press conditional (hle_hid.c)
 uint64_t dm_cheats_keys(void) { return held; }
 static char moddir[1100];                        // the module folder (loader.c), with the rewriter's main.changed.tsv

@@ -561,6 +561,41 @@ static void reported_lower(void) {
     assert(info(I_TotalMem) == DM_GAME_APP_POOL && info(I_TotalNonSys) == DM_GAME_APP_POOL && info(I_UsedMem) == used);
     assert(!pages(0, alias, g_alias_cap) && !g_alias_mapped);
 }
+// dm_guest_alias_range: runtime alias base + cap; expanded-alias regression (DM_ALIAS_SIZE / app_pool scaling) is checked separately by --alias-probe
+static void alias_api(void) {
+    uint64_t b = 0; size_t cap = 0; dm_guest_alias_range(&b, &cap);
+    assert(b == (uint64_t)(uintptr_t)g_alias && cap == g_alias_cap);
+    assert(cap == (size_t)DM_GAME_MEM_ALIAS);   // no expansion in this fixture (pool == DM_GAME_APP_POOL, no DM_ALIAS_SIZE / DM_APP_POOL_MB)
+    assert(g_alias_cap == (size_t)DM_GAME_MEM_ALIAS);
+    assert(g_stack == g_alias + g_alias_cap && g_heap == g_stack + (size_t)DM_GAME_MEM_STACK);
+    assert(g_heap_cap == g_reserve - (size_t)(g_heap - g_as));
+    assert(g_reserve == (size_t)(RESERVE - DM_GAME_MEM_ALIAS) + g_alias_cap);
+}
+// Expanded alias regression (no game, no SVCs): a fresh process with one expansion knob, mem_init, check dm_guest_alias_range + the invariant heap.
+//   --alias-probe dm-alias-size   DM_ALIAS_SIZE=0x40000000 explicit
+//   --alias-probe auto            app_pool() scaled up (DM_APP_POOL_MB) past DM_GAME_APP_POOL -> auto-expand
+static void alias_probe(const char *mode) {
+    size_t base_heap = (size_t)(RESERVE - DM_GAME_MEM_ALIAS - DM_GAME_MEM_STACK - 0x10000000);   // g_heap_cap invariant
+    size_t want;
+    if (!strcmp(mode, "dm-alias-size")) { setenv("DM_ALIAS_SIZE", "0x40000000", 1); want = 0x40000000; }
+    else {   // auto: pool 8x the profile's -> target = base + 2*delta, clamped to >= 8 GiB, 2 MiB-aligned, <= 16 GiB, never < base
+        char mb[32]; snprintf(mb, sizeof mb, "%llu", (unsigned long long)((DM_GAME_APP_POOL >> 20) * 8)); setenv("DM_APP_POOL_MB", mb, 1);
+        uint64_t base = (uint64_t)DM_GAME_MEM_ALIAS, pool = (uint64_t)DM_GAME_APP_POOL * 8;
+        uint64_t target = base + 2 * (pool - DM_GAME_APP_POOL); if (target < 0x200000000ull) target = 0x200000000ull; target = (target + 0x1fffff) & ~0x1fffffull; if (target > 0x400000000ull) target = 0x400000000ull;
+        want = (size_t)(target > base ? target : base);
+    }
+    mem_init();
+    uint64_t b = 0; size_t cap = 0; dm_guest_alias_range(&b, &cap);
+    assert(b == (uint64_t)(uintptr_t)g_alias && cap == g_alias_cap);
+    assert(g_alias_cap == want);   // expanded alias
+    assert(g_alias_cap >= (size_t)DM_GAME_MEM_ALIAS && !(g_alias_cap % 0x200000));   // never shrinks; 2 MiB aligned (host page size divides it)
+    assert(g_stack == g_alias + g_alias_cap && g_heap == g_stack + (size_t)DM_GAME_MEM_STACK);
+    assert(g_heap_cap == base_heap);   // invariant under alias size
+    assert(g_reserve == (size_t)(RESERVE - DM_GAME_MEM_ALIAS) + g_alias_cap);
+    assert(info(I_AliasSize) == g_alias_cap && info(I_AliasAddr) == b);
+    printf("alias probe %s: cap %#zx reserve %#zx heap_cap %#zx\n", mode, cap, g_reserve, g_heap_cap);
+    free(g_alias_bits); free(g_alias_exposed); assert(!munmap(g_as, g_reserve));
+}
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--heap-probe")) {
         mem_init();
@@ -569,11 +604,12 @@ int main(int argc, char **argv) {
         assert(resize(0x800000) == LIMIT);
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "--alias-probe")) { alias_probe(argv[2]); return 0; }
     pthread_t threads[8]; uint64_t addresses[8];
     for (unsigned i = 0; i < 8; ++i) assert(!pthread_create(&threads[i], NULL, init_worker, &addresses[i]));
     for (unsigned i = 0; i < 8; ++i) { assert(!pthread_join(threads[i], NULL)); assert(addresses[i] == addresses[0]); }
     alias = addresses[0]; stack = info(I_StackAddr); heap = info(I_HeapAddr);
-    lazy_commit(); alias_lifecycle(); ownership(); unmap_gives_pages_back(); module_sources(); module_back_patch(); failures(); release_fallback(); concurrency(); fragmented_queries();
+    alias_api(); lazy_commit(); alias_lifecycle(); ownership(); unmap_gives_pages_back(); module_sources(); module_back_patch(); failures(); release_fallback(); concurrency(); fragmented_queries();
     guest_helper(); read_mapped_race();
     if (!DM_GAME_MEM_MAP_LIMIT) metadata_limit();
     else reported_lower();

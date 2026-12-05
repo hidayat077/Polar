@@ -56,6 +56,7 @@
 //   DM_CHEATS_ON=<n>,…      cheats turned on by name at launch (the menu's own toggle states stay what they were)
 //   DM_CHEATS_DEBUG=1       log every applied write (cheat name, where, value)
 #include "dm.h"
+#include "hle.h"
 #include "dm_input.h"   // dm_cheats_keys, the key mask the type-8 conditional reads
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -599,9 +600,9 @@ static uint64_t region_base(int m);
 // another module, or the bare address (a stack, an unmapped page)
 static void addr_name(uint64_t addr, char *out, size_t n) {
     where_t w;
-    uint64_t ab = region_base(2);
+    uint64_t ab = 0; size_t ac = 0; dm_guest_alias_range(&ab, &ac);   // runtime alias base + size (hle_svc.c mem_init_once; wider than DM_GAME_MEM_ALIAS with DM_ALIAS_SIZE / app_pool scaling)
     if (where_get(addr, 1, &w) || w.kind == WH_GUEST) {
-        if (ab && addr >= ab && addr - ab < (uint64_t)DM_GAME_MEM_ALIAS) snprintf(out, n, "alias+0x%llX", (unsigned long long)(addr - ab));
+        if (ab && ac && addr >= ab && addr - ab < ac) snprintf(out, n, "alias+0x%llX", (unsigned long long)(addr - ab));
         else snprintf(out, n, "0x%llX", (unsigned long long)addr);
     } else snprintf(out, n, "%s+0x%llX", w.kind == WH_MAIN ? "main" : w.kind == WH_HEAP ? "heap" : w.mod->name, (unsigned long long)(addr - w.base));
 }
@@ -701,7 +702,7 @@ static uint64_t region_base(int m) {
     uint64_t hb; size_t hopen;
     switch (m) {
         case 1: dm_guest_heap_range(&hb, &hopen); return hb && hopen ? hb : 0;
-        case 2: dm_guest_heap_range(&hb, &hopen); return hb ? hb - (uint64_t)DM_GAME_MEM_STACK - (uint64_t)DM_GAME_MEM_ALIAS : 0;
+        case 2: { uint64_t ab = 0; size_t ac = 0; dm_guest_alias_range(&ab, &ac); return ab; }   // runtime alias base (hle_svc.c mem_init_once), not the profile's DM_GAME_MEM_ALIAS
         case 3: { uint8_t *as = NULL; size_t n = 0; svc_guest_range(&as, &n); return (uint64_t)(uintptr_t)as; }
         case 4: return 0;
         default: return g_main_mod ? (uint64_t)(uintptr_t)g_main_mod->base : 0;
@@ -723,8 +724,9 @@ static int region_ready(cheat_t *c, int m) {
     }
     if (m == 2) {
         static int warned;
-        uint64_t ab = region_base(2), as = region_base(3);
-        if (!ab || !as) {   // the block is not reserved yet (the idle thread passes from start-up, before mem_init): wait, silently
+        uint64_t ab = 0, as = region_base(3); size_t ac = 0;
+        dm_guest_alias_range(&ab, &ac);   // runtime alias base + size (hle_svc.c mem_init_once); consistent with DM_ALIAS_SIZE and app_pool scaling
+        if (!ab || !ac || !as) {   // the block is not reserved yet (the idle thread passes from start-up, before mem_init): wait, silently
             if (g_dry) dry_line("waits: region 2 (alias) is not reserved yet");
             return 0;
         }

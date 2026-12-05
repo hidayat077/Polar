@@ -92,11 +92,9 @@ static void rfind(void) {
 int dm_render_active(void) { pthread_once(&g_rfind, rfind); return g_row != NULL; }
 
 // The guest's alias region as hle_svc.c partitions the block (mem_init_once: alias, then the profile's stack region, then the heap; hle_cheats.c region 2 the same): [lo, hi).
-// With a larger DM_ALIAS_SIZE the region starts lower, so this range is its upper part: an address it gives is always inside the region
+// Runtime alias base + size (dm_guest_alias_range), not the profile's DM_GAME_MEM_ALIAS: the region is wider with DM_ALIAS_SIZE or app_pool scaling; an address it gives is always inside the region
 static void alias_range(uint64_t *lo, uint64_t *hi) {
-    uint64_t hb; size_t hopen; dm_guest_heap_range(&hb, &hopen);
-    *hi = hb > (uint64_t)DM_GAME_MEM_STACK + (uint64_t)DM_GAME_MEM_ALIAS ? hb - (uint64_t)DM_GAME_MEM_STACK : 0;
-    *lo = *hi ? *hi - (uint64_t)DM_GAME_MEM_ALIAS : 0;
+    size_t cap = 0; dm_guest_alias_range(lo, &cap); *hi = *lo + cap;
 }
 // Where [p, p + n) lies: 1 the opened heap, 2 the alias region with every page mapped by the guest, 0 neither
 static int cfg_where(uint64_t p, size_t n) {

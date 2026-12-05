@@ -49,6 +49,8 @@ int dm_guest_heap_readable(uint64_t a, size_t n) { return inside(heap, sizeof he
 void dm_guest_heap_range(uint64_t *base, size_t *open_len) {
     *base = (uint64_t)(uintptr_t)alias + (uint64_t)DM_GAME_MEM_ALIAS + (uint64_t)DM_GAME_MEM_STACK; *open_len = 0x100000;
 }
+// hle_svc.c dm_guest_alias_range: alias region base + cap; the fake alias region is `alias`, profile-sized (only compared, never read)
+void dm_guest_alias_range(uint64_t *base, size_t *cap) { *base = (uint64_t)(uintptr_t)alias; *cap = (size_t)DM_GAME_MEM_ALIAS; }
 uint64_t dm_guest_unmapped(uintptr_t a, size_t n) { return inside(alias, sizeof alias, a, n) && alias_mapped ? 0 : 1; }
 uint64_t dm_guest_read_mapped(void *dst, uintptr_t a, size_t n) {
     if (inside(heap, sizeof heap, a, n) || (inside(alias, sizeof alias, a, n) && alias_mapped)) { memcpy(dst, (const void *)a, n); return 0; }

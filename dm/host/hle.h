@@ -14,6 +14,7 @@ typedef uint32_t Result;   // nn::Result: w0, 0 = success
 #define RES_OK 0u
 #define RES_FAIL 0x2A2u      // Generic failure (cut features such as networking uniformly return this)
 
+void dm_guest_alias_range(uint64_t *base, size_t *cap);   // hle_svc.c: the guest alias region's base and cap (guest addresses), 0 / 0 before mem_init; wider than the profile's DM_GAME_MEM_ALIAS with DM_ALIAS_SIZE or app_pool scaling; alongside dm_guest_heap_range / svc_guest_range
 // Guest address → host object side table
 void *objmap_get(const void *guest);
 void objmap_put(const void *guest, void *host);
