@@ -632,14 +632,56 @@ def mount_order(path):
     m = re.search(r'(?:_(\d+))?_P\.utoc$', os.path.basename(path), re.IGNORECASE)
     return (1, int(m.group(1) or 0), path) if m else (0, 0, path)
 
-def io_tocs(romfs):
-    """Every IoStore container under the RomFS, in mount order (mount_order): the base game's, then its patch chunks. A shader library's groups may live in any of them. TOC metadata needs no
-    key; Toc.read refuses encrypted data when a selected library or group would have to be read"""
+def io_find_key(path, img, lo, hi):
+    """The AES key that decrypts an IoStore container's directory index: one of main's 32-byte windows that decrypts the index start to a valid FString mount point."""
+    b = open(path, 'rb').read()
+    if b[:16] != TOC_MAGIC: return None
+    version = b[16]
+    hsz, n, nblk, bsz, nmeth, mlen, block_size, dsz, nparts = struct.unpack_from('<9I', b, 20)
+    if not (b[80] >> 1 & 1): return None
+    if not (b[80] & 8) or (b[80] & 4): return None
+    nseeds = struct.unpack_from('<I', b, 84)[0] if version >= 4 else 0
+    nover = struct.unpack_from('<I', b, 96)[0] if version >= 5 else 0
+    o = hsz + 12 * n + 10 * n + 4 * nseeds + 4 * nover + 12 * nblk + mlen * nmeth
+    blk = b[o:o + 16]
+    def opens(k):
+        try: dec = aes_decrypt(k, blk + bytes(-len(blk) % 16))[:16]
+        except: return False
+        n_val = struct.unpack_from('<i', dec)[0]
+        if not 1 < n_val < 512 or dec[4] not in b'./': return False
+        s = dec[4:min(4 + n_val, 16)]
+        return all(0x20 <= c < 0x7F for c in s[:n_val - 1]) and (len(s) < n_val or s[n_val - 1] == 0)
+    for a in range(lo, hi - 32, 4):
+        w = img[a:a + 32]
+        if len(set(w)) >= 20 and opens(w): return w
+    return None
+
+
+def io_tocs(romfs, mains=None):
+    """Every IoStore container under the RomFS, in mount order (mount_order): the base game's, then its patch chunks. TOC metadata needs no key; Toc.read refuses encrypted data when a
+    selected library or group would have to be read. mains: the ExeFS mains whose code stores the AES key that opens encrypted containers."""
+    imgs = {}
+    if mains:
+        for m in mains:
+            if m not in imgs: imgs[m] = nso_image(m)
     out = []
     for dp, _, fs in os.walk(romfs):
         for f in fs:
             if not f.endswith('.utoc'): continue
-            try: out.append(Toc(os.path.join(dp, f)))
+            p = os.path.join(dp, f)
+            try:
+                key = None
+                if mains:
+                    with open(p, 'rb') as fh:
+                        fh.seek(80)
+                        flags = fh.read(1)
+                    if flags and (flags[0] >> 1 & 1):
+                        for m in mains:
+                            img, mlo, mhi = imgs[m]
+                            k = io_find_key(p, img, mlo, mhi)
+                            if k:
+                                key = k; break
+                out.append(Toc(p, key))
             except (OSError, ValueError, struct.error): pass
     return sorted(out, key=lambda t: mount_order(t.path))
 
@@ -713,7 +755,7 @@ def job(romfs, main_nso, work, decode=None):
     Oodle-compressed, two layers, so they need decode (OodleHost: the game's decoder over a pipe) rather than the job"""
     os.makedirs(os.path.join(work, 'archives'), exist_ok=True)
     keys = Keys([main_nso]); listing, recs = [], []
-    tocs = io_tocs(romfs)
+    tocs = io_tocs(romfs, [main_nso])
     libs = [t for t in tocs if t.of_type(IO_SHADER_LIBRARY)]
     if libs and not decode: raise ValueError(f'{libs[0].path}: IoStore shader libraries need the game\'s decoder (decode)')
     names = archive_names(romfs)
