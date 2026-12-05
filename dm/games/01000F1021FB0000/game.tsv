@@ -1,0 +1,38 @@
+# DRAGON QUEST MONSTERS: The Withered World: PROVISIONAL profile, added read-only from the game's own .nup (dm/tools/nup.py + dm/games/profile_guess.py; nothing extracted).
+# Square Enix, Unreal Engine 5 (Unreal project "Blossom", one pak Blossom/Content/Paks/pakchunk0-Switch.pak; shader code archives *.ushaderbytecode inside it), SDK 21, NVN.
+# Base game update 1.0.1 (package v65536). NOT brought up: no shader tables yet (step 3 of the guide needs shader_split.py, Unreal pak + Oodle decoding and a checked run; no Android test).
+# Build IDs read from the NSO headers (offset 0x40) of base/exefs in place; re-check on a new game version (see dm/games/README.md).
+# Format: see dm/games/README.md
+
+# ---- Identity ----
+title_id	01000F1021FB0000
+program_id	01000F1021FB0000
+
+# ---- App ----
+name	DRAGON QUEST MONSTERS: The Withered World
+ipa	DragonQuestMonstersTheWitheredWorld.ipa
+app_category	public.app-category.games
+pad_layout	full
+
+# ---- Versions ----
+build	v65536	1.0.1	main=0ab1f8e1adfa54161a7e80b8c69feabb	subsdk0=fc537f0b21c880e89d6f247d22a150ca	sdk=148394139d9d26ca8afd5c9ba5d30601
+package	v65536
+shader_versions	v65536
+
+# ---- Files ----
+# load order as on Horizon: main, subsdk*, sdk (subsdk0 = NintendoSDK_movie)
+modules	main subsdk0 sdk
+romfs_marker	Blossom/Content/Paks/pakchunk0-Switch.pak
+
+# ---- Memory ----
+# PROVISIONAL, from dm/games/profile_guess.py on this .nup (Unreal guesses); refine during bring-up. sys_resource = the NPDM's 20 MB.
+sys_resource	0x1400000
+mem_reserve	0x1028000000
+mem_alias	0x1000000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+
+# ---- Shader split ----
+# PROVISIONAL (no shader_map.tsv yet): shader groups detected by profile_guess; confirm when shader_split.py runs.
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_note	DRAGON QUEST MONSTERS: The Withered World shaders
