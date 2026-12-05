@@ -1096,18 +1096,26 @@ HLE_FORCE("_ZN5movie7Decoder15GetOutputBufferEiPNS_6BufferE", "movie decoder: ge
             static int noted; if (!noted++) LOG("movie: client buffer of %zu bytes holds an NVNtexture (format %#x, %dx%d): native-texture output", orig_cap, tf, tw, th);
             return md_out_tex(d, i, buf);
         }
-        // SDK 12's player hands the decoder an empty Buffer (capacity 8, size 0) instead of allocating one: fill it as we do the input buffers,
-        // so the client reads Data() / Size() from memory the decoder owns for this slot. cli_data is sized under d->mu; G.set_data is called after it is released.
-        dm_host_mutex_lock(&d->mu);
-        if (d->out[i].cli_cap < need) { uint8_t *nd = malloc(need); if (nd) { free(d->out[i].cli_data); d->out[i].cli_data = nd; d->out[i].cli_cap = need; } }
-        p = d->out[i].cli_data;
-        int have_cli = p != NULL;
-        pthread_mutex_unlock(&d->mu);
-        if (!have_cli) { LOG("[RED] movie: cannot allocate a %zu-byte output buffer", need); G.set_range(buf, 0, 0); return 0x100b; }   // G.set_range after d->mu released
-        use_cli = 1;
-        G.set_data(buf, p, need);   // SDK callback; d->mu not held
-        set_data_called = 1; set_data_eq = (G.data(buf) == (void *)p);   // whether G.data(buf) after G.set_data equals p
-        static int noted; if (!noted++) LOG("movie: GetOutputBuffer index %d: the client's %zu-byte buffer was filled with a %zu-byte host allocation", i, orig_cap, need);
+        if (!orig_p) {
+            // No client allocation at all: fill the Buffer as we do the input buffers, so the client reads Data() / Size() from memory the decoder owns
+            // for this slot. cli_data is sized under d->mu; G.set_data is called after it is released.
+            dm_host_mutex_lock(&d->mu);
+            if (d->out[i].cli_cap < need) { uint8_t *nd = malloc(need); if (nd) { free(d->out[i].cli_data); d->out[i].cli_data = nd; d->out[i].cli_cap = need; } }
+            p = d->out[i].cli_data;
+            int have_cli = p != NULL;
+            pthread_mutex_unlock(&d->mu);
+            if (!have_cli) { LOG("[RED] movie: cannot allocate a %zu-byte output buffer", need); G.set_range(buf, 0, 0); return 0x100b; }   // G.set_range after d->mu released
+            use_cli = 1;
+            G.set_data(buf, p, need);   // SDK callback; d->mu not held
+            set_data_called = 1; set_data_eq = (G.data(buf) == (void *)p);   // whether G.data(buf) after G.set_data equals p
+            static int noted; if (!noted++) LOG("movie: GetOutputBuffer index %d: the client's %zu-byte buffer was filled with a %zu-byte host allocation", i, orig_cap, need);
+        } else {
+            // SDK 12-style players pass a frame-sized allocation with a bogus small Capacity (Dying Light: SetDataAndCapacity with a hardcoded 8
+            // on a need-sized allocation, main+0x2ee49c) and read the frame back through their own cached pointer, never Buffer::Data() again.
+            // Nintendo's CPU-video path writes through Base() without checking Capacity (subsdk0+0x11c320; only its audio path at +0x11c24c checks
+            // it), so write into orig_p here too (p already == orig_p) instead of redirecting the Buffer to a host allocation.
+            static int noted; if (!noted++) LOG("movie: GetOutputBuffer index %d: client buffer capacity %zu < frame %zu: writing through Base() as the SDK CPU-video path does (Capacity ignored)", i, orig_cap, need);
+        }
     }
     // ---- copy from d->out[i].frm into p (or fill black) under d->mu; re-check pic/frm ----
     dm_host_mutex_lock(&d->mu);
