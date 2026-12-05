@@ -30,6 +30,7 @@
 #include "vka_texcontent.h"
 #include "vka_wbfollow.h"
 #include "../nvn/nvn_tex.h"
+#include "../../host/plat/plat.h"
 
 __attribute__((weak)) int dm_codec_is_video_mem(const void *mem, uint64_t size, uint32_t *stride) { (void)mem; (void)size; (void)stride; return 0; }
 __attribute__((weak)) uint64_t dm_codec_video_gen(const void *mem) { (void)mem; return 0; }
@@ -2712,6 +2713,47 @@ cut:;
     *nbytes = bytes;
     return 1;
 }
+// Diagnostic R8 + LINEAR movie probes. Never raw-dereference guest storage: samples are kernel-copied via plat_mem_read.
+static int vka_r8_read(const void *mem, uint64_t size, uint64_t off, unsigned *mn, unsigned *mx, double *mean, unsigned *nz, char *first16_hex) {
+    uint8_t buf[4096]; size_t want = sizeof buf, n;
+    if (mn) *mn = 0; if (mx) *mx = 0; if (mean) *mean = 0.0; if (nz) *nz = 0;
+    if (first16_hex) { memset(first16_hex, 0, 33); memcpy(first16_hex, "00000000000000000000000000000000", 32); }
+    if (!mem || off >= size) return 0;
+    if ((uint64_t)want > size - off) want = (size_t)(size - off);
+    if (!want) return 0;
+    memset(buf, 0, sizeof buf);
+    if (plat_mem_read((uint64_t)(uintptr_t)mem + off, buf, want)) return 0;   // 0 = every byte copied
+    n = want;
+    unsigned mnv = 255, mxv = 0, nzv = 0; unsigned long long sum = 0;
+    for (size_t i = 0; i < n; i++) { unsigned v = buf[i]; if (v < mnv) mnv = v; if (v > mxv) mxv = v; if (v) nzv++; sum += v; }
+    if (mn) *mn = mnv; if (mx) *mx = mxv; if (mean) *mean = n ? (double)sum / (double)n : 0.0; if (nz) *nz = nzv;
+    if (first16_hex) { for (int i = 0; i < 16; i++) snprintf(first16_hex + i * 2, 3, "%02x", buf[i]); first16_hex[32] = 0; }
+    return 1;
+}
+static int vka_r8_match_t(const tex_t *t) {
+    return t && t->mem && t->d.format == NVN_FORMAT_R8 && (t->d.flags & NVN_TEXTURE_FLAGS_LINEAR) && t->d.width >= 320 && t->d.height >= 180;
+}
+static int vka_r8_match_im(const vka_img *im) {
+    return im && im->mem && im->d.format == NVN_FORMAT_R8 && (im->d.flags & NVN_TEXTURE_FLAGS_LINEAR) && im->w >= 320 && im->h >= 180;
+}
+static void vka_movie_r8_prep(const vka_img *im, int dirty, int hot) {
+    if (!vka_r8_match_im(im) || (!dirty && !hot)) return;
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) >= 12) return;   // first 12 poll / re-upload logs per run
+    uint64_t size = im->L.size, mid = size / 2;
+    unsigned sn = 0, smn = 0, smx = 0; double smean = 0.0;
+    char sfirst[33];
+    int sg = vka_r8_read(im->mem, size, 0, &smn, &smx, &smean, &sn, sfirst);
+    unsigned midnz = 0, midmn = 0, midmx = 0; double midmean = 0.0;
+    char midfirst[33];
+    int mg = vka_r8_read(im->mem, size, mid, &midmn, &midmx, &midmean, &midnz, midfirst);
+    VLOG("[movie-r8-prep] tser=%llu iser=%llu dirty=%d hot=%d hash=%llu "
+         "start_got=%d start_min=%u start_max=%u start_mean=%.2f start_nz=%u start_first16=%s "
+         "mid_got=%d mid_min=%u mid_max=%u mid_mean=%.2f mid_nz=%u mid_first16=%s",
+         (unsigned long long)im->serial, (unsigned long long)im->serial, dirty, hot,
+         (unsigned long long)(hot ? im->hot.hash : im->hash),
+         sg, smn, smx, smean, sn, sg ? sfirst : "",
+         mg, midmn, midmx, midmean, midnz, mg ? midfirst : "");
+}
 static int img_own(vka_img *im, VkCommandBuffer cb);
 static void upload(vka_img *im, const tex_t *t, VkCommandBuffer cb) {   // (callers hold g_tmu)
     if (im->m.z) img_own(im, cb);   // a CPU write into a zero-shared image's storage (vka_tex_prepare): memory of its own before the upload
@@ -2746,6 +2788,31 @@ static void upload_(vka_img *im, const tex_t *t, VkCommandBuffer cb, uint64_t *n
                 static _Atomic int nz; if (zb && atomic_fetch_add(&nz, 1) < 64) VLOG("NaN scan: upload of serial %llu format %#x level %u layer %u: %llu of %llu blocks all zero (storage %p)", (unsigned long long)t->serial, d->format, lv, ly, (unsigned long long)zb, (unsigned long long)nb, (const void *)t->mem);
             }
             VkBufferImageCopy c = {s.off, bx * f->bw, by * f->bh, {im->aspect, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
+            if (lv == 0 && ly == 0 && vka_r8_match_t(t)) {   // A2 diagnostic: matching R8 + LINEAR, no hardcoded serials
+                static _Atomic int movie_r8_up_n;
+                if (atomic_fetch_add(&movie_r8_up_n, 1) < 12) {   // first 12 upload logs per run
+                    uint64_t lsz = t->L.size, mid = lsz / 2;
+                    unsigned sn = 0, smn = 0, smx = 0, mn = 0, mx = 0, mnz = 0, scrnz = 0; double smean = 0.0, mean = 0.0;
+                    char sfirst[33], mfirst[33], cfirst[33];
+                    int sg = vka_r8_read(t->mem, lsz, 0, &smn, &smx, &smean, &sn, sfirst);
+                    int mg = vka_r8_read(t->mem, lsz, mid, &mn, &mx, &mean, &mnz, mfirst);
+                    int cg = vka_r8_read(s.ptr, piece, 0, NULL, NULL, NULL, &scrnz, cfirst);
+                    int swz[4]; unsigned rawswz = t->set_swz ? t->swz : (2u | 3u << 3 | 4u << 6 | 5u << 9);
+                    for (int k = 0; k < 4; k++) swz[k] = (int)((rawswz >> (3 * k)) & 7);
+                    uint64_t u = t->mem ? dm_guest_unmapped((uintptr_t)t->mem, t->L.size) : 1;
+                    VLOG("[movie-r8-up] tser=%llu iser=%llu w=%u h=%u d.stride=%u L.size=%llu flags=%#x "
+                         "set_swz=%d swz=%d,%d,%d,%d gpu_owned=%d is_video=%d track=%d mode=%d unmapped=%llu "
+                         "start_got=%d start_min=%u start_max=%u start_mean=%.2f start_nz=%u start_first16=%s "
+                         "mid_got=%d mid_min=%u mid_max=%u mid_mean=%.2f mid_nz=%u mid_first16=%s "
+                         "scratch_got=%d scratch_nz=%u scratch_first16=%s",
+                         (unsigned long long)t->serial, (unsigned long long)im->serial, t->d.width, t->d.height,
+                         d->stride, (unsigned long long)lsz, d->flags, t->set_swz, swz[0], swz[1], swz[2], swz[3],
+                         im->gpu_owned, im->is_video, im->track, (int)im->mode, (unsigned long long)u,
+                         sg, smn, smx, smean, sn, sg ? sfirst : "",
+                         mg, mn, mx, mean, mnz, mg ? mfirst : "",
+                         cg, scrnz, cg ? cfirst : "");
+                }
+            }
             vk.vkCmdCopyBufferToImage(cb, s.buf, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
             bytes += piece;
             if (!(cb = vka_up_point(cb))) { free(part); *nbytes = bytes; return; }
@@ -4781,6 +4848,9 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             int wbf = im->gpu_owned;   // (counted below once its pages were found written: DM_VK_WB_FOLLOW's line)
             uint64_t size = im->L.size;
             if (!im->span) im->span = nvn_dirty_span(im->mem, size);
+            int hot = im->hot.dyn;
+            int dirty = im->cpu_dirty || (im->span && nvn_dirty_since_span(im->span, im->mem, size, im->stamp));
+            vka_movie_r8_prep(im, dirty, hot);   // A2 diagnostic: matching R8 + LINEAR, rate-limited
             // Promoted hot-texture path: polled over [hot.lo, hot.hi) without re-arming mprotect traps on hot pages
             if (im->hot.dyn) {
                 if (wbf || hot_prom <= 0 || !hot_elig(im)) {

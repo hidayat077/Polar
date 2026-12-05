@@ -912,7 +912,12 @@ static void md_format(mdec_t *d, void *md) {
 HLE_FORCE("_ZN5movie7Decoder15GetOutputFormatEPNS_9MediaDataE", "movie decoder: output format (NV12)", int, h_movie_OutFmt, void **self, void *md) {
     mdec_t *d = md_of(self); if (!d) return 0x1000;
     if (!md) return 0x100b;
-    md_format(d, md); MD_TRACE(d, 9, "GetOutputFormat");
+    md_format(d, md);
+    if (!MD_AUDIO(d) && d->ncall[9] == 0) {   // A1 diagnostic: once per decoder
+        int w, h, stride, slice; md_dims(d, &w, &h, &stride, &slice);
+        LOG("[movie] GetOutputFormat called w=%d h=%d stride=%d slice=%d", w, h, stride, slice);
+    }
+    MD_TRACE(d, 9, "GetOutputFormat");
     return 0;
 }
 HLE_FORCE("_ZN5movie7Decoder21GetOutputBufferFormatEiPNS_9MediaDataE", "movie decoder: output frame format (NV12)", int, h_movie_BufFmt, void **self, int i, void *md) {
@@ -1075,6 +1080,14 @@ HLE_FORCE("_ZN5movie7Decoder15GetOutputBufferEiPNS_6BufferE", "movie decoder: ge
     has_pic = d->out[i].pic && d->out[i].frm;
     pthread_mutex_unlock(&d->mu);
     uint8_t *p = orig_p; int use_cli = 0; int set_data_called = 0; int set_data_eq = 0;
+    // A1 diagnostic (not a semantic change): safe-read orig_p before any G.set_data, test indirect NVNtexture, log size before/after.
+    int movie_orig_log = !is_audio && (d->yuv_log < 3 || md_trace_all());
+    size_t size_before = G.size ? G.size(buf) : 0;
+    uint8_t orig16[16] = {0}; uint64_t ptr0 = 0; int got16 = 0, ind_tf = -1;
+    if (movie_orig_log) {
+        if (orig_p && plat_mem_read((uint64_t)(uintptr_t)orig_p, orig16, sizeof orig16) == 0) got16 = 1;   // kernel copy; never raw-dereference guest
+        if (got16) { memcpy(&ptr0, orig16, 8); ind_tf = nvn_host_write_texture((const void *)(uintptr_t)ptr0, NULL, 0, 0, 0, NULL, NULL); }
+    }
     if (!orig_p || orig_cap < need) {
         // SDK 12's NativeTexture mode is not the mode value older SDKs used (Dread's decoder says 2). A client whose Buffer is too small for a byte frame often holds the NVNtexture
         // object itself, as in native-texture mode (8 bytes of capacity). Ask the NVN reader instead of trusting the mode number: it validates the object without writing to it.
@@ -1110,6 +1123,16 @@ HLE_FORCE("_ZN5movie7Decoder15GetOutputBufferEiPNS_6BufferE", "movie decoder: ge
     } else { memset(p, 16, (size_t)stride * slice); memset(p + (size_t)stride * slice, 128, need - (size_t)stride * slice); }
     pthread_mutex_unlock(&d->mu);
     G.set_range(buf, 0, (int)need);   // SDK callback; d->mu not held
+    if (movie_orig_log) {
+        size_t size_after = G.size ? G.size(buf) : 0; void *data_after = G.data(buf);
+        LOG("[movie-orig] orig_cap=%zu orig_p=%p got16=%d "
+            "orig16=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x "
+            "ptr0=%llx ind_tf=%d size_before=%zu size_after=%zu data_after=%p set_data_called=%d",
+            orig_cap, (void *)orig_p, got16,
+            orig16[0], orig16[1], orig16[2], orig16[3], orig16[4], orig16[5], orig16[6], orig16[7],
+            orig16[8], orig16[9], orig16[10], orig16[11], orig16[12], orig16[13], orig16[14], orig16[15],
+            (unsigned long long)ptr0, ind_tf, size_before, size_after, data_after, set_data_called);
+    }
     // ---- concise rate-limited YUV diagnostic: first 3 video frames per decoder, or DM_MOVIE_TRACE ----
     if (!is_audio) {
         unsigned k = d->yuv_log++;

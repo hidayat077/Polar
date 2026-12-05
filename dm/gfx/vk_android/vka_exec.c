@@ -1480,6 +1480,10 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
             done += k;
         }
     }
+    if (to_tex && c->tex->d.format == NVN_FORMAT_R8 && (c->tex->d.flags & NVN_TEXTURE_FLAGS_LINEAR) && c->tex->d.width >= 320 && c->tex->d.height >= 180) {   // A3 diagnostic
+        static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8)
+            VLOG("[movie-r8-b2t] tser=%llu src=%p span=%llu single=%d", (unsigned long long)c->tex->serial, (void *)(uintptr_t)c->src, (unsigned long long)span, single);
+    }
     vka_span s = {0}; VkDeviceSize al = asp == VK_IMAGE_ASPECT_COLOR_BIT ? (f->bpb % 4 == 0 ? f->bpb : f->bpb % 2 == 0 ? 2 * f->bpb : 4 * f->bpb) : 4;   // a whole block and a multiple of 4
     size_t wb = (size_t)((c->r.width + f->bw - 1) / f->bw) * f->bpb;
     int bounce = !single || o % al != 0 || (img % row) != 0;   // Vulkan wants block-aligned offsets, layers a whole number of rows apart, and a single buffer

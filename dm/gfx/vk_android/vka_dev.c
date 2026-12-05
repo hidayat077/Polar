@@ -654,6 +654,8 @@ static VkResult submit_x(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, co
     if (hf) tls_queued(V.tl, signal, hf, r);
     g_qs_lock_ns += t1 - t0; g_qs_call_ns += now_ns() - t1; g_qs_n++;
     if (!r && signal > V.tl_queued) __atomic_store_n(&V.tl_queued, signal, __ATOMIC_RELEASE);
+    if (!r && VKA_ENV("DM_VK_SUBMIT_WAIT", 0))
+        vk.vkQueueWaitIdle(V.q);
     pthread_mutex_unlock(&V.qmu);
     if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("a submission");
     return r;

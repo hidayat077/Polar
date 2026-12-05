@@ -3592,6 +3592,9 @@ static void write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r
     if (!t->mem) { LOG("[RED] WriteTexels: texture has no storage"); return; }
     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     if (!bpb) { ONCE_LOG("[RED] WriteTexels: unknown format %#x", t->d.format); return; }
+    if (t->d.format == NVN_FORMAT_R8 && (t->d.flags & NVN_TEXTURE_FLAGS_LINEAR) && t->d.width >= 320 && t->d.height >= 180) {   // A3 diagnostic
+        static int n; if (n++ < 8) LOG("[movie-r8-wt] tser=%llu w=%u h=%u row=%zu flags=%#x", (unsigned long long)t->serial, t->d.width, t->d.height, row, t->d.flags);
+    }
     unsigned level = v && v->set_levels ? (unsigned)v->base_level : 0, layer0 = v && v->set_layers ? (unsigned)v->min_layer : 0;
     int is3d = t->d.target == NVN_TEXTURE_TARGET_3D, nz = r->depth ? r->depth : 1;
     if (!is3d) {
