@@ -1260,23 +1260,48 @@ static _Atomic uint64_t g_sync_ns;
 // SyncWait's answers by kind, and QueueFinish calls, for diagnostics (vka_draw.c, DM_VK_DISP_OBJ): [0] already signaled, [1] satisfied after a wait, [2] timed out on a fenced
 // sync, [3] a sync never fenced (already signaled at once), [4] QueueFinish
 _Atomic uint64_t nvn_sync_wait_n[5];
-// DM_VK_CMDFENCE_PASS=2 (default 0 with =1: see nvnCommandBufferFenceSync): a fenced==1 sync's wait is satisfied once its submission has been handed to the queue and DM_VK_CMDFENCE_LAG submissions before it are GPU-done, instead of waiting for its own fence; never for acquire syncs (fenced == 2)
+// DM_VK_CMDFENCE_PASS=2 (default 0 with =1: see nvnCommandBufferFenceSync): a fenced==1 sync's wait is satisfied once its submission has been handed to the queue and DM_VK_CMDFENCE_LAG submissions before it are GPU-done, instead of waiting for its own fence; never for acquire syncs (fenced == 2). DM_VK_CMDFENCE_LAG_SITES=<mask> (default 15) selects which SyncWait call-site buckets may lag (bit 1/2/4/8 = site1/site2/site3/other, by return-address range in module "main"); a clear bit takes the plain full wait. DM_VK_CMDFENCE_TRACE=1 logs per-bucket calls/already/timeouts/wait-ms every 600 presents
 static uint64_t cmdfence_lag(void) { static int64_t l = -1; if (l < 0) { const char *e = getenv("DM_VK_CMDFENCE_LAG"); l = e ? atoll(e) : 4; if (l < 0) l = 0; } return (uint64_t)l; }
-static int cmdfence_pass_mode(void) { static int m = -1; if (m < 0) { const char *e = getenv("DM_VK_CMDFENCE_PASS"); m = e ? atoi(e) : 0; if (m == 1) LOG("[nvn] DM_VK_CMDFENCE_PASS=1: skipping CommandBufferFenceSync (profile opt-in)"); else if (m == 2) LOG("[nvn] DM_VK_CMDFENCE_PASS=2: SyncWait waits for submitted + done(fence-%llu) (profile opt-in)", (unsigned long long)cmdfence_lag()); } return m; }
+static unsigned cmdfence_lag_sites(void) { static int s = -1; if (s < 0) { const char *e = getenv("DM_VK_CMDFENCE_LAG_SITES"); s = e ? (int)strtoul(e, NULL, 0) : 15; } return (unsigned)s; }
+static int cmdfence_trace(void) { static int t = -1; if (t < 0) { const char *e = getenv("DM_VK_CMDFENCE_TRACE"); t = e ? atoi(e) : 0; } return t; }
+static int cmdfence_pass_mode(void) { static int m = -1; if (m < 0) { const char *e = getenv("DM_VK_CMDFENCE_PASS"); m = e ? atoi(e) : 0; if (m == 1) LOG("[nvn] DM_VK_CMDFENCE_PASS=1: skipping CommandBufferFenceSync (profile opt-in)"); else if (m == 2) LOG("[nvn] DM_VK_CMDFENCE_PASS=2: SyncWait waits for submitted + done(fence-%llu), lag_sites=0x%x (profile opt-in)", (unsigned long long)cmdfence_lag(), cmdfence_lag_sites()); } return m; }
+static _Atomic uint64_t g_cf_calls[4], g_cf_already[4], g_cf_sat[4], g_cf_timeout[4], g_cf_ns[4];
+static _Atomic int g_cf_other_seen; static char g_cf_other[40];
+static int cmdfence_bucket(uint64_t ra) {
+    static _Thread_local struct { uint64_t ra; int b; } cache[8];
+    static _Thread_local unsigned next;
+    if (ra) for (int i = 0; i < 8; i++) if (cache[i].ra == ra) return cache[i].b;
+    int b = 3;
+    module_t *m = ra ? module_of((const void *)(uintptr_t)ra) : NULL;
+    if (m && !strcmp(m->name, "main")) {
+        uint64_t off = ra - (uint64_t)(uintptr_t)m->base;
+        if (off >= 0x357e40 && off < 0x358900) b = 0;
+        else if (off >= 0x429d70 && off < 0x42e000) b = 1;
+        else if (off >= 0x1dae708 && off < 0x1daf000) b = 2;
+        if (b == 3 && cmdfence_trace() && !atomic_load_explicit(&g_cf_other_seen, memory_order_relaxed)) { snprintf(g_cf_other, sizeof g_cf_other, "main+%#llx", (unsigned long long)off); atomic_store_explicit(&g_cf_other_seen, 1, memory_order_relaxed); }
+    } else if (cmdfence_trace() && !atomic_load_explicit(&g_cf_other_seen, memory_order_relaxed)) { snprintf(g_cf_other, sizeof g_cf_other, "%s+%#llx", m ? m->name : "?", (unsigned long long)(ra - (m ? (uint64_t)(uintptr_t)m->base : 0))); atomic_store_explicit(&g_cf_other_seen, 1, memory_order_relaxed); }
+    cache[next & 7].ra = ra; cache[next & 7].b = b; next++;
+    return b;
+}
 NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     const sync_t *o = (const sync_t *)s;
-    if (!o->fenced) { atomic_fetch_add_explicit(&nvn_sync_wait_n[3], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
-    if (o->fenced == 1 && cmdfence_pass_mode() == 2) {
+    int mode = cmdfence_pass_mode(), trace = cmdfence_trace();
+    int b = (trace || mode == 2) ? cmdfence_bucket((uint64_t)__builtin_return_address(0)) : -1;
+    if (trace) atomic_fetch_add_explicit(&g_cf_calls[b], 1, memory_order_relaxed);
+    if (!o->fenced) { atomic_fetch_add_explicit(&nvn_sync_wait_n[3], 1, memory_order_relaxed); if (trace) atomic_fetch_add_explicit(&g_cf_already[b], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
+    if (o->fenced == 1 && mode == 2 && (cmdfence_lag_sites() & (1u << b))) {
         uint64_t lag = cmdfence_lag();
-        if (mtl_wait_lagged(o->fence, lag, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
-        uint64_t t0 = now_ns(); int ok = mtl_wait_lagged(o->fence, lag, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
+        if (mtl_wait_lagged(o->fence, lag, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); if (trace) atomic_fetch_add_explicit(&g_cf_already[b], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
+        uint64_t t0 = now_ns(); int ok = mtl_wait_lagged(o->fence, lag, timeout); uint64_t dw = now_ns() - t0; atomic_fetch_add(&g_sync_ns, dw);   // the frame's blocked SyncWait time (@sync_ms)
         atomic_fetch_add_explicit(&nvn_sync_wait_n[ok ? 1 : 2], 1, memory_order_relaxed);
+        if (trace) { atomic_fetch_add_explicit(&g_cf_ns[b], dw, memory_order_relaxed); atomic_fetch_add_explicit(ok ? &g_cf_sat[b] : &g_cf_timeout[b], 1, memory_order_relaxed); }
         return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
     }
     int (*w)(uint64_t, uint64_t) = o->fenced == 2 ? mtl_wait_acq : mtl_wait;
-    if (w(o->fence, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
-    uint64_t t0 = now_ns(); int ok = w(o->fence, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
+    if (w(o->fence, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); if (trace) atomic_fetch_add_explicit(&g_cf_already[b], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
+    uint64_t t0 = now_ns(); int ok = w(o->fence, timeout); uint64_t dw = now_ns() - t0; atomic_fetch_add(&g_sync_ns, dw);   // the frame's blocked SyncWait time (@sync_ms)
     atomic_fetch_add_explicit(&nvn_sync_wait_n[ok ? 1 : 2], 1, memory_order_relaxed);
+    if (trace) { atomic_fetch_add_explicit(&g_cf_ns[b], dw, memory_order_relaxed); atomic_fetch_add_explicit(ok ? &g_cf_sat[b] : &g_cf_timeout[b], 1, memory_order_relaxed); }
     return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
 }
 NVN(nvnEventBuilderSetDefaults, void, NVNeventBuilder *b) { memset(b, 0, sizeof(ev_builder_t)); }
@@ -2558,6 +2583,17 @@ static const int *present_crop(const int win[4], int tw, int th, int lc[4]) {
 }
 NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     (void)q; win_t *o = (win_t *)w; o->presents++;
+    if (cmdfence_trace() && o->presents % 600 == 0) {   // DM_VK_CMDFENCE_TRACE: per-call-site SyncWait counters since the last line
+        uint64_t c[4], a[4], st[4], to[4], ns[4];
+        for (int i = 0; i < 4; i++) { c[i] = atomic_exchange_explicit(&g_cf_calls[i], 0, memory_order_relaxed); a[i] = atomic_exchange_explicit(&g_cf_already[i], 0, memory_order_relaxed); st[i] = atomic_exchange_explicit(&g_cf_sat[i], 0, memory_order_relaxed); to[i] = atomic_exchange_explicit(&g_cf_timeout[i], 0, memory_order_relaxed); ns[i] = atomic_exchange_explicit(&g_cf_ns[i], 0, memory_order_relaxed); }
+        LOG("[nvn] cmdfence trace (f%llu, pass=%d lag=%llu mask=0x%x): s1=%llu/%llu/%llu/to=%llu,%.1fms s2=%llu/%llu/%llu/to=%llu,%.1fms s3=%llu/%llu/%llu/to=%llu,%.1fms other=%llu/%llu/%llu/to=%llu,%.1fms%s%s",
+            (unsigned long long)o->presents, cmdfence_pass_mode(), (unsigned long long)cmdfence_lag(), cmdfence_lag_sites(),
+            (unsigned long long)c[0], (unsigned long long)a[0], (unsigned long long)st[0], (unsigned long long)to[0], ns[0] / 1e6,
+            (unsigned long long)c[1], (unsigned long long)a[1], (unsigned long long)st[1], (unsigned long long)to[1], ns[1] / 1e6,
+            (unsigned long long)c[2], (unsigned long long)a[2], (unsigned long long)st[2], (unsigned long long)to[2], ns[2] / 1e6,
+            (unsigned long long)c[3], (unsigned long long)a[3], (unsigned long long)st[3], (unsigned long long)to[3], ns[3] / 1e6,
+            atomic_load_explicit(&g_cf_other_seen, memory_order_relaxed) ? " other-first=" : "", atomic_load_explicit(&g_cf_other_seen, memory_order_relaxed) ? g_cf_other : "");
+    }
     if (o->presents == 1 || o->presents == 60 || o->presents == 300) pc_log(o->presents);
     shp_report(o->presents);   // (DM_MEM_FILEBACK; the per-pool lines stop at 8, then every 64th)
     dm_fps_lock_tick(); dm_ue_cvar_tick();
