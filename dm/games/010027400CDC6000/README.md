@@ -37,7 +37,7 @@ The local Mac app was repacked with its existing tested host and `d254f45e8002` 
 
 12,329 (6,132 vertex, 6,192 pixel, 5 compute), with 6,147 program pairs. `main` contributes 73 and the Larian packages 12,256. The archive reader takes about one second on an M6, against 39 seconds for the earlier scan that found only the executable's shaders. All 93 missing shader keys captured during the first boot occur in the package extraction.
 
-The shader archives are `Engine.pak`, `EngineShaders.pak`, `CommunityMods.pak` and `Materials.pak`. Their indices also name compiled programs for other platforms; only GLSLC stages are taken. See [Larian LSPK packages and BSHD programs](https://github.com/seedds/nxnative/blob/main/docs/reference/shaders.md#larian-lspk-packages-and-bshd-programs) for the format and reader.
+The shader archives are `Engine.pak`, `EngineShaders.pak`, `CommunityMods.pak` and `Materials.pak`. Their indices also name compiled programs for other platforms; only GLSLC stages are taken. See [Larian LSPK packages and BSHD programs](../../../docs/reference/shaders.md#larian-lspk-packages-and-bshd-programs) for the format and reader.
 
 ## Driving it on the Mac
 
@@ -63,7 +63,7 @@ After rebasing onto `f226affd`, the rebuilt Mac host reloads the autosave into t
 
 ## Found on this game
 
-- [Larian LSPK packages and BSHD programs](https://github.com/seedds/nxnative/blob/main/docs/reference/shaders.md#larian-lspk-packages-and-bshd-programs): black rendering with the executable's shaders alone.
+- [Larian LSPK packages and BSHD programs](../../../docs/reference/shaders.md#larian-lspk-packages-and-bshd-programs): black rendering with the executable's shaders alone.
 - [UDP loopback works offline](https://github.com/seedds/nxnative/blob/main/docs/reference/services.md#udp-loopback-works-offline): New Game stayed on the loading artwork with an empty progress bar. Before the fix both socket attempts failed; afterward the first socket succeeded and the bind, send and receive calls executed, reaching the opening ship.
 - [Time zone rules, calendar conversion and the network clock](../../../docs/reference/services.md#time-zone-rules-calendar-conversion-and-the-network-clock): found earlier on the Android host fork; the Mac host already has the general fix.
 - [Alpha-test comparisons without an alpha export](https://github.com/seedds/nxnative/blob/main/docs/reference/rendering.md#alpha-test-comparisons-without-an-alpha-export): the depth-pass warnings described below.

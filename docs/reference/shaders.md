@@ -213,6 +213,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Note:** SDK 4's GLSLC needs its section headers read ([GLSLC outputs read through their section headers](#glslc-outputs-read-through-their-section-headers)).
 - **Found on:** [DARK SOULS: REMASTERED](../../dm/games/01004AB00A260000/README.md).
 
+### Larian LSPK packages and BSHD programs
+
+- **Symptom:** the split finds only the GLSLC outputs in the executable, while the game presents a black picture and reports missing vertex, pixel and compute shaders.
+- **Cause:** Larian's version 13 packages have their `LSPK` signature and header at the end. Their LZ4-compressed index names individually stored, zlib or LZ4 members, possibly in numbered archive parts. BSHD members have a big-endian decoded length (the top bit selects zlib), followed by a stage/range table; the NX stages are complete GLSLC outputs. The same archives also carry other platforms' programs.
+- **Fix:** `dm/gfx/tools/lspk.py` reads the footer and index, validates member ranges and bounds decompression. `shader_split.py` scans the indexed BSHD members and preserves each program's vertex/pixel pair. Other assets and sound/video continuation parts need no whole-file scan. Detection follows the archive signature and compiled-stage format, with no title ID, build or archive-name gate.
+- **Check:** `dm/tools/tests/test_split_lspk.py` synthetic parser tests cover compressed and stored members, numbered parts, stage pairing and corrupt ranges/streams. On the Divinity: Original Sin 2 Definitive Edition dump the split's tables match the profile's byte for byte.
+- **Found on:** [Divinity: Original Sin 2 - Definitive Edition](../../dm/games/010027400CDC6000/README.md).
+
 ### MSHD in MercurySteam's bshdat files
 
 - **How it is stored:** `system/shd/*.bshdat`, the only place the game's shaders live (nothing in `main` or the `.pkg` packs). Each stage is a control section, whose length is at control +0x20, sometimes followed by a small compiler-option table (`fastmath true`), then the code area at the next code header. Every file holds vertex / pixel stages in alternating order (1, 2 or 4 programs) and is paired two by two.
