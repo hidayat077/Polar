@@ -635,4 +635,10 @@ void vka_enc_stats(char *b, size_t n, double frames) {   // per frame
              atomic_exchange(&g_busy_ns, 0) / 1e6 / frames, g_wait_ns / 1e6 / frames, g_n_waits / frames);
     g_n_calls = g_n_direct = g_n_waits = g_wait_ns = 0;
 }
+// non-blocking read-only snapshot for the render-stall watchdog: atomics only, never blocks
+void vka_enc_snapshot(char *b, size_t n) {
+    snprintf(b, n, "head=%llu tail=%llu pub=%llu pwait=%d csleep=%d running=%d",
+             (unsigned long long)atomic_load(&g_head), (unsigned long long)atomic_load(&g_tail), (unsigned long long)__atomic_load_n(&g_pub, __ATOMIC_RELAXED),
+             atomic_load(&g_pwait), atomic_load(&g_csleep), atomic_load(&g_running));
+}
 #endif

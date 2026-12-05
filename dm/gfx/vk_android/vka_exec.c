@@ -34,7 +34,7 @@ static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a 
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
 typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; } pop;   // kind 1 event, 2 counter report, 3 frame span, 4 report marker (DM_VK_RC_LOG), 5 counted samples-passed report, 6 occlusion queries given back unread (q0..q1: their sequence numbers), 7 completion time (the tick's measure, DM_VK_TSCAL; q0: the slot + 1)
 static pop *g_post; static int g_npost, g_postcap;
-static uint64_t g_frame, g_stat_ops, g_stat_draws, g_stat_skipped;
+static _Atomic uint64_t g_frame; static uint64_t g_stat_ops, g_stat_draws, g_stat_skipped;
 static int g_origin_ll = 1, g_queue_origin_ll = 1, g_depth_zero;
 _Atomic int vka_synclog_n;   // DM_VK_SYNCLOG: lines left (mtl_wait)
 #define g_synclog vka_synclog_n
@@ -125,7 +125,7 @@ __attribute__((visibility("default"))) void nxhost_skip_status(char *buf, size_t
     if (n) { if (p > 0) snprintf(buf, n, "%d %s", p, g_skipw.causes); else buf[0] = 0; }
 }
 void mtl_set_frame(uint64_t f) {
-    g_frame = f; vka_ctl_frame(f);
+    atomic_store_explicit(&g_frame, f, memory_order_release); vka_ctl_frame(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
     skipwarn_frame(f);
     static uint64_t f0, d0, rp0, b0, ub0, s0, r0, o0, pc0, ch0;
@@ -152,7 +152,7 @@ void mtl_set_frame(uint64_t f) {
         f0 = f; d0 = g_stat_draws; rp0 = vka_n_rp; b0 = vka_n_bar; ub0 = g_n_ub; s0 = g_n_sub; r0 = g_rec_ns; o0 = g_stat_ops; pc0 = g_n_pclear; ch0 = g_n_chunks;
     }
 }
-uint64_t vka_frame(void) { return g_frame; }
+uint64_t vka_frame(void) { return atomic_load_explicit(&g_frame, memory_order_acquire); }
 void vka_exec_counts(uint64_t *ops, uint64_t *subs, uint64_t *rec_ns) { *ops = g_stat_ops; *subs = g_n_sub; *rec_ns = g_rec_ns; }
 void mtl_stats(uint64_t *passes, uint64_t *draws) { if (passes) *passes = g_stat_ops; if (draws) *draws = g_stat_draws; }
 void mtl_prepare(void) { if (vka_init()) vka_pso_prepare(); }

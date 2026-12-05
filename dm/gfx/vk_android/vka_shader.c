@@ -21,6 +21,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <math.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -466,6 +467,7 @@ static void quad_shfl(uint64_t key, int stage, uint32_t **w, size_t *nb) {
 }
 // GLSL.std.450's InverseSqrt of a zero normal gives Inf on Vulkan and the next 0*Inf is NaN; clamp the operand (vka_spv_safe_rsqrt)
 static void safe_rsqrt(uint64_t key, uint32_t **w, size_t *nb) {
+    if (!VKA_ENV("DM_VK_SAFE_RSQT", 1)) return;   // matches the spv_cache_salt bit in vka_pso.c; default 1 unchanged
     size_t on = 0; int ch = 0; char e[256] = "";
     uint32_t *o = vka_spv_safe_rsqrt(*w, *nb / 4, &on, &ch, e, sizeof e);
     if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: inverse square roots not made safe: %s", (unsigned long long)key, e); } return; }
@@ -497,8 +499,12 @@ static void safe_fminmax(uint64_t key, uint32_t **w, size_t *nb) {
 static void sanitize_outputs(uint64_t key, int stage, uint32_t **w, size_t *nb) {
     if (!((int)VKA_ENV("DM_VK_SAFE_FLOAT", 0) & 2)) return;
     if (stage != DMSH_VK_STAGE_FS && stage != DMSH_VK_STAGE_CS) return;
+    int inf_zero = VKA_ENV("DM_VK_SANITIZE_INF_ZERO", 0) != 0;   // DM_VK_SANITIZE_INF_ZERO (restart): out-of-range/non-finite -> 0.0 instead of clamp to +/-max
+    double mx = VKA_ENVF("DM_VK_SANITIZE_MAX", 64512.0);         // DM_VK_SANITIZE_MAX (restart): positive finite threshold; 64512.0 if unset/invalid/<=0
+    float max_val = 64512.0f;
+    if (mx > 0.0 && isfinite(mx)) { max_val = (float)mx; if (!(max_val > 0.0f) || !isfinite(max_val)) max_val = 64512.0f; }
     size_t on = 0; int ch = 0; char e[256] = "";
-    uint32_t *o = vka_spv_sanitize_outputs(*w, *nb / sizeof **w, &on, &ch, e, sizeof e);
+    uint32_t *o = vka_spv_sanitize_outputs(*w, *nb / sizeof **w, &on, &ch, e, sizeof e, inf_zero, max_val);
     if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: outputs not sanitized: %s", (unsigned long long)key, e); } return; }
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("shader %016llx: colour outputs sanitized against NaN/Inf/B10G11R11 overflow (DM_VK_SAFE_FLOAT)", (unsigned long long)key);
     free(*w); *w = o; *nb = on * sizeof **w;

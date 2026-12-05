@@ -35,6 +35,7 @@ void crash_watch_progress(uint32_t tick, const char *stage) {
 // While the app is suspended (paused, in the background: nxhost_lifecycle) nothing progresses on purpose: the watchdog counts no stall then, and counts from the resume
 static _Atomic int g_watch_hold;
 void crash_watch_hold(int on) { atomic_store(&g_watch_hold, on != 0); atomic_store(&g_watch_last_ns, watch_now_ns()); }
+int crash_watch_held(void) { return atomic_load(&g_watch_hold); }   // app paused / backgrounded / held: render watch resets its stall timer
 void crash_watch_frame(void) { if (atomic_load(&g_watch_pregame)) crash_watch_progress(0, "present frame"); }
 void crash_watch_pregame_done(void) { atomic_store(&g_watch_pregame, 0); }
 void crash_watch_pregame_again(void) { atomic_store(&g_watch_pregame, 1); }   // Back from a run to the front end: count progress by presented frames again (diag.c)

@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 #include <signal.h>
 #include <unistd.h>
+__attribute__((weak)) void vka_render_watch_stop(void) {}   // vka_dev.c (Android): stop the diagnostic render-stall watchdog; called on shutdown
 void hlecount_flush(void); void dm_rec_finish(void);
 static void shutdown_late(void *unused) { (void)unused; LOG("[RED] graceful exit not done in 1.5 seconds, exiting at once"); _exit(0); }
 static void on_sigterm(void *unused) { (void)unused; dm_host_shutdown("SIGTERM"); }
@@ -15,6 +16,7 @@ void dm_host_shutdown(const char *why) {
     hlecount_flush();                               // DM_HLECOUNT: _exit does not run atexit, write a copy here
     dm_rec_finish();                                // DM_REC: the held state and the buffered steps (hle_hid.c)
     dm_cheats_exit();                               // a clean exit: no safe mode for the cheats at the next launch (atexit does not run either)
+    vka_render_watch_stop();              // stop the diagnostic render-stall watchdog before draining graphics
     dm_audio_suspend(1);
     dm_gfx_suspend(1);
     LOG("graceful exit done (%.3f s)", (now_ns() - t0) / 1e9);

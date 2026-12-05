@@ -65,6 +65,66 @@ static int validate(const uint32_t *w, size_t n, const char *tag) {
     return r == 0;
 }
 static int count_op(const uint32_t *w, size_t n, uint32_t op) { int k = 0; for (size_t i = 5; i < n; i += w[i] >> 16) { if (!(w[i] >> 16)) break; k += (w[i] & 0xffff) == op; } return k; }
+// minimal valid SPIR-V fragment shader: N-component float OpFDiv (num=1.., den=0..) stored to a Location-0 Output; N=1 scalar, N=2..4 vector
+static size_t build_vec_div(int n, uint32_t *m) {
+    size_t k = 0; int vec = n >= 2; uint32_t ft = vec ? 7 : 6;   // result/output element type: %7 vecN or %6 float
+    m[k++] = 0x07230203; m[k++] = 0x00010000; m[k++] = 0x0008000b; m[k++] = 14; m[k++] = 0;
+    m[k++] = 2u << 16 | 17; m[k++] = 1;                                  // OpCapability Shader
+    m[k++] = 3u << 16 | 14; m[k++] = 0; m[k++] = 1;                     // OpMemoryModel Logical GLSL450
+    m[k++] = 6u << 16 | 15; m[k++] = 4; m[k++] = 1; m[k++] = 0x6e69616du; m[k++] = 0; m[k++] = 4;   // OpEntryPoint Fragment %1 "main" %4
+    m[k++] = 3u << 16 | 16; m[k++] = 1; m[k++] = 7;                     // OpExecutionMode %1 OriginUpperLeft
+    m[k++] = 4u << 16 | 71; m[k++] = 4; m[k++] = 30; m[k++] = 0;        // OpDecorate %4 Location 0
+    m[k++] = 2u << 16 | 19; m[k++] = 2;                                  // %2 = OpTypeVoid
+    m[k++] = 3u << 16 | 33; m[k++] = 3; m[k++] = 2;                     // %3 = OpTypeFunction %2
+    m[k++] = 3u << 16 | 22; m[k++] = 6; m[k++] = 32;                    // %6 = OpTypeFloat 32
+    if (vec) { m[k++] = 4u << 16 | 23; m[k++] = 7; m[k++] = 6; m[k++] = (uint32_t)n; }   // %7 = OpTypeVector %6 n
+    m[k++] = 4u << 16 | 32; m[k++] = 5; m[k++] = 3; m[k++] = ft;        // %5 = OpTypePointer Output %ft
+    m[k++] = 4u << 16 | 59; m[k++] = 5; m[k++] = 4; m[k++] = 3;         // %4 = OpVariable %5 Output
+    m[k++] = 4u << 16 | 43; m[k++] = 6; m[k++] = 8; m[k++] = 0x3f800000u;   // %8 = OpConstant 1.0
+    m[k++] = 4u << 16 | 43; m[k++] = 6; m[k++] = 9; m[k++] = 0u;             // %9 = OpConstant 0.0
+    m[k++] = 5u << 16 | 54; m[k++] = 2; m[k++] = 1; m[k++] = 0; m[k++] = 3;   // %1 = OpFunction %2 None %3
+    m[k++] = 2u << 16 | 248; m[k++] = 13;                               // OpLabel %13
+    uint32_t num = 8, den = 9;
+    if (vec) {   // OpCompositeConstruct inside a block; scalar uses %8/%9 directly
+        m[k++] = ((uint32_t)(3 + n) << 16) | 80u; m[k++] = 7; m[k++] = 10; for (int c = 0; c < n; c++) m[k++] = 8;   // %10 num
+        m[k++] = ((uint32_t)(3 + n) << 16) | 80u; m[k++] = 7; m[k++] = 11; for (int c = 0; c < n; c++) m[k++] = 9;   // %11 den
+        num = 10; den = 11;
+    }
+    m[k++] = 5u << 16 | 136; m[k++] = ft; m[k++] = 12; m[k++] = num; m[k++] = den;   // %12 = OpFDiv %ft num den
+    m[k++] = 3u << 16 | 62; m[k++] = 4; m[k++] = 12;                    // OpStore %4 %12
+    m[k++] = 1u << 16 | 253;                                            // OpReturn
+    m[k++] = 1u << 16 | 56;                                             // OpFunctionEnd
+    m[3] = 14;                                                          // bound
+    return k;
+}
+// minimal valid SPIR-V fragment shader: N-component float GLSL.std.450 Sqrt(31)/Log2(30) of a composite, stored to Output
+static size_t build_vec_op(int n, int glslop, uint32_t *m) {
+    size_t k = 0;
+    m[k++] = 0x07230203; m[k++] = 0x00010000; m[k++] = 0x0008000b; m[k++] = 15; m[k++] = 0;
+    m[k++] = 2u << 16 | 17; m[k++] = 1;
+    { static const uint32_t gl[] = {0x4c534c47, 0x6474732e, 0x3035342e, 0}; m[k++] = 6u << 16 | 11; m[k++] = 1; m[k++] = gl[0]; m[k++] = gl[1]; m[k++] = gl[2]; m[k++] = gl[3]; }   // OpExtInstImport %1 "GLSL.std.450" (before OpMemoryModel)
+    m[k++] = 3u << 16 | 14; m[k++] = 0; m[k++] = 1;                     // OpMemoryModel Logical GLSL450
+    m[k++] = 6u << 16 | 15; m[k++] = 4; m[k++] = 2; m[k++] = 0x6e69616du; m[k++] = 0; m[k++] = 5;   // OpEntryPoint Fragment %2 "main" %5
+    m[k++] = 3u << 16 | 16; m[k++] = 2; m[k++] = 7;
+    m[k++] = 4u << 16 | 71; m[k++] = 5; m[k++] = 30; m[k++] = 0;
+    m[k++] = 2u << 16 | 19; m[k++] = 3;
+    m[k++] = 3u << 16 | 33; m[k++] = 4; m[k++] = 3;
+    m[k++] = 3u << 16 | 22; m[k++] = 6; m[k++] = 32;
+    m[k++] = 4u << 16 | 23; m[k++] = 7; m[k++] = 6; m[k++] = (uint32_t)n;
+    m[k++] = 4u << 16 | 32; m[k++] = 8; m[k++] = 3; m[k++] = 7;   // OpTypePointer Output %7
+    m[k++] = 4u << 16 | 59; m[k++] = 8; m[k++] = 5; m[k++] = 3;   // %5 = OpVariable %8 Output
+    m[k++] = 4u << 16 | 43; m[k++] = 6; m[k++] = 9; m[k++] = 0x3f800000u;
+    m[k++] = 5u << 16 | 54; m[k++] = 3; m[k++] = 2; m[k++] = 0; m[k++] = 4;   // %2 = OpFunction %3 None %4
+    m[k++] = 2u << 16 | 248; m[k++] = 11;                               // OpLabel %11
+    m[k++] = ((uint32_t)(3 + n) << 16) | 80u; m[k++] = 7; m[k++] = 10; for (int c = 0; c < n; c++) m[k++] = 9;   // %10 arg composite (inside block)
+    m[k++] = 6u << 16 | 12; m[k++] = 7; m[k++] = 12; m[k++] = 1; m[k++] = (uint32_t)glslop; m[k++] = 10;   // %12 = OpExtInst %7 %1 Sqrt/Log2 %10
+    m[k++] = 3u << 16 | 62; m[k++] = 5; m[k++] = 12;
+    m[k++] = 1u << 16 | 253;
+    m[k++] = 1u << 16 | 56;
+    m[3] = 15;
+    return k;
+}
+
 // Texture pool reads (vka_spv_pool_fb), glslangValidator -V --target-env vulkan1.1 of two pixel shaders that read the pool (set 1 binding 0) at an index from a storage buffer:
 // SPV_PFB_FRAG  int t = int(rec.h[idx] & 0xFFFFFu); a = texture(sampler2D(pool[nonuniformEXT(t)], samp[0]), ...); a += the same ID with samp[1];
 //               for (i < idx) a += texture(sampler2D(pool[nonuniformEXT(t + i)], samp[0]), ...); c = idx > 3u ? a : a * 2.0   (3 reads)
@@ -802,6 +862,62 @@ int main(void) {
         uint32_t *miss = vka_spv_vpool_ssbo(SPV_VP_SSBO, sn, 0, 1ull << 5, &on, err, sizeof err);
         CHECK(!miss, "vka_spv_vpool_ssbo rejects unmatched binding mask");
     }
+
+    // ---- Issue B additions: scalar + vec2/vec3/vec4 vka_spv_safe_fdiv (OpConstantComposite=44, never 52); vector vka_spv_safe_fminmax; vka_spv_sanitize_outputs inf_zero/max_val ----
+    {   // scalar + vec2/vec3/vec4 OpFDiv -> guarded; OpConstantComposite=44 emitted, never 52
+        for (int n = 1; n <= 4; n++) {
+            uint32_t m[128]; size_t mn = build_vec_div(n, m);
+            size_t cn = 0; int ch = 0; uint32_t *r = vka_spv_safe_fdiv(m, mn, &cn, &ch, err, sizeof err);
+            CHECK(r && ch && !err[0], "safe_fdiv N=%d clamped: %s", n, err);
+            if (r) {
+                CHECK(count_op(r, cn, 52) == 0, "safe_fdiv N=%d never emits opcode 52", n);   // scalar emits no OpConstantComposite; vector must use 44 not 52
+                if (n >= 2) CHECK(count_op(r, cn, 44) > 0, "safe_fdiv N=%d emits OpConstantComposite(44)", n);
+                CHECK(count_op(r, cn, 136) >= 1, "safe_fdiv N=%d a divide remains", n);
+                if (val) CHECK(validate(r, cn, "safe_fdiv vec"), "safe_fdiv N=%d module valid", n);
+                free(r);
+            }
+        }
+    }
+    {   // vector GLSL.std.450 Sqrt / Log2 guarded for vec2/vec3/vec4 (vka_spv_safe_fminmax), OpConstantComposite=44
+        for (int n = 2; n <= 4; n++) for (int op = 0; op < 2; op++) {
+            uint32_t m[160]; size_t mn = build_vec_op(n, op == 0 ? 31 : 30, m);
+            size_t cn = 0; int ch = 0; uint32_t *r = vka_spv_safe_fminmax(m, mn, &cn, &ch, err, sizeof err);
+            CHECK(r && ch && !err[0], "safe_fminmax N=%d op=%d guarded: %s", n, op, err);
+            if (r) {
+                CHECK(count_op(r, cn, 44) > 0, "safe_fminmax N=%d emits OpConstantComposite(44)", n);
+                CHECK(count_op(r, cn, 52) == 0, "safe_fminmax N=%d never emits opcode 52", n);
+                if (val) CHECK(validate(r, cn, "safe_fminmax vec"), "safe_fminmax N=%d module valid", n);
+                free(r);
+            }
+        }
+    }
+    {   // vka_spv_sanitize_outputs: inf_zero=0 clamp vs inf_zero=1 zero; custom max_val; scalar + vecN
+        for (int n = 1; n <= 4; n++) {
+            uint32_t m[128]; size_t mn = build_vec_div(n, m);
+            size_t cn = 0; int ch = 0; uint32_t *r0 = vka_spv_sanitize_outputs(m, mn, &cn, &ch, err, sizeof err, 0, 64512.0f);
+            CHECK(r0 && ch, "sanitize inf_zero=0 N=%d: %s", n, err);
+            int clamp = count_op(r0, cn, 186) > 0 && count_op(r0, cn, 184) > 0;   // OpFOrdGreaterThan + OpFOrdLessThan clamp
+            CHECK(clamp, "sanitize inf_zero=0 N=%d keeps clamp path", n);
+            if (val && r0) CHECK(validate(r0, cn, "sanitize inf_zero=0"), "sanitize inf_zero=0 N=%d valid", n);
+            size_t cn1 = 0; int ch1 = 0; uint32_t *r1 = vka_spv_sanitize_outputs(m, mn, &cn1, &ch1, err, sizeof err, 1, 4.0f);
+            CHECK(r1 && ch1, "sanitize inf_zero=1 N=%d: %s", n, err);
+            int inrange = count_op(r1, cn1, 190) > 0 && count_op(r1, cn1, 188) > 0 && count_op(r1, cn1, 167) > 0;   // OpFOrdGreaterThanEqual+OpFOrdLessThanEqual+OpLogicalAnd
+            CHECK(inrange, "sanitize inf_zero=1 N=%d uses GE+LE+OpLogicalAnd", n);
+            if (val && r1) CHECK(validate(r1, cn1, "sanitize inf_zero=1"), "sanitize inf_zero=1 N=%d valid", n);
+            int has4 = 0; for (size_t k = 5; k < cn1 && (r1[k] >> 16); k += r1[k] >> 16) if ((r1[k] & 0xffff) == 43 && r1[k + 3] == 0x40800000u) has4 = 1;
+            CHECK(has4, "sanitize custom max_val=4.0 N=%d emits 4.0 constant", n);
+            free(r0); free(r1);
+        }
+        // invalid max_val (<=0 / NaN) falls back to 64512.0; scalar
+        uint32_t m[128]; size_t mn = build_vec_div(1, m); size_t cn = 0; int ch = 0;
+        uint32_t *r = vka_spv_sanitize_outputs(m, mn, &cn, &ch, err, sizeof err, 1, -3.0f);
+        CHECK(r, "sanitize invalid max_val still rewrites: %s", err);
+        int hasmax = 0; for (size_t k = 5; k < cn && (r[k] >> 16); k += r[k] >> 16) if ((r[k] & 0xffff) == 43 && r[k + 3] == 0x477c0000u) hasmax = 1;
+        CHECK(hasmax, "sanitize invalid max_val falls back to 64512.0 (0x477c0000)");
+        if (val && r) CHECK(validate(r, cn, "sanitize invalid max"), "sanitize invalid max valid");
+        free(r);
+    }
+
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");
     return g_fail != 0;
 }

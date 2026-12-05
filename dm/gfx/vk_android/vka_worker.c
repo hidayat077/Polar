@@ -489,4 +489,18 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
     push(&j);
     return j.ticket;
 }
+// non-blocking read-only snapshot for the render-stall watchdog (vka_dev.c render_watch_main): never blocks on g_mu (pthread_mutex_trylock)
+void vka_worker_snapshot(char *b, size_t n) {
+    uint64_t qin = 0, qout = 0, pin = 0, pout = 0; int parked = 0; int locked = pthread_mutex_trylock(&g_mu) == 0;
+    if (locked) {
+        qin = g_qin; qout = g_qout; pin = g_pres_in; pout = g_pres_out;
+        int nq = __atomic_load_n(&g_qs.nq, __ATOMIC_RELAXED);   // read atomically; clamp to QS_NQ so no OOB if vk-replay mutates g_qs outside g_mu
+        if (nq < 0) nq = 0; if (nq > QS_NQ) nq = QS_NQ;
+        for (int i = 0; i < nq; i++) if (__atomic_load_n(&g_qs.q[i].head, __ATOMIC_RELAXED)) parked++;
+        pthread_mutex_unlock(&g_mu);
+    }
+    snprintf(b, n, "qin=%llu qout=%llu pres_in=%llu pres_out=%llu cpu_blocked=%llu parked=%d park_min=%llu%s",
+             (unsigned long long)qin, (unsigned long long)qout, (unsigned long long)pin, (unsigned long long)pout,
+             (unsigned long long)vka_worker_cpu_blocked(), parked, (unsigned long long)atomic_load(&g_park_min), locked ? "" : " (g_mu busy)");
+}
 #endif

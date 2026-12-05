@@ -5094,4 +5094,11 @@ void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
              done ? how : "nothing readable", done ? "" : ": zeros");
     if (im) vka_tex_drop(im);
 }
+// non-blocking read-only snapshot for the render-stall watchdog: never blocks on g_blmu
+void vka_tex_blwb_snapshot(char *b, size_t n) {
+    uint64_t drop = 0, coalesced = 0; int locked = pthread_mutex_trylock(&g_blmu) == 0;
+    if (locked) { drop = g_bl_drop_cnt; coalesced = g_bl_coalesced; pthread_mutex_unlock(&g_blmu); }
+    snprintf(b, n, "g_bl_busy=%d g_bl_drop_cnt=%llu g_bl_coalesced=%llu%s",
+             atomic_load_explicit(&g_bl_busy, memory_order_relaxed), (unsigned long long)drop, (unsigned long long)coalesced, locked ? "" : " (g_blmu busy)");
+}
 #endif

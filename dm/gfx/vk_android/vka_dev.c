@@ -489,13 +489,23 @@ static int init_once(void) {
     vka_present_init();
     return 1;
 }
+static _Atomic int g_render_watch_started, g_render_watch_stop;   // render-stall watchdog (render_watch_main); fwd for vka_init
+static pthread_t g_render_watch_th;
+static void *render_watch_main(void *arg);
+uint64_t vka_frame(void);   // vka_exec.c
+void vka_exec_hang_report(uint64_t fence);   // vka_exec.c: what the stuck submission held
+
 int vka_init(void) {
     if (__atomic_load_n(&g_state, __ATOMIC_ACQUIRE)) return g_state > 0;
     pthread_mutex_lock(&g_init_mu);
     // With the host's FPCR: the driver compiles at device creation, and the threads it makes here inherit this thread's FPCR (often a game thread's)
     if (!g_state) { uint64_t f = vka_fp_host(NULL); __atomic_store_n(&g_state, init_once() ? 1 : -1, __ATOMIC_RELEASE); vka_fp_back(f); }
-    pthread_mutex_unlock(&g_init_mu);
-    return g_state > 0;
+    int ok = g_state > 0;
+    if (ok && !atomic_exchange(&g_render_watch_started, 1)) {   // started once in vka_init; g_render_watch_th fully written before g_init_mu released / g_render_watch_started observed
+        if (pthread_create(&g_render_watch_th, NULL, render_watch_main, NULL)) { atomic_store(&g_render_watch_started, 0); VRED("cannot start the render-stall watchdog"); }
+    }
+    pthread_mutex_unlock(&g_init_mu);   // start g_render_watch_th inside g_init_mu critical section
+    return ok;
 }
 int vka_ok(void) { return __atomic_load_n(&g_state, __ATOMIC_ACQUIRE) > 0; }
 
@@ -915,6 +925,56 @@ void vka_device_lost(const char *what) {
 }
 static _Atomic int g_fault_reported;
 static void *hang_exit_main(void *arg) { (void)arg; pthread_setname_np(pthread_self(), "vk-hang"); dm_host_shutdown("GPU hang"); return NULL; }
+// non-blocking read-only snapshot for the render-stall watchdog: never blocks on g_gmu
+void vka_gate_snapshot(char *b, size_t n) {
+    uint64_t in = 0, out = 0; int locked = pthread_mutex_trylock(&g_gmu) == 0;
+    if (locked) { in = g_gate_in; out = g_gate_out; pthread_mutex_unlock(&g_gmu); }
+    snprintf(b, n, "g_gate_in=%llu g_gate_out=%llu g_gate_pend=%d%s",
+             (unsigned long long)in, (unsigned long long)out, atomic_load(&g_gate_pend), locked ? "" : " (g_gmu busy)");
+}
+
+// ---------- CPU render-stall watchdog (diagnostic only; does NOT set g_hung / hang_declare / vkQueueWaitIdle / dm_host_shutdown) ----------
+static uint64_t render_watch_mono_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
+void vka_worker_snapshot(char *b, size_t n);   // vka_worker.c
+void vka_enc_snapshot(char *b, size_t n);      // vka_enc.c
+void vka_present_snapshot(char *b, size_t n);  // vka_present.c
+void vka_tex_blwb_snapshot(char *b, size_t n); // vka_tex.c
+static void *render_watch_main(void *arg) {
+    (void)arg; pthread_setname_np(pthread_self(), "vk-hang");
+    uint64_t last_frame = vka_frame(), last_advance_ns = render_watch_mono_ns(), reported_frame = UINT64_MAX;
+    while (!atomic_load_explicit(&g_render_watch_stop, memory_order_relaxed)) {
+        struct timespec ts = {0, 250000000L}; nanosleep(&ts, NULL);   // poll ~250 ms, CLOCK_MONOTONIC
+        if (atomic_load_explicit(&g_render_watch_stop, memory_order_relaxed)) break;
+        uint64_t now = render_watch_mono_ns(), f = vka_frame();
+        // do not trigger before the first rendered frame; reset timer when vka_frame advances, vka_hung already set, or app paused/held (crash_watch_hold; no false alarm on background)
+        if (f != last_frame) { last_frame = f; last_advance_ns = now; reported_frame = UINT64_MAX; continue; }
+        if (f == 0 || vka_hung() || crash_watch_held()) { last_advance_ns = now; reported_frame = UINT64_MAX; continue; }
+        uint64_t stall_ns = now - last_advance_ns;
+        if (stall_ns < vka_hang_ns()) continue;
+        if (reported_frame == f) continue;   // emit ONCE per stalled frame
+        reported_frame = f;
+        uint64_t submitted = __atomic_load_n(&g_submitted, __ATOMIC_ACQUIRE), done = vka_done();
+        LOG("[RED] render stall: frame %llu unchanged for %.1f s (submitted=%llu done=%llu; queued=%llu last=%llu)",
+            (unsigned long long)f, stall_ns / 1e9, (unsigned long long)submitted, (unsigned long long)done,
+            (unsigned long long)vka_fence_queued(), (unsigned long long)vka_fence_last());
+        // non-blocking read-only snapshot (atomics / pthread_mutex_trylock; NEVER blocks on a potentially deadlocked mutex)
+        char wbuf[256], ebuf[256], pbuf[256], gbuf[256], tbuf[256];
+        vka_worker_snapshot(wbuf, sizeof wbuf); VLOG("render stall worker: %s", wbuf);
+        vka_enc_snapshot(ebuf, sizeof ebuf); VLOG("render stall enc: %s", ebuf);
+        vka_present_snapshot(pbuf, sizeof pbuf); VLOG("render stall present: %s", pbuf);
+        vka_gate_snapshot(gbuf, sizeof gbuf); VLOG("render stall gate: %s", gbuf);
+        vka_tex_blwb_snapshot(tbuf, sizeof tbuf); VLOG("render stall tex: %s", tbuf);
+        vka_exec_hang_report(vka_done() + 1);   // vka_exec.c: what the stuck submission held
+        vka_qtrace_dump();                      // scheduler + submission events
+        crash_dump_now("render stall: vka_frame stopped advancing");
+    }
+    return NULL;
+}
+void vka_render_watch_stop(void) {   // stopped cleanly on shutdown
+    if (atomic_exchange(&g_render_watch_stop, 1)) return;
+    if (atomic_load(&g_render_watch_started)) { pthread_join(g_render_watch_th, NULL); atomic_store(&g_render_watch_started, 0); }
+}
+
 void vka_exec_hang_report(uint64_t fence);   // vka_exec.c: what the stuck submission held
 void vka_exec_hang_parts(void);   // vka_exec.c: which part of each submission in flight the GPU is in (not on a lost device)
 static void hang_declare(uint64_t want, uint64_t at, double s, const char *what) {

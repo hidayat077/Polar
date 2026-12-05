@@ -1098,4 +1098,11 @@ int mtl_snap_on(void) { return 0; }
 uint64_t mtl_snap_acquire_wait(void) { return 0; }
 
 static void *selftest_main(void *arg) { vka_fp_host("vk-selftest"); int r = nxhost_vk_selftest(NULL, (int)(intptr_t)arg); VLOG("selftest (NXHOST_VK_SELFTEST) ended: %s", r ? "FAILED" : "passed"); return NULL; }
+// non-blocking read-only snapshot for the render-stall watchdog: never blocks on g_pmu
+void vka_present_snapshot(char *b, size_t n) {
+    uint64_t in=0, read=0, fill=0, done=0; int locked = pthread_mutex_trylock(&g_pmu) == 0;
+    if (locked) { in = g_pq_in; read = g_pq_read; fill = g_pq_fill; done = g_pq_done; pthread_mutex_unlock(&g_pmu); }
+    snprintf(b, n, "pq_in=%llu pq_read=%llu pq_fill=%llu pq_done=%llu%s",
+             (unsigned long long)in, (unsigned long long)read, (unsigned long long)fill, (unsigned long long)done, locked ? "" : " (g_pmu busy)");
+}
 #endif

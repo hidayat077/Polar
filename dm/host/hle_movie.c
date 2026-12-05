@@ -103,6 +103,7 @@ typedef struct {
 #endif
     uint64_t dec_n, dec_ns, dec_max;            // decode timing (on the host thread, per packet)
     unsigned long ncall[24];
+    unsigned yuv_log;                             // first 3 video frames logged per decoder (h_movie_GetOut YUV diagnostic)
 } mdec_t;
 
 static struct {
@@ -520,7 +521,12 @@ static int md_avc(mdec_t *d, const uint8_t *p, int n, int slot, int take_only) {
     if (!take_only && n > 0) mavc_decode(d->avc, p, n, d->jpts);
     if (d->w <= 0 || d->h <= 0) return 0;
     size_t need = (size_t)d->w * d->h * (d->fmt == MD_FMT_ABGR ? 4 : 3) / (d->fmt == MD_FMT_ABGR ? 1 : 2);
-    if (d->out[slot].cap < need) { free(d->out[slot].frm); d->out[slot].frm = malloc(need); d->out[slot].cap = need; }
+    if (d->out[slot].cap < need) {
+        uint8_t *frm = malloc(need);   // allocate first; on failure keep the old frm/cap and do not call mavc_take
+        if (!frm) { LOG("[RED] movie: cannot allocate a %zu-byte output picture for slot %d", need, slot); return 0; }
+        free(d->out[slot].frm); d->out[slot].frm = frm; d->out[slot].cap = need;
+    }
+    if (!d->out[slot].frm) return 0;
     return mavc_take(d->avc, d->jflush, d->out[slot].frm, d->w, d->h, &d->jpts_out);
 }
 static void md_close(mdec_t *d) { if (d->vpx_on) { vpx_codec_destroy(&d->vpx); d->vpx_on = 0; } if (d->vb) { stb_vorbis_close(d->vb); d->vb = NULL; } if (d->aac) md_aac_close(d); if (d->avc) { mavc_free(d->avc); d->avc = NULL; } }
@@ -1024,51 +1030,103 @@ static int md_out_tex(mdec_t *d, int i, void *buf) {
     if (n && (queued || drain)) md_pump_async(d);
     return 0;
 }
+// concise YUV plane statistics for diagnostic logging (h_movie_GetOut): min/max/mean + first 4 bytes
+static void md_yuv_range(const uint8_t *p, size_t n, unsigned *mn, unsigned *mx, double *mean, unsigned char first4[4]) {
+    unsigned mnv = 0, mxv = 0; unsigned long sum = 0; size_t i;
+    if (n) { mnv = mxv = p[0]; }
+    for (i = 0; i < n; i++) { unsigned v = p[i]; if (v < mnv) mnv = v; if (v > mxv) mxv = v; sum += v; }
+    *mn = mnv; *mx = mxv; *mean = n ? (double)sum / (double)n : 0.0;
+    for (i = 0; i < 4; i++) first4[i] = i < n ? p[i] : 0;
+}
 HLE_FORCE("_ZN5movie7Decoder15GetOutputBufferEiPNS_6BufferE", "movie decoder: get a frame", int, h_movie_GetOut, void **self, int i, void *buf) {
     mdec_t *d = md_of(self); if (!d) return 0x1000;
-    if (!buf || i < 0 || i >= d->nout) return 0x100b;
-    if (d->mode == MD_MODE_TEX) return md_out_tex(d, i, buf);
+    if (!buf || i < 0) return 0x100b;
+    // ---- validate slot bounds + mode under d->mu; no guest/SDK callbacks are called while holding d->mu ----
+    dm_host_mutex_lock(&d->mu);
+    int slot_ok = i < d->nout, mode_tex = d->mode == MD_MODE_TEX, is_audio = MD_AUDIO(d);
+    pthread_mutex_unlock(&d->mu);
+    if (!slot_ok) return 0x100b;
+    if (mode_tex) return md_out_tex(d, i, buf);   // d->mu not held; md_out_tex releases it before nvn_* / G.* callbacks
     // The decoder writes from the start of the client's buffer. movie::Buffer::Data() is Base() + Offset() and Capacity() the whole buffer (STEINS;GATE RE:BOOT's subsdk0), so a buffer whose
     // read offset the client advanced was written past its end, over the guest heap (from PR #36): the range is reset first. Not in native-texture mode (md_out_tex),
-    // where Data() is the texture object the client points it at and nothing is written through it
+    // where Data() is the texture object the client points it at and nothing is written through it. G.set_range / G.data / G.cap are guest callbacks: called with d->mu not held.
     G.set_range(buf, 0, 0);
-    if (MD_AUDIO(d)) {   // PCM16 interleaved; an output without samples (end of stream) is empty
-        size_t n = d->out[i].pic ? d->out[i].bytes : 0, cap = G.cap(buf); uint8_t *p = G.data(buf);
-        if (!p || cap < n) { LOG("[RED] movie: client audio output buffer is %zu bytes, this packet needs %zu", cap, n); G.set_range(buf, 0, 0); return 0x100b; }
-        if (n) memcpy(p, d->out[i].frm, n);
+    if (is_audio) {   // PCM16 interleaved; an output without samples (end of stream) is empty
+        size_t cap = G.cap(buf); uint8_t *p = G.data(buf); size_t n; int ok;
+        dm_host_mutex_lock(&d->mu);                                  // check d->out[i].pic / frm / bytes + copy from d->out[i].frm into p under d->mu
+        n = (d->out[i].pic && d->out[i].frm) ? d->out[i].bytes : 0;
+        ok = p != NULL && cap >= n;
+        if (ok && n) memcpy(p, d->out[i].frm, n);
+        pthread_mutex_unlock(&d->mu);
+        if (!ok) { LOG("[RED] movie: client audio output buffer is %zu bytes, this packet needs %zu", cap, n); G.set_range(buf, 0, 0); return 0x100b; }   // G.set_range after d->mu released
         G.set_range(buf, 0, (int)n);
         MD_TRACE(d, 12, "GetOutputBuffer index %d → PCM %zu bytes", i, n);
         return 0;
     }
-    int w, h, stride, slice; md_dims(d, &w, &h, &stride, &slice);
-    size_t need = (size_t)stride * slice * 3 / 2, cap = G.cap(buf);
-    uint8_t *p = G.data(buf);
-    if (!p || cap < need) {
+    // snapshot dimensions (w/h/stride/slice) + check d->out[i].pic/d->out[i].frm under d->mu
+    int w, h, stride, slice, has_pic, pic;
+    size_t need;
+    size_t orig_cap = G.cap(buf);
+    uint8_t *orig_p = G.data(buf);   // guest callback; d->mu not held
+    dm_host_mutex_lock(&d->mu);
+    md_dims(d, &w, &h, &stride, &slice);
+    need = (size_t)stride * slice * 3 / 2;
+    pic = d->out[i].pic;
+    has_pic = d->out[i].pic && d->out[i].frm;
+    pthread_mutex_unlock(&d->mu);
+    uint8_t *p = orig_p; int use_cli = 0; int set_data_called = 0; int set_data_eq = 0;
+    if (!orig_p || orig_cap < need) {
         // SDK 12's NativeTexture mode is not the mode value older SDKs used (Dread's decoder says 2). A client whose Buffer is too small for a byte frame often holds the NVNtexture
         // object itself, as in native-texture mode (8 bytes of capacity). Ask the NVN reader instead of trusting the mode number: it validates the object without writing to it.
-        int tw = 0, th = 0; int tf = p ? nvn_host_write_texture(p, NULL, 0, 0, 0, &tw, &th) : -1;
+        int tw = 0, th = 0; int tf = orig_p ? nvn_host_write_texture(orig_p, NULL, 0, 0, 0, &tw, &th) : -1;   // nvn_* callback; d->mu not held
         if (tf >= 0) {
-            static int noted; if (!noted++) LOG("movie: client buffer of %zu bytes holds an NVNtexture (format %#x, %dx%d): native-texture output", cap, tf, tw, th);
+            static int noted; if (!noted++) LOG("movie: client buffer of %zu bytes holds an NVNtexture (format %#x, %dx%d): native-texture output", orig_cap, tf, tw, th);
             return md_out_tex(d, i, buf);
         }
         // SDK 12's player hands the decoder an empty Buffer (capacity 8, size 0) instead of allocating one: fill it as we do the input buffers,
-        // so the client reads Data() / Size() from memory the decoder owns for this slot.
-        if (d->out[i].cli_cap < need) { free(d->out[i].cli_data); d->out[i].cli_data = malloc(need); d->out[i].cli_cap = d->out[i].cli_data ? need : 0; }
-        if (!d->out[i].cli_data) { LOG("[RED] movie: cannot allocate a %zu-byte output buffer", need); G.set_range(buf, 0, 0); return 0x100b; }
+        // so the client reads Data() / Size() from memory the decoder owns for this slot. cli_data is sized under d->mu; G.set_data is called after it is released.
+        dm_host_mutex_lock(&d->mu);
+        if (d->out[i].cli_cap < need) { uint8_t *nd = malloc(need); if (nd) { free(d->out[i].cli_data); d->out[i].cli_data = nd; d->out[i].cli_cap = need; } }
         p = d->out[i].cli_data;
-        G.set_data(buf, p, need);
-        static int noted; if (!noted++) LOG("movie: GetOutputBuffer index %d: the client's %zu-byte buffer was filled with a %zu-byte host allocation", i, cap, need);
+        int have_cli = p != NULL;
+        pthread_mutex_unlock(&d->mu);
+        if (!have_cli) { LOG("[RED] movie: cannot allocate a %zu-byte output buffer", need); G.set_range(buf, 0, 0); return 0x100b; }   // G.set_range after d->mu released
+        use_cli = 1;
+        G.set_data(buf, p, need);   // SDK callback; d->mu not held
+        set_data_called = 1; set_data_eq = (G.data(buf) == (void *)p);   // whether G.data(buf) after G.set_data equals p
+        static int noted; if (!noted++) LOG("movie: GetOutputBuffer index %d: the client's %zu-byte buffer was filled with a %zu-byte host allocation", i, orig_cap, need);
     }
-    if (d->out[i].pic && d->out[i].frm) {
+    // ---- copy from d->out[i].frm into p (or fill black) under d->mu; re-check pic/frm ----
+    dm_host_mutex_lock(&d->mu);
+    has_pic = d->out[i].pic && d->out[i].frm && d->out[i].cap >= need; pic = d->out[i].pic;
+    // dimensions snapshotted above; not re-read here
+    if (has_pic) {
         float f = md_lb_factor();
+        const uint8_t *frm = d->out[i].frm;
         if (f < 1) {   // NV12: the luma rows, then the interleaved chroma rows (half as many), each letterboxed (md_lb_factor)
-            md_lb_rows(p, d->out[i].frm, slice, (size_t)stride, f, md_fill_y);
-            md_lb_rows(p + (size_t)stride * slice, d->out[i].frm + (size_t)stride * slice, slice / 2, (size_t)stride, f, md_fill_uv);
-        } else memcpy(p, d->out[i].frm, need);
+            md_lb_rows(p, frm, slice, (size_t)stride, f, md_fill_y);
+            md_lb_rows(p + (size_t)stride * slice, frm + (size_t)stride * slice, slice / 2, (size_t)stride, f, md_fill_uv);
+        } else memcpy(p, frm, need);
+    } else { memset(p, 16, (size_t)stride * slice); memset(p + (size_t)stride * slice, 128, need - (size_t)stride * slice); }
+    pthread_mutex_unlock(&d->mu);
+    G.set_range(buf, 0, (int)need);   // SDK callback; d->mu not held
+    // ---- concise rate-limited YUV diagnostic: first 3 video frames per decoder, or DM_MOVIE_TRACE ----
+    if (!is_audio) {
+        unsigned k = d->yuv_log++;
+        if (k < 3 || md_trace_all()) {
+            if (!set_data_called) set_data_eq = (G.data(buf) == (void *)p);   // G.data(buf) after G.set_data (or no set_data) equals p
+            size_t y_len = (size_t)w * (size_t)h, uv_len = need > y_len ? need - y_len : 0;
+            unsigned ymn=0,ymx=0,uvmn=0,uvmx=0; double ymean=0.0,uvmean=0.0; unsigned char y4[4]={0},uv4[4]={0};
+            md_yuv_range(p, y_len, &ymn, &ymx, &ymean, y4);
+            md_yuv_range(p + y_len, uv_len, &uvmn, &uvmx, &uvmean, uv4);
+            LOG("[movie-yuv] dec=%p slot=%d pic=%d %dx%d (%dx%d) need=%zu orig_cap=%zu orig_p=%p set_data=%p set_data_eq=%d "
+                "Y[%zu] min=%u max=%u mean=%.2f first4=%02x%02x%02x%02x UV[%zu] min=%u max=%u mean=%.2f first4=%02x%02x%02x%02x",
+                (void *)d, i, pic, w, h, stride, slice, need, orig_cap, (void *)orig_p, (void *)p, set_data_eq,
+                y_len, ymn, ymx, ymean, y4[0], y4[1], y4[2], y4[3], uv_len, uvmn, uvmx, uvmean, uv4[0], uv4[1], uv4[2], uv4[3]);
+        }
     }
-    else { memset(p, 16, (size_t)stride * slice); memset(p + (size_t)stride * slice, 128, need - (size_t)stride * slice); }
-    G.set_range(buf, 0, (int)need);
-    MD_TRACE(d, 12, "GetOutputBuffer index %d → %zu bytes%s", i, need, d->out[i].pic ? "" : " (black frame)");
+    MD_TRACE(d, 12, "GetOutputBuffer index %d → %zu bytes%s", i, need, pic ? "" : " (black frame)");
+    (void)use_cli;
     return 0;
 }
 HLE_FORCE("_ZN5movie7Decoder15GetOutputBufferEiPNS_6BufferEPNS_9MediaDataE", "movie decoder: get a frame with its format", int, h_movie_GetOutFmt, void **self, int i, void *buf, void *md) {

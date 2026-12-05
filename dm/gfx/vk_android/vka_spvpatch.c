@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 
 enum { OpExtInst = 12, OpName = 5, OpMemberName = 6, OpEntryPoint = 15, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypePointer = 32, OpFunction = 54,
        OpVariable = 59, OpLoad = 61, OpAccessChain = 65, OpInBoundsAccessChain = 66, OpDecorate = 71, OpMemberDecorate = 72, OpBitcast = 124,
@@ -2052,7 +2053,7 @@ uint32_t *vka_spv_remap_sets(const uint32_t *w, size_t nw, const uint32_t map[4]
 // unique per site.
 uint32_t *vka_spv_safe_fdiv(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn) {
     enum { OpTypeBool = 20, OpConstant = 43, OpFunction = 54, OpFNegate = 127, OpFDiv = 136,
-           OpFOrdLessThan = 184, OpSelect = 169, OpTypeVector = 23, OpConstantComposite = 52 };
+           OpFOrdLessThan = 184, OpSelect = 169, OpTypeVector = 23, OpConstantComposite = 44 };
     *changed = 0; if (err) err[0] = 0;
     if (nw < 5 || w[0] != 0x07230203 || w[3] > 0x3fffffff) { snprintf(err, errn, "not SPIR-V"); return NULL; }
     uint32_t bound = w[3], ftype = 0, bt = 0, fzero = 0, ftiny = 0; size_t first_fn = nw;
@@ -2115,7 +2116,7 @@ uint32_t *vka_spv_safe_fdiv(const uint32_t *w, size_t nw, size_t *out_nw, int *c
                 uint32_t bvec = bt_vec[itype];
                 uint8_t ncomp = vcomp[itype];
                 if (bvec) {
-                    uint32_t y[4] = {4u << 16 | OpTypeVector, bt, bvec, ncomp};
+                    uint32_t y[4] = {4u << 16 | OpTypeVector, bvec, bt, ncomp};   // OpTypeVector result=bvec type=bt
                     if (!put_n(&o, y, 4)) goto oom;
                 }
                 // fz_comp[k]: OpConstantComposite(itype, fzero, fzero, ...)
@@ -2211,9 +2212,9 @@ uint32_t *vka_spv_safe_fminmax(const uint32_t *w, size_t nw, size_t *out_nw, int
     size_t *sites = NULL, ns = 0; uint32_t *site_gop = NULL; uint8_t *site_is_vec = NULL;
     for (size_t i = 5; i < nw;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
-        if (op == OpExtInst && len == 6 && w[i + 1] == ftype && w[i + 3] == set && w[i + 5] < bound) {
+        if (op == OpExtInst && len == 6 && (w[i + 1] == ftype || (w[i + 1] < bound && is_vecf[w[i + 1]])) && w[i + 3] == set && w[i + 5] < bound) {
             uint32_t gop = w[i + 4];
-            uint8_t isv = is_vecf[w[i + 1]] ? 1 : 0;
+            uint8_t isv = (w[i + 1] != ftype && is_vecf[w[i + 1]]) ? 1 : 0;
             if (gop == GLSL_Sqrt || gop == GLSL_Log2) {
                 size_t *p = realloc(sites, (ns + 1) * sizeof *sites); if (!p) { free(sites); free(site_gop); free(site_is_vec); free(is_vecf); free(vcomp); snprintf(err, errn, "out of memory"); return NULL; }
                 sites = p;
@@ -2340,10 +2341,13 @@ static int san_is_non_result_op(uint32_t op) {
     }
 }
 
-uint32_t *vka_spv_sanitize_outputs(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn) {
-    enum { OpConstantNull = 46, OpFOrdEqual = 180, OpFOrdLessThan = 184, OpFOrdGreaterThan = 186 };
+uint32_t *vka_spv_sanitize_outputs(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn, int inf_zero, float max_val) {
+    enum { OpConstantNull = 46, OpFOrdEqual = 180, OpFOrdLessThan = 184, OpFOrdGreaterThan = 186,
+           OpFOrdGreaterThanEqual = 190, OpFOrdLessThanEqual = 188, OpLogicalAnd = 167 };
     typedef struct { size_t off; uint8_t is_img; uint8_t ncomp; uint32_t vtype; } san_site_t;
     *changed = 0; if (err) err[0] = 0;
+    // DM_VK_SANITIZE_MAX (default 64512.0; positive finite float; 64512.0 if unset/invalid/<= 0); applied to both clamp and inf_zero modes
+    if (!(max_val > 0.0f) || !isfinite(max_val)) max_val = 64512.0f;
     if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
     uint32_t bound = w[3], ftype = 0, bt = 0; size_t first_fn = nw;
     uint32_t fvec_type[5] = {0}, existing_bv[5] = {0};
@@ -2456,9 +2460,10 @@ uint32_t *vka_spv_sanitize_outputs(const uint32_t *w, size_t nw, size_t *out_nw,
     for (size_t i = 5; i < nw;) {
         uint32_t len = w[i] >> 16;
         if (i == first_fn) {
-            uint32_t neg[] = {4u << 16 | OpConstant, ftype, neg_id, 0xc77c0000u}; // -64512.0
-            uint32_t pos[] = {4u << 16 | OpConstant, ftype, pos_id, 0x477c0000u}; // +64512.0
-            uint32_t zer[] = {4u << 16 | OpConstant, ftype, zer_id, 0u};          // 0.0
+            uint32_t neg_bits, pos_bits; float pf = max_val, nf = -max_val; memcpy(&pos_bits, &pf, 4); memcpy(&neg_bits, &nf, 4);
+            uint32_t neg[] = {4u << 16 | OpConstant, ftype, neg_id, neg_bits}; // -max_val
+            uint32_t pos[] = {4u << 16 | OpConstant, ftype, pos_id, pos_bits}; // +max_val
+            uint32_t zer[] = {4u << 16 | OpConstant, ftype, zer_id, 0u};      // 0.0
             if (!put_n(&o, neg, 4) || !put_n(&o, pos, 4) || !put_n(&o, zer, 4)) goto oom;
             if (mk_bt) { uint32_t b[] = {2u << 16 | OpTypeBool, bt}; if (!put_n(&o, b, 2)) goto oom; }
             for (int n = 2; n <= 4; n++) {
@@ -2484,19 +2489,34 @@ uint32_t *vka_spv_sanitize_outputs(const uint32_t *w, size_t nw, size_t *out_nw,
             uint32_t neg_c = (s->ncomp == 1) ? neg_id : vneg_id[s->ncomp];
             uint32_t pos_c = (s->ncomp == 1) ? pos_id : vpos_id[s->ncomp];
             uint32_t zer_c = (s->ncomp == 1) ? zer_id : vzer_id[s->ncomp];
-            uint32_t is_not_nan = cid++, v1 = cid++, gt_hi = cid++, v2 = cid++, lt_lo = cid++, v3 = cid++;
-            uint32_t insns[] = {
-                5u << 16 | OpFOrdEqual,       bcond, is_not_nan, val_id, val_id,
-                6u << 16 | OpSelect,          vtype, v1,         is_not_nan, val_id, zer_c,
-                5u << 16 | OpFOrdGreaterThan, bcond, gt_hi,      v1, pos_c,
-                6u << 16 | OpSelect,          vtype, v2,         gt_hi, pos_c, v1,
-                5u << 16 | OpFOrdLessThan,    bcond, lt_lo,      v2, neg_c,
-                6u << 16 | OpSelect,          vtype, v3,         lt_lo, neg_c, v2,
-            };
-            if (!put_n(&o, insns, sizeof insns / 4)) goto oom;
+            uint32_t out_id;
+            if (inf_zero) {
+                // DM_VK_SANITIZE_INF_ZERO: any out-of-range or non-finite component -> 0.0 (no clamping)
+                uint32_t ge_min = cid++, le_max = cid++, in_range = cid++, v3 = cid++;
+                uint32_t insns[] = {
+                    5u << 16 | OpFOrdGreaterThanEqual, bcond, ge_min,   val_id, neg_c,
+                    5u << 16 | OpFOrdLessThanEqual,    bcond, le_max,   val_id, pos_c,
+                    5u << 16 | OpLogicalAnd,           bcond, in_range, ge_min, le_max,
+                    6u << 16 | OpSelect,               vtype, v3,       in_range, val_id, zer_c,
+                };
+                if (!put_n(&o, insns, sizeof insns / 4)) goto oom;
+                out_id = v3;
+            } else {
+                uint32_t is_not_nan = cid++, v1 = cid++, gt_hi = cid++, v2 = cid++, lt_lo = cid++, v3 = cid++;
+                uint32_t insns[] = {
+                    5u << 16 | OpFOrdEqual,       bcond, is_not_nan, val_id, val_id,
+                    6u << 16 | OpSelect,          vtype, v1,         is_not_nan, val_id, zer_c,
+                    5u << 16 | OpFOrdGreaterThan, bcond, gt_hi,      v1, pos_c,
+                    6u << 16 | OpSelect,          vtype, v2,         gt_hi, pos_c, v1,
+                    5u << 16 | OpFOrdLessThan,    bcond, lt_lo,      v2, neg_c,
+                    6u << 16 | OpSelect,          vtype, v3,         lt_lo, neg_c, v2,
+                };
+                if (!put_n(&o, insns, sizeof insns / 4)) goto oom;
+                out_id = v3;
+            }
             size_t pos = o.n;
             if (!put_n(&o, w + i, len)) goto oom;
-            o.w[pos + (s->is_img ? 3u : 2u)] = v3;
+            o.w[pos + (s->is_img ? 3u : 2u)] = out_id;
             si++;
         } else if (!put_n(&o, w + i, len)) goto oom;
         i += len;
