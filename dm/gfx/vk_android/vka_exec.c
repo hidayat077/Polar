@@ -1191,6 +1191,7 @@ int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
     return vka_wait_done(fence, timeout_ns);
 }
 int mtl_wait_acq(uint64_t fence, uint64_t timeout_ns) { return vka_wait_done(fence, timeout_ns); }
+int mtl_wait_lagged(uint64_t fence, uint64_t lag, uint64_t timeout_ns) { return vka_wait_lagged(fence, lag, timeout_ns); }
 void mtl_finish(void) { vka_wait_done(vka_fence_last(), UINT64_MAX); }
 void mtl_present_flush(void);
 void vka_pso_pause(int on);

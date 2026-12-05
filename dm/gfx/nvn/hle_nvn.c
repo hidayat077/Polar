@@ -1243,6 +1243,7 @@ NVN(nvnQueueFenceSync, void, NVNqueue *q, NVNsync *s, NVNsyncCondition c, int f)
 // SDK's semantics: DRAGON BALL Sparking! ZERO waits on its own queue before that queue's first fence of the sync, upstream 9b69d27d)
 __attribute__((weak)) void mtl_queue_wait_fence(uint64_t serial, uint64_t fence) { (void)serial; (void)fence; }
 __attribute__((weak)) void mtl_event_cpu_signal(void) {}
+__attribute__((weak)) int mtl_wait_lagged(uint64_t fence, uint64_t lag, uint64_t timeout_ns) { (void)lag; return mtl_wait(fence, timeout_ns); }   // no lagged queue on this backend: the plain wait
 NVN(nvnQueueWaitSync, NVNboolean, NVNqueue *q, const NVNsync *s) {
     const sync_t *o = (const sync_t *)s; static int once;
     if (!o->fenced) { if (!once++) LOG("[nvn] QueueWaitSync: the sync object has no fence yet: the wait passes"); return 1; }
@@ -1259,9 +1260,19 @@ static _Atomic uint64_t g_sync_ns;
 // SyncWait's answers by kind, and QueueFinish calls, for diagnostics (vka_draw.c, DM_VK_DISP_OBJ): [0] already signaled, [1] satisfied after a wait, [2] timed out on a fenced
 // sync, [3] a sync never fenced (already signaled at once), [4] QueueFinish
 _Atomic uint64_t nvn_sync_wait_n[5];
+// DM_VK_CMDFENCE_PASS=2 (default 0 with =1: see nvnCommandBufferFenceSync): a fenced==1 sync's wait is satisfied once its submission has been handed to the queue and DM_VK_CMDFENCE_LAG submissions before it are GPU-done, instead of waiting for its own fence; never for acquire syncs (fenced == 2)
+static uint64_t cmdfence_lag(void) { static int64_t l = -1; if (l < 0) { const char *e = getenv("DM_VK_CMDFENCE_LAG"); l = e ? atoll(e) : 4; if (l < 0) l = 0; } return (uint64_t)l; }
+static int cmdfence_pass_mode(void) { static int m = -1; if (m < 0) { const char *e = getenv("DM_VK_CMDFENCE_PASS"); m = e ? atoi(e) : 0; if (m == 1) LOG("[nvn] DM_VK_CMDFENCE_PASS=1: skipping CommandBufferFenceSync (profile opt-in)"); else if (m == 2) LOG("[nvn] DM_VK_CMDFENCE_PASS=2: SyncWait waits for submitted + done(fence-%llu) (profile opt-in)", (unsigned long long)cmdfence_lag()); } return m; }
 NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     const sync_t *o = (const sync_t *)s;
     if (!o->fenced) { atomic_fetch_add_explicit(&nvn_sync_wait_n[3], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
+    if (o->fenced == 1 && cmdfence_pass_mode() == 2) {
+        uint64_t lag = cmdfence_lag();
+        if (mtl_wait_lagged(o->fence, lag, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
+        uint64_t t0 = now_ns(); int ok = mtl_wait_lagged(o->fence, lag, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
+        atomic_fetch_add_explicit(&nvn_sync_wait_n[ok ? 1 : 2], 1, memory_order_relaxed);
+        return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
+    }
     int (*w)(uint64_t, uint64_t) = o->fenced == 2 ? mtl_wait_acq : mtl_wait;
     if (w(o->fence, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
     uint64_t t0 = now_ns(); int ok = w(o->fence, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
@@ -1482,12 +1493,10 @@ NVN(nvnCommandBufferSignalEvent, void, NVNcommandBuffer *c, const NVNevent *e, N
     memcpy(p + 8, &val, 8); memcpy(p + 16, &mm, 4); memcpy(p + 20, &v, 4);
 }
 // A fence recorded in a command buffer: the replay fences the sync with the submission that reaches this point (OP_FENCE_SYNC). Unreal Engine's NVN RHI fences its command buffers this way (Octopath Traveler 0); Pokémon Legends: Z-A fences once a frame this way and waits on it
-// DM_VK_CMDFENCE_PASS=1 (default 0, profile opt-in): record no fence, so a following nvnSyncWait on the sync returns already-signaled at once (the !o->fenced path in nvnSyncWait) instead of waiting for this submission's GPU work. For games that fence once a frame and poll the sync to completion (Dying Light: its frame then waits out recording + GPU one after the other); risks command-buffer reuse and CPU-readback hazards, so it stays off unless a profile asks for it
+// DM_VK_CMDFENCE_PASS=1 (default 0, profile opt-in): record no fence, so a following nvnSyncWait on the sync returns already-signaled at once (the !o->fenced path in nvnSyncWait) instead of waiting for this submission's GPU work. =2 records the fence as usual and nvnSyncWait waits lagged (above). For games that fence once a frame and poll the sync to completion (Dying Light: its frame then waits out recording + GPU one after the other); risks command-buffer reuse and CPU-readback hazards, so it stays off unless a profile asks for it
 NVN(nvnCommandBufferFenceSync, void, NVNcommandBuffer *c, NVNsync *s, NVNsyncCondition cond, int flags) {
     (void)cond; (void)flags;
-    static int pass = -1;
-    if (pass < 0) { const char *e = getenv("DM_VK_CMDFENCE_PASS"); pass = e && atoi(e) != 0; if (pass) LOG("[nvn] DM_VK_CMDFENCE_PASS=1: skipping CommandBufferFenceSync (profile opt-in)"); }
-    if (pass) return;
+    if (cmdfence_pass_mode() == 1) return;
     uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_FENCE_SYNC, 16); memcpy(p + 8, &s, 8);
 }
 NVN(nvnCommandBufferResetCounter, void, NVNcommandBuffer *c, NVNcounterType t) {

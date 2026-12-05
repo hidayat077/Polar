@@ -52,6 +52,7 @@ void mtl_queue_wait_fence(uint64_t serial, uint64_t fence);   // QueueWaitSync o
 void mtl_event_cpu_signal(void);                     // EventSignal wrote an event word on the CPU: a queue waiting for it may go on (weak no-op in hle_nvn.c; vka_worker.c on Android)
 int mtl_wait(uint64_t fence, uint64_t timeout_ns);   // Returns 1 when the GPU has completed up to fence, 0 on timeout
 int mtl_wait_acq(uint64_t fence, uint64_t timeout_ns);   // the same for a sync WindowAcquireTexture handed out (its own line in the wait ledger, DM_NVN_WAITS)
+int mtl_wait_lagged(uint64_t fence, uint64_t lag, uint64_t timeout_ns);   // DM_VK_CMDFENCE_PASS=2: 1 when fence's submission has been handed to the queue and fence-lag is GPU-done (vka_dev.c on Android; weak fallback = mtl_wait in hle_nvn.c)
 void mtl_finish(void);                               // Wait for all submitted commands to complete
 void mtl_drain(void);                                // Wait for all commands on the queue (including presents) to complete: submit an empty command buffer and wait for it
 void mtl_xv_window_tex(uint64_t serial);   // Register a window (swapchain) texture: the cross-submit validity ledger never collects it

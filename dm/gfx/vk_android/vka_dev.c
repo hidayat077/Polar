@@ -716,6 +716,29 @@ void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
     pthread_cond_broadcast(&g_fcv); pthread_mutex_unlock(&g_fmu);
 }
 uint64_t vka_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }
+uint64_t vka_fence_submitted(void) { pthread_mutex_lock(&g_fmu); uint64_t f = g_submitted; pthread_mutex_unlock(&g_fmu); return f; }
+int vka_wait_lagged(uint64_t fence, uint64_t lag, uint64_t timeout_ns) {
+    uint64_t target = fence > lag ? fence - lag : 0;
+    if (vka_fence_submitted() >= fence && vka_done() >= target) return 1;
+    if (!timeout_ns) return 0;
+    int cw = vka_worker_cpu_wait(fence);   // as vka_wait_done: a parked queue or gate holding this fence back goes on once the worker is stuck
+    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+    uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600000000000ull ? 3600000000000ull : timeout_ns);
+    dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
+    pthread_mutex_lock(&g_fmu);
+    for (;;) {
+        if (g_submitted >= fence && g_done >= target) break;
+        struct timespec now; clock_gettime(CLOCK_REALTIME, &now);
+        int64_t rem_ns = (int64_t)(dl.tv_sec - now.tv_sec) * 1000000000ll + (dl.tv_nsec - now.tv_nsec);
+        if (rem_ns <= 0) break;
+        struct timespec ts = dl;
+        if (rem_ns > 1000000) { ts = now; ts.tv_nsec += 1000000; if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; } }   // submitted advances broadcast on g_scv (vka_fence_post), done on g_fcv: 1 ms slices re-read both
+        if (pthread_cond_timedwait(&g_fcv, &g_fmu, &ts)) break;
+    }
+    int ok = g_submitted >= fence && g_done >= target; pthread_mutex_unlock(&g_fmu);
+    vka_worker_cpu_wait_end(cw);
+    return ok;
+}
 int vka_wait_done(uint64_t fence, uint64_t timeout_ns) {
     if (vka_done() >= fence) return 1;
     if (!timeout_ns) return 0;
