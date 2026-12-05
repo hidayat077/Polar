@@ -46,8 +46,9 @@ uint32_t *vka_spv_safe_rsqrt(const uint32_t *w, size_t nw, size_t *out_nw, int *
 // 0*Inf cannot become NaN (Maxwell gave a large finite quotient). Vector divisions take the same guard with a matching vector bool condition type.
 // NULL with err empty when there is nothing to change, NULL with the reason in err when it cannot be rewritten.
 uint32_t *vka_spv_safe_fdiv(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
-// GLSL.std.450 FMin(37)/FMax(40)/FClamp(43) -> NMin(79)/NMax(80)/NClamp(81) (Maxwell FMNMX NaN-killing semantics), plus guards for Sqrt(31) via NMax(x,0.0)
-// and Log2(29) via NMax(x,smallest_normal). Scalar and float-vector operands. A malloc'd copy (*out_nw words; *changed), NULL with err empty when nothing
+// GLSL.std.450 guards only: Sqrt(31) preceded by NMax(x,0.0) and Log2(30) by NMax(x,smallest_normal), so degenerate inputs cannot make NaN.
+// FMin/FMax/FClamp are deliberately not rewritten (NMin/NMax/NClamp would turn NaN into a solid operand value; vka_spvpatch.c safe_fminmax comment).
+// Scalar and float-vector operands. A malloc'd copy (*out_nw words; *changed), NULL with err empty when nothing
 // to change, NULL with err on failure.
 uint32_t *vka_spv_safe_fminmax(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
 // Sanitize a fragment shader's float colour/depth outputs and float image writes: kill NaN to 0.0 (OpFOrdEqual+OpSelect), then symmetrically clamp to

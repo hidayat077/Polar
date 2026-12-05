@@ -32,6 +32,8 @@ mem_alias	0x1000000000
 mem_stack	0x10000000
 app_pool	0xCD500000
 sys_resource	0xc00000
+# DM_VK_SAFE_FLOAT=3 guards Sqrt/Log2 inputs and sanitizes fragment/compute float outputs (NaN->0, clamp [-64512,+64512]) against NaN black squares in deferred lighting (on top of default-on DM_VK_SAFE_FDIV).
+game_env	DM_VK_SAFE_FLOAT=3
 
 # ---- Shaders ----
 # The RomFS holds Techland .pak archives (ZIP) with .ppfx text shader scripts and proprietary containers;

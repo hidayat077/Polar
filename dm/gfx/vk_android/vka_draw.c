@@ -79,6 +79,7 @@ static struct { const vka_shader *sh; uint64_t ubo_hash, ub_gen, tgen; int tex_b
 enum { WK_UBO_MAX = 32 };
 static struct {
     const vka_shader *sh; uint64_t s_ubo, s_ssbo, s_tex; int tex_base, samp_base; int valid;
+    int cn, cpool; uint8_t chw;   // g_wk.n/pool/has_write as stored: a null-stage walk_all (2242) zeroes the shared scratch but not the cached r[]; restored on a hit
     uint8_t mi_ok, tm_ok, ds_ok;
     uint64_t mi_tgen, mi_twgen, mi_fr;
     uint64_t tm_tgen;
@@ -2242,8 +2243,9 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
         if (!s) { g_wk.n[st] = 0; g_wk.pool[st] = 0; g_wk.has_write[st] = 0; g_wk_hit[st] = 0; g_wk_tex_hit[st] = 0; continue; }
         if (g_walk_memo && !s->has_ubo_ind && g_wk_prev[st].valid && g_wk_prev[st].sh == s &&
             g_wk_prev[st].s_ssbo == d->s_ssbo[st] && g_wk_prev[st].s_tex == d->s_tex[st] &&
-            g_wk_prev[st].tex_base == d->b.tex_base && g_wk_prev[st].samp_base == d->b.samp_base && g_wk.n[st] >= 0) {
+            g_wk_prev[st].tex_base == d->b.tex_base && g_wk_prev[st].samp_base == d->b.samp_base && g_wk_prev[st].cn >= 0) {
             if (g_wk_prev[st].s_ubo == d->s_ubo[st]) {
+                g_wk.n[st] = g_wk_prev[st].cn; g_wk.pool[st] = g_wk_prev[st].cpool; g_wk.has_write[st] = g_wk_prev[st].chw;
                 g_wk_hit[st] = 1; g_wk_tex_hit[st] = 1;
                 continue;
             }
@@ -2264,6 +2266,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
                     }
                 }
                 g_wk_prev[st].s_ubo = d->s_ubo[st];
+                g_wk.n[st] = g_wk_prev[st].cn; g_wk.pool[st] = g_wk_prev[st].cpool; g_wk.has_write[st] = g_wk_prev[st].chw;
                 g_wk_hit[st] = 0; g_wk_tex_hit[st] = 1;
                 continue;
             }
@@ -2284,6 +2287,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
             g_wk_prev[st].s_tex = d->s_tex[st];
             g_wk_prev[st].tex_base = d->b.tex_base;
             g_wk_prev[st].samp_base = d->b.samp_base;
+            g_wk_prev[st].cn = g_wk.n[st]; g_wk_prev[st].cpool = g_wk.pool[st]; g_wk_prev[st].chw = hw;
             g_wk_prev[st].mi_ok = 0;
             g_wk_prev[st].tm_ok = 0;
             g_wk_prev[st].ds_ok = 0;
