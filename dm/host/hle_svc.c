@@ -89,10 +89,68 @@ static void mem_init(void) {
 // and hands the whole block to its own StandardAllocator (main+0x32137a0) -- so heap size = pool − image footprint, it has only as much as the host reports.
 // Previously 3 GB was reported here and SetHeapSize never failed: the heap was about 150 MB smaller than on the real device, at the run entry peak the main heap had only about 18 MB left, and under high local load a timing shift made a 128 KB request return null,
 // which the guest writes to without a null check (CRASH main+0x1b36138, re-verified after merge with inv_tap).
-#define APP_POOL DM_GAME_APP_POOL   // game profile app_pool (Mario 0xCD500000)
-// The total GetInfo TotalMemorySize / TotalNonSystemMemorySize report: the pool, or a smaller value where the profile's low_ram_app_pool_mb applies (Android, its low-RAM
-// keys, vka_lowram.h) or DM_APP_POOL_MB=<MiB> is set (a test value, any device). The SDK sizes its cache of freed pages from the total it reads at startup, so a smaller
-// total keeps that cache small. Only the report changes: SetHeapSize and the map limit keep the pool, so no map is refused below it, and used memory is reported as is.
+#define APP_POOL DM_GAME_APP_POOL   // game profile app_pool (Mario 0xCD500000); the base value of app_pool() below
+
+// ---- effective application pool cap (app_pool) ----
+// The cap on total guest memory charged against the pool -- SetHeapSize, MapPhysicalMemory (mem_map_limit) and the
+// GetInfo totals all use it -- computed once. Base: the profile's app_pool (APP_POOL). On top of it:
+//   * DM_APP_POOL_MB=<MiB>: explicit override of the cap, any platform, for A/B testing; wins over everything else. (MiB -> bytes, 2 MB-aligned.)
+//   * Android host-RAM scaling (DM_APP_POOL_MB unset): a pool too small for an 8 GB device is raised, because the game's
+//     Unity/SDK sizing reads this total and then writes to what it expects mapped; a SIGSEGV results when a map is refused
+//     past a too-small cap. Raise the profile's pool toward a host-RAM share, never above a safe share of RAM so Android's
+//     lmkd, the GPU driver, the host process and the system keep headroom. The cap is never lowered below the profile's
+//     value here (lowering on low-RAM devices stays the separate reported-total `low_ram_app_pool_mb`, and mem_map_limit
+//     keeps physical use at or under the cap regardless). Nothing changes on a non-Android host or when total RAM is unknown.
+//   * Result is 2 MB-aligned (Horizon granularity), at least 2 MB. `mem_reserve` (address space) and `mem_map_limit` bound it further.
+// Read once (the environment and /proc/meminfo do not change); cached.
+#define APP_POOL_MIN UINT64_C(0x200000)   // 2 MB
+// explicit cap override, in bytes; 0 = not set
+static uint64_t env_app_pool_mb(void) { const char *e = getenv("DM_APP_POOL_MB"); long long mb = (e && *e) ? atoll(e) : 0; return mb > 0 ? (uint64_t)mb << 20 : 0; }
+
+#if defined(__ANDROID__)
+// Host total RAM in bytes, read once from /proc/meminfo MemTotal (sysconf fallback); 0 = not known
+static uint64_t host_total_ram_bytes(void) {
+    static _Atomic uint64_t cached;   // 0 = not read, 1 = read but unknown, else bytes
+    uint64_t v = atomic_load(&cached); if (v) return v == 1 ? 0 : v;
+    uint64_t total = 0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (f) { char ln[256]; while (fgets(ln, sizeof ln, f)) if (!strncmp(ln, "MemTotal:", 9)) { total = strtoull(ln + 9, NULL, 10) << 10; break; } fclose(f); }
+    if (!total) { long pg = sysconf(_SC_PAGESIZE), n = sysconf(_SC_PHYS_PAGES); if (pg > 0 && n > 0) total = (uint64_t)pg * (uint64_t)n; }
+    atomic_compare_exchange_strong(&cached, &(uint64_t){0}, total ? total : 1);
+    return total;
+}
+#endif
+
+uint64_t app_pool(void) {
+    static _Atomic uint64_t cached;   // 0 = not computed
+    uint64_t v = atomic_load(&cached); if (v) return v;
+    uint64_t eff = (uint64_t)APP_POOL;
+    uint64_t ov = env_app_pool_mb();
+    if (ov) eff = ov;   // explicit DM_APP_POOL_MB cap override: no host-RAM scaling on top
+#if defined(__ANDROID__)
+    else {
+        uint64_t total = host_total_ram_bytes();
+        if (total) {
+            // leave headroom against Android lmkd + GPU + host + system; cap the pool at a safe share of RAM
+            uint64_t reserve = total / 4; if (reserve < (UINT64_C(1) << 30)) reserve = UINT64_C(1) << 30;
+            uint64_t ceiling = total > reserve + APP_POOL_MIN ? total - reserve : 0;
+            uint64_t target = total * 3 / 8;       // ~3 GB on an 8 GB device, leaving ~5 GB; scales with RAM
+            target -= target % APP_POOL_MIN;
+            uint64_t scaled = target < ceiling ? target : ceiling;
+            if (scaled > eff) eff = scaled;        // raise a too-small provisional pool on a big-RAM device
+            if (ceiling && eff > ceiling) eff = ceiling;   // never exceed the safe share
+        }
+    }
+#endif
+    if (eff < APP_POOL_MIN) eff = APP_POOL_MIN;
+    eff -= eff % APP_POOL_MIN;   // 2 MB alignment
+    uint64_t exp = 0; atomic_compare_exchange_strong(&cached, &exp, eff);
+    return atomic_load(&cached);
+}
+
+// The total GetInfo TotalMemorySize / TotalNonSystemMemorySize report: the pool (app_pool), or a smaller value where the profile's low_ram_app_pool_mb applies (Android, its low-RAM
+// keys, vka_lowram.h). The SDK sizes its cache of freed pages from the total it reads at startup, so a smaller total keeps that cache small. Only the report changes: SetHeapSize and the
+// map limit keep the pool, so no map is refused below it, and used memory is reported as is. (DM_APP_POOL_MB now sets the pool itself, app_pool().)
 // A memory read whose used memory comes within 64 MiB of the reported total lifts it to the pool for the session (one line). hle_nvn.c's sparse-pool rule keeps app_pool
 #if defined(__ANDROID__)   // the Vulkan replay's (vka_tex.c), when it is linked in
 __attribute__((weak)) int vka_low_ram_app_pool_mb(void);
@@ -108,13 +166,14 @@ static _Atomic uint64_t g_rep_total;   // 0 until the first read
 static uint64_t reported_total(void) {
     uint64_t t = atomic_load(&g_rep_total);
     if (t) return t;
-    const char *e = getenv("DM_APP_POOL_MB"); long long mb = e && *e ? atoll(e) : 0;
-    int lr = mb > 0 ? 0 : LOW_RAM_APP_POOL_MB();
-    uint64_t low = mb > 0 ? (uint64_t)mb << 20 : (uint64_t)lr << 20, exp = 0;
-    t = low && low < APP_POOL ? low : APP_POOL;
-    if (atomic_compare_exchange_strong(&g_rep_total, &exp, t) && (mb > 0 || DM_GAME_LOW_RAM_APP_POOL_MB))   // a profile without the key and no switch: no line
-        LOG("[mem] reported total %.2f GB, application pool %.2f GB (%s)", t / 1073741824.0, APP_POOL / 1073741824.0,
-            mb > 0 ? "DM_APP_POOL_MB" : lr > 0 ? "the profile's low_ram_app_pool_mb: the low-RAM keys apply" : "the low-RAM keys do not apply");
+    uint64_t pool = app_pool();
+    const char *e = getenv("DM_APP_POOL_MB"); int has_ov = e && *e && atoll(e) > 0;   // DM_APP_POOL_MB sets the pool itself; no separate total-lowering on top
+    int lr = has_ov ? 0 : LOW_RAM_APP_POOL_MB();
+    uint64_t low = (uint64_t)lr << 20, exp = 0;
+    t = low && low < pool ? low : pool;
+    if (atomic_compare_exchange_strong(&g_rep_total, &exp, t) && (has_ov || lr || DM_GAME_LOW_RAM_APP_POOL_MB))   // a profile without the key and no switch: no line
+        LOG("[mem] reported total %.2f GB, application pool %.2f GB (%s)", t / 1073741824.0, pool / 1073741824.0,
+            has_ov ? "DM_APP_POOL_MB" : lr > 0 ? "the profile's low_ram_app_pool_mb: the low-RAM keys apply" : "the low-RAM keys do not apply");
     return atomic_load(&g_rep_total);
 }
 static size_t image_bytes(void) { size_t n = 0; for (int i = 0; i < g_nmod; i++) if (!g_mod[i].nro) n += g_mod[i].size;   // an NRO lives in memory the game allocated (its image and bss buffers)
@@ -601,11 +660,12 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         uint64_t bss = big_bss_bytes(), image = image_bytes(), base = base_used_bytes();
         uint64_t alias = DM_GAME_MEM_MAP_LIMIT ? (uint64_t)atomic_load(&g_alias_mapped) : 0;
         uint64_t charged = base + alias;
-        if (charged > APP_POOL || size > APP_POOL - charged) {   // ResultLimitReached; games retry in 2 MB decrements
+        uint64_t pool = app_pool();
+        if (charged > pool || size > pool - charged) {   // ResultLimitReached; games retry in 2 MB decrements
             static int once; if (!once++) LOG("[mem] SetHeapSize %#zx + base %#llx (modules %#zx, mem_used %#llx, bss %#llx) + alias %#llx > app pool %#llx",
                                               size, (unsigned long long)base, (size_t)(image >= bss ? image - bss : 0),
                                               (unsigned long long)DM_GAME_MEM_USED, (unsigned long long)bss,
-                                              (unsigned long long)alias, (unsigned long long)APP_POOL);
+                                              (unsigned long long)alias, (unsigned long long)pool);
             pthread_mutex_unlock(&g_map_lock); regs[0] = 0x10801; return 0;
         }
         int rc = 0;
@@ -759,7 +819,7 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         // On for every game (profile mem_map_limit off turns it off): Mario Kart World's heap sizes its free space by total − used and let no block go without it, so mapped memory grew race by race.
         // Ace Attorney Investigations Collection (Switch 1, not supported) maps a little more than the 1 GB pool its profile reports
         if (DM_GAME_MEM_MAP_LIMIT && num == 0x2C) {
-            int64_t room = (int64_t)APP_POOL - (int64_t)(g_heap_cur + base_used_bytes()) - atomic_load(&g_alias_mapped);
+            int64_t room = (int64_t)app_pool() - (int64_t)(g_heap_cur + base_used_bytes()) - atomic_load(&g_alias_mapped);
             if (need && need > room) {
                 pthread_mutex_unlock(&g_map_lock);
                 static _Atomic int nref; if (atomic_fetch_add(&nref, 1) < 8) LOG("[mem] MapPhysicalMemory +%#zx refused: %.2f GB mapped, the application pool is full (ResultLimitReached, the SDK frees cached pages and retries)",
@@ -806,8 +866,8 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         { int64_t d = unmapped_bits ? unmap_d : alias_pages(off, size, commit) * 4096, before = atomic_fetch_add(&g_alias_mapped, d), after = before + d;
           pthread_mutex_unlock(&g_map_lock);
           if (before >> 28 != after >> 28) { uint64_t rt = reported_total(); char t[48] = "";
-              if (rt != APP_POOL) snprintf(t, sizeof t, ", reported total %.2f GB", rt / 1073741824.0);
-              LOG("[mem] alias region mapped %.2f GB (application pool %.2f GB%s)", after / 1073741824.0, APP_POOL / 1073741824.0, t); } }
+              if (rt != app_pool()) snprintf(t, sizeof t, ", reported total %.2f GB", rt / 1073741824.0);
+              LOG("[mem] alias region mapped %.2f GB (application pool %.2f GB%s)", after / 1073741824.0, app_pool() / 1073741824.0, t); } }
         regs[0] = 0; return 0;
     }
     case 0x26: {  // Break(reason, ptr, size): SDK fatal abort
@@ -840,9 +900,10 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
             if (DM_GAME_MEM_MAP_LIMIT) used += (uint64_t)atomic_load(&g_alias_mapped);
             // a reported total below the pool (reported_total, above): used memory is the true value; within 64 MiB of that total, the total is lifted to the pool for the session
             uint64_t rt = reported_total();
-            if (rt < APP_POOL && used + REP_LIFT_MARGIN > rt) {
-                atomic_store(&g_rep_total, APP_POOL);
-                LOG("[mem] reported total lifted %.2f -> %.2f GB: Used %.2f GB; trigger GetInfo id %llu", rt / 1073741824.0, APP_POOL / 1073741824.0,
+            uint64_t pool = app_pool();
+            if (rt < pool && used + REP_LIFT_MARGIN > rt) {
+                atomic_store(&g_rep_total, pool);
+                LOG("[mem] reported total lifted %.2f -> %.2f GB: Used %.2f GB; trigger GetInfo id %llu", rt / 1073741824.0, pool / 1073741824.0,
                     used / 1073741824.0, (unsigned long long)id);
             }
             v = id == I_TotalMem || id == I_TotalNonSys ? reported_total() : used;
