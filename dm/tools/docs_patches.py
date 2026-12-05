@@ -268,6 +268,14 @@ OTHER_BASE = 0x8000000   # where the dry run puts a MATCH_FRAME_STEP rule's othe
                           # within a b's reach (128 MB) of a main's sites below it and of up to six other functions above
 
 
+def anchor_description(rule):
+    if 'locate' in rule:
+        return rule.get('anchor', 'its image-anchored locator')
+    if 'calls' in rule:
+        return f'the one function that calls `{rule["calls"]}`'
+    return f'the unique {rule["size"]:#x}-byte function with the reviewed fingerprint'
+
+
 def frame_step_sites(fn, base=0, others=(), found=None):   # (offset, reason) of each site a FRAME_STEP function (or a MATCH_FRAME_STEP stub, its function at base) writes, whether it marks a
     pos, puts = [0x6000000], []                    # render-scale stub, the sites in each of the rule's other functions ({label: [(offset, reason)]}) and the capabilities it declares
     def emit(w): pos[0] += 4
@@ -294,6 +302,7 @@ def host_rows(builds):   # {build ID: [(file, line, what)]}: rows and checks of 
             if m: table = m.group(1)
             if line.lstrip().startswith('}'): table = None
             for m in re.finditer(r'"([0-9a-f]{32})"', line):
+                if m.group(1) == '0' * 32: continue   # a memset template in a diagnostic probe (vka_tex.c's R8 samples), not a build ID
                 strings = re.findall(r'"([^"]*)"', line)
                 what = TABLES.get(table, table) if table else 'build check'
                 label = strings[1] if table == 'k_locks' and len(strings) > 1 else ''
@@ -408,9 +417,9 @@ def page():
                 lines.append(f'- **function-matched** (`{module}` of builds without CUTS): {r["name"]}: {len(fns)} function{"s" * (len(fns) > 1)}, {ncut} cut{"s" * (ncut > 1)}')
         for module, rules in mfs.items():
             for i, r in enumerate(rules):
-                if 'calls' in r:   # anchored: its sites on the reviewed builds
+                if 'calls' in r or 'locate' in r:   # anchored: its sites on the reviewed builds
                     got = [frame_step_sites(r['stub'], found=f) for f in r['reviewed']]; n_fs += len(got[0][0]) * (i == 0); caps_a = got[0][3]
-                    lines.append(f'- **anchored frame step** (`{module}` of builds without FRAME_STEP): {r["name"]}: the one function that calls `{r["calls"]}`, its sites checked in each build\'s code; '
+                    lines.append(f'- **anchored frame step** (`{module}` of builds without FRAME_STEP): {r["name"]}: {anchor_description(r)}, its sites checked in each build\'s code; '
                                  + 'on the reviewed builds ' + '; '.join(', '.join(f'`+{off:#x}`' for off, _ in g[0]) for g in got) + ' in it'
                                  + (f'; launcher capabilities: {", ".join(caps_a)}' if caps_a else ''))
                     continue
@@ -422,10 +431,10 @@ def page():
                              + (f'; launcher capabilities: {", ".join(fs_caps)}' if fs_caps else ''))
         for module, rules in mst.items():
             for i, r in enumerate(rules):
-                if 'calls' in r:
+                if 'calls' in r or 'locate' in r:
                     got = [frame_step_sites(r['stub'], found=f) for f in r['reviewed']]
                     n_fs += len(got[0][0]) * (i == 0)
-                    lines.append(f'- **anchored stub** (`{module}` of builds without STUBS): {r["name"]}: the one function that calls `{r["calls"]}`, '
+                    lines.append(f'- **anchored stub** (`{module}` of builds without STUBS): {r["name"]}: {anchor_description(r)}, '
                                  + 'on the reviewed builds ' + '; '.join(', '.join(f'`+{off:#x}`' for off, _ in g[0]) for g in got) + ' in it')
                     continue
                 sites, _, in_others, _ = frame_step_sites(r['stub'], others=r.get('others', {}))

@@ -142,7 +142,7 @@ class Registry(unittest.TestCase):
                     if 'fps_required' in rule:
                         self.assertEqual(kind, 'MATCH_STUBS'); self.assertIsInstance(rule['fps_required'], bool)
                     validate_stub({k: v for k, v in rule.items() if k != 'fps_required'})
-                    if 'calls' in rule:   # anchored: with each reviewed result of its find, the stub writes at the function's start plus the offset it found
+                    if 'calls' in rule or 'locate' in rule:   # anchored: with each reviewed result of its find/locate, the stub writes at the function's start plus the offset it found
                         for found in rule['reviewed']:
                             sites, _, _, _ = docs_patches.frame_step_sites(rule['stub'], base=0x100000, found=found)
                             self.assertTrue(sites, f'{p}: {rule["name"]} writes no site')

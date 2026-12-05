@@ -221,6 +221,26 @@ class Matching(unittest.TestCase):
         for bad in (dict(stub, reviewed=[]), dict(stub, size=8), {k: v for k, v in stub.items() if k != 'reviewed'}, dict(stub, find=None)):
             with self.assertRaises(ValueError): locate_stub(img, 0x2000, [bad], messages.append)
 
+    def test_image_anchored_stub_rule(self):
+        # Image-anchored rules locate functions without .eh_frame FDEs, fail closed on bad bounds or MatchError, and reject malformed specs.
+        from nso_match import locate_stub
+        img = image({0x100: [MOV, RET]})
+        rule = dict(name='no-fde', anchor='by reflection', locate=lambda m: (0x300, {'off': 4}), stub=lambda ctx: None, reviewed=[{'off': 4}])
+        messages = []
+        self.assertEqual(locate_stub(img, 0x2000, [rule], messages.append), (rule, 0x300, {}, {'off': 4}))
+        self.assertIn('(by reflection)', messages[0])
+        for bad_loc, why in (
+            (lambda m: (_ for _ in ()).throw(MatchError('missing class')), 'missing class'),
+            (lambda m: 0x300, 'must return'),
+            (lambda m: (0x302, {}), 'outside text'),
+            (lambda m: (0x2000, {}), 'outside text'),
+        ):
+            messages = []
+            self.assertIsNone(locate_stub(img, 0x2000, [dict(rule, locate=bad_loc)], messages.append))
+            self.assertIn(why, messages[0]); self.assertTrue(messages[0].startswith('[RED] '), messages)
+        for bad in (dict(rule, reviewed=[]), dict(rule, locate=None), dict(rule, anchor=''), {k: v for k, v in rule.items() if k != 'reviewed'}):
+            with self.assertRaises(ValueError): locate_stub(img, 0x2000, [bad], lambda _: None)
+
     def test_function_view_reads_registers_and_branches(self):
         from nso_match import Function
         img = image({0x100: [0xaa1003e0, 0x1e300a31, 0x54000040, NOP, RET]})   # mov x0,x16; fmul s17,s17,s16; b.eq +8

@@ -275,7 +275,26 @@ def validate_stub(rule):
     others = {label: {size, fingerprints}} names more functions the stub patches or depends on (fields it reads), each found the same way (ctx.others[label], None when not
     exactly one matches); called_by identifies a short ambiguous callee through a direct bl in a uniquely matched caller. Or anchored: {name, calls, find, stub, reviewed}, the one
     function that calls the imported symbol calls; find(fn) (a Function) returns what the stub needs (ctx.found) after checking its assumptions, or raises MatchError; reviewed
-    lists what find returned on the builds checked by hand (the binding page and the tests run the stub with each)"""
+    lists what find returned on the builds checked by hand (the binding page and the tests run the stub with each). Or image-anchored: {name, locate, stub, reviewed[, anchor][, others]},
+    for a function with no unwind entry: locate(module) returns (start, found) (or (start, found, {label: start}) with others = [labels]) after checking its assumptions, or raises
+    MatchError; reviewed lists what locate returned on the builds checked by hand"""
+    if 'locate' in rule:
+        required = {'name', 'locate', 'stub', 'reviewed'}
+        if not required <= rule.keys() <= required | {'others', 'anchor'}:
+            raise ValueError('an image-anchored stub rule needs name, locate, stub and reviewed (and may name anchor or others)')
+        if not isinstance(rule['reviewed'], (list, tuple)) or not rule['reviewed']:
+            raise ValueError('an image-anchored stub rule lists what locate returned on the reviewed builds')
+        if not rule['name']: raise ValueError('an image-anchored stub rule needs a name')
+        if not callable(rule['locate']) or not callable(rule['stub']):
+            raise ValueError('an image-anchored stub rule\'s locate and stub must be functions')
+        if 'anchor' in rule and (not isinstance(rule['anchor'], str) or not rule['anchor']):
+            raise ValueError('an image-anchored stub rule anchor must be a non-empty string')
+        if 'others' in rule:
+            labels = rule['others']
+            if (not isinstance(labels, (list, tuple)) or not labels or len(set(labels)) != len(labels)
+                    or any(not isinstance(label, str) or not label for label in labels)):
+                raise ValueError('an image-anchored stub rule\'s others must be distinct non-empty labels')
+        return
     if 'calls' in rule:
         if set(rule) != {'name', 'calls', 'find', 'stub', 'reviewed'}: raise ValueError('an anchored frame-step rule needs name, calls, find, stub and reviewed, and nothing else')
         if not isinstance(rule['reviewed'], (list, tuple)) or not rule['reviewed']: raise ValueError('an anchored frame-step rule lists what find returned on the reviewed builds')
@@ -297,7 +316,7 @@ def validate_stub(rule):
 def locate_stub(image, text_end, rules, report=print):
     """(rule, function start, others, found) of the one frame-step rule that matches, or None with a red line. Rules are one patch's reviewed implementations (one name): exactly one
     must match. others maps each of the rule's other functions to its start, or to None with a red line when not exactly one matches: the stub leaves that part out, the rest still
-    goes in. found is what an anchored rule's find returned (None for a fingerprinted rule)"""
+    goes in. found is what an anchored rule's find or locate returned (None for a fingerprinted rule)"""
     if not rules: return None
     for rule in rules: validate_stub(rule)
     names = {rule['name'] for rule in rules}
@@ -309,19 +328,45 @@ def locate_stub(image, text_end, rules, report=print):
     found, misses = [], []
     for i, rule in enumerate(rules, 1):
         try:
-            if 'calls' in rule:
+            if 'locate' in rule:
+                res = rule['locate'](module)
+                if 'others' in rule:
+                    if not isinstance(res, tuple) or len(res) != 3 or not isinstance(res[2], dict):
+                        raise MatchError('image-anchored rule with others must return (start, found, {label: start})')
+                    start, got, located_others = res
+                else:
+                    if not isinstance(res, tuple) or len(res) != 2:
+                        raise MatchError('image-anchored rule must return (start, found)')
+                    start, got, located_others = res[0], res[1], {}
+                if not isinstance(start, int) or start % 4 or not 0 <= start < module.text_end:
+                    raise MatchError(f'located start {start!r} is outside text')
+                if 'others' in rule:
+                    want = list(rule['others'])
+                    if set(located_others) != set(want):
+                        raise MatchError(f'anchored others mismatch: got {sorted(located_others)}, need {sorted(want)}')
+                    for label in want:
+                        fn_start = located_others[label]
+                        if not isinstance(fn_start, int) or fn_start % 4 or not 0 <= fn_start < module.text_end:
+                            raise MatchError(f'{label}: {fn_start!r} is outside text')
+                    located_others = {label: located_others[label] for label in want}
+                found.append((i, rule, start, got, located_others))
+            elif 'calls' in rule:
                 callers = module.callers(rule['calls'])
                 if len(callers) != 1: raise MatchError(f'{len(callers)} functions call {rule["calls"]} (need exactly one)')
                 (start, calls), = callers.items()
-                found.append((i, rule, start, rule['find'](Function(module, start, calls))))
-            else: found.append((i, rule, module.locate_rule(rule), None))
+                found.append((i, rule, start, rule['find'](Function(module, start, calls)), {}))
+            else: found.append((i, rule, module.locate_rule(rule), None, None))
         except MatchError as e: misses.append(str(e))
     if len(found) != 1:
         report(f'[RED] frame step {name!r} skipped: ' + (f'{len(found)} implementations match (need exactly one)' if found else '; '.join(misses)))
         return None
-    (i, rule, start, got), = found
-    report(f'frame step {name!r}: matched the function at {start:#x}' + (f' (the one that calls {rule["calls"]})' if 'calls' in rule else '')
+    (i, rule, start, got, located_others), = found
+    how = f' (the one that calls {rule["calls"]})' if 'calls' in rule else f' ({rule["anchor"]})' if 'anchor' in rule else ''
+    report(f'frame step {name!r}: matched the function at {start:#x}{how}'
            + (f' (implementation {i} of {len(rules)})' if len(rules) > 1 else ''))
+    if located_others is not None:
+        for label, at in located_others.items(): report(f'frame step {name!r}: {label} at {at:#x}')
+        return rule, start, located_others, got
     others = {}
     for label, fn in rule.get('others', {}).items():
         try:
