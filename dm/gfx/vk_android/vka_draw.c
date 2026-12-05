@@ -30,6 +30,7 @@ static int g_vin_skip = 1;             // DM_VK_VIN_SKIP (vin_build_kept)
 static int g_inst_on;   // DM_VK_INSTANCE (the instanced runs below)
 static int g_push_dedup = 1, g_push_delta = 1, g_tex_retype = 1, g_fout_retype = 1, g_shader_stats, g_table_premake = 1;
 static int g_ub_defer = 1, g_bc_rt = 1, g_rp_area = 1, g_lrz_touch, g_bar_keep = 1, g_xp_scissor, g_img_retype = 1, g_class_log, g_walk_memo = 1, g_write_memo = 1, g_ubo_split = 1, g_discard_ops = 1, g_ds_store_none = 1, g_tbdr_load_dc_en = 1, g_tbdr_store_dc_en = 1, g_tbdr_clear_promote = 1, g_rd_gw = 1;
+static int g_rp_bar_narrow = 0;
 enum { NDISC = 32 };
 static struct { uint64_t serial; uint8_t mask; } g_disc[NDISC];   // bit 0: colour/depth discarded, bit 1: stencil discarded
 static vka_pass_hints g_pass_hints;
@@ -528,6 +529,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_bar_keep = VKA_ENV("DM_VK_BAR_KEEP", 1);
     g_xp_scissor = VKA_ENV("DM_VK_XP_SCISSOR", 0);
     g_img_retype = VKA_ENV("DM_VK_IMG_RETYPE", 1);
+    g_rp_bar_narrow = VKA_ENV("DM_VK_RP_BAR_NARROW", 0) != 0;
     g_class_log = VKA_ENV("DM_VK_CLASS_LOG", 0);
     memset(g_disc, 0, sizeof g_disc);
     memset(&g_pass_hints, 0, sizeof g_pass_hints);
@@ -848,7 +850,8 @@ void vka_rp_end(void) {
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     vka_cr_pass_end();   // GPU conditional rendering must close before ending the pass
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
-    vka_barrier(g_cb);   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
+    if (g_rp_bar_narrow && !R.swrite && !R.classic) vka_barrier_rp(g_cb, R.nci > 0, R.df != VK_FORMAT_UNDEFINED || R.sf != VK_FORMAT_UNDEFINED);   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
+    else vka_barrier(g_cb);   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
     vka_cr_after_pass();   // batch-copy completed occlusion queries into conditional render buffer outside pass
     vka_xp_ts(g_cb, 1);
     bcrt_flush();        // block-compressed targets drawn through shadows: their blocks back (bcrt_attach)
@@ -2044,6 +2047,9 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 if (ubo_patch) {
                     for (uint32_t u = 0; u < m->ubo_n; u++) {
                         uint16_t i = m->ubo_wi[u];
+                        if (!UB.n && r[i].what == VKA_R_BUF && r[i].addr && r[i].addr == m->ad[i] &&
+                            r[i].size && r[i].size == m->bi[i].range && m->bi[i].buffer != VK_NULL_HANDLE)
+                            continue;
                         uint32_t idx = base + i;
                         int storage = (r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
                         g_w.ad[idx] = r[i].what == VKA_R_BUF ? r[i].addr : 0;

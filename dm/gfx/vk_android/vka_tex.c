@@ -168,6 +168,22 @@ void vka_barrier_at(VkCommandBuffer cb, const char *file, int line) {
     if (vka_gp_active) vka_gp_mark(cb, file, line);
     vka_xp_ts(cb, 8);
 }
+void vka_barrier_rp_at(VkCommandBuffer cb, int has_color, int has_ds, const char *file, int line) {
+    if (!has_color && !has_ds) { vka_barrier_at(cb, file, line); return; }
+    vka_n_bar++;
+    { extern uint64_t vka_disp_cleared; VkCommandBuffer p = cb; if (cb && atomic_compare_exchange_strong(&vka_disp_pend, &p, VK_NULL_HANDLE)) vka_disp_cleared++; }
+    VkPipelineStageFlags src = (has_color ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : 0) | (has_ds ? (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT) : 0);
+    VkPipelineStageFlags dst = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    if (V.tess) dst |= VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT;
+    if (V.geom) dst |= VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT;
+    VkAccessFlags sa = (has_color ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0) | (has_ds ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0);
+    VkAccessFlags da = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = sa, .dstAccessMask = da};
+    vk.vkCmdPipelineBarrier(cb, src, dst, 0, 1, &mb, 0, NULL, 0, NULL);
+    vka_gbar_rp_settled(cb);
+    if (vka_gp_active) vka_gp_mark(cb, file, line);
+    vka_xp_ts(cb, 8);
+}
 void vka_img_barrier(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to) {
     VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
         .oldLayout = from, .newLayout = to, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = img,
@@ -1202,12 +1218,11 @@ static int img_edges_clean(vka_img *im) {
                                   (unsigned long long)im->serial, im->w, im->h, im->d.format, (unsigned long long)g_edge_skips);
     return 1;
 }
-static uint64_t unchanged_skip_max_bytes(void) {
-    int kb = VKA_ENV("DM_VK_TEX_UNCHANGED_MAX_KB", 128);
-    return kb > 0 ? (uint64_t)kb << 10 : 0;
-}
+static int g_uc_skip_on = 1, g_reg_dedup_on = 1;
+static uint64_t g_uc_max_bytes = 128u << 10;
+static uint64_t unchanged_skip_max_bytes(void) { return g_uc_max_bytes; }
 static int unchanged_skip_elig(vka_img *im) {
-    if (!VKA_ENV("DM_VK_TEX_UNCHANGED_SKIP", 1)) return 0;
+    if (!g_uc_skip_on) return 0;
     if (!im || im->gpu_owned || im->is_video || im->vpool || im->par || im->nkids) return 0;
     if (im->bc_alias || im->bc_has_alias || im->m.z || im->rs || im->samples != 1) return 0;
     if (im->d.flags & (NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_SPARSE)) return 0;
@@ -3255,7 +3270,7 @@ void mtl_tex_write_region(const tex_t *t, unsigned level, unsigned layer0, const
         pthread_mutex_unlock(&g_tmu);
         return;
     }
-    int reg_dedup = VKA_ENV("DM_VK_TEX_REG_DEDUP", 1) != 0;
+    int reg_dedup = g_reg_dedup_on;
     for (int z = 0; z < nz; z++) {
         uint32_t layer = layer0 + (unsigned)(r->zoffset + z);
         if (reg_dedup) {
@@ -4501,6 +4516,9 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     if (atomic_load_explicit(&g_bl_busy, memory_order_relaxed)) vka_tex_blwb_done(vka_done());
     nvn_pool_use(1);   // the re-uploads below read guest storage: no pool is finalized (and unmapped) under them. Taken before g_tmu, as write_tex does
     pthread_mutex_lock(&g_tmu);
+    g_uc_skip_on = VKA_ENV("DM_VK_TEX_UNCHANGED_SKIP", 1) != 0;
+    { int kb = VKA_ENV("DM_VK_TEX_UNCHANGED_MAX_KB", 128); g_uc_max_bytes = kb > 0 ? (uint64_t)kb << 10 : 0; }
+    g_reg_dedup_on = VKA_ENV("DM_VK_TEX_REG_DEDUP", 1) != 0;
     pfb_consume_locked();   // the texture IDs read through the pool in submissions done: their images stamped used, null slots written again with their images ("Texture pool reads")
     vka_tex_prune_locked();   // (the limit measured again every 60 frames; nothing to do under it)
     int n_up = 0;
@@ -4555,7 +4573,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                     unref_locked(im);
                     continue;
                 }
-            } else if (!lin_elig && VKA_ENV("DM_VK_TEX_UNCHANGED_SKIP", 1) && VKA_ENV("DM_VK_TEX_REG_DEDUP", 1) &&
+            } else if (!lin_elig && g_uc_skip_on && g_reg_dedup_on &&
                        !im->bc_alias && !im->bc_has_alias && !im->m.z && !im->rs && im->samples == 1 &&
                        w->size > 0 && w->size <= unchanged_skip_max_bytes()) {
                 uint64_t h1 = 0, h2 = 0;

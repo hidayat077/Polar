@@ -890,7 +890,7 @@ static const vseg_t *lookup(uintptr_t a, vseg_t *tmp) {   // the segment (physic
     lcache *c;
     if (__builtin_thread_pointer() == atomic_load_explicit(&g_rlc_tp, memory_order_relaxed)) c = &g_rlc;
     else { c = t_lc; if (!c) c = t_lc = calloc(1, sizeof *c); }
-    uint64_t gen = atomic_load_explicit(&g_sg_gen, memory_order_acquire);
+    uint64_t gen = atomic_load_explicit(&g_sg_gen, memory_order_relaxed);
     vseg_t *e = NULL;
     if (c) {
         if (c->gen == gen) {
