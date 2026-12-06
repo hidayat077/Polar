@@ -128,6 +128,10 @@ final class Prefs {
     /** null: back to Default (follows Settings) */
     static void padMap(Context c, String titleId, String spec) { put(c, gameKey("pad_map", titleId), spec); }
 
+    /** Universal Settings › Controls › Game touchscreen (on by default): when off, touches outside on-screen controls are dropped so they do not press the Switch touchscreen */
+    static boolean touchscreen(Context c) { return of(c).getBoolean("touchscreen", true); }
+    static void touchscreen(Context c, boolean on) { of(c).edit().putBoolean("touchscreen", on).commit(); }
+
     /** Game settings › Display (per game): false = Fit (keep aspect, letterboxed; the default), true = Stretch to screen (DM_VK_STRETCH=1: the picture fills the display) */
     /** Settings › Screen rotation: false = Landscape (the default: the game window is locked to landscape on a phone), true = Automatic (no orientation request, the window follows the display, portrait too) */
     static final String[] ROTATION_NAMES = {"Landscape", "Automatic"};

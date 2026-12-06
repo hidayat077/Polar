@@ -77,6 +77,15 @@ public final class TouchLayoutSpecJvmTest {
                 "x", "x");
         check(healed.screenFor("22x10", false).visibleCount() >= 1, "heals all-hidden screen");
 
+        // Touch control grab hit-test radii (Button 1.0x, D-pad 1.3x, Stick 1.4x)
+        check(TouchLayoutSpec.hitsControl(TouchLayoutSpec.KIND_BUTTON, 100f, 100f, 25f, 125f, 100f), "button inside 1.0r");
+        check(!TouchLayoutSpec.hitsControl(TouchLayoutSpec.KIND_BUTTON, 100f, 100f, 25f, 126f, 100f), "button outside 1.0r");
+        check(TouchLayoutSpec.hitsControl(TouchLayoutSpec.KIND_DPAD, 100f, 100f, 50f, 164f, 100f), "dpad inside 1.3r");
+        check(!TouchLayoutSpec.hitsControl(TouchLayoutSpec.KIND_DPAD, 100f, 100f, 50f, 166f, 100f), "dpad outside 1.3r");
+        check(TouchLayoutSpec.hitsControl(TouchLayoutSpec.KIND_STICK, 100f, 100f, 60f, 183f, 100f), "stick inside 1.4r");
+        check(!TouchLayoutSpec.hitsControl(TouchLayoutSpec.KIND_STICK, 100f, 100f, 60f, 185f, 100f), "stick outside 1.4r");
+        check(!TouchLayoutSpec.hitsControl(TouchLayoutSpec.KIND_BUTTON, 100f, 100f, 0f, 100f, 100f), "zero radius never hits");
+
         System.out.println("ok");
     }
 }

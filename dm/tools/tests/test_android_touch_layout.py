@@ -36,9 +36,16 @@ class Integration(unittest.TestCase):
         ga = (SRC / 'GameActivity.java').read_text(encoding='utf-8')
         gs = (SRC / 'GameSettings.java').read_text(encoding='utf-8')
         ma = (SRC / 'MainActivity.java').read_text(encoding='utf-8')
+        pr = (SRC / 'Prefs.java').read_text(encoding='utf-8')
+        tc = (SRC / 'TouchControls.java').read_text(encoding='utf-8')
         self.assertIn('controls.setTitleId(id);', ga)
+        self.assertIn('controls.setTouchscreen(Prefs.touchscreen(this));', ga)
         self.assertIn('TouchLayoutUi.forGame(a, g, again)', gs)
         self.assertIn('TouchLayoutUi.forGlobalSettings(this, null)', ma)
+        self.assertIn('"Game touchscreen"', ma)
+        self.assertIn('getBoolean("touchscreen", true)', pr)
+        self.assertIn('void setTouchscreen(boolean on)', tc)
+        self.assertIn('Prefs.touchscreen(ctx, v)', tc)
 
 
 if __name__ == '__main__':

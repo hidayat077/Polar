@@ -57,6 +57,8 @@ final class TouchControls extends View {
     private boolean shown = true, gamepad;
     private boolean button = true;   // the show / hide button is there (toggleButton): without it the controls are never hidden by it
     private boolean clean;         // the clean picture: nothing drawn, every touch is the game's
+    private boolean touchscreen = true;   // universal Settings › Controls › Game touchscreen
+    private final java.util.HashSet<Integer> ignoredPointers = new java.util.HashSet<>();
     private int mode = MODE_AUTO;   // the "On-screen controls" setting (setMode)
     private float opacity, scale;
     private boolean haptics;
@@ -174,6 +176,14 @@ final class TouchControls extends View {
         clean = hidden;
         apply();
         invalidate();
+    }
+
+    /** Universal Settings › Controls › Game touchscreen: when off, touches that miss on-screen controls are not sent to the game's touchscreen */
+    void setTouchscreen(boolean on) {
+        if (touchscreen == on) return;
+        touchscreen = on;
+        ignoredPointers.clear();
+        note("game touchscreen " + (on ? "enabled" : "disabled"));
     }
 
     boolean normalVisible() { return mode == MODE_ON || mode == MODE_AUTO && !gamepad; }
@@ -818,12 +828,23 @@ final class TouchControls extends View {
     // ---- Touches: the show / hide button is the launcher's; every other pointer goes to the host ----
     private void send(int action, int id, float x, float y) { if (input) Native.touch(action, id, x / getWidth(), y / getHeight()); }
 
+    private boolean hitsControl(float x, float y) {
+        for (int i = 0; i < n; i++) {
+            if (TouchLayoutSpec.hitsControl(kind[i], cx[i], cy[i], r[i], x, y)) return true;
+        }
+        return false;
+    }
+
     private boolean onToggle(float x, float y) { float dx = x - tx, dy = y - ty, g = tr * 2.4f; return button && visible() && dx * dx + dy * dy <= g * g; }   // 24 units: a 48 dp target
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (editing) return editTouch(e);
         int act = e.getActionMasked();
-        if (clean) {   // nothing is drawn; every touch in the picture is the game's touchscreen
+        if (clean) {   // nothing is drawn; every touch in the picture is the game's touchscreen (unless touchscreen is disabled)
+            if (!touchscreen) {
+                if (act == MotionEvent.ACTION_CANCEL) ignoredPointers.clear();
+                return true;
+            }
             switch (act) {
                 case MotionEvent.ACTION_DOWN:
                 case MotionEvent.ACTION_POINTER_DOWN:
@@ -848,17 +869,25 @@ final class TouchControls extends View {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex(), id = e.getPointerId(i);
-                if (toggleId < 0 && onToggle(e.getX(i), e.getY(i))) {
+                float px = e.getX(i), py = e.getY(i);
+                if (toggleId < 0 && onToggle(px, py)) {
                     toggleId = id; toggleLong = false;
                     postDelayed(longPress, 600);
                     if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     return true;
                 }
-                send(act, id, e.getX(i), e.getY(i));
+                if (!touchscreen && (!active() || !hitsControl(px, py))) {
+                    ignoredPointers.add(id);
+                    return true;
+                }
+                send(act, id, px, py);
                 break;
             }
             case MotionEvent.ACTION_MOVE:
-                for (int i = 0; i < e.getPointerCount(); i++) if (e.getPointerId(i) != toggleId) send(act, e.getPointerId(i), e.getX(i), e.getY(i));
+                for (int i = 0; i < e.getPointerCount(); i++) {
+                    int id = e.getPointerId(i);
+                    if (id != toggleId && !ignoredPointers.contains(id)) send(act, id, e.getX(i), e.getY(i));
+                }
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP: {
@@ -869,11 +898,13 @@ final class TouchControls extends View {
                     if (!toggleLong && onToggle(e.getX(i), e.getY(i))) toggle();
                     return true;
                 }
+                if (ignoredPointers.remove(id)) return true;
                 send(act, id, e.getX(i), e.getY(i));
                 break;
             }
             case MotionEvent.ACTION_CANCEL:
                 toggleId = -1;
+                ignoredPointers.clear();
                 removeCallbacks(longPress);
                 send(act, 0, 0, 0);
                 break;
@@ -1069,13 +1100,15 @@ final class TouchControls extends View {
         box.addView(mg);
         TextView ol = new TextView(ctx), sl = new TextView(ctx);
         SeekBar os = new SeekBar(ctx), ss = new SeekBar(ctx);
-        CheckBox hb = new CheckBox(ctx), lb = new CheckBox(ctx), tb = new CheckBox(ctx);
+        CheckBox hb = new CheckBox(ctx), lb = new CheckBox(ctx), tb = new CheckBox(ctx), tsb = new CheckBox(ctx);
         os.setMax(90); ss.setMax(90);
         os.setKeyProgressIncrement(5); ss.setKeyProgressIncrement(5);   // the D-pad's left / right: 5 % a press
         hb.setText(Tx.s(dev.nxnative.android.R.string.game_vibrate_on_press));
         lb.setText(Tx.s(dev.nxnative.android.R.string.game_show_the_log_over_the)); lb.setChecked(showLog(ctx));
         tb.setText(Tx.s(dev.nxnative.android.R.string.game_show_hide_button_top_centre)); tb.setChecked(button);
         tb.setOnCheckedChangeListener((b, v) -> setToggleButton(v));
+        tsb.setText("Game touchscreen"); tsb.setChecked(touchscreen);
+        tsb.setOnCheckedChangeListener((b, v) -> { Prefs.touchscreen(ctx, v); setTouchscreen(v); });
         Runnable labels = () -> { ol.setText(Tx.s(dev.nxnative.android.R.string.game_opacity_pct, os.getProgress() + 10)); sl.setText(Tx.s(dev.nxnative.android.R.string.game_size_percent, ss.getProgress() + 60)); };
         boolean[] syncing = {false};
         Runnable syncUi = () -> {
@@ -1123,11 +1156,7 @@ final class TouchControls extends View {
             syncUi.run();
             layout(getWidth(), getHeight()); invalidate(); save();
         });   // 60 % opacity, 100 % size, the tick on
-        box.addView(ol); box.addView(os); box.addView(sl); box.addView(ss); box.addView(hb); box.addView(lb); box.addView(tb); box.addView(reset);
-        android.widget.Button ed = new android.widget.Button(ctx);   // the layout editor (runs onEditStart); the picture's position is in the panel's Picture rows (positionRows)
-        ed.setText(Tx.s(dev.nxnative.android.R.string.game_edit_the_controls_layout));
-        ed.setOnClickListener(v -> startEditLayout());
-        box.addView(ed);
+        box.addView(ol); box.addView(os); box.addView(sl); box.addView(ss); box.addView(hb); box.addView(lb); box.addView(tb); box.addView(tsb); box.addView(reset);
     }
 
     /** Whether GameActivity keeps the newest log lines over the picture once the game draws (off by default; the settings dialog's last box) */

@@ -21,6 +21,7 @@ final class TouchLayoutSpec {
             LEFT = 1L << 12, UP = 1L << 13, RIGHT = 1L << 14, DOWN = 1L << 15;
     static final long ALL_BUTTONS_MASK = (1L << 16) - 1L;
 
+    static final int KIND_BUTTON = 0, KIND_STICK = 1, KIND_DPAD = 2;
     static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
     static final int BASE_COUNT = 15, MAX_CONTROLS = 24, MAX_EXTRAS = MAX_CONTROLS - BASE_COUNT;
 
@@ -193,6 +194,14 @@ final class TouchLayoutSpec {
         String s = label == null ? "" : label.trim();
         if (s.isEmpty()) return formatButtonsLabel(buttons);
         return s.length() > 14 ? s.substring(0, 14) : s;
+    }
+
+    /** Matches dm/host/android/input_map.c hit() grab factors (STICK 1.4x, DPAD 1.3x, BUTTON 1.0x). */
+    static boolean hitsControl(int kind, float cx, float cy, float r, float x, float y) {
+        if (r <= 0f) return false;
+        float grab = kind == KIND_STICK ? 1.4f : kind == KIND_DPAD ? 1.3f : 1.0f;
+        float dx = x - cx, dy = y - cy, lim = r * grab;
+        return dx * dx + dy * dy <= lim * lim;
     }
 
     static String gameProfileId(String titleId) { return PREFIX_GAME + normTitle(titleId); }

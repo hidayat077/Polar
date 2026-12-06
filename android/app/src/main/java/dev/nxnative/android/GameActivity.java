@@ -176,6 +176,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         // Auto with a gamepad connected, or Off: the handle goes with the controls (Back or a gamepad's Home button opens the panel)
         controls.onSwitch = v -> updateHandle(v);
         controls.setTitleId(id);
+        controls.setTouchscreen(Prefs.touchscreen(this));
         controls.setMode(TouchControls.mode(this, id));
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> handle.setTranslationY((b - t) * 0.3f - 70 * dp));
         // Paused (pause(): the in-game panel's Pause, or the screen coming back with pause-on-return on): the game is suspended until a tap, or A / Start on a gamepad.
@@ -1471,6 +1472,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
     @Override protected void onResume() {
         super.onResume();
+        if (controls != null) controls.setTouchscreen(Prefs.touchscreen(this));
         if (Build.VERSION.SDK_INT >= 33) {
             GameManager gm = getSystemService(GameManager.class);
             if (gm != null) gm.setGameState(new GameState(false, GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE));
