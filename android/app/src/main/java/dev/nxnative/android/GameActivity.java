@@ -62,8 +62,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private TextView overlay;
     private TextView tag, fps;   // the build tag (top left) and the frame rate with the other items (top right, Overlay) as views over the game, shown only while the host's present does not draw them (fpsTick)
     private Overlay stats;
-    private Overlay.Block tagBlock, fpsBlock;   // the build tag and the items as pixels for the host's present (fpsTick)
-    private String fpsShown;   // the text the top-right view has (Overlay.key): set again only when it changes
+    private Overlay.Block tagBlock, fpsBlock, fpsBlockBL, fpsBlockBR;   // build tag and stats blocks for the host's present (slots 0..3)
+    private String fpsShown;   // the text the stats view has (Overlay.key): set again only when it changes
+    private int lastOverlayPos = -1;
+    private final int[] inTL = new int[2], inTR = new int[2], inBL = new int[2], inBR = new int[2];
     private static Boolean overlayEnv;   // DM_OVERLAY in env.txt: overrides the setting for this run (static: a screen created again keeps it)
     private TouchControls controls;
     private SidePanel panel;
@@ -143,6 +145,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         tagPic.setTypeface(Typeface.DEFAULT_BOLD);
         tagBlock = new Overlay.Block(0, tagPic);
         fpsBlock = new Overlay.Block(1, overlayText(Gravity.TOP | Gravity.END, 0.85f));
+        fpsBlockBL = new Overlay.Block(2, overlayText(Gravity.BOTTOM | Gravity.START, 0.85f));
+        fpsBlockBR = new Overlay.Block(3, overlayText(Gravity.BOTTOM | Gravity.END, 0.85f));
         stats = new Overlay(this);
         panel = new SidePanel(this, new SidePanel.Rows() {
             @Override public void controls(LinearLayout box) { controls.controlRows(GameActivity.this, box); }
@@ -237,23 +241,45 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
      */
     private void insetOverlay(android.view.WindowInsets in) {
         android.view.RoundedCorner tl = in.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT), tr = in.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT),
-                bl = in.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_LEFT);
+                bl = in.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_LEFT), br = in.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_RIGHT);
         android.view.DisplayCutout cut = in.getDisplayCutout();
         int cl = cut == null ? 0 : cut.getSafeInsetLeft(), ct = cut == null ? 0 : cut.getSafeInsetTop(), cr = cut == null ? 0 : cut.getSafeInsetRight();
         int[] a = OverlayInset.topLeft(tl == null ? 0 : tl.getRadius(), cl, ct), b = OverlayInset.topRight(tr == null ? 0 : tr.getRadius(), cr, ct);
+        int[] c = OverlayInset.topLeft(bl == null ? 0 : bl.getRadius(), cl, 0), d = OverlayInset.topRight(br == null ? 0 : br.getRadius(), cr, 0);
+        inTL[0] = a[0]; inTL[1] = a[1]; inTR[0] = b[0]; inTR[1] = b[1]; inBL[0] = c[0]; inBL[1] = c[1]; inBR[0] = d[0]; inBR[1] = d[1];
         tagBlock.inset(a[0], a[1], 0);
         fpsBlock.inset(0, b[1], b[0]);
-        margins(tag, a[0], a[1], 0);
-        margins(fps, 0, b[1], b[0]);
-        int[] c = OverlayInset.topLeft(bl == null ? 0 : bl.getRadius(), cl, 0);   // the log block, bottom left: sideways by the corner, up by the same as a top one down
+        fpsBlockBL.inset(c[0], 0, 0, c[1]);
+        fpsBlockBR.inset(0, 0, d[0], d[1]);
+        margins(tag, a[0], a[1], 0, 0);
+        applyOverlayPos(Prefs.overlayPos(this), true);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
         if (lp.leftMargin != c[0] || lp.bottomMargin != c[1]) { lp.leftMargin = c[0]; lp.bottomMargin = c[1]; overlay.requestLayout(); }
     }
-    private static void margins(View v, int l, int t, int r) {
+    private static void margins(View v, int l, int t, int r, int b) {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
-        if (lp.leftMargin == l && lp.topMargin == t && lp.rightMargin == r) return;
-        lp.leftMargin = l; lp.topMargin = t; lp.rightMargin = r;
+        if (lp.leftMargin == l && lp.topMargin == t && lp.rightMargin == r && lp.bottomMargin == b) return;
+        lp.leftMargin = l; lp.topMargin = t; lp.rightMargin = r; lp.bottomMargin = b;
         v.requestLayout();
+    }
+    private void applyOverlayPos(int pos, boolean force) {
+        if (!force && pos == lastOverlayPos) return;
+        lastOverlayPos = pos;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) fps.getLayoutParams();
+        if (pos == Prefs.OVERLAY_TOP_LEFT) {
+            lp.gravity = Gravity.TOP | Gravity.START;
+            int tagH = tag.getHeight() > 0 ? tag.getHeight() : 0;
+            margins(fps, inTL[0], inTL[1] + tagH, 0, 0);
+        } else if (pos == Prefs.OVERLAY_BOTTOM_LEFT) {
+            lp.gravity = Gravity.BOTTOM | Gravity.START;
+            margins(fps, inBL[0], 0, 0, inBL[1]);
+        } else if (pos == Prefs.OVERLAY_BOTTOM_RIGHT) {
+            lp.gravity = Gravity.BOTTOM | Gravity.END;
+            margins(fps, 0, 0, inBR[0], inBR[1]);
+        } else {
+            lp.gravity = Gravity.TOP | Gravity.END;
+            margins(fps, 0, inTR[1], inTR[0], 0);
+        }
     }
 
     private boolean overlayOn() { return !clean && (overlayEnv != null ? overlayEnv : Prefs.overlay(this)); }
@@ -492,7 +518,20 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (stopped || paused) { ui.postDelayed(this::fpsTick, 2000); return; }   // nothing to show: no readings (thermal, battery, the host's counters) while suspended
         boolean on = overlayOn();
         CharSequence t = on ? stats.tick() : null, g = on && Prefs.overlayItem(this, "tag") ? tag.getText() : null;
-        boolean host = tagBlock.host(g) & fpsBlock.host(t);   // both every time: a block that is off empties its corner
+        int pos = Prefs.overlayPos(this);
+        applyOverlayPos(pos, false);
+        boolean host;
+        if (pos == Prefs.OVERLAY_TOP_LEFT) {
+            CharSequence combined = g != null && t != null
+                    ? new android.text.SpannableStringBuilder(g).append('\n').append(t)
+                    : g != null ? g : t;
+            host = tagBlock.host(combined) & fpsBlock.host(null) & fpsBlockBL.host(null) & fpsBlockBR.host(null);
+        } else {
+            host = tagBlock.host(g)
+                    & fpsBlock.host(pos == Prefs.OVERLAY_TOP_RIGHT ? t : null)
+                    & fpsBlockBL.host(pos == Prefs.OVERLAY_BOTTOM_LEFT ? t : null)
+                    & fpsBlockBR.host(pos == Prefs.OVERLAY_BOTTOM_RIGHT ? t : null);
+        }
         fps.setVisibility(!host && t != null ? View.VISIBLE : View.GONE);
         tag.setVisibility(!host && g != null ? View.VISIBLE : View.GONE);
         if (!host && t != null) {

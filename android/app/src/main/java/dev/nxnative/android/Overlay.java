@@ -18,6 +18,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.TextView;
 
 import java.io.File;
@@ -86,7 +88,46 @@ final class Overlay {
             box.addView(b, lp);
             items.add(b);
         }
-        master.setOnCheckedChangeListener((v, on) -> { Prefs.overlay(c, on); for (CheckBox b : items) b.setEnabled(on); });
+        CheckBox compact = new CheckBox(c);
+        compact.setText("Compact single-line mode");
+        compact.setChecked(Prefs.overlayCompact(c));
+        compact.setEnabled(master.isChecked());
+        compact.setOnCheckedChangeListener((v, on) -> Prefs.overlayCompact(c, on));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = indent;
+        box.addView(compact, clp);
+        items.add(compact);
+
+        TextView posLabel = new TextView(c);
+        posLabel.setText("Overlay position");
+        posLabel.setEnabled(master.isChecked());
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        plp.leftMargin = indent;
+        box.addView(posLabel, plp);
+
+        RadioGroup posGroup = new RadioGroup(c);
+        List<RadioButton> posButtons = new ArrayList<>();
+        int curPos = Prefs.overlayPos(c);
+        for (int i = 0; i < Prefs.OVERLAY_POS_NAMES.length; i++) {
+            RadioButton rb = new RadioButton(c);
+            rb.setId(4300 + i);
+            rb.setText(Prefs.OVERLAY_POS_NAMES[i]);
+            rb.setEnabled(master.isChecked());
+            posGroup.addView(rb);
+            posButtons.add(rb);
+        }
+        posGroup.check(4300 + curPos);
+        posGroup.setOnCheckedChangeListener((g, id) -> Prefs.overlayPos(c, id - 4300));
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        glp.leftMargin = indent;
+        box.addView(posGroup, glp);
+
+        master.setOnCheckedChangeListener((v, on) -> {
+            Prefs.overlay(c, on);
+            for (CheckBox b : items) b.setEnabled(on);
+            posLabel.setEnabled(on);
+            for (RadioButton rb : posButtons) rb.setEnabled(on);
+        });
     }
 
     // ---- Readings ----
@@ -212,13 +253,36 @@ final class Overlay {
         if (bat) readBattery();
         boolean fresh = (fps || gpu) && Native.fps(rate);
 
-        // One short item a line, so that the block fits in the black bar right of the game's 16:9 picture on a wide phone and stays off the game's own HUD
+        // One short item a line, or compact single-line joined with " · " when Prefs.overlayCompact() is enabled
+        boolean compact = Prefs.overlayCompact(ctx);
         SpannableStringBuilder s = new SpannableStringBuilder();
         if (dot) {
             s.append("●");
             s.setSpan(new ForegroundColorSpan(level >= 0 ? DOT[level] : Color.GRAY), s.length() - 1, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             s.setSpan(new RelativeSizeSpan(1.3f), s.length() - 1, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (fps) s.append(" ");
+            if (fps || compact) s.append(" ");
+        }
+        if (compact) {
+            if (fps) {
+                if (!fresh) s.append("-- fps");
+                else if (rate[3] == 1 || rate[3] == 2) s.append(String.format(Locale.ROOT, "%.0f→%.0f fps", rate[0], rate[1]));
+                else s.append(String.format(Locale.ROOT, "%.0f fps", rate[0]));
+                if (fresh) s.append(String.format(Locale.ROOT, " · %.1fms", rate[2]));
+                if (rate[3] == 1 || rate[3] == 2) s.append(" · LSFG");
+            }
+            if (gpu && fresh && rate[5] >= 0) sep(s).append(String.format(Locale.ROOT, "GPU %.1fms", rate[5]));
+            if (cpu && clusters != null && !clusters.isEmpty() && clusters.get(0).capKHz > 0)
+                sep(s).append(String.format(Locale.ROOT, "%.1fG", clusters.get(0).capKHz / 1e6));
+            if (bat && batLevel >= 0)
+                sep(s).append((Float.isNaN(batTemp) ? "" : String.format(Locale.ROOT, "%.0f°C ", batTemp)) + batLevel + (charging ? "%⚡\uFE0E" : "%"));
+            if (mem && memTotal > 0) {
+                sep(s).append(MemText.app(rss));
+                if (memLow) {
+                    s.append(" low");
+                    s.setSpan(new ForegroundColorSpan(DOT[2]), s.length() - 3, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+            }
+            return s;
         }
         if (fps) {
             if (!fresh) s.append("-- fps");
@@ -243,6 +307,11 @@ final class Overlay {
         return s;   // every line at the overlay's one size (GameActivity.OVERLAY_SP): at 8 sp a smaller second size would no longer read
     }
 
+    private static SpannableStringBuilder sep(SpannableStringBuilder s) {
+        if (s.length() > 0 && s.charAt(s.length() - 1) != ' ') s.append(" · ");
+        return s;
+    }
+
     /** The text with its colours (the dot's, "low"), so that a change of colour alone counts as a change of the text */
     static String key(CharSequence t) {
         if (!(t instanceof Spanned)) return t.toString();
@@ -265,12 +334,13 @@ final class Overlay {
         private ByteBuffer px;
         private String key;
         private boolean sent;
-        private int inL, inT, inR;   // transparent margin round the text (OverlayInset): the host draws the bitmap flush in its corner, so this keeps the text clear of a rounded one
+        private int inL, inT, inR, inB;   // transparent margin round the text (OverlayInset): the host draws the bitmap flush in its corner, so this keeps the text clear of a rounded one
 
         /** The margin (px) from the window's rounded corners and cutout (GameActivity.insetOverlay); the block is drawn again at the next host() when it changed */
-        void inset(int left, int top, int right) {
-            if (left == inL && top == inT && right == inR) return;
-            inL = left; inT = top; inR = right;
+        void inset(int left, int top, int right) { inset(left, top, right, 0); }
+        void inset(int left, int top, int right, int bottom) {
+            if (left == inL && top == inT && right == inR && bottom == inB) return;
+            inL = left; inT = top; inR = right; inB = bottom;
             sent = false;
         }
 
@@ -301,7 +371,7 @@ final class Overlay {
             int w = view.getMeasuredWidth(), h = view.getMeasuredHeight();
             if (w <= 0 || h <= 0) return Native.overlaySet(slot, null, 0, 0, 0);
             view.layout(0, 0, w, h);
-            int bw = w + inL + inR, bh = h + inT;   // the margin is empty pixels at the block's top and its side(s)
+            int bw = w + inL + inR, bh = h + inT + inB;   // the margin is empty pixels at the block's top/bottom and its side(s)
             if (bm == null || bm.getWidth() < bw || bm.getHeight() < bh) {   // a little larger than asked, so a block a few pixels wider does not need a new one
                 bm = Bitmap.createBitmap(Math.max(bw + 32, bm != null ? bm.getWidth() : 0), Math.max(bh + 16, bm != null ? bm.getHeight() : 0), Bitmap.Config.ARGB_8888);
                 canvas = new Canvas(bm);

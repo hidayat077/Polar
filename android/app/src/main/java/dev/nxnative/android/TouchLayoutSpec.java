@@ -44,6 +44,13 @@ final class TouchLayoutSpec {
             "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "L3", "R3", "+", "\u2212", "D-Left", "D-Up", "D-Right", "D-Down"
     };
 
+    static final int MODE_NORMAL = 0, MODE_TOGGLE = 1, MODE_TURBO = 2;
+    static final String[] EXTRA_MODE_NAMES = {"Normal", "Toggle (Hold)", "Turbo"};
+
+    static final int LSTICK_STANDARD = 0, LSTICK_FLOATING = 1;
+    static final String[] LSTICK_MODE_NAMES = {"Standard stick", "Floating stick"};
+    static final String[] LSTICK_SHORT_NAMES = {"Stick", "Floating"};
+
     static final int RSTICK_STANDARD = 0, RSTICK_TOUCHPAD = 1, RSTICK_FLOATING = 2;
     static final String[] RSTICK_MODE_NAMES = {"Standard stick", "Touchpad camera", "Floating stick"};
     static final String[] RSTICK_SHORT_NAMES = {"Stick", "Touchpad", "Floating"};
@@ -60,22 +67,28 @@ final class TouchLayoutSpec {
     static final class ExtraButton {
         long buttons;
         int shape;
+        int mode = MODE_NORMAL;
         String label;
         float dx, dy, sc = 1f;
 
         ExtraButton() {}
 
         ExtraButton(long buttons, int shape, String label, float dx, float dy, float sc) {
+            this(buttons, shape, label, dx, dy, sc, MODE_NORMAL);
+        }
+
+        ExtraButton(long buttons, int shape, String label, float dx, float dy, float sc, int mode) {
             this.buttons = clampButtons(buttons);
             this.shape = shape == SHAPE_SHOULDER ? SHAPE_SHOULDER : SHAPE_ROUND;
             this.label = cleanLabel(label, this.buttons);
             this.dx = finite(dx, 0f);
             this.dy = finite(dy, 0f);
             this.sc = clampCtlScale(sc);
+            this.mode = clampExtraMode(mode);
         }
 
         ExtraButton copy() {
-            return new ExtraButton(buttons, shape, label, dx, dy, sc);
+            return new ExtraButton(buttons, shape, label, dx, dy, sc, mode);
         }
     }
 
@@ -146,6 +159,8 @@ final class TouchLayoutSpec {
         float opacity = DEFAULT_OPACITY;
         float scale = DEFAULT_SCALE;
         boolean haptics = true;
+        int leftStickMode = LSTICK_STANDARD;
+        boolean autoRunLock = false;
         int rightStickMode = RSTICK_STANDARD;
         float cameraSens = DEFAULT_CAMERA_SENS;
         final Map<String, ScreenLayout> screens = new LinkedHashMap<>();
@@ -160,6 +175,8 @@ final class TouchLayoutSpec {
             p.opacity = opacity;
             p.scale = scale;
             p.haptics = haptics;
+            p.leftStickMode = leftStickMode;
+            p.autoRunLock = autoRunLock;
             p.rightStickMode = rightStickMode;
             p.cameraSens = cameraSens;
             for (Map.Entry<String, ScreenLayout> e : screens.entrySet()) {
@@ -186,6 +203,8 @@ final class TouchLayoutSpec {
     static float clampScale(float v) { return Math.max(MIN_SCALE, Math.min(MAX_SCALE, finite(v, DEFAULT_SCALE))); }
     static float clampCtlScale(float v) { return Math.max(MIN_CTL_SCALE, Math.min(MAX_CTL_SCALE, finite(v, 1f))); }
     static float clampCameraSens(float v) { return Math.max(MIN_CAMERA_SENS, Math.min(MAX_CAMERA_SENS, finite(v, DEFAULT_CAMERA_SENS))); }
+    static int clampExtraMode(int m) { return m >= MODE_NORMAL && m <= MODE_TURBO ? m : MODE_NORMAL; }
+    static int clampLeftStickMode(int m) { return m == LSTICK_FLOATING ? LSTICK_FLOATING : LSTICK_STANDARD; }
     static int clampRightStickMode(int m) { return m >= RSTICK_STANDARD && m <= RSTICK_FLOATING ? m : RSTICK_STANDARD; }
     static float clampUnit(float v, float fallback) { return Math.max(0f, Math.min(1f, finite(v, fallback))); }
     static long clampButtons(long b) { long m = b & ALL_BUTTONS_MASK; return m != 0 ? m : A; }
@@ -269,6 +288,11 @@ final class TouchLayoutSpec {
         outXY[1] = sy;
     }
 
+    /** True when the left stick finger is dragged straight up past the outer lock target threshold. */
+    static boolean inAutoRunLockZone(float dxUnits, float dyUnits, float radiusUnits) {
+        return radiusUnits > 0f && -dyUnits >= radiusUnits * 1.25f && Math.abs(dxUnits) <= radiusUnits * 0.55f;
+    }
+
     static String gameProfileId(String titleId) { return PREFIX_GAME + normTitle(titleId); }
     static String templateProfileId(String slug) { return PREFIX_TEMPLATE + slug; }
     static boolean isPreset(String ref) { return ref != null && ref.startsWith(PREFIX_PRESET); }
@@ -322,6 +346,8 @@ final class TouchLayoutSpec {
         sb.append(",\"opacity\":").append(fmtFloat(p.opacity));
         sb.append(",\"scale\":").append(fmtFloat(p.scale));
         sb.append(",\"haptics\":").append(p.haptics);
+        if (p.leftStickMode != LSTICK_STANDARD) sb.append(",\"lstickMode\":").append(p.leftStickMode);
+        if (p.autoRunLock) sb.append(",\"autoRun\":true");
         if (p.rightStickMode != RSTICK_STANDARD) sb.append(",\"rstickMode\":").append(p.rightStickMode);
         if (Math.abs(p.cameraSens - DEFAULT_CAMERA_SENS) > 1e-3f) sb.append(",\"camSens\":").append(fmtFloat(p.cameraSens));
         sb.append(",\"screens\":{");
@@ -356,8 +382,9 @@ final class TouchLayoutSpec {
             appendJsonStr(sb, b.label);
             sb.append(",\"dx\":").append(fmtFloat(b.dx))
                     .append(",\"dy\":").append(fmtFloat(b.dy))
-                    .append(",\"sc\":").append(fmtFloat(b.sc))
-                    .append('}');
+                    .append(",\"sc\":").append(fmtFloat(b.sc));
+            if (b.mode != MODE_NORMAL) sb.append(",\"md\":").append(b.mode);
+            sb.append('}');
         }
         sb.append("]}");
     }
@@ -374,6 +401,8 @@ final class TouchLayoutSpec {
         p.opacity = clampOpacity(numVal(m.get("opacity"), DEFAULT_OPACITY));
         p.scale = clampScale(numVal(m.get("scale"), DEFAULT_SCALE));
         p.haptics = boolVal(m.get("haptics"), true);
+        p.leftStickMode = clampLeftStickMode((int) longVal(m.get("lstickMode"), LSTICK_STANDARD));
+        p.autoRunLock = boolVal(m.get("autoRun"), false);
         p.rightStickMode = clampRightStickMode((int) longVal(m.get("rstickMode"), RSTICK_STANDARD));
         p.cameraSens = clampCameraSens(numVal(m.get("camSens"), DEFAULT_CAMERA_SENS));
         Object scrObj = m.get("screens");
@@ -422,7 +451,8 @@ final class TouchLayoutSpec {
                 float dx = finite(numVal(em.get("dx"), 0f), 0f);
                 float dy = finite(numVal(em.get("dy"), 0f), 0f);
                 float sc = clampCtlScale(numVal(em.get("sc"), 1f));
-                s.extras.add(new ExtraButton(b, sh, lb, dx, dy, sc));
+                int md = clampExtraMode((int) longVal(em.get("md"), MODE_NORMAL));
+                s.extras.add(new ExtraButton(b, sh, lb, dx, dy, sc, md));
             }
         }
         // Guarantee at least one visible control so host never rejects layout size 0 and falls back to C defaults.

@@ -48,11 +48,21 @@ class Integration(unittest.TestCase):
         self.assertIn('Prefs.touchscreen(ctx, v)', tc)
         self.assertIn('RSTICK_TOUCHPAD', tc)
         self.assertIn('RSTICK_FLOATING', tc)
+        self.assertIn('MODE_TOGGLE', tc)
+        self.assertIn('MODE_TURBO', tc)
+        self.assertIn('LSTICK_FLOATING', tc)
+        self.assertIn('autoRunLock', tc)
         self.assertIn('sendSynthCam(', tc)
         self.assertIn('"Right stick"', tc)
         tl = (SRC / 'TouchLayoutUi.java').read_text(encoding='utf-8')
+        self.assertIn('pickLeftStickMode(', tl)
         self.assertIn('pickRightStickMode(', tl)
         self.assertIn('editCameraSens(', tl)
+        ov = (SRC / 'Overlay.java').read_text(encoding='utf-8')
+        self.assertIn('overlayCompact', ov)
+        self.assertIn('overlayPos', ov)
+        vp = (REPO / 'dm/gfx/vk_android/vka_present.c').read_text(encoding='utf-8')
+        self.assertIn('OVL_SLOTS = 4', vp)
 
 
 if __name__ == '__main__':

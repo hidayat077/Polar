@@ -44,6 +44,17 @@ final class TouchLayoutUi {
         List<Runnable> actions = new ArrayList<>();
 
         TouchLayoutSpec.Profile cur = TouchProfiles.loadForGame(a, tid);
+        labels.add("Left stick: " + TouchLayoutSpec.LSTICK_MODE_NAMES[cur.leftStickMode]);
+        actions.add(() -> pickLeftStickMode(a, tid, cur, done));
+
+        labels.add("Auto-run lock: " + (cur.autoRunLock ? "On" : "Off"));
+        actions.add(() -> {
+            cur.autoRunLock = !cur.autoRunLock;
+            saveAdjustedProfile(a, tid, cur);
+            Toast.makeText(a, "Auto-run lock " + (cur.autoRunLock ? "enabled" : "disabled"), Toast.LENGTH_SHORT).show();
+            if (done != null) done.run();
+        });
+
         labels.add("Right stick: " + TouchLayoutSpec.RSTICK_MODE_NAMES[cur.rightStickMode]);
         actions.add(() -> pickRightStickMode(a, tid, cur, done));
 
@@ -102,6 +113,9 @@ final class TouchLayoutUi {
         List<Runnable> actions = new ArrayList<>();
 
         TouchLayoutSpec.Profile defProf = TouchProfiles.loadDefault(a);
+        labels.add("Default left stick: " + TouchLayoutSpec.LSTICK_MODE_NAMES[defProf.leftStickMode]);
+        actions.add(() -> pickLeftStickMode(a, null, defProf, done));
+
         labels.add("Default right stick: " + TouchLayoutSpec.RSTICK_MODE_NAMES[defProf.rightStickMode]);
         actions.add(() -> pickRightStickMode(a, null, defProf, done));
 
@@ -208,6 +222,19 @@ final class TouchLayoutUi {
         } else {
             TouchProfiles.saveProfile(ctx, p);
         }
+    }
+
+    private static void pickLeftStickMode(Activity a, String titleId, TouchLayoutSpec.Profile p, Runnable done) {
+        new PadFocus.Builder(a)
+                .setTitle("Left stick mode")
+                .setSingleChoiceItems(TouchLayoutSpec.LSTICK_MODE_NAMES, p.leftStickMode, (d, which) -> {
+                    p.leftStickMode = TouchLayoutSpec.clampLeftStickMode(which);
+                    saveAdjustedProfile(a, titleId, p);
+                    d.dismiss();
+                    if (done != null) done.run();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private static void pickRightStickMode(Activity a, String titleId, TouchLayoutSpec.Profile p, Runnable done) {

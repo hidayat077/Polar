@@ -113,6 +113,8 @@ final class TouchProfiles {
         out.opacity = TouchLayoutSpec.clampOpacity(p.getFloat("opacity", TouchLayoutSpec.DEFAULT_OPACITY));
         out.scale = TouchLayoutSpec.clampScale(p.getFloat("scale", TouchLayoutSpec.DEFAULT_SCALE));
         out.haptics = p.getBoolean("haptics", true);
+        out.leftStickMode = TouchLayoutSpec.clampLeftStickMode(p.getInt("lstick_mode", TouchLayoutSpec.LSTICK_STANDARD));
+        out.autoRunLock = p.getBoolean("auto_run", false);
         out.rightStickMode = TouchLayoutSpec.clampRightStickMode(p.getInt("rstick_mode", TouchLayoutSpec.RSTICK_STANDARD));
         out.cameraSens = TouchLayoutSpec.clampCameraSens(p.getFloat("cam_sens", TouchLayoutSpec.DEFAULT_CAMERA_SENS));
 
@@ -195,6 +197,8 @@ final class TouchProfiles {
             e.putFloat("opacity", TouchLayoutSpec.clampOpacity(profile.opacity));
             e.putFloat("scale", TouchLayoutSpec.clampScale(profile.scale));
             e.putBoolean("haptics", profile.haptics);
+            e.putInt("lstick_mode", TouchLayoutSpec.clampLeftStickMode(profile.leftStickMode));
+            e.putBoolean("auto_run", profile.autoRunLock);
             e.putInt("rstick_mode", TouchLayoutSpec.clampRightStickMode(profile.rightStickMode));
             e.putFloat("cam_sens", TouchLayoutSpec.clampCameraSens(profile.cameraSens));
             for (Map.Entry<String, TouchLayoutSpec.ScreenLayout> en : profile.screens.entrySet()) {
@@ -346,6 +350,8 @@ final class TouchProfiles {
         e.putFloat("opacity", TouchLayoutSpec.DEFAULT_OPACITY);
         e.putFloat("scale", TouchLayoutSpec.DEFAULT_SCALE);
         e.putBoolean("haptics", true);
+        e.putInt("lstick_mode", TouchLayoutSpec.LSTICK_STANDARD);
+        e.putBoolean("auto_run", false);
         e.putInt("rstick_mode", TouchLayoutSpec.RSTICK_STANDARD);
         e.putFloat("cam_sens", TouchLayoutSpec.DEFAULT_CAMERA_SENS);
         Map<String, ?> all = p.getAll();

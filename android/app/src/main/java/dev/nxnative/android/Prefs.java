@@ -40,6 +40,13 @@ final class Prefs {
     static boolean overlayItem(Context c, String key) { return of(c).getBoolean("overlay_" + key, true); }
     static void overlayItem(Context c, String key, boolean on) { of(c).edit().putBoolean("overlay_" + key, on).commit(); }
 
+    static final int OVERLAY_TOP_RIGHT = 0, OVERLAY_TOP_LEFT = 1, OVERLAY_BOTTOM_LEFT = 2, OVERLAY_BOTTOM_RIGHT = 3;
+    static final String[] OVERLAY_POS_NAMES = {"Top right", "Top left", "Bottom left", "Bottom right"};
+    static int overlayPos(Context c) { int p = of(c).getInt("overlay_pos", OVERLAY_TOP_RIGHT); return p >= OVERLAY_TOP_RIGHT && p <= OVERLAY_BOTTOM_RIGHT ? p : OVERLAY_TOP_RIGHT; }
+    static void overlayPos(Context c, int v) { of(c).edit().putInt("overlay_pos", v >= OVERLAY_TOP_RIGHT && v <= OVERLAY_BOTTOM_RIGHT ? v : OVERLAY_TOP_RIGHT).commit(); }
+    static boolean overlayCompact(Context c) { return of(c).getBoolean("overlay_compact", false); }
+    static void overlayCompact(Context c, boolean on) { of(c).edit().putBoolean("overlay_compact", on).commit(); }
+
     /**
      * The "Building shaders (N)" label over the game (LayerStatus.shown): Off, the count alone (default: tiny, it says the game is still filling its shaders and no more), or the full words.
      * A build that is paused (hot phone, low battery, full storage) is always said, in every choice. A choice made before this setting existed (the Overlay's old "shaders" item switched

@@ -40,6 +40,8 @@ public final class TouchLayoutSpecJvmTest {
         p.opacity = 0.75f;
         p.scale = 1.25f;
         p.haptics = false;
+        p.leftStickMode = TouchLayoutSpec.LSTICK_FLOATING;
+        p.autoRunLock = true;
         p.rightStickMode = TouchLayoutSpec.RSTICK_TOUCHPAD;
         p.cameraSens = 1.8f;
         TouchLayoutSpec.ScreenLayout sl = p.screenFor("22x10", true);
@@ -49,25 +51,28 @@ public final class TouchLayoutSpecJvmTest {
         sl.hidden[8] = true;
         sl.placeX = 0.25f;
         sl.placeY = 1.0f;
-        sl.extras.add(new TouchLayoutSpec.ExtraButton(TouchLayoutSpec.ZL | TouchLayoutSpec.B, TouchLayoutSpec.SHAPE_SHOULDER, "Dodge+B", 10f, -20f, 1.3f));
+        sl.extras.add(new TouchLayoutSpec.ExtraButton(TouchLayoutSpec.ZL | TouchLayoutSpec.B, TouchLayoutSpec.SHAPE_SHOULDER, "Dodge+B", 10f, -20f, 1.3f, TouchLayoutSpec.MODE_TOGGLE));
+        sl.extras.add(new TouchLayoutSpec.ExtraButton(TouchLayoutSpec.A, TouchLayoutSpec.SHAPE_ROUND, "TurboA", 0f, 0f, 1.0f, TouchLayoutSpec.MODE_TURBO));
 
         String json = TouchLayoutSpec.toJson(p);
         TouchLayoutSpec.Profile parsed = TouchLayoutSpec.fromJson(json, "game:0100B8E016F76000", "Fallback");
         check(p.name.equals(parsed.name), "escaped name round-trip: " + parsed.name);
         check(Math.abs(parsed.opacity - 0.75f) < 1e-3f && Math.abs(parsed.scale - 1.25f) < 1e-3f && !parsed.haptics, "profile scalars round-trip");
+        check(parsed.leftStickMode == TouchLayoutSpec.LSTICK_FLOATING && parsed.autoRunLock, "lstickMode & autoRunLock round-trip");
         check(parsed.rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD && Math.abs(parsed.cameraSens - 1.8f) < 1e-3f, "rstickMode & camSens round-trip");
         TouchLayoutSpec.ScreenLayout ps = parsed.screenFor("22x10", false);
         check(Math.abs(ps.dx[0] - 12.5f) < 1e-3f && Math.abs(ps.dy[0] + 8.25f) < 1e-3f && Math.abs(ps.sc[0] - 1.4f) < 1e-3f, "dx/dy/sc round-trip");
         check(ps.hidden[8] && !ps.hidden[9], "hidden flag round-trip");
         check(Math.abs(ps.placeX - 0.25f) < 1e-3f && Math.abs(ps.placeY - 1.0f) < 1e-3f, "picture placement round-trip");
-        check(ps.extras.size() == 1 && ps.extras.get(0).buttons == (TouchLayoutSpec.ZL | TouchLayoutSpec.B), "extra combo buttons round-trip");
-        check(ps.extras.get(0).shape == TouchLayoutSpec.SHAPE_SHOULDER && "Dodge+B".equals(ps.extras.get(0).label), "extra shape & label");
+        check(ps.extras.size() == 2 && ps.extras.get(0).buttons == (TouchLayoutSpec.ZL | TouchLayoutSpec.B), "extra combo buttons round-trip");
+        check(ps.extras.get(0).shape == TouchLayoutSpec.SHAPE_SHOULDER && "Dodge+B".equals(ps.extras.get(0).label) && ps.extras.get(0).mode == TouchLayoutSpec.MODE_TOGGLE, "extra shape, label & toggle mode");
+        check(ps.extras.get(1).mode == TouchLayoutSpec.MODE_TURBO && "TurboA".equals(ps.extras.get(1).label), "extra turbo mode round-trip");
 
         // Deep copy isolation
         TouchLayoutSpec.Profile clone = p.copyWith("game:AAAA", "Custom");
         clone.screenFor("22x10", false).hidden[9] = true;
         clone.screenFor("22x10", false).extras.clear();
-        check(!p.screenFor("22x10", false).hidden[9] && p.screenFor("22x10", false).extras.size() == 1, "copyWith is deep");
+        check(!p.screenFor("22x10", false).hidden[9] && p.screenFor("22x10", false).extras.size() == 2, "copyWith is deep");
 
         // Invalid JSON rejected cleanly
         boolean threw = false;
@@ -119,13 +124,17 @@ public final class TouchLayoutSpecJvmTest {
         TouchLayoutSpec.touchpadAddDelta(5.0f, 0f, 5.0f, fastB);
         check(fastB[0] > slowB[0] * 4f, "500% sens scales budget cleanly over 50%");
 
-        // Floating stick math
+        // Floating stick math & auto-run lock zone
         TouchLayoutSpec.floatingDeltaToStick(3f, 3f, 54f, xy);
         check(xy[0] == 0f && xy[1] == 0f, "floating inner deadzone < 0.1");
         TouchLayoutSpec.floatingDeltaToStick(54f, 0f, 54f, xy);
         check(Math.abs(xy[0] - 1.0f) < 1e-3f && xy[1] == 0f, "floating right clamps to +1");
         TouchLayoutSpec.floatingDeltaToStick(0f, -54f, 54f, xy);
         check(xy[0] == 0f && Math.abs(xy[1] - 1.0f) < 1e-3f, "floating screen up maps to +1 Y");
+        check(TouchLayoutSpec.inAutoRunLockZone(0f, -80f, 60f), "straight upward drag hits auto-run lock zone");
+        check(!TouchLayoutSpec.inAutoRunLockZone(0f, -60f, 60f), "normal upward tilt does not trigger auto-run lock");
+        check(!TouchLayoutSpec.inAutoRunLockZone(45f, -80f, 60f), "wide diagonal drag outside lock X band");
+        check(clone.leftStickMode == TouchLayoutSpec.LSTICK_FLOATING && clone.autoRunLock, "copyWith preserves leftStickMode/autoRunLock");
 
         System.out.println("ok");
     }
