@@ -33,7 +33,8 @@ mem_stack	0x10000000
 app_pool	0xCD500000
 sys_resource	0xc00000
 # DM_VK_SAFE_FLOAT=3 guards Sqrt/Log2 inputs and sanitizes fragment/compute float outputs (NaN->0, clamp [-64512,+64512]) against NaN black squares in deferred lighting (on top of default-on DM_VK_SAFE_FDIV).
-game_env	DM_VK_SAFE_FLOAT=3
+# DM_VK_CMDFENCE_PASS=2 (lagged SyncWait, done >= fence-4) with DM_VK_CMDFENCE_LAG_SITES=3 (only the frame-poll and compute/readback-poll sites lag; all others keep the plain full wait) pairs with the 1-frame pipelined readback, consumer bounds guards and scheduler lost-wakeup guard in patches.py, so F3 no longer waits out recording + GPU serially per frame. On-device soak 2026-12-06 (5738+ frames, heavy streaming/outdoor, suspend/resume): zero crashes/freezes, ~30 fps indoor/medium, 18-22 fps heavy outdoor.
+game_env	DM_VK_SAFE_FLOAT=3 DM_VK_CMDFENCE_PASS=2 DM_VK_CMDFENCE_LAG_SITES=3
 
 # ---- Shaders ----
 # The RomFS holds Techland .pak archives (ZIP) with .ppfx text shader scripts and proprietary containers;

@@ -99,6 +99,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Digimon Story Time Stranger](#digimon-story-time-stranger) | 0 | 0 | 0 | 2 | 0 | `game` |
 | [Donkey Kong Bananza](#donkey-kong-bananza) | 2 | 8 | 0 | 0 | 2 | `build` → `game` ×4, `build` |
 | [DRAGON BALL XENOVERSE 2 FOR NINTENDO SWITCH](#dragon-ball-xenoverse-2-for-nintendo-switch) | 0 | 0 | 0 | 3 | 0 | `game` ×2 |
+| [Dying Light: Platinum Edition](#dying-light-platinum-edition) | 0 | 0 | 17 | 1 | 0 | `game` ×2 |
 | [EA SPORTS FC 27](#ea-sports-fc-27) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [FINAL FANTASY TACTICS - The Ivalice Chronicles](#final-fantasy-tactics---the-ivalice-chronicles) | 2 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Fire Emblem Engage](#fire-emblem-engage) | 1 | 0 | 0 | 0 | 0 | `build` → `engine` |
@@ -358,6 +359,16 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **function-matched** (`main` of builds without CUTS): Use Xenoverse 2 full-rate timing: 1 function, 3 cuts
 - **function-matched** (`main` of builds without CUTS): Use Xenoverse 2 full-rate timing: 1 function, 3 cuts
 - **function-matched** (`main` of builds without CUTS): Keep the incoming base rate in Conton City: 1 function, 1 cut
+
+### Dying Light: Platinum Edition
+
+[Dying Light: Platinum Edition](../../dm/games/01008C8012920000/README.md), `01008C8012920000`, [patches.py](../../dm/games/01008C8012920000/patches.py).
+
+- **`game`**, runtime, at goal, checked: v0 main 8c93b930: complete F3 disassembly (prep zeroing 0x42ada8-0x42ae34, fence/poll 0x42c990/0x42ca08, readbacks 0x42ca88-0x42cec4, consumption blocks 0x42d010/208/3c8, final loops 0x42d5ac-0x42d680); array descriptor layout verified w32 size@+8 / w32 cap@+0xc at 0x408f08/0x4090b4 (register+grow), 0x419b98 (alloc), 0x419cc8 (ctor); rewritten with patch_nso.py --target android and stub bytes disassembly-checked; validated on device 2026-12-06 (5738+ frame soak with PASS=2 LAG_SITES=3, zero crashes/freezes, ~30 fps indoor/medium, 18-22 fps heavy outdoor): s2 1-frame pipelined visibility readback (prep copy + post-poll flags + draw null-guard + consumer bounds guards). The game's culling pass zeroes its GPU count header at record time and readbacks it after a fence poll; with the host's lagged wait the readback races the cull appends and sees count 0, so the final loops draw nothing. No general host rule can preserve the game's previous visibility set; the pipeline is this game's own buffers and register contract, function-matched on F3. The consumer guards exist because every F3 id consumer indexed flags/obj_ptrs unchecked: with previous-frame ids supplied under lagged timing and arrays rebuilt by streaming during transitions, a stale or torn id is a hard crash (0x42d158 at frame ~1205, 0x42d624 on entry to gameplay) instead of a skipped draw
+- **`game`**, runtime, at goal, checked: v0 main 8c93b930: +0x40c8 word initialized to 1 at group construction (0x260614+), waiting byte set/cleared around WaitLightEvent (0x260cd0/0x260d34), all five gate-1 cbz sites disassembly-verified (0x261340/0x261368/0x261390/0x2613b8/0x2613e4); rewritten with patch_nso.py --target android; validated in the same 2026-12-06 on-device soak (no frame-970-style freeze in 5738+ frames): scheduler worker-scan lost-wakeup guard (nop state-word gates in 0x260f94 worker scan). The job barrier's worker scan signals a sleeping worker only when both its state word [+0x40c8] and waiting byte [+0x4394] are nonzero; a worker blocked in WaitLightEvent on its own event normally has state word 0, so the scan never wakes it and the submitting thread self-loops enqueueing/popping its own nodes (frame-970 freeze under lagged SyncWait). The waiting byte alone is the publication check (set immediately before WaitLightEvent, cleared on wake); a general host rule cannot fix guest scan logic
+
+- **function-matched** (`main` of builds without CUTS): scheduler worker-scan lost-wakeup guard: 1 function, 5 cuts
+- **function-matched stub** (`main` of builds without STUBS): s2 1-frame pipelined visibility readback: a function of 0x3700 bytes, `+0x970`, `+0x97c`, `+0x980`, `+0x994`, `+0x9dc`, `+0x9e0`, `+0x9f4`, `+0x2650`, `+0x2d18`, `+0x2ed8`, `+0x3090`, `+0x3184`, `+0x3198`, `+0x31d8`, `+0x31ec`, `+0x322c`, `+0x3240` in it
 
 ### EA SPORTS FC 27
 
