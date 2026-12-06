@@ -35,10 +35,10 @@ The [games table](../dm/games/README.md#games) lists every title the app knows a
 | [DRAGON BALL: Sparking! ZERO](../dm/games/010035F022078000/README.md) | 2.0.76 | `010035F022078000` |
 | [Luigi's Mansion 3](../dm/games/0100DCA0064A6000/README.md) | 1.4.0 | `0100DCA0064A6000` |
 | [Pokémon Scarlet](../dm/games/0100A3D008C5C000/README.md) | 4.0.0 | `0100A3D008C5C000` |
-| [What Remains of Edith Finch](../dm/games/010038900DFE0000/README.md) | 1.0.0 (base) | `010038900DFE0000` |
+| [What Remains of Edith Finch](../dm/games/010038900DFE0000/README.md) | 1.0.0 | `010038900DFE0000` |
 | [Sid Meier's Civilization VII](../dm/games/0100C3601518C000/README.md) | 1.5.1 | `0100C3601518C000` |
 | [LEGO Star Wars: The Skywalker Saga](../dm/games/010042D00D900000/README.md) | 1.10.0 | `010042D00D900000` |
-| [Hellblade: Senua's Sacrifice](../dm/games/010044500CF8E000/README.md) | 1.1.0 (base) | `010044500CF8E000` |
+| [Hellblade: Senua's Sacrifice](../dm/games/010044500CF8E000/README.md) | 1.1.0 | `010044500CF8E000` |
 | [No Man's Sky](../dm/games/0100853015E86000/README.md) | v5308416 (7.10.0) | `0100853015E86000` |
 | [Super Mario Odyssey](../dm/games/0100000000010000/README.md) | 1.4.1 | `0100000000010000` |
 | [Animal Crossing: New Horizons](../dm/games/01006F8002326000/README.md) | 3.0.3 | `01006F8002326000` |
@@ -50,7 +50,17 @@ The [games table](../dm/games/README.md#games) lists every title the app knows a
 | [Alan Wake Remastered](../dm/games/0100623017A58000/README.md) | 1.0.1 | `0100623017A58000` |
 | [Minecraft Dungeons II](../dm/games/0100A7C01B792000/README.md) | 1.1.3.0 | `0100A7C01B792000` |
 | [NieR:Automata The End of YoRHa Edition, Asian release](../dm/games/0100B8E016F76000/README.md) | 1.0.3 | `0100B8E016F76000` |
-| [Ys X: Nordics](../dm/games/0100BAC01E57E000/README.md) | 1.0.3 (base, provisional) | `0100BAC01E57E000` |
+| [Ys X: Nordics](../dm/games/0100BAC01E57E000/README.md) | 1.0.3 | `0100BAC01E57E000` |
+| [BRAVELY DEFAULT Ⅱ](../dm/games/01006DC010326000/README.md) | 1.0.0 | `01006DC010326000` |
+| [GOD EATER 3](../dm/games/01001C700873E000/README.md) | 2.5.1 | `01001C700873E000` |
+| [Subnautica: Below Zero](../dm/games/010014C011146000/README.md) | 1.23.55063 | `010014C011146000` |
+| [TRIANGLE STRATEGY](../dm/games/0100CC80140F8000/README.md) | 1.1.1 | `0100CC80140F8000` |
+| [Octopath Traveler 0](../dm/games/01005270232F2000/README.md) | 1.0.5 | `01005270232F2000` |
+| [Divinity: Original Sin 2 - Definitive Edition](../dm/games/010027400CDC6000/README.md) | 1.0.12 | `010027400CDC6000` |
+| [Dying Light: Platinum Edition](../dm/games/01008C8012920000/README.md) | 1.0.5 | `01008C8012920000` |
+| [DRAGON QUEST MONSTERS: The Withered World](../dm/games/01000F1021FB0000/README.md) | 1.0.1 | `01000F1021FB0000` |
+| [Donkey Kong Bananza](../dm/games/040074A01BF12000/README.md) | v458752 (Switch 2) | `040074A01BF12000` |
+| [Pokémon Pokopia](../dm/games/0400A3A01EE4C000/README.md) | v655360 (Switch 2) | `0400A3A01EE4C000` |
 
 ## Licence and credits
 
