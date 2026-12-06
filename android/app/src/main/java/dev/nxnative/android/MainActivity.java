@@ -640,6 +640,8 @@ public final class MainActivity extends Activity {
         play.addView(rot.view);
         ctl.addView(new Ui.Setting(this, "🔘", Tx.s(R.string.settings_show_hide_button), null).toggle(this, TouchControls.toggleButton(this), (b, on) -> TouchControls.toggleButton(this, on))
                 .value(Tx.s(R.string.settings_the_small_button_at_the)).view);
+        ctl.addView(new Ui.Setting(this, "🎛️", "Touch layout", v -> TouchLayoutUi.forGlobalSettings(this, null))
+                .value("Default layout & templates").chevron(this).view);
         // How a controller opens the in-game panel (PadPanel); the panel opens by touch with a swipe in from the right edge or Back
         Ui.Setting padPanel = new Ui.Setting(this, "🎛️", Tx.s(R.string.settings_controller_in_game_panel), null).chevron(this);
         padPanel.view.setOnClickListener(v -> new PadFocus.Builder(this).setTitle(Tx.s(R.string.common_open_the_in_game_panel))

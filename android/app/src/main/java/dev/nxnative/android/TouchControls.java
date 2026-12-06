@@ -1,5 +1,6 @@
 package dev.nxnative.android;
 
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
@@ -7,18 +8,23 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * The on-screen controls over the game's SurfaceView: a virtual Pro Controller drawn by the launcher and driven by the host. The view lays the controls out in dp around
@@ -40,7 +46,13 @@ final class TouchControls extends View {
     private static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
 
     private final boolean input;   // the host takes touches (nxhost_input_touch)
+    private boolean preview;       // standalone launcher preview editor (no native host attached)
+    private String titleId;        // active game title ID (null = Global Default or explicit template preview)
+    private String fixedProfileId; // non-null when preview-editing a specific profile ID directly
+    private TouchLayoutSpec.Profile profile = new TouchLayoutSpec.Profile(TouchLayoutSpec.ID_DEFAULT, "Default");
+    private TouchLayoutSpec.ScreenLayout scrLayout = new TouchLayoutSpec.ScreenLayout();
     private SharedPreferences prefs() { return Prefs.open(getContext(), "touch_controls"); }   // read again when the other process wrote it (Prefs.open)
+    private void note(String msg) { if (input) Native.note(msg); }
     private boolean available;     // the host takes a layout (nxhost_touch_controls_set): the controls can be drawn
     private boolean shown = true, gamepad;
     private boolean button = true;   // the show / hide button is there (toggleButton): without it the controls are never hidden by it
@@ -49,20 +61,17 @@ final class TouchControls extends View {
     private float opacity, scale;
     private boolean haptics;
 
-    // The layout in pixels, as the host has it
+    // The layout in pixels, as the host has it (only visible controls, packed 0..n-1)
     private int n;
-    private final int[] kind = new int[MAX], stick = new int[MAX], shape = new int[MAX];
+    private final int[] kind = new int[MAX], stick = new int[MAX], shape = new int[MAX], ctlGroup = new int[MAX];
     private final long[] buttons = new long[MAX];
     private final float[] cx = new float[MAX], cy = new float[MAX], r = new float[MAX];
     private final String[] label = new String[MAX];
     private float tx, ty, tr;      // the show / hide button
     private float picX, picY, picW = 1, picH = 1;   // the game's picture in the view, normalized
 
-    // The user's layout, one per screen shape (prof: the view's size in steps of 40 units, so a foldable's two screens keep one each): every control is moved by
-    // (gdx, gdy) units and scaled by gsc around its own centre in the editor, and the picture sits in the free space (placeX, placeY: 0 left / top, 0.5 centred,
-    // 1 right / bottom; nxhost_picture_place)
-    // Each control is its own group: the editor moves and scales one control at a time, so − L ZL and a
-    // stick with its click can be placed separately. Kept per screen shape in ctl<N>@<screen> keys.
+    // The user's layout, one per screen shape (prof: the view's size in steps of 40 units, so a foldable's two screens keep one each):
+    // 0..14 are standard Pro Controller controls, 15..23 are user-added extra / combo buttons.
     private static final int GROUPS = MAX;
     private String prof;
     private final float[] gdx = new float[GROUPS], gdy = new float[GROUPS], gsc = new float[GROUPS];
@@ -81,12 +90,12 @@ final class TouchControls extends View {
     }
     private final RectF[] gbox = new RectF[GROUPS];
     // The layout editor (startEditLayout): touches move the groups and the picture instead of going to the host
-    private boolean editing;
+    private boolean editing, editDirty;
     private int dragG = -1, dragId = -1, pinchId = -1;   // dragG: a group, GROUPS for the picture
     private float lastX, lastY, pinchD0, pinchS0;
-    private int selected = -1;                 // the control the editor's size buttons act on
-    private final RectF[] sizeTool = new RectF[2];
-    private final RectF[] tool = new RectF[5];   // the editor's buttons: Top, Centre, Bottom, Reset, Done
+    private int selected = -1;                 // the control the editor's tools act on (group index 0..GROUPS-1)
+    private final RectF[] sizeTool = new RectF[5];   // Row 2: −, +, Hide/Del, + Combo, Hidden(N)
+    private final RectF[] tool = new RectF[5];       // Row 1: Top, Centre, Bottom, Reset, Done
     private static final String[] TOOL = {"Top", "Centre", "Bottom", "Reset", "Done"};
 
     private final long[] pressed = new long[MAX], prev = new long[MAX];
@@ -112,12 +121,48 @@ final class TouchControls extends View {
         setHapticFeedbackEnabled(true);
     }
 
+    /** Standalone launcher preview editor mode (draws and edits without a native host). */
+    void setPreviewMode(boolean on) {
+        preview = on;
+        if (on) available = true;
+        relayout();
+        invalidate();
+    }
+
+    /** Binds a game title ID so its assigned/custom profile is loaded and edited. */
+    void setTitleId(String id) {
+        String norm = (id == null || id.trim().isEmpty()) ? null : TouchLayoutSpec.normTitle(id);
+        if (java.util.Objects.equals(titleId, norm)) return;
+        titleId = norm;
+        prof = null;
+        relayout();
+        invalidate();
+    }
+
+    /** Binds an explicit profile ID for direct preview editing (e.g., "default" or "tpl:..."). */
+    void setPreviewProfileId(String profileId) {
+        fixedProfileId = profileId;
+        prof = null;
+        relayout();
+        invalidate();
+    }
+
+    String titleId() { return titleId; }
+    TouchLayoutSpec.Profile currentProfile() { return profile; }
+
+    /** Reloads active profile from SharedPreferences and pushes updated layout to the host immediately. */
+    void reloadProfile() {
+        prof = null;
+        relayout();
+        invalidate();
+    }
+
 
     /** A gamepad connected (the controls hide) or the last one gone (they come back, unless the user hid them) */
     void setGamepad(boolean connected) {
         if (gamepad == connected) return;
         gamepad = connected;
-        Native.note("on-screen controls " + (active() ? "shown" : "hidden") + (connected ? ": a gamepad is connected" : ": no gamepad"));
+        note("on-screen controls " + (active() ? "shown" : "hidden") + (connected ? ": a gamepad is connected" : ": no gamepad"));
         tell();
         apply();
     }
@@ -159,19 +204,19 @@ final class TouchControls extends View {
     void setToggleButton(boolean on) {
         toggleButton(getContext(), on);
         button = on;
-        Native.note("on-screen controls: show / hide button " + (on ? "on" : "off"));
+        note("on-screen controls: show / hide button " + (on ? "on" : "off"));
         apply();
     }
 
     /** Whether anything is drawn, the show / hide button included; onSwitch gets each change (GameActivity: the panel's handle) */
-    private boolean visible() { return available && (mode == MODE_ON || mode == MODE_AUTO && !gamepad); }
+    private boolean visible() { return (available || preview) && (mode == MODE_ON || mode == MODE_AUTO && !gamepad); }
     java.util.function.Consumer<Boolean> onSwitch;
     private boolean told = true;
     private void tell() { boolean v = normalVisible(); if (v != told) { told = v; if (onSwitch != null) onSwitch.accept(v); } }
 
     void setMode(int m) {
         mode = m;
-        Native.note("on-screen controls: " + MODE_NAMES[m] + " (" + (active() ? "shown" : "hidden") + ")");
+        note("on-screen controls: " + MODE_NAMES[m] + " (" + (active() ? "shown" : "hidden") + ")");
         tell();
         apply();
     }
@@ -185,7 +230,7 @@ final class TouchControls extends View {
     private void toggle() {
         shown = !shown;
         prefs().edit().putBoolean("shown", shown).commit();
-        Native.note("on-screen controls " + (active() ? "shown" : "hidden") + " by the user");
+        note("on-screen controls " + (active() ? "shown" : "hidden") + " by the user");
         apply();
     }
 
@@ -198,6 +243,7 @@ final class TouchControls extends View {
     private int add(int k, long b, int s, int sh, float x, float y, float rad, String lb) {
         if (n >= MAX) return -1;
         kind[n] = k; buttons[n] = b; stick[n] = s; shape[n] = sh; cx[n] = x; cy[n] = y; r[n] = rad; label[n] = lb;
+        ctlGroup[n] = n;
         return n++;
     }
 
@@ -254,41 +300,69 @@ final class TouchControls extends View {
         // R3 sits clear of the right stick, on its left
         add(BUTTON, RS, 0, SHAPE_ROUND, rx - rRight - rClick - 8 * d, ry, rClick, "R3");
         // Push apart what still overlaps (a large size on a small screen): the later control moves towards the middle
+        int baseCount = n;
         for (int pass = 0; pass < 4; pass++)
-            for (int j = 0; j < n; j++)
+            for (int j = 0; j < baseCount; j++)
                 for (int i = 0; i < j; i++) {
                     float dx = cx[j] - cx[i], dy = cy[j] - cy[i], need = r[i] + r[j] + 2 * d;
                     if (dx * dx + dy * dy >= need * need) continue;
                     float move = (float) Math.sqrt(Math.max(0, need * need - dy * dy)) - Math.abs(dx);
                     cx[j] += cx[j] < w / 2f ? move : -move;
                 }
-        if (selected >= n) selected = -1;
+        // Extra / combo buttons fill slots 15..23 in the middle band before group transforms
+        float exBaseY = Math.max(shY + rSh + 28 * d, y0 + bh * 0.35f);
+        for (int ex = 0; ex < scrLayout.extras.size() && n < MAX; ex++) {
+            TouchLayoutSpec.ExtraButton eb = scrLayout.extras.get(ex);
+            float colOff = ((ex % 3) - 1) * (58 * d);
+            float rowOff = (ex / 3) * (54 * d);
+            add(BUTTON, eb.buttons, 0, eb.shape, w / 2f + colOff, Math.min(h - m - 28 * d, exBaseY + rowOff), 26 * d, eb.label);
+        }
         groups(w, h, u);
+        // Pack only visible controls so hidden controls cannot absorb touches or get drawn
+        int out = 0;
+        for (int i = 0; i < n; i++) {
+            int g = ctlGroup[i];
+            if (g < TouchLayoutSpec.BASE_COUNT && scrLayout.hidden[g]) {
+                gbox[g] = null;
+                continue;
+            }
+            if (out != i) {
+                kind[out] = kind[i]; buttons[out] = buttons[i]; stick[out] = stick[i]; shape[out] = shape[i];
+                cx[out] = cx[i]; cy[out] = cy[i]; r[out] = r[i]; label[out] = label[i]; ctlGroup[out] = ctlGroup[i];
+            }
+            out++;
+        }
+        n = out;
+        if (selected >= GROUPS || (selected >= 0 && gbox[selected] == null)) selected = -1;
         tr = 10 * u; tx = w / 2f; ty = m + tr;   // small and faint (onDraw); its touch area is larger (onToggle)
         // The host's units: centres normalized to the view, radii in units of its height; a stick's grab ring is its own (input_map.c)
-        float[] f = new float[n * 6];
-        for (int i = 0; i < n; i++) {
-            f[6 * i] = kind[i]; f[6 * i + 1] = buttons[i]; f[6 * i + 2] = stick[i];
-            f[6 * i + 3] = cx[i] / w; f[6 * i + 4] = cy[i] / h; f[6 * i + 5] = r[i] / h;
+        if (preview) {
+            available = true;
+        } else {
+            float[] f = new float[n * 6];
+            for (int i = 0; i < n; i++) {
+                f[6 * i] = kind[i]; f[6 * i + 1] = buttons[i]; f[6 * i + 2] = stick[i];
+                f[6 * i + 3] = cx[i] / w; f[6 * i + 4] = cy[i] / h; f[6 * i + 5] = r[i] / h;
+            }
+            int kept = input ? Native.touchControlsSet(f) : -1;
+            boolean was = available;
+            available = kept == n;
+            if (!available && was != available) note("on-screen controls: this host takes no layout (" + kept + "): not drawn");
         }
-        int kept = input ? Native.touchControlsSet(f) : -1;
-        boolean was = available;
-        available = kept == n;
-        if (!available && was != available) Native.note("on-screen controls: this host takes no layout (" + kept + "): not drawn");
-        if (!editing) Native.note(String.format(java.util.Locale.ROOT, "on-screen controls: %d in a %dx%d view (%.1f dp high, %.2f px a unit, band from y %.0f, screen %s%s), picture x %.3f y %.3f, size %.2f, opacity %.2f, %s",
-                n, w, h, h / dp, u, y0, prof, custom() ? ", the user's layout" : "", picX, picY, scale, opacity, active() ? "shown" : "hidden")
+        if (!editing) note(String.format(java.util.Locale.ROOT, "on-screen controls: %d in a %dx%d view (%.1f dp high, %.2f px a unit, band from y %.0f, screen %s, profile %s%s), picture x %.3f y %.3f, size %.2f, opacity %.2f, %s",
+                n, w, h, h / dp, u, y0, prof, profile.id, custom() ? ", custom" : "", picX, picY, scale, opacity, active() ? "shown" : "hidden")
                 + (stretch || pictureSize < PictureFit.SIZE_MAX ? ", picture " + (stretch ? "stretched" : "fitted") + " at " + pictureSize + " %" : ""));
         apply();
     }
 
     // ---- The user's layout: groups moved and scaled, the picture placed, kept per screen shape ----
-    private int groupOf(int i) { return i; }   // one editable control per group
+    private int groupOf(int i) { return ctlGroup[i]; }   // one editable control per group
 
-    private String nameOf(int i) {
-        if (label[i] != null && label[i].length() > 0) return label[i];
-        if (kind[i] == STICK) return stick[i] == 0 ? "L stick" : "R stick";
-        if (kind[i] == DPAD) return "D-pad";
-        return "control " + i;
+    private String nameOf(int g) {
+        if (g >= 0 && g < TouchLayoutSpec.BASE_COUNT) return TouchLayoutSpec.BASE_NAMES[g];
+        int ex = g - TouchLayoutSpec.BASE_COUNT;
+        if (ex >= 0 && ex < scrLayout.extras.size()) return scrLayout.extras.get(ex).label;
+        return "control " + g;
     }
 
     /** Moves and scales each group as the user left it, around the centre of where the automatic layout put it, kept inside the view; gbox gets each group's bounds */
@@ -311,25 +385,86 @@ final class TouchControls extends View {
     }
 
     private boolean custom() {
-        for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
-        return placeX != 0.5f || placeY != defY();
+        return scrLayout != null && scrLayout.isCustomized(defY());
     }
 
     private void load() {
         button = toggleButton(getContext());
-        for (int g = 0; g < GROUPS; g++) {
-            String[] v = prefs().getString("ctl" + g + "@" + prof, "0 0 1").split(" ");
-            try { gdx[g] = Float.parseFloat(v[0]); gdy[g] = Float.parseFloat(v[1]); gsc[g] = Float.parseFloat(v[2]); }
-            catch (RuntimeException e) { gdx[g] = 0; gdy[g] = 0; gsc[g] = 1; }
+        if (fixedProfileId != null) profile = TouchProfiles.loadById(getContext(), fixedProfileId);
+        else if (titleId != null) profile = TouchProfiles.loadForGame(getContext(), titleId);
+        else profile = TouchProfiles.loadDefault(getContext());
+
+        opacity = profile.opacity;
+        scale = profile.scale;
+        haptics = profile.haptics;
+        scrLayout = profile.screenFor(prof, !editing || !TouchLayoutSpec.isTemplate(profile.id));
+        syncArraysFromScreen();
+    }
+
+    private void syncArraysFromScreen() {
+        Arrays.fill(gdx, 0f);
+        Arrays.fill(gdy, 0f);
+        Arrays.fill(gsc, 1f);
+        for (int g = 0; g < TouchLayoutSpec.BASE_COUNT; g++) {
+            gdx[g] = scrLayout.dx[g];
+            gdy[g] = scrLayout.dy[g];
+            gsc[g] = scrLayout.sc[g];
         }
-        String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
-        try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
+        for (int ex = 0; ex < scrLayout.extras.size() && TouchLayoutSpec.BASE_COUNT + ex < GROUPS; ex++) {
+            TouchLayoutSpec.ExtraButton eb = scrLayout.extras.get(ex);
+            int g = TouchLayoutSpec.BASE_COUNT + ex;
+            gdx[g] = eb.dx; gdy[g] = eb.dy; gsc[g] = eb.sc;
+        }
+        placeX = scrLayout.placeX;
+        placeY = Float.isNaN(scrLayout.placeY) ? defY() : scrLayout.placeY;
+    }
+
+    private void syncScreenFromArrays() {
+        profile.opacity = opacity;
+        profile.scale = scale;
+        profile.haptics = haptics;
+        for (int g = 0; g < TouchLayoutSpec.BASE_COUNT; g++) {
+            scrLayout.dx[g] = gdx[g];
+            scrLayout.dy[g] = gdy[g];
+            scrLayout.sc[g] = gsc[g];
+        }
+        for (int ex = 0; ex < scrLayout.extras.size() && TouchLayoutSpec.BASE_COUNT + ex < GROUPS; ex++) {
+            TouchLayoutSpec.ExtraButton eb = scrLayout.extras.get(ex);
+            int g = TouchLayoutSpec.BASE_COUNT + ex;
+            eb.dx = gdx[g]; eb.dy = gdy[g]; eb.sc = gsc[g];
+        }
+        scrLayout.placeX = placeX;
+        scrLayout.placeY = placeY;
+        if (prof != null) profile.screens.put(prof, scrLayout);
+    }
+
+    private boolean canWriteDirectly() {
+        if (fixedProfileId != null) return !TouchLayoutSpec.isPreset(fixedProfileId);
+        if (titleId == null) return true;
+        return profile.id != null && profile.id.startsWith(TouchLayoutSpec.PREFIX_GAME);
+    }
+
+    private void forkIfDefaultOrPreset() {
+        if (fixedProfileId != null || titleId == null) return;
+        if (TouchLayoutSpec.ID_DEFAULT.equals(profile.id) || TouchLayoutSpec.isPreset(profile.id)) {
+            profile = TouchProfiles.forkGameToCustom(getContext(), titleId, profile);
+            scrLayout = profile.screenFor(prof, true);
+            note("on-screen controls: branched to custom layout for " + titleId);
+        }
     }
 
     private void saveLayout() {
-        SharedPreferences.Editor e = prefs().edit();
-        for (int g = 0; g < GROUPS; g++) e.putString("ctl" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
-        e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
+        syncScreenFromArrays();
+        if (editing && titleId != null && fixedProfileId == null && TouchLayoutSpec.isTemplate(profile.id)) {
+            editDirty = true;   // defer shared template decision until Done
+            return;
+        }
+        forkIfDefaultOrPreset();
+        if (canWriteDirectly() || fixedProfileId != null && !TouchLayoutSpec.isPreset(fixedProfileId)) {
+            TouchProfiles.saveProfile(getContext(), profile);
+        } else if (titleId == null && fixedProfileId == null) {
+            TouchProfiles.saveProfile(getContext(), profile);
+        }
     }
 
     private void relayout() { layout(getWidth(), getHeight()); }
@@ -340,7 +475,7 @@ final class TouchControls extends View {
         if (prof == null) return;   // not laid out yet
         placeY = Math.max(0, Math.min(1, y));
         relayout(); saveLayout();
-        Native.note(String.format(java.util.Locale.ROOT, "picture placed at y %.2f of the free space on screen %s", placeY, prof));
+        note(String.format(java.util.Locale.ROOT, "picture placed at y %.2f of the free space on screen %s", placeY, prof));
     }
 
     /** Run when the editor opens, before it draws: closes what opened it (the in-game panel sets it to its close) and hides what lies over the controls (Paused) */
@@ -354,19 +489,84 @@ final class TouchControls extends View {
     void startEditLayout() {
         if (editing || prof == null) return;
         if (onEditStart != null) onEditStart.run();
-        editing = true; shown = true; gamepad = false;
-        Native.note("on-screen controls: the layout editor is open (screen " + prof + ")");
+        editing = true; editDirty = false; shown = true; gamepad = false;
+        note("on-screen controls: the layout editor is open (screen " + prof + ")");
         apply();
     }
 
     private void endEditLayout() {
         editing = false; dragG = -1; dragId = -1; pinchId = -1; selected = -1;
-        saveLayout(); relayout();
+        boolean askTemplateChoice = editDirty && titleId != null && fixedProfileId == null && TouchLayoutSpec.isTemplate(profile.id);
+        syncScreenFromArrays();
+        if (askTemplateChoice) {
+            relayout();
+            showTemplateSaveDialog();
+            return;
+        }
+        saveLayout();
+        relayout();
         if (onEditEnd != null) onEditEnd.run();
     }
 
+    private void showTemplateSaveDialog() {
+        Context ctx = getContext();
+        String tplName = profile.name;
+        CharSequence[] items = {
+                "Save as custom layout for this game",
+                "Update template \"" + tplName + "\" (affects other games using it)",
+                "Save as new template...",
+                "Discard changes"
+        };
+        new AlertDialog.Builder(ctx)
+                .setTitle("Save layout changes?")
+                .setItems(items, (d, which) -> {
+                    if (which == 0) {
+                        profile = TouchProfiles.forkGameToCustom(ctx, titleId, profile);
+                        scrLayout = profile.screenFor(prof, true);
+                        relayout();
+                        if (onEditEnd != null) onEditEnd.run();
+                    } else if (which == 1) {
+                        TouchProfiles.saveProfile(ctx, profile);
+                        relayout();
+                        if (onEditEnd != null) onEditEnd.run();
+                    } else if (which == 2) {
+                        promptSaveAsNewTemplate(ctx, tplName + " (copy)", () -> {
+                            relayout();
+                            if (onEditEnd != null) onEditEnd.run();
+                        });
+                    } else {
+                        prof = null;
+                        relayout();
+                        if (onEditEnd != null) onEditEnd.run();
+                    }
+                })
+                .setCancelable(false)
+                .show();
+    }
+
+    private void promptSaveAsNewTemplate(Context ctx, String suggest, Runnable after) {
+        EditText et = new EditText(ctx);
+        et.setInputType(InputType.TYPE_CLASS_TEXT);
+        et.setText(suggest);
+        et.setSelectAllOnFocus(true);
+        new AlertDialog.Builder(ctx)
+                .setTitle("Template name")
+                .setView(et)
+                .setPositiveButton("Save", (d, w) -> {
+                    TouchLayoutSpec.Profile created = TouchProfiles.createTemplate(ctx, et.getText().toString(), profile);
+                    if (titleId != null) TouchProfiles.assign(ctx, titleId, created.id);
+                    prof = null;
+                    after.run();
+                })
+                .setNegativeButton("Cancel", (d, w) -> showTemplateSaveDialog())
+                .show();
+    }
+
     private void resetLayout() {
-        Arrays.fill(gdx, 0); Arrays.fill(gdy, 0); Arrays.fill(gsc, 1); placeX = 0.5f; placeY = defY(); selected = -1;
+        scrLayout.reset(defY());
+        syncArraysFromScreen();
+        selected = -1;
+        editDirty = true;
         relayout(); saveLayout();
     }
 
@@ -395,13 +595,14 @@ final class TouchControls extends View {
         float x = e.getX(i), y = e.getY(i);
         switch (act) {
             case MotionEvent.ACTION_DOWN: {
-                for (int k = 0; k < sizeTool.length; k++) if (sizeTool[k] != null && sizeTool[k].contains(x, y)) { resizeSelected(k == 0 ? 0.9f : 1.1f); return true; }
+                for (int k = 0; k < sizeTool.length; k++) if (sizeTool[k] != null && sizeTool[k].contains(x, y)) { actionToolTap(k); return true; }
                 for (int k = 0; k < tool.length; k++) if (tool[k] != null && tool[k].contains(x, y)) { toolTap(k); return true; }
                 dragG = -1;
                 float pad = 10 * unit();
                 for (int g = 0; g < GROUPS; g++)
                     if (gbox[g] != null && x >= gbox[g].left - pad && x <= gbox[g].right + pad && y >= gbox[g].top - pad && y <= gbox[g].bottom + pad) { dragG = selected = g; break; }
                 if (dragG < 0 && x >= picX * getWidth() && x <= (picX + picW) * getWidth() && y >= picY * getHeight() && y <= (picY + picH) * getHeight()) { dragG = GROUPS; selected = -1; }
+                else if (dragG < 0) selected = -1;
                 dragId = id; lastX = x; lastY = y;
                 invalidate();
                 return true;
@@ -419,13 +620,18 @@ final class TouchControls extends View {
                 float mx = e.getX(j), my = e.getY(j), u = unit();
                 if (pinchId >= 0) {
                     int q = e.findPointerIndex(pinchId);
-                    if (q >= 0 && pinchD0 > 0) gsc[dragG] = Math.max(0.5f, Math.min(2f, pinchS0 * (float) Math.hypot(mx - e.getX(q), my - e.getY(q)) / pinchD0));
+                    if (q >= 0 && pinchD0 > 0) {
+                        gsc[dragG] = Math.max(0.5f, Math.min(2f, pinchS0 * (float) Math.hypot(mx - e.getX(q), my - e.getY(q)) / pinchD0));
+                        editDirty = true;
+                    }
                 } else if (dragG < GROUPS) {
                     gdx[dragG] += (mx - lastX) / u; gdy[dragG] += (my - lastY) / u;
+                    editDirty = true;
                 } else {
                     float fx = getWidth() * (1 - picW), fy = getHeight() * (1 - picH);
                     if (fx > 1) placeX = snap(placeX + (mx - lastX) / fx);
                     if (fy > 1) placeY = snap(placeY + (my - lastY) / fy);
+                    editDirty = true;
                 }
                 lastX = mx; lastY = my;
                 relayout();
@@ -453,24 +659,159 @@ final class TouchControls extends View {
         return v;
     }
 
+    /** Row 2 buttons: 0=shrink, 1=enlarge, 2=hide/del selected, 3=add combo, 4=show hidden dialog */
+    private void actionToolTap(int k) {
+        if (k == 0) resizeSelected(0.9f);
+        else if (k == 1) resizeSelected(1.1f);
+        else if (k == 2) hideOrDeleteSelected();
+        else if (k == 3) showAddExtraDialog();
+        else if (k == 4) showHiddenDialog();
+    }
+
     /** The editor's − / + buttons: resize the selected control, 10 % a tap, within the layout's 50-200 % range */
     private void resizeSelected(float factor) {
-        if (selected < 0 || selected >= n) return;
+        if (selected < 0 || selected >= GROUPS || gbox[selected] == null) return;
         float v = Math.max(0.5f, Math.min(2f, gsc[selected] * factor));
         if (v == gsc[selected]) return;
         gsc[selected] = v;
+        editDirty = true;
         relayout();
         saveLayout();
         invalidate();
         if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-        Native.note(String.format(java.util.Locale.ROOT, "on-screen controls: %s resized to %d %%", nameOf(selected), Math.round(v * 100)));
+        note(String.format(java.util.Locale.ROOT, "on-screen controls: %s resized to %d %%", nameOf(selected), Math.round(v * 100)));
+    }
+
+    private void hideOrDeleteSelected() {
+        if (selected < 0 || selected >= GROUPS || gbox[selected] == null) return;
+        if (selected < TouchLayoutSpec.BASE_COUNT) {
+            if (!scrLayout.canHideBase(selected)) {
+                Toast.makeText(getContext(), "At least one control must remain visible", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            scrLayout.hidden[selected] = true;
+        } else {
+            int ex = selected - TouchLayoutSpec.BASE_COUNT;
+            if (ex < 0 || ex >= scrLayout.extras.size()) return;
+            scrLayout.extras.remove(ex);
+        }
+        selected = -1;
+        editDirty = true;
+        if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        syncArraysFromScreen();
+        relayout();
+        saveLayout();
+        invalidate();
+    }
+
+    private int hiddenBaseCount() {
+        int c = 0;
+        for (int i = 0; i < TouchLayoutSpec.BASE_COUNT; i++) if (scrLayout.hidden[i]) c++;
+        return c;
+    }
+
+    private void showHiddenDialog() {
+        Context ctx = getContext();
+        int count = hiddenBaseCount();
+        if (count == 0) {
+            Toast.makeText(ctx, "No hidden controls", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int[] indices = new int[count];
+        String[] names = new String[count];
+        int k = 0;
+        for (int i = 0; i < TouchLayoutSpec.BASE_COUNT; i++) {
+            if (scrLayout.hidden[i]) { indices[k] = i; names[k] = "Show " + TouchLayoutSpec.BASE_NAMES[i]; k++; }
+        }
+        new AlertDialog.Builder(ctx)
+                .setTitle("Hidden controls")
+                .setItems(names, (d, which) -> {
+                    int g = indices[which];
+                    scrLayout.hidden[g] = false;
+                    selected = g;
+                    editDirty = true;
+                    relayout(); saveLayout(); invalidate();
+                })
+                .setPositiveButton("Show all", (d, w) -> {
+                    Arrays.fill(scrLayout.hidden, false);
+                    editDirty = true;
+                    relayout(); saveLayout(); invalidate();
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showAddExtraDialog() {
+        Context ctx = getContext();
+        if (!scrLayout.canAddExtra()) {
+            Toast.makeText(ctx, "Maximum extra buttons reached (" + TouchLayoutSpec.MAX_EXTRAS + ")", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ScrollView sv = new ScrollView(ctx);
+        LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(16 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, pad / 2);
+
+        TextView lblTitle = new TextView(ctx);
+        lblTitle.setText("Label (blank = auto combo name):");
+        EditText labelInput = new EditText(ctx);
+        labelInput.setHint("e.g. L+R");
+        labelInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        box.addView(lblTitle);
+        box.addView(labelInput);
+
+        TextView shTitle = new TextView(ctx);
+        shTitle.setText("Shape:");
+        RadioGroup shGrp = new RadioGroup(ctx);
+        shGrp.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton shRound = new RadioButton(ctx); shRound.setText("Round"); shRound.setId(4200);
+        RadioButton shPill = new RadioButton(ctx); shPill.setText("Shoulder"); shPill.setId(4201);
+        shGrp.addView(shRound); shGrp.addView(shPill); shGrp.check(4200);
+        box.addView(shTitle);
+        box.addView(shGrp);
+
+        TextView btnTitle = new TextView(ctx);
+        btnTitle.setText("Buttons pressed (select 1 or more for combo):");
+        box.addView(btnTitle);
+        CheckBox[] cbs = new CheckBox[TouchLayoutSpec.BTN_BITS.length];
+        for (int i = 0; i < cbs.length; i++) {
+            CheckBox cb = new CheckBox(ctx);
+            cb.setText(TouchLayoutSpec.BTN_NAMES[i]);
+            box.addView(cb);
+            cbs[i] = cb;
+        }
+        sv.addView(box);
+
+        new AlertDialog.Builder(ctx)
+                .setTitle("Add Extra / Combo Button")
+                .setView(sv)
+                .setPositiveButton("Add", (d, w) -> {
+                    long mask = 0;
+                    for (int i = 0; i < cbs.length; i++) if (cbs[i].isChecked()) mask |= TouchLayoutSpec.BTN_BITS[i];
+                    if (mask == 0) {
+                        Toast.makeText(ctx, "Pick at least one button", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    int sh = shGrp.getCheckedRadioButtonId() == 4201 ? TouchLayoutSpec.SHAPE_SHOULDER : TouchLayoutSpec.SHAPE_ROUND;
+                    TouchLayoutSpec.ExtraButton eb = new TouchLayoutSpec.ExtraButton(mask, sh, labelInput.getText().toString(), 0f, 0f, 1f);
+                    scrLayout.extras.add(eb);
+                    selected = TouchLayoutSpec.BASE_COUNT + scrLayout.extras.size() - 1;
+                    editDirty = true;
+                    syncArraysFromScreen();
+                    relayout();
+                    saveLayout();
+                    invalidate();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void toolTap(int k) {
         if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-        if (k <= 2) { placeY = k * 0.5f; relayout(); saveLayout(); }
+        if (k <= 2) { placeY = k * 0.5f; editDirty = true; relayout(); saveLayout(); }
         else if (k == 3) resetLayout();
-        else { endEditLayout(); Native.note("on-screen controls: layout kept for screen " + prof + (custom() ? "" : " (the automatic one)")); }
+        else { endEditLayout(); note("on-screen controls: layout kept for screen " + prof + (custom() ? "" : " (the automatic one)")); }
         invalidate();
     }
 
@@ -545,7 +886,7 @@ final class TouchControls extends View {
 
     /** What the controls hold after a touch: a tick for each new press, a redraw when anything changed */
     private void poll() {
-        if (!active()) return;
+        if (!active() || !input) return;
         float s0 = sticks[0], s1 = sticks[1], s2 = sticks[2], s3 = sticks[3];
         Native.touchControlsState(pressed, sticks);
         boolean changed = s0 != sticks[0] || s1 != sticks[1] || s2 != sticks[2] || s3 != sticks[3], tick = false;
@@ -611,7 +952,16 @@ final class TouchControls extends View {
         float u = unit();
         line.setColor(Color.argb(200, 255, 210, 60));
         rect.set(picX * w, picY * h, (picX + picW) * w, (picY + picH) * h);
-        if (dragG == GROUPS) { fill.setColor(Color.argb(50, 255, 210, 60)); c.drawRect(rect, fill); }
+        if (preview) {
+            fill.setColor(dragG == GROUPS ? Color.argb(65, 255, 210, 60) : Color.argb(24, 255, 255, 255));
+            c.drawRect(rect, fill);
+            text.setTextSize(14 * u);
+            text.setColor(Color.argb(140, 255, 255, 255));
+            c.drawText("Game Screen (" + (stretch ? "Stretch" : "Fit") + ")", rect.centerX(), rect.centerY(), text);
+        } else if (dragG == GROUPS) {
+            fill.setColor(Color.argb(50, 255, 210, 60));
+            c.drawRect(rect, fill);
+        }
         c.drawRect(rect, line);
         for (int g = 0; g < GROUPS; g++) {
             if (gbox[g] == null) continue;
@@ -634,25 +984,33 @@ final class TouchControls extends View {
             text.setColor(k == 4 || cur ? Color.BLACK : Color.WHITE);
             c.drawText(Tx.arr(dev.nxnative.android.R.array.arr_touch_tool)[k], tool[k].centerX(), tool[k].centerY() - (text.descent() + text.ascent()) / 2, text);
         }
-        // Size buttons on a second row: one tap resizes the selected control by 10 %; pinch still works
-        float sy = y + bh + 8 * u, sw = 74 * u;
-        for (int k = 0; k < sizeTool.length; k++) {
+        // Row 2: resize (− / +), hide/delete selected, add combo button, restore hidden controls
+        int hidCnt = hiddenBaseCount();
+        boolean hasSel = selected >= 0 && selected < GROUPS && gbox[selected] != null;
+        boolean canHideOrDel = hasSel && (selected >= TouchLayoutSpec.BASE_COUNT || scrLayout.canHideBase(selected));
+        String hideLabel = hasSel && selected >= TouchLayoutSpec.BASE_COUNT ? "Del" : "Hide";
+        String[] row2 = {"−", "+", hideLabel, "+ Combo", hidCnt > 0 ? "Hidden(" + hidCnt + ")" : "Hidden"};
+        boolean[] enabled2 = {hasSel, hasSel, canHideOrDel, scrLayout.canAddExtra(), hidCnt > 0};
+        float sy = y + bh + 8 * u, sw = 72 * u, sGap = 6 * u;
+        float sx = (w - (sizeTool.length * sw + (sizeTool.length - 1) * sGap)) / 2f;
+        for (int k = 0; k < sizeTool.length; k++, sx += sw + sGap) {
             if (sizeTool[k] == null) sizeTool[k] = new RectF();
-            float sx = w / 2f + (k == 0 ? -sw - 4 * u : 4 * u);
             sizeTool[k].set(sx, sy, sx + sw, sy + bh);
-            fill.setColor(selected >= 0 ? Color.argb(230, 255, 210, 60) : Color.argb(200, 40, 40, 40));
+            boolean activeBtn = enabled2[k];
+            fill.setColor(activeBtn ? (k == 3 ? Color.argb(220, 120, 220, 160) : Color.argb(230, 255, 210, 60)) : Color.argb(170, 40, 40, 40));
             c.drawRoundRect(sizeTool[k], 8 * u, 8 * u, fill);
-            line.setColor(Color.argb(220, 255, 255, 255));
+            line.setColor(activeBtn ? Color.argb(230, 255, 255, 255) : Color.argb(120, 255, 255, 255));
             c.drawRoundRect(sizeTool[k], 8 * u, 8 * u, line);
-            text.setColor(selected >= 0 ? Color.BLACK : Color.WHITE);
-            text.setTextSize(18 * u);
-            c.drawText(k == 0 ? "−" : "+", sizeTool[k].centerX(), sizeTool[k].centerY() - (text.descent() + text.ascent()) / 2, text);
+            text.setColor(activeBtn ? Color.BLACK : Color.argb(140, 255, 255, 255));
+            text.setTextSize((k <= 1 ? 18 : 13) * u);
+            c.drawText(row2[k], sizeTool[k].centerX(), sizeTool[k].centerY() - (text.descent() + text.ascent()) / 2, text);
         }
         text.setTextSize(13 * u);
         text.setColor(Color.argb(230, 255, 255, 255));
         int cur = dragG >= 0 ? dragG : selected;
         String hint = cur >= 0 && cur < GROUPS ? Tx.s(dev.nxnative.android.R.string.game_group_drag_to_move, nameOf(cur), Math.round(gsc[cur] * 100))
-                : dragG == GROUPS ? Tx.s(dev.nxnative.android.R.string.game_picture_drag_into_the_black) : Tx.s(dev.nxnative.android.R.string.game_drag_a_control_or_the);
+                : dragG == GROUPS ? Tx.s(dev.nxnative.android.R.string.game_picture_drag_into_the_black)
+                : "Profile: " + profile.name + " — " + Tx.s(dev.nxnative.android.R.string.game_drag_a_control_or_the);
         c.drawText(hint, w / 2f, sy + bh + 20 * u, text);
     }
 
@@ -695,45 +1053,76 @@ final class TouchControls extends View {
     Runnable openSettings;
     private void settings() { if (openSettings != null) openSettings.run(); }
 
-    /** The on-screen controls' rows of the in-game panel: Auto / On / Off, opacity, size, the haptic tick, the log over the game, Reset and the layout editor; each applies at once (kept for every game) */
+    /** The on-screen controls' rows of the in-game panel: profile/template selector, Auto / On / Off, opacity, size, the haptic tick, the log over the game, Reset and the layout editor; each applies at once */
     void controlRows(Context ctx, LinearLayout box) {
+        android.widget.Button profBtn = titleId != null ? new android.widget.Button(ctx) : null;
+        if (profBtn != null) box.addView(profBtn);
         RadioGroup mg = new RadioGroup(ctx);
         mg.setOrientation(RadioGroup.HORIZONTAL);
         for (int i = 0; i < MODE_NAMES.length; i++) { RadioButton b = new RadioButton(ctx); b.setId(4000 + i); b.setText(Tx.arr(dev.nxnative.android.R.array.arr_touch_mode)[i]); mg.addView(b); }
         mg.check(4000 + mode);
-        mg.setOnCheckedChangeListener((g, id) -> { mode(ctx, id - 4000); setMode(id - 4000); });
+        mg.setOnCheckedChangeListener((g, id) -> {
+            int chosen = id - 4000;
+            if (titleId != null) mode(ctx, titleId, chosen); else mode(ctx, chosen);
+            setMode(chosen);
+        });
         box.addView(mg);
         TextView ol = new TextView(ctx), sl = new TextView(ctx);
         SeekBar os = new SeekBar(ctx), ss = new SeekBar(ctx);
         CheckBox hb = new CheckBox(ctx), lb = new CheckBox(ctx), tb = new CheckBox(ctx);
-        os.setMax(90); os.setProgress(Math.round(opacity * 100) - 10);   // 10..100 %
-        ss.setMax(90); ss.setProgress(Math.round(scale * 100) - 60);     // 60..150 %
+        os.setMax(90); ss.setMax(90);
         os.setKeyProgressIncrement(5); ss.setKeyProgressIncrement(5);   // the D-pad's left / right: 5 % a press
-        hb.setText(Tx.s(dev.nxnative.android.R.string.game_vibrate_on_press)); hb.setChecked(haptics);
+        hb.setText(Tx.s(dev.nxnative.android.R.string.game_vibrate_on_press));
         lb.setText(Tx.s(dev.nxnative.android.R.string.game_show_the_log_over_the)); lb.setChecked(showLog(ctx));
         tb.setText(Tx.s(dev.nxnative.android.R.string.game_show_hide_button_top_centre)); tb.setChecked(button);
         tb.setOnCheckedChangeListener((b, v) -> setToggleButton(v));
         Runnable labels = () -> { ol.setText(Tx.s(dev.nxnative.android.R.string.game_opacity_pct, os.getProgress() + 10)); sl.setText(Tx.s(dev.nxnative.android.R.string.game_size_percent, ss.getProgress() + 60)); };
-        labels.run();
+        boolean[] syncing = {false};
+        Runnable syncUi = () -> {
+            syncing[0] = true;
+            if (profBtn != null) profBtn.setText("Layout: " + TouchProfiles.label(ctx, titleId));
+            os.setProgress(Math.max(0, Math.min(90, Math.round(opacity * 100) - 10)));
+            ss.setProgress(Math.max(0, Math.min(90, Math.round(scale * 100) - 60)));
+            hb.setChecked(haptics);
+            labels.run();
+            syncing[0] = false;
+        };
+        syncUi.run();
+        if (profBtn != null) {
+            profBtn.setOnClickListener(v -> TouchLayoutUi.forInGame(ctx, titleId, this, syncUi));
+        }
         SeekBar.OnSeekBarChangeListener live = new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar b, int v, boolean user) {
                 labels.run();
+                if (!user || syncing[0]) return;
                 opacity = (os.getProgress() + 10) / 100f;
                 float ns = (ss.getProgress() + 60) / 100f;
                 if (ns != scale) { scale = ns; layout(getWidth(), getHeight()); }
                 invalidate();
                 save();
+                if (profBtn != null) profBtn.setText("Layout: " + TouchProfiles.label(ctx, titleId));
             }
             @Override public void onStartTrackingTouch(SeekBar b) {}
             @Override public void onStopTrackingTouch(SeekBar b) {}
         };
         os.setOnSeekBarChangeListener(live);
         ss.setOnSeekBarChangeListener(live);
-        hb.setOnCheckedChangeListener((b, v) -> { haptics = v; save(); });
+        hb.setOnCheckedChangeListener((b, v) -> {
+            if (syncing[0]) return;
+            haptics = v;
+            save();
+            if (profBtn != null) profBtn.setText("Layout: " + TouchProfiles.label(ctx, titleId));
+        });
         lb.setOnCheckedChangeListener((b, v) -> prefs().edit().putBoolean("log", v).commit());
         android.widget.Button reset = new android.widget.Button(ctx);
         reset.setText(Tx.s(dev.nxnative.android.R.string.game_reset_the_controls));
-        reset.setOnClickListener(v -> { os.setProgress(50); ss.setProgress(40); hb.setChecked(true); });   // 60 % opacity, 100 % size, the tick on
+        reset.setOnClickListener(v -> {
+            opacity = TouchLayoutSpec.DEFAULT_OPACITY;
+            scale = TouchLayoutSpec.DEFAULT_SCALE;
+            haptics = true;
+            syncUi.run();
+            layout(getWidth(), getHeight()); invalidate(); save();
+        });   // 60 % opacity, 100 % size, the tick on
         box.addView(ol); box.addView(os); box.addView(sl); box.addView(ss); box.addView(hb); box.addView(lb); box.addView(tb); box.addView(reset);
         android.widget.Button ed = new android.widget.Button(ctx);   // the layout editor (runs onEditStart); the picture's position is in the panel's Picture rows (positionRows)
         ed.setText(Tx.s(dev.nxnative.android.R.string.game_edit_the_controls_layout));
@@ -745,5 +1134,12 @@ final class TouchControls extends View {
     static boolean showLog(Context c) { return Prefs.open(c, "touch_controls").getBoolean("log", false); }
     static void showLog(Context c, boolean on) { Prefs.open(c, "touch_controls").edit().putBoolean("log", on).commit(); }
 
-    private void save() { prefs().edit().putFloat("opacity", opacity).putFloat("scale", scale).putBoolean("haptics", haptics).commit(); }
+    private void save() {
+        syncScreenFromArrays();
+        if (titleId != null && fixedProfileId == null && (TouchLayoutSpec.ID_DEFAULT.equals(profile.id) || TouchLayoutSpec.isPreset(profile.id))) {
+            profile = TouchProfiles.forkGameToCustom(getContext(), titleId, profile);
+            if (prof != null) scrLayout = profile.screenFor(prof, true);
+        }
+        TouchProfiles.saveProfile(getContext(), profile);
+    }
 }
