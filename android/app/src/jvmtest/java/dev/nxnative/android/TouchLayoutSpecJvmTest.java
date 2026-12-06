@@ -92,18 +92,32 @@ public final class TouchLayoutSpecJvmTest {
         // copyWith preserves rightStickMode and cameraSens
         check(clone.rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD && Math.abs(clone.cameraSens - 1.8f) < 1e-3f, "copyWith copies rightStickMode/cameraSens");
 
-        // Touchpad camera math
-        float[] xy = new float[2];
-        TouchLayoutSpec.touchpadDeltaToStick(0.1f, 0.1f, 16, 1.0f, xy);
-        check(xy[0] == 0f && xy[1] == 0f, "tiny delta under 0.25 ignored");
-        TouchLayoutSpec.touchpadDeltaToStick(2.0f, 0f, 16, 1.0f, xy);
-        check(xy[0] >= 0.16f && xy[0] <= 1.0f && Math.abs(xy[1]) < 1e-4f, "gentle drag lifted past deadzone: " + xy[0]);
-        TouchLayoutSpec.touchpadDeltaToStick(0f, -100f, 8, 2.0f, xy);
-        check(Math.abs(xy[1] - 1.0f) < 1e-3f && Math.abs(xy[0]) < 1e-4f, "swipe up clamped to +1.0 Y");
-        float[] slowSens = new float[2], fastSens = new float[2];
-        TouchLayoutSpec.touchpadDeltaToStick(2.0f, 0f, 16, 0.5f, slowSens);
-        TouchLayoutSpec.touchpadDeltaToStick(2.0f, 0f, 16, 2.0f, fastSens);
-        check(fastSens[0] > slowSens[0], "higher sensitivity yields larger deflection");
+        // Touchpad camera budget accumulator math
+        float[] xy = new float[2], budget = new float[2];
+        TouchLayoutSpec.touchpadAddDelta(0.08f, 0.08f, 1.0f, budget);
+        check(budget[0] == 0f && budget[1] == 0f, "tiny jitter under 0.15 ignored");
+        TouchLayoutSpec.touchpadAddDelta(1.5f, 0f, 1.0f, budget);
+        boolean more = TouchLayoutSpec.touchpadStepBudget(budget, xy);
+        check(!more && xy[0] >= 0.18f && xy[0] <= 1.0f && Math.abs(xy[1]) < 1e-4f, "gentle drag lifted past deadzone: " + xy[0]);
+        TouchLayoutSpec.touchpadStepBudget(budget, xy);
+        check(xy[0] == 0f && xy[1] == 0f, "budget empty on next tick");
+
+        // Fast flick queues multiple full-stick ticks, capped at TOUCHPAD_MAX_BUDGET and TOUCHPAD_RELEASE_CAP
+        TouchLayoutSpec.touchpadAddDelta(0f, -200f, 5.0f, budget);
+        check(Math.abs(budget[1] - TouchLayoutSpec.TOUCHPAD_MAX_BUDGET) < 1e-3f && budget[0] == 0f, "fast swipe up capped at MAX_BUDGET");
+        TouchLayoutSpec.touchpadCapBudget(budget, TouchLayoutSpec.TOUCHPAD_RELEASE_CAP);
+        check(Math.abs(budget[1] - TouchLayoutSpec.TOUCHPAD_RELEASE_CAP) < 1e-3f, "release cap limits carry-through");
+        check(TouchLayoutSpec.touchpadStepBudget(budget, xy) && Math.abs(xy[1] - 1.0f) < 1e-3f, "flick steps at full 1.0 tilt");
+
+        // Direction reversal brakes opposing axis immediately
+        TouchLayoutSpec.touchpadAddDelta(0f, 2.0f, 1.0f, budget);
+        check(budget[1] < 0f, "reversal brakes previous +Y budget immediately");
+
+        // 500% sensitivity yields larger budget than 50% sensitivity for identical drag
+        float[] slowB = new float[2], fastB = new float[2];
+        TouchLayoutSpec.touchpadAddDelta(5.0f, 0f, 0.5f, slowB);
+        TouchLayoutSpec.touchpadAddDelta(5.0f, 0f, 5.0f, fastB);
+        check(fastB[0] > slowB[0] * 4f, "500% sens scales budget cleanly over 50%");
 
         // Floating stick math
         TouchLayoutSpec.floatingDeltaToStick(3f, 3f, 54f, xy);

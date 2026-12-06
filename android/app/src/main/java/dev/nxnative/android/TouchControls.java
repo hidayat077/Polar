@@ -8,7 +8,6 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.os.SystemClock;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.HapticFeedbackConstants;
@@ -70,14 +69,31 @@ final class TouchControls extends View {
     private static final int SYNTH_CAM_ID = 9001;
     private static final float SYNTH_X = -10.0f, SYNTH_Y = -10.0f, SYNTH_R = 0.2f;
     private int camId = -1;
-    private float camAnchorX, camAnchorY, camLastX, camLastY, camSmoothX, camSmoothY, camFloatX, camFloatY, camFloatR;
-    private long camLastMs;
+    private boolean camSynthDown, camTickScheduled;
+    private float camAnchorX, camAnchorY, camLastX, camLastY, camFloatX, camFloatY, camFloatR;
+    private final float[] camBudget = new float[2];
     private final float[] camTmp = new float[2];
-    private final Runnable camStop = () -> {
-        if (camId >= 0 && rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD) {
-            camSmoothX = 0f;
-            camSmoothY = 0f;
-            sendSynthCam(MotionEvent.ACTION_MOVE, 0f, 0f);
+    private final Runnable camTick = new Runnable() {
+        @Override public void run() {
+            camTickScheduled = false;
+            if (rightStickMode != TouchLayoutSpec.RSTICK_TOUCHPAD || !active() || editing) {
+                endCamPointer(true);
+                return;
+            }
+            TouchLayoutSpec.touchpadStepBudget(camBudget, camTmp);
+            if (camTmp[0] != 0f || camTmp[1] != 0f) {
+                if (!camSynthDown) {
+                    camSynthDown = true;
+                    sendSynthCam(MotionEvent.ACTION_DOWN, 0f, 0f);
+                }
+                sendSynthCam(MotionEvent.ACTION_MOVE, camTmp[0], camTmp[1]);
+                camTickScheduled = true;
+                postDelayed(this, 16);
+            } else if (camId >= 0) {
+                if (camSynthDown) sendSynthCam(MotionEvent.ACTION_MOVE, 0f, 0f);
+            } else {
+                releaseSynthCam();
+            }
         }
     };
 
@@ -250,7 +266,7 @@ final class TouchControls extends View {
     }
 
     private void apply() {
-        if (!active() || editing || rightStickMode == TouchLayoutSpec.RSTICK_STANDARD) endCamPointer();
+        if (!active() || editing || rightStickMode == TouchLayoutSpec.RSTICK_STANDARD) endCamPointer(true);
         if (input) Native.touchControlsEnable(active() && !editing);   // off: every touch in the picture is the game's touchscreen
         Arrays.fill(pressed, 0); Arrays.fill(prev, 0); Arrays.fill(sticks, 0);
         invalidate();
@@ -864,12 +880,42 @@ final class TouchControls extends View {
         Native.touch(action, SYNTH_CAM_ID, SYNTH_X + (sx * SYNTH_R * 0.8f) / a, SYNTH_Y - (sy * SYNTH_R * 0.8f));
     }
 
-    private void endCamPointer() {
-        removeCallbacks(camStop);
-        if (camId >= 0) {
+    private void releaseSynthCam() {
+        if (camSynthDown) {
             sendSynthCam(MotionEvent.ACTION_UP, 0f, 0f);
+            camSynthDown = false;
+        }
+    }
+
+    private void endCamPointer(boolean immediate) {
+        if (immediate) {
+            removeCallbacks(camTick);
+            camTickScheduled = false;
+            camBudget[0] = 0f;
+            camBudget[1] = 0f;
+            boolean wasFloat = camId >= 0 && rightStickMode == TouchLayoutSpec.RSTICK_FLOATING;
             camId = -1;
-            camSmoothX = camSmoothY = camFloatX = camFloatY = 0f;
+            camFloatX = camFloatY = 0f;
+            releaseSynthCam();
+            if (wasFloat) invalidate();
+            return;
+        }
+        camId = -1;
+        if (rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD) {
+            TouchLayoutSpec.touchpadCapBudget(camBudget, TouchLayoutSpec.TOUCHPAD_RELEASE_CAP);
+            if (Math.hypot(camBudget[0], camBudget[1]) >= 0.02f) {
+                if (!camTickScheduled) {
+                    camTickScheduled = true;
+                    postDelayed(camTick, 16);
+                }
+            } else {
+                removeCallbacks(camTick);
+                camTickScheduled = false;
+                releaseSynthCam();
+            }
+        } else {
+            camFloatX = camFloatY = 0f;
+            releaseSynthCam();
             invalidate();
         }
     }
@@ -923,12 +969,20 @@ final class TouchControls extends View {
                     return true;
                 }
                 if (active() && rightStickMode != TouchLayoutSpec.RSTICK_STANDARD && camId < 0 && !hitsControl(px, py) && px >= getWidth() * 0.5f) {
+                    removeCallbacks(camTick);
+                    camTickScheduled = false;
+                    camBudget[0] = 0f;
+                    camBudget[1] = 0f;
                     camId = id;
                     camAnchorX = camLastX = px;
                     camAnchorY = camLastY = py;
-                    camLastMs = SystemClock.uptimeMillis();
-                    camSmoothX = camSmoothY = camFloatX = camFloatY = 0f;
-                    sendSynthCam(MotionEvent.ACTION_DOWN, 0f, 0f);
+                    camFloatX = camFloatY = 0f;
+                    if (!camSynthDown) {
+                        camSynthDown = true;
+                        sendSynthCam(MotionEvent.ACTION_DOWN, 0f, 0f);
+                    } else {
+                        sendSynthCam(MotionEvent.ACTION_MOVE, 0f, 0f);
+                    }
                     if (rightStickMode == TouchLayoutSpec.RSTICK_FLOATING) invalidate();
                     return true;
                 }
@@ -945,20 +999,18 @@ final class TouchControls extends View {
                     if (id == camId) {
                         float mx = e.getX(i), my = e.getY(i), u = unit();
                         if (rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD) {
-                            long now = SystemClock.uptimeMillis();
-                            TouchLayoutSpec.touchpadDeltaToStick((mx - camLastX) / u, (my - camLastY) / u, now - camLastMs, cameraSens, camTmp);
-                            camSmoothX = camSmoothX == 0f ? camTmp[0] : camSmoothX * 0.35f + camTmp[0] * 0.65f;
-                            camSmoothY = camSmoothY == 0f ? camTmp[1] : camSmoothY * 0.35f + camTmp[1] * 0.65f;
-                            sendSynthCam(MotionEvent.ACTION_MOVE, camSmoothX, camSmoothY);
+                            TouchLayoutSpec.touchpadAddDelta((mx - camLastX) / u, (my - camLastY) / u, cameraSens, camBudget);
                             camLastX = mx;
                             camLastY = my;
-                            camLastMs = now;
-                            removeCallbacks(camStop);
-                            postDelayed(camStop, 32);
+                            if (!camTickScheduled) camTick.run();
                         } else {
                             TouchLayoutSpec.floatingDeltaToStick((mx - camAnchorX) / u, (my - camAnchorY) / u, camFloatR / u, camTmp);
                             camFloatX = camTmp[0];
                             camFloatY = camTmp[1];
+                            if (!camSynthDown) {
+                                camSynthDown = true;
+                                sendSynthCam(MotionEvent.ACTION_DOWN, 0f, 0f);
+                            }
                             sendSynthCam(MotionEvent.ACTION_MOVE, camFloatX, camFloatY);
                             invalidate();
                         }
@@ -977,7 +1029,7 @@ final class TouchControls extends View {
                     return true;
                 }
                 if (id == camId) {
-                    endCamPointer();
+                    endCamPointer(false);
                     return true;
                 }
                 if (ignoredPointers.remove(id)) return true;
@@ -985,7 +1037,7 @@ final class TouchControls extends View {
                 break;
             }
             case MotionEvent.ACTION_CANCEL:
-                endCamPointer();
+                endCamPointer(true);
                 toggleId = -1;
                 ignoredPointers.clear();
                 removeCallbacks(longPress);
@@ -1207,7 +1259,7 @@ final class TouchControls extends View {
             rsg.addView(b);
         }
         SeekBar cs = new SeekBar(ctx);
-        cs.setMax(27);   // 30% .. 300% in 10% steps
+        cs.setMax(47);   // 30% .. 500% in 10% steps
         cs.setKeyProgressIncrement(1);
         Runnable camLabel = () -> csl.setText("Camera sensitivity: " + (cs.getProgress() * 10 + 30) + "%");
         Runnable updateCamVis = () -> {
@@ -1236,7 +1288,7 @@ final class TouchControls extends View {
             syncing[0] = true;
             if (profBtn != null) profBtn.setText("Layout: " + TouchProfiles.label(ctx, titleId));
             rsg.check(4050 + TouchLayoutSpec.clampRightStickMode(rightStickMode));
-            cs.setProgress(Math.max(0, Math.min(27, Math.round((TouchLayoutSpec.clampCameraSens(cameraSens) * 100f - 30f) / 10f))));
+            cs.setProgress(Math.max(0, Math.min(47, Math.round((TouchLayoutSpec.clampCameraSens(cameraSens) * 100f - 30f) / 10f))));
             updateCamVis.run();
             os.setProgress(Math.max(0, Math.min(90, Math.round(opacity * 100) - 10)));
             ss.setProgress(Math.max(0, Math.min(90, Math.round(scale * 100) - 60)));
@@ -1248,7 +1300,7 @@ final class TouchControls extends View {
         rsg.setOnCheckedChangeListener((g, id) -> {
             if (syncing[0]) return;
             rightStickMode = TouchLayoutSpec.clampRightStickMode(id - 4050);
-            endCamPointer();
+            endCamPointer(true);
             updateCamVis.run();
             relayout();
             save();

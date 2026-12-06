@@ -47,7 +47,10 @@ final class TouchLayoutSpec {
     static final int RSTICK_STANDARD = 0, RSTICK_TOUCHPAD = 1, RSTICK_FLOATING = 2;
     static final String[] RSTICK_MODE_NAMES = {"Standard stick", "Touchpad camera", "Floating stick"};
     static final String[] RSTICK_SHORT_NAMES = {"Stick", "Touchpad", "Floating"};
-    static final float MIN_CAMERA_SENS = 0.3f, MAX_CAMERA_SENS = 3.0f, DEFAULT_CAMERA_SENS = 1.0f;
+    static final float MIN_CAMERA_SENS = 0.3f, MAX_CAMERA_SENS = 5.0f, DEFAULT_CAMERA_SENS = 1.0f;
+    static final float TOUCHPAD_BASE_GAIN = 0.28f;
+    static final float TOUCHPAD_MAX_BUDGET = 14.0f;
+    static final float TOUCHPAD_RELEASE_CAP = 10.0f;
 
     static final float MIN_OPACITY = 0.1f, MAX_OPACITY = 1.0f, DEFAULT_OPACITY = 0.6f;
     static final float MIN_SCALE = 0.6f, MAX_SCALE = 1.5f, DEFAULT_SCALE = 1.0f;
@@ -215,23 +218,43 @@ final class TouchLayoutSpec {
         return dx * dx + dy * dy <= lim * lim;
     }
 
-    /**
-     * Converts relative finger swipe delta (in 1/135-inch layout units) over dtMs into a Switch right-stick deflection
-     * in [-1..1] (y up) with inner deadzone lift so gentle drags register immediately on Switch games.
-     */
-    static void touchpadDeltaToStick(float dxUnits, float dyUnits, long dtMs, float sens, float[] outXY) {
-        float dist = (float) Math.hypot(dxUnits, dyUnits);
-        if (dist < 0.25f) { outXY[0] = 0f; outXY[1] = 0f; return; }
-        float dt = Math.max(4f, Math.min(40f, dtMs > 0 ? dtMs : 16f));
-        float s = clampCameraSens(sens);
-        float vx = dxUnits * (1000f / dt);
-        float vy = -dyUnits * (1000f / dt);   // screen y down -> stick y up
-        float speed = (float) Math.hypot(vx, vy);
-        float norm = Math.min(1f, speed / (550f / s));
-        // Lift above input_map.c STICK_DEAD (0.10) and typical Switch game inner deadzone (~0.12-0.15)
-        float mag = Math.min(1f, 0.16f + 0.84f * (float) Math.pow(norm, 0.85f));
-        outXY[0] = (vx / speed) * mag;
-        outXY[1] = (vy / speed) * mag;
+    /** Accumulates swipe delta (in 1/135-inch layout units) into a turn budget (in 16ms full-stick ticks), braking immediately on axis reversal. */
+    static void touchpadAddDelta(float dxUnits, float dyUnits, float sens, float[] budgetXY) {
+        if (Math.hypot(dxUnits, dyUnits) < 0.15f) return;
+        float g = TOUCHPAD_BASE_GAIN * clampCameraSens(sens);
+        float addX = dxUnits * g, addY = -dyUnits * g;   // screen y down -> stick y up
+        if ((addX > 0f && budgetXY[0] < 0f) || (addX < 0f && budgetXY[0] > 0f)) budgetXY[0] = 0f;
+        if ((addY > 0f && budgetXY[1] < 0f) || (addY < 0f && budgetXY[1] > 0f)) budgetXY[1] = 0f;
+        budgetXY[0] += addX;
+        budgetXY[1] += addY;
+        touchpadCapBudget(budgetXY, TOUCHPAD_MAX_BUDGET);
+    }
+
+    static void touchpadCapBudget(float[] budgetXY, float cap) {
+        float m = (float) Math.hypot(budgetXY[0], budgetXY[1]);
+        if (m > cap && cap > 0f) {
+            float k = cap / m;
+            budgetXY[0] *= k;
+            budgetXY[1] *= k;
+        }
+    }
+
+    /** Consumes up to 1.0 tick from budgetXY, outputting Switch stick deflection in outXY and returning true if more budget remains. */
+    static boolean touchpadStepBudget(float[] budgetXY, float[] outXY) {
+        float mag = (float) Math.hypot(budgetXY[0], budgetXY[1]);
+        if (mag < 0.02f) {
+            budgetXY[0] = 0f; budgetXY[1] = 0f;
+            outXY[0] = 0f; outXY[1] = 0f;
+            return false;
+        }
+        float take = Math.min(1f, mag);
+        float outMag = take >= 1f ? 1f : Math.min(1f, 0.18f + 0.82f * take);
+        outXY[0] = (budgetXY[0] / mag) * outMag;
+        outXY[1] = (budgetXY[1] / mag) * outMag;
+        float rem = Math.max(0f, mag - take);
+        budgetXY[0] = (budgetXY[0] / mag) * rem;
+        budgetXY[1] = (budgetXY[1] / mag) * rem;
+        return rem >= 0.02f;
     }
 
     /** Converts offset from a floating stick anchor (in layout units) into [-1..1] (y up) matching input_map.c STICK_FULL/DEAD. */

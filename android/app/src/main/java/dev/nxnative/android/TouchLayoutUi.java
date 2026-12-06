@@ -230,8 +230,8 @@ final class TouchLayoutUi {
         box.setPadding(pad, pad / 2, pad, pad / 2);
         TextView label = new TextView(a);
         SeekBar bar = new SeekBar(a);
-        bar.setMax(27);
-        bar.setProgress(Math.max(0, Math.min(27, Math.round((TouchLayoutSpec.clampCameraSens(p.cameraSens) * 100f - 30f) / 10f))));
+        bar.setMax(47);
+        bar.setProgress(Math.max(0, Math.min(47, Math.round((TouchLayoutSpec.clampCameraSens(p.cameraSens) * 100f - 30f) / 10f))));
         Runnable updateLabel = () -> label.setText("Sensitivity: " + (bar.getProgress() * 10 + 30) + "%");
         updateLabel.run();
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
