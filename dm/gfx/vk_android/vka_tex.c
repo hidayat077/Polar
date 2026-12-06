@@ -593,6 +593,31 @@ static vka_img *img_create(const tex_t *t, const vka_fmt *f, uint32_t base) {
         VRED("sparse texture serial %llu %ux%u format %#x: dense from level %u (levels %u-%u left out: the sparse address space is full)", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, b, base, b - 1); }
     return im;
 }
+// vkGetPhysicalDeviceImageFormatProperties results keyed by (format, image type, tiling, usage, create flags):
+// img_create_ asks per new image, retrying with degraded usage, and a streamed area makes many images whose
+// queries repeat the same few keys. A small ring under its own mutex; the driver call runs outside it (two
+// racing misses store the same result twice, harmless on a pure query).
+typedef struct { VkFormat fmt; VkImageType type; VkImageTiling tiling; VkImageUsageFlags usage; VkImageCreateFlags flags; VkResult res; VkImageFormatProperties ip; int used; } fprop_ent;
+static fprop_ent g_fprop[64];
+static pthread_mutex_t g_fprop_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned g_fprop_next;
+static VkResult img_format_properties(VkFormat fmt, VkImageType type, VkImageTiling tiling, VkImageUsageFlags usage, VkImageCreateFlags flags, VkImageFormatProperties *out) {
+    pthread_mutex_lock(&g_fprop_mu);
+    for (int i = 0; i < 64; i++) {
+        fprop_ent *e = &g_fprop[i];
+        if (e->used && e->fmt == fmt && e->type == type && e->tiling == tiling && e->usage == usage && e->flags == flags) {
+            VkResult r = e->res; if (out) *out = e->ip; pthread_mutex_unlock(&g_fprop_mu); return r;
+        }
+    }
+    pthread_mutex_unlock(&g_fprop_mu);
+    VkImageFormatProperties ip; VkResult r = vk.vkGetPhysicalDeviceImageFormatProperties(V.pd, fmt, type, tiling, usage, flags, &ip);
+    pthread_mutex_lock(&g_fprop_mu);
+    fprop_ent *e = &g_fprop[g_fprop_next++ % 64];
+    *e = (fprop_ent){fmt, type, tiling, usage, flags, r, ip, 1};
+    pthread_mutex_unlock(&g_fprop_mu);
+    if (out) *out = ip;
+    return r;
+}
 // res: a sparse residency image; *why (with res, on NULL): 1 = the sparse address space is full, 2 = refused otherwise (a dense one may be made), 3 = the format has no sparse
 // residency at this shape (a dense one may be made)
 static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int res, int *why, uint64_t *need) {
@@ -729,7 +754,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     if (V.fb_loop && !res && (u & VK_IMAGE_USAGE_SAMPLED_BIT) && (u & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)))
         u |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     VkImageFormatProperties ip;
-    for (int k = 0; k < 4 && vk.vkGetPhysicalDeviceImageFormatProperties(V.pd, f->vk, it, VK_IMAGE_TILING_OPTIMAL, u, fl, &ip); k++)
+    for (int k = 0; k < 4 && img_format_properties(f->vk, it, VK_IMAGE_TILING_OPTIMAL, u, fl, &ip); k++)
         u &= k == 0 ? ~(VkImageUsageFlags)VK_IMAGE_USAGE_STORAGE_BIT :
              k == 1 ? ~(VkImageUsageFlags)VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT :
              ~(VkImageUsageFlags)(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT);
@@ -2638,7 +2663,7 @@ static void up_run(void) {   // take parts until none is left
 }
 static void *up_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-upload"); vka_fp_host("vk-upload");
-    if (VKA_ENV("DM_VK_AFF_AUTO", 1) && !VKA_ENV("DM_VK_AFF_ALL", 0)) { vka_aff_masks aff = vka_aff_topology(); vka_aff_pin_self(aff.little); }
+    if (VKA_ENV("DM_VK_AFF_AUTO", 1) && !VKA_ENV("DM_VK_AFF_ALL", 0)) { vka_aff_masks aff = vka_aff_topology(); vka_aff_pin_self(aff.mid ? aff.mid : aff.fast ? aff.fast : aff.little); }
     uint64_t seen = 0;
     for (;;) {
         pthread_mutex_lock(&UP.mu); while (UP.gen == seen) pthread_cond_wait(&UP.cv, &UP.mu); seen = UP.gen; pthread_mutex_unlock(&UP.mu);
