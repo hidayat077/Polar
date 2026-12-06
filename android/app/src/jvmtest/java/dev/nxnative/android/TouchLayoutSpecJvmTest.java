@@ -40,6 +40,8 @@ public final class TouchLayoutSpecJvmTest {
         p.opacity = 0.75f;
         p.scale = 1.25f;
         p.haptics = false;
+        p.rightStickMode = TouchLayoutSpec.RSTICK_TOUCHPAD;
+        p.cameraSens = 1.8f;
         TouchLayoutSpec.ScreenLayout sl = p.screenFor("22x10", true);
         sl.dx[0] = 12.5f;
         sl.dy[0] = -8.25f;
@@ -53,6 +55,7 @@ public final class TouchLayoutSpecJvmTest {
         TouchLayoutSpec.Profile parsed = TouchLayoutSpec.fromJson(json, "game:0100B8E016F76000", "Fallback");
         check(p.name.equals(parsed.name), "escaped name round-trip: " + parsed.name);
         check(Math.abs(parsed.opacity - 0.75f) < 1e-3f && Math.abs(parsed.scale - 1.25f) < 1e-3f && !parsed.haptics, "profile scalars round-trip");
+        check(parsed.rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD && Math.abs(parsed.cameraSens - 1.8f) < 1e-3f, "rstickMode & camSens round-trip");
         TouchLayoutSpec.ScreenLayout ps = parsed.screenFor("22x10", false);
         check(Math.abs(ps.dx[0] - 12.5f) < 1e-3f && Math.abs(ps.dy[0] + 8.25f) < 1e-3f && Math.abs(ps.sc[0] - 1.4f) < 1e-3f, "dx/dy/sc round-trip");
         check(ps.hidden[8] && !ps.hidden[9], "hidden flag round-trip");
@@ -85,6 +88,30 @@ public final class TouchLayoutSpecJvmTest {
         check(TouchLayoutSpec.hitsControl(TouchLayoutSpec.KIND_STICK, 100f, 100f, 60f, 183f, 100f), "stick inside 1.4r");
         check(!TouchLayoutSpec.hitsControl(TouchLayoutSpec.KIND_STICK, 100f, 100f, 60f, 185f, 100f), "stick outside 1.4r");
         check(!TouchLayoutSpec.hitsControl(TouchLayoutSpec.KIND_BUTTON, 100f, 100f, 0f, 100f, 100f), "zero radius never hits");
+
+        // copyWith preserves rightStickMode and cameraSens
+        check(clone.rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD && Math.abs(clone.cameraSens - 1.8f) < 1e-3f, "copyWith copies rightStickMode/cameraSens");
+
+        // Touchpad camera math
+        float[] xy = new float[2];
+        TouchLayoutSpec.touchpadDeltaToStick(0.1f, 0.1f, 16, 1.0f, xy);
+        check(xy[0] == 0f && xy[1] == 0f, "tiny delta under 0.25 ignored");
+        TouchLayoutSpec.touchpadDeltaToStick(2.0f, 0f, 16, 1.0f, xy);
+        check(xy[0] >= 0.16f && xy[0] <= 1.0f && Math.abs(xy[1]) < 1e-4f, "gentle drag lifted past deadzone: " + xy[0]);
+        TouchLayoutSpec.touchpadDeltaToStick(0f, -100f, 8, 2.0f, xy);
+        check(Math.abs(xy[1] - 1.0f) < 1e-3f && Math.abs(xy[0]) < 1e-4f, "swipe up clamped to +1.0 Y");
+        float[] slowSens = new float[2], fastSens = new float[2];
+        TouchLayoutSpec.touchpadDeltaToStick(2.0f, 0f, 16, 0.5f, slowSens);
+        TouchLayoutSpec.touchpadDeltaToStick(2.0f, 0f, 16, 2.0f, fastSens);
+        check(fastSens[0] > slowSens[0], "higher sensitivity yields larger deflection");
+
+        // Floating stick math
+        TouchLayoutSpec.floatingDeltaToStick(3f, 3f, 54f, xy);
+        check(xy[0] == 0f && xy[1] == 0f, "floating inner deadzone < 0.1");
+        TouchLayoutSpec.floatingDeltaToStick(54f, 0f, 54f, xy);
+        check(Math.abs(xy[0] - 1.0f) < 1e-3f && xy[1] == 0f, "floating right clamps to +1");
+        TouchLayoutSpec.floatingDeltaToStick(0f, -54f, 54f, xy);
+        check(xy[0] == 0f && Math.abs(xy[1] - 1.0f) < 1e-3f, "floating screen up maps to +1 Y");
 
         System.out.println("ok");
     }

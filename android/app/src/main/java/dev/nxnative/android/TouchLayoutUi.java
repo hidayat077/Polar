@@ -16,6 +16,9 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
@@ -39,6 +42,15 @@ final class TouchLayoutUi {
         String active = TouchProfiles.label(a, tid);
         List<String> labels = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
+
+        TouchLayoutSpec.Profile cur = TouchProfiles.loadForGame(a, tid);
+        labels.add("Right stick: " + TouchLayoutSpec.RSTICK_MODE_NAMES[cur.rightStickMode]);
+        actions.add(() -> pickRightStickMode(a, tid, cur, done));
+
+        if (cur.rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD) {
+            labels.add("Camera sensitivity: " + Math.round(cur.cameraSens * 100) + "%");
+            actions.add(() -> editCameraSens(a, tid, cur, done));
+        }
 
         labels.add("Edit layout visually (Preview)");
         actions.add(() -> openGamePreview(a, tid, () -> { if (done != null) done.run(); }));
@@ -88,6 +100,10 @@ final class TouchLayoutUi {
     static void forGlobalSettings(Activity a, Runnable done) {
         List<String> labels = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
+
+        TouchLayoutSpec.Profile defProf = TouchProfiles.loadDefault(a);
+        labels.add("Default right stick: " + TouchLayoutSpec.RSTICK_MODE_NAMES[defProf.rightStickMode]);
+        actions.add(() -> pickRightStickMode(a, null, defProf, done));
 
         labels.add("Edit Global Default layout (Preview)");
         actions.add(() -> openPreviewEditor(a, null, TouchLayoutSpec.ID_DEFAULT, 16f / 9f, false, PictureFit.SIZE_MAX, true, done));
@@ -183,6 +199,57 @@ final class TouchLayoutUi {
                 .setTitle("Touch layout\nActive: " + active)
                 .setItems(labels.toArray(new CharSequence[0]), (d, which) -> actions.get(which).run())
                 .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private static void saveAdjustedProfile(Context ctx, String titleId, TouchLayoutSpec.Profile p) {
+        if (titleId != null && (TouchLayoutSpec.ID_DEFAULT.equals(p.id) || TouchLayoutSpec.isPreset(p.id))) {
+            TouchProfiles.forkGameToCustom(ctx, titleId, p);
+        } else {
+            TouchProfiles.saveProfile(ctx, p);
+        }
+    }
+
+    private static void pickRightStickMode(Activity a, String titleId, TouchLayoutSpec.Profile p, Runnable done) {
+        new PadFocus.Builder(a)
+                .setTitle("Right stick mode")
+                .setSingleChoiceItems(TouchLayoutSpec.RSTICK_MODE_NAMES, p.rightStickMode, (d, which) -> {
+                    p.rightStickMode = TouchLayoutSpec.clampRightStickMode(which);
+                    saveAdjustedProfile(a, titleId, p);
+                    d.dismiss();
+                    if (done != null) done.run();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private static void editCameraSens(Activity a, String titleId, TouchLayoutSpec.Profile p, Runnable done) {
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(16 * a.getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, pad / 2);
+        TextView label = new TextView(a);
+        SeekBar bar = new SeekBar(a);
+        bar.setMax(27);
+        bar.setProgress(Math.max(0, Math.min(27, Math.round((TouchLayoutSpec.clampCameraSens(p.cameraSens) * 100f - 30f) / 10f))));
+        Runnable updateLabel = () -> label.setText("Sensitivity: " + (bar.getProgress() * 10 + 30) + "%");
+        updateLabel.run();
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int progress, boolean fromUser) { updateLabel.run(); }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        box.addView(label);
+        box.addView(bar);
+        new PadFocus.Builder(a)
+                .setTitle("Camera sensitivity")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    p.cameraSens = (bar.getProgress() * 10 + 30) / 100f;
+                    saveAdjustedProfile(a, titleId, p);
+                    if (done != null) done.run();
+                })
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 

@@ -46,6 +46,13 @@ class Integration(unittest.TestCase):
         self.assertIn('getBoolean("touchscreen", true)', pr)
         self.assertIn('void setTouchscreen(boolean on)', tc)
         self.assertIn('Prefs.touchscreen(ctx, v)', tc)
+        self.assertIn('RSTICK_TOUCHPAD', tc)
+        self.assertIn('RSTICK_FLOATING', tc)
+        self.assertIn('sendSynthCam(', tc)
+        self.assertIn('"Right stick"', tc)
+        tl = (SRC / 'TouchLayoutUi.java').read_text(encoding='utf-8')
+        self.assertIn('pickRightStickMode(', tl)
+        self.assertIn('editCameraSens(', tl)
 
 
 if __name__ == '__main__':

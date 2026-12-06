@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.HapticFeedbackConstants;
@@ -60,8 +61,25 @@ final class TouchControls extends View {
     private boolean touchscreen = true;   // universal Settings › Controls › Game touchscreen
     private final java.util.HashSet<Integer> ignoredPointers = new java.util.HashSet<>();
     private int mode = MODE_AUTO;   // the "On-screen controls" setting (setMode)
+    private int rightStickMode = TouchLayoutSpec.RSTICK_STANDARD;
+    private float cameraSens = TouchLayoutSpec.DEFAULT_CAMERA_SENS;
     private float opacity, scale;
     private boolean haptics;
+
+    // Synthetic off-screen right stick used by Touchpad Camera & Floating Stick modes
+    private static final int SYNTH_CAM_ID = 9001;
+    private static final float SYNTH_X = -10.0f, SYNTH_Y = -10.0f, SYNTH_R = 0.2f;
+    private int camId = -1;
+    private float camAnchorX, camAnchorY, camLastX, camLastY, camSmoothX, camSmoothY, camFloatX, camFloatY, camFloatR;
+    private long camLastMs;
+    private final float[] camTmp = new float[2];
+    private final Runnable camStop = () -> {
+        if (camId >= 0 && rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD) {
+            camSmoothX = 0f;
+            camSmoothY = 0f;
+            sendSynthCam(MotionEvent.ACTION_MOVE, 0f, 0f);
+        }
+    };
 
     // The layout in pixels, as the host has it (only visible controls, packed 0..n-1)
     private int n;
@@ -232,6 +250,7 @@ final class TouchControls extends View {
     }
 
     private void apply() {
+        if (!active() || editing || rightStickMode == TouchLayoutSpec.RSTICK_STANDARD) endCamPointer();
         if (input) Native.touchControlsEnable(active() && !editing);   // off: every touch in the picture is the game's touchscreen
         Arrays.fill(pressed, 0); Arrays.fill(prev, 0); Arrays.fill(sticks, 0);
         invalidate();
@@ -306,6 +325,7 @@ final class TouchControls extends View {
         add(BUTTON, X, 0, SHAPE_ROUND, fx, fy - off, rFace, "X");
         add(BUTTON, Y, 0, SHAPE_ROUND, fx - off, fy, rFace, "Y");
         float rx = Math.min(w - m - rRight, w - bar / 2), ry = h - m - rRight;
+        camFloatR = rRight;
         add(STICK, 0, 1, SHAPE_ROUND, rx, ry, rRight, "");
         // R3 sits clear of the right stick, on its left
         add(BUTTON, RS, 0, SHAPE_ROUND, rx - rRight - rClick - 8 * d, ry, rClick, "R3");
@@ -328,11 +348,11 @@ final class TouchControls extends View {
             add(BUTTON, eb.buttons, 0, eb.shape, w / 2f + colOff, Math.min(h - m - 28 * d, exBaseY + rowOff), 26 * d, eb.label);
         }
         groups(w, h, u);
-        // Pack only visible controls so hidden controls cannot absorb touches or get drawn
+        // Pack only visible controls so hidden controls (or right stick in Touchpad/Floating mode) cannot absorb touches or get drawn
         int out = 0;
         for (int i = 0; i < n; i++) {
             int g = ctlGroup[i];
-            if (g < TouchLayoutSpec.BASE_COUNT && scrLayout.hidden[g]) {
+            if (g < TouchLayoutSpec.BASE_COUNT && (scrLayout.hidden[g] || (g == 13 && rightStickMode != TouchLayoutSpec.RSTICK_STANDARD))) {
                 gbox[g] = null;
                 continue;
             }
@@ -349,14 +369,20 @@ final class TouchControls extends View {
         if (preview) {
             available = true;
         } else {
-            float[] f = new float[n * 6];
+            boolean synthR = rightStickMode != TouchLayoutSpec.RSTICK_STANDARD && n < MAX;
+            int hostN = synthR ? n + 1 : n;
+            float[] f = new float[hostN * 6];
             for (int i = 0; i < n; i++) {
                 f[6 * i] = kind[i]; f[6 * i + 1] = buttons[i]; f[6 * i + 2] = stick[i];
                 f[6 * i + 3] = cx[i] / w; f[6 * i + 4] = cy[i] / h; f[6 * i + 5] = r[i] / h;
             }
+            if (synthR) {
+                f[6 * n] = STICK; f[6 * n + 1] = 0; f[6 * n + 2] = 1;
+                f[6 * n + 3] = SYNTH_X; f[6 * n + 4] = SYNTH_Y; f[6 * n + 5] = SYNTH_R;
+            }
             int kept = input ? Native.touchControlsSet(f) : -1;
             boolean was = available;
-            available = kept == n;
+            available = kept == hostN;
             if (!available && was != available) note("on-screen controls: this host takes no layout (" + kept + "): not drawn");
         }
         if (!editing) note(String.format(java.util.Locale.ROOT, "on-screen controls: %d in a %dx%d view (%.1f dp high, %.2f px a unit, band from y %.0f, screen %s, profile %s%s), picture x %.3f y %.3f, size %.2f, opacity %.2f, %s",
@@ -407,6 +433,8 @@ final class TouchControls extends View {
         opacity = profile.opacity;
         scale = profile.scale;
         haptics = profile.haptics;
+        rightStickMode = profile.rightStickMode;
+        cameraSens = profile.cameraSens;
         scrLayout = profile.screenFor(prof, !editing || !TouchLayoutSpec.isTemplate(profile.id));
         syncArraysFromScreen();
     }
@@ -433,6 +461,8 @@ final class TouchControls extends View {
         profile.opacity = opacity;
         profile.scale = scale;
         profile.haptics = haptics;
+        profile.rightStickMode = rightStickMode;
+        profile.cameraSens = cameraSens;
         for (int g = 0; g < TouchLayoutSpec.BASE_COUNT; g++) {
             scrLayout.dx[g] = gdx[g];
             scrLayout.dy[g] = gdy[g];
@@ -828,6 +858,22 @@ final class TouchControls extends View {
     // ---- Touches: the show / hide button is the launcher's; every other pointer goes to the host ----
     private void send(int action, int id, float x, float y) { if (input) Native.touch(action, id, x / getWidth(), y / getHeight()); }
 
+    private void sendSynthCam(int action, float sx, float sy) {
+        if (!input || getWidth() <= 0 || getHeight() <= 0) return;
+        float a = (float) getWidth() / getHeight();
+        Native.touch(action, SYNTH_CAM_ID, SYNTH_X + (sx * SYNTH_R * 0.8f) / a, SYNTH_Y - (sy * SYNTH_R * 0.8f));
+    }
+
+    private void endCamPointer() {
+        removeCallbacks(camStop);
+        if (camId >= 0) {
+            sendSynthCam(MotionEvent.ACTION_UP, 0f, 0f);
+            camId = -1;
+            camSmoothX = camSmoothY = camFloatX = camFloatY = 0f;
+            invalidate();
+        }
+    }
+
     private boolean hitsControl(float x, float y) {
         for (int i = 0; i < n; i++) {
             if (TouchLayoutSpec.hitsControl(kind[i], cx[i], cy[i], r[i], x, y)) return true;
@@ -876,6 +922,16 @@ final class TouchControls extends View {
                     if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     return true;
                 }
+                if (active() && rightStickMode != TouchLayoutSpec.RSTICK_STANDARD && camId < 0 && !hitsControl(px, py) && px >= getWidth() * 0.5f) {
+                    camId = id;
+                    camAnchorX = camLastX = px;
+                    camAnchorY = camLastY = py;
+                    camLastMs = SystemClock.uptimeMillis();
+                    camSmoothX = camSmoothY = camFloatX = camFloatY = 0f;
+                    sendSynthCam(MotionEvent.ACTION_DOWN, 0f, 0f);
+                    if (rightStickMode == TouchLayoutSpec.RSTICK_FLOATING) invalidate();
+                    return true;
+                }
                 if (!touchscreen && (!active() || !hitsControl(px, py))) {
                     ignoredPointers.add(id);
                     return true;
@@ -886,7 +942,29 @@ final class TouchControls extends View {
             case MotionEvent.ACTION_MOVE:
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     int id = e.getPointerId(i);
-                    if (id != toggleId && !ignoredPointers.contains(id)) send(act, id, e.getX(i), e.getY(i));
+                    if (id == camId) {
+                        float mx = e.getX(i), my = e.getY(i), u = unit();
+                        if (rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD) {
+                            long now = SystemClock.uptimeMillis();
+                            TouchLayoutSpec.touchpadDeltaToStick((mx - camLastX) / u, (my - camLastY) / u, now - camLastMs, cameraSens, camTmp);
+                            camSmoothX = camSmoothX == 0f ? camTmp[0] : camSmoothX * 0.35f + camTmp[0] * 0.65f;
+                            camSmoothY = camSmoothY == 0f ? camTmp[1] : camSmoothY * 0.35f + camTmp[1] * 0.65f;
+                            sendSynthCam(MotionEvent.ACTION_MOVE, camSmoothX, camSmoothY);
+                            camLastX = mx;
+                            camLastY = my;
+                            camLastMs = now;
+                            removeCallbacks(camStop);
+                            postDelayed(camStop, 32);
+                        } else {
+                            TouchLayoutSpec.floatingDeltaToStick((mx - camAnchorX) / u, (my - camAnchorY) / u, camFloatR / u, camTmp);
+                            camFloatX = camTmp[0];
+                            camFloatY = camTmp[1];
+                            sendSynthCam(MotionEvent.ACTION_MOVE, camFloatX, camFloatY);
+                            invalidate();
+                        }
+                    } else if (id != toggleId && !ignoredPointers.contains(id)) {
+                        send(act, id, e.getX(i), e.getY(i));
+                    }
                 }
                 break;
             case MotionEvent.ACTION_UP:
@@ -898,11 +976,16 @@ final class TouchControls extends View {
                     if (!toggleLong && onToggle(e.getX(i), e.getY(i))) toggle();
                     return true;
                 }
+                if (id == camId) {
+                    endCamPointer();
+                    return true;
+                }
                 if (ignoredPointers.remove(id)) return true;
                 send(act, id, e.getX(i), e.getY(i));
                 break;
             }
             case MotionEvent.ACTION_CANCEL:
+                endCamPointer();
                 toggleId = -1;
                 ignoredPointers.clear();
                 removeCallbacks(longPress);
@@ -975,6 +1058,16 @@ final class TouchControls extends View {
                 c.drawText(label[i], cx[i], cy[i] - (text.descent() + text.ascent()) / 2, text);
             }
         }
+        if (!editing && rightStickMode == TouchLayoutSpec.RSTICK_FLOATING && camId >= 0) {
+            line.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
+            fill.setColor(Color.argb(alpha(0.25f), 0, 0, 0));
+            c.drawCircle(camAnchorX, camAnchorY, camFloatR, fill);
+            c.drawCircle(camAnchorX, camAnchorY, camFloatR, line);
+            float k = camFloatR * 0.55f, kx = camAnchorX + camFloatX * k, ky = camAnchorY - camFloatY * k;
+            fill.setColor(Color.argb(alpha(0.6f), 255, 255, 255));
+            c.drawCircle(kx, ky, camFloatR * 0.45f, fill);
+            c.drawCircle(kx, ky, camFloatR * 0.45f, line);
+        }
     }
 
     /** The editor: the picture's outline, each group's frame (the one held filled), the buttons along the top and what to do */
@@ -1043,6 +1136,11 @@ final class TouchControls extends View {
                 : dragG == GROUPS ? Tx.s(dev.nxnative.android.R.string.game_picture_drag_into_the_black)
                 : "Profile: " + profile.name + " — " + Tx.s(dev.nxnative.android.R.string.game_drag_a_control_or_the);
         c.drawText(hint, w / 2f, sy + bh + 20 * u, text);
+        if (rightStickMode != TouchLayoutSpec.RSTICK_STANDARD) {
+            text.setTextSize(13 * u);
+            text.setColor(Color.argb(190, 255, 210, 60));
+            c.drawText("Right side: " + TouchLayoutSpec.RSTICK_MODE_NAMES[rightStickMode], w * 0.75f, h * 0.78f, text);
+        }
     }
 
     private void drawStick(Canvas c, int i) {
@@ -1098,6 +1196,25 @@ final class TouchControls extends View {
             setMode(chosen);
         });
         box.addView(mg);
+        TextView rsl = new TextView(ctx), csl = new TextView(ctx);
+        rsl.setText("Right stick");
+        RadioGroup rsg = new RadioGroup(ctx);
+        rsg.setOrientation(RadioGroup.HORIZONTAL);
+        for (int i = 0; i < TouchLayoutSpec.RSTICK_SHORT_NAMES.length; i++) {
+            RadioButton b = new RadioButton(ctx);
+            b.setId(4050 + i);
+            b.setText(TouchLayoutSpec.RSTICK_SHORT_NAMES[i]);
+            rsg.addView(b);
+        }
+        SeekBar cs = new SeekBar(ctx);
+        cs.setMax(27);   // 30% .. 300% in 10% steps
+        cs.setKeyProgressIncrement(1);
+        Runnable camLabel = () -> csl.setText("Camera sensitivity: " + (cs.getProgress() * 10 + 30) + "%");
+        Runnable updateCamVis = () -> {
+            int vis = rightStickMode == TouchLayoutSpec.RSTICK_TOUCHPAD ? View.VISIBLE : View.GONE;
+            csl.setVisibility(vis);
+            cs.setVisibility(vis);
+        };
         TextView ol = new TextView(ctx), sl = new TextView(ctx);
         SeekBar os = new SeekBar(ctx), ss = new SeekBar(ctx);
         CheckBox hb = new CheckBox(ctx), lb = new CheckBox(ctx), tb = new CheckBox(ctx), tsb = new CheckBox(ctx);
@@ -1109,11 +1226,18 @@ final class TouchControls extends View {
         tb.setOnCheckedChangeListener((b, v) -> setToggleButton(v));
         tsb.setText("Game touchscreen"); tsb.setChecked(touchscreen);
         tsb.setOnCheckedChangeListener((b, v) -> { Prefs.touchscreen(ctx, v); setTouchscreen(v); });
-        Runnable labels = () -> { ol.setText(Tx.s(dev.nxnative.android.R.string.game_opacity_pct, os.getProgress() + 10)); sl.setText(Tx.s(dev.nxnative.android.R.string.game_size_percent, ss.getProgress() + 60)); };
+        Runnable labels = () -> {
+            ol.setText(Tx.s(dev.nxnative.android.R.string.game_opacity_pct, os.getProgress() + 10));
+            sl.setText(Tx.s(dev.nxnative.android.R.string.game_size_percent, ss.getProgress() + 60));
+            camLabel.run();
+        };
         boolean[] syncing = {false};
         Runnable syncUi = () -> {
             syncing[0] = true;
             if (profBtn != null) profBtn.setText("Layout: " + TouchProfiles.label(ctx, titleId));
+            rsg.check(4050 + TouchLayoutSpec.clampRightStickMode(rightStickMode));
+            cs.setProgress(Math.max(0, Math.min(27, Math.round((TouchLayoutSpec.clampCameraSens(cameraSens) * 100f - 30f) / 10f))));
+            updateCamVis.run();
             os.setProgress(Math.max(0, Math.min(90, Math.round(opacity * 100) - 10)));
             ss.setProgress(Math.max(0, Math.min(90, Math.round(scale * 100) - 60)));
             hb.setChecked(haptics);
@@ -1121,6 +1245,26 @@ final class TouchControls extends View {
             syncing[0] = false;
         };
         syncUi.run();
+        rsg.setOnCheckedChangeListener((g, id) -> {
+            if (syncing[0]) return;
+            rightStickMode = TouchLayoutSpec.clampRightStickMode(id - 4050);
+            endCamPointer();
+            updateCamVis.run();
+            relayout();
+            save();
+            if (profBtn != null) profBtn.setText("Layout: " + TouchProfiles.label(ctx, titleId));
+        });
+        cs.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar b, int v, boolean user) {
+                camLabel.run();
+                if (!user || syncing[0]) return;
+                cameraSens = (cs.getProgress() * 10 + 30) / 100f;
+                save();
+                if (profBtn != null) profBtn.setText("Layout: " + TouchProfiles.label(ctx, titleId));
+            }
+            @Override public void onStartTrackingTouch(SeekBar b) {}
+            @Override public void onStopTrackingTouch(SeekBar b) {}
+        });
         if (profBtn != null) {
             profBtn.setOnClickListener(v -> TouchLayoutUi.forInGame(ctx, titleId, this, syncUi));
         }
@@ -1152,10 +1296,12 @@ final class TouchControls extends View {
         reset.setOnClickListener(v -> {
             opacity = TouchLayoutSpec.DEFAULT_OPACITY;
             scale = TouchLayoutSpec.DEFAULT_SCALE;
+            cameraSens = TouchLayoutSpec.DEFAULT_CAMERA_SENS;
             haptics = true;
             syncUi.run();
             layout(getWidth(), getHeight()); invalidate(); save();
-        });   // 60 % opacity, 100 % size, the tick on
+        });   // 60 % opacity, 100 % size, 100 % camera sens, the tick on
+        box.addView(rsl); box.addView(rsg); box.addView(csl); box.addView(cs);
         box.addView(ol); box.addView(os); box.addView(sl); box.addView(ss); box.addView(hb); box.addView(lb); box.addView(tb); box.addView(tsb); box.addView(reset);
     }
 

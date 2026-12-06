@@ -44,6 +44,11 @@ final class TouchLayoutSpec {
             "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "L3", "R3", "+", "\u2212", "D-Left", "D-Up", "D-Right", "D-Down"
     };
 
+    static final int RSTICK_STANDARD = 0, RSTICK_TOUCHPAD = 1, RSTICK_FLOATING = 2;
+    static final String[] RSTICK_MODE_NAMES = {"Standard stick", "Touchpad camera", "Floating stick"};
+    static final String[] RSTICK_SHORT_NAMES = {"Stick", "Touchpad", "Floating"};
+    static final float MIN_CAMERA_SENS = 0.3f, MAX_CAMERA_SENS = 3.0f, DEFAULT_CAMERA_SENS = 1.0f;
+
     static final float MIN_OPACITY = 0.1f, MAX_OPACITY = 1.0f, DEFAULT_OPACITY = 0.6f;
     static final float MIN_SCALE = 0.6f, MAX_SCALE = 1.5f, DEFAULT_SCALE = 1.0f;
     static final float MIN_CTL_SCALE = 0.5f, MAX_CTL_SCALE = 2.0f;
@@ -138,6 +143,8 @@ final class TouchLayoutSpec {
         float opacity = DEFAULT_OPACITY;
         float scale = DEFAULT_SCALE;
         boolean haptics = true;
+        int rightStickMode = RSTICK_STANDARD;
+        float cameraSens = DEFAULT_CAMERA_SENS;
         final Map<String, ScreenLayout> screens = new LinkedHashMap<>();
 
         Profile(String id, String name) {
@@ -150,6 +157,8 @@ final class TouchLayoutSpec {
             p.opacity = opacity;
             p.scale = scale;
             p.haptics = haptics;
+            p.rightStickMode = rightStickMode;
+            p.cameraSens = cameraSens;
             for (Map.Entry<String, ScreenLayout> e : screens.entrySet()) {
                 p.screens.put(e.getKey(), e.getValue().copy());
             }
@@ -173,6 +182,8 @@ final class TouchLayoutSpec {
     static float clampOpacity(float v) { return Math.max(MIN_OPACITY, Math.min(MAX_OPACITY, finite(v, DEFAULT_OPACITY))); }
     static float clampScale(float v) { return Math.max(MIN_SCALE, Math.min(MAX_SCALE, finite(v, DEFAULT_SCALE))); }
     static float clampCtlScale(float v) { return Math.max(MIN_CTL_SCALE, Math.min(MAX_CTL_SCALE, finite(v, 1f))); }
+    static float clampCameraSens(float v) { return Math.max(MIN_CAMERA_SENS, Math.min(MAX_CAMERA_SENS, finite(v, DEFAULT_CAMERA_SENS))); }
+    static int clampRightStickMode(int m) { return m >= RSTICK_STANDARD && m <= RSTICK_FLOATING ? m : RSTICK_STANDARD; }
     static float clampUnit(float v, float fallback) { return Math.max(0f, Math.min(1f, finite(v, fallback))); }
     static long clampButtons(long b) { long m = b & ALL_BUTTONS_MASK; return m != 0 ? m : A; }
     private static float finite(float v, float fallback) { return Float.isNaN(v) || Float.isInfinite(v) ? fallback : v; }
@@ -202,6 +213,37 @@ final class TouchLayoutSpec {
         float grab = kind == KIND_STICK ? 1.4f : kind == KIND_DPAD ? 1.3f : 1.0f;
         float dx = x - cx, dy = y - cy, lim = r * grab;
         return dx * dx + dy * dy <= lim * lim;
+    }
+
+    /**
+     * Converts relative finger swipe delta (in 1/135-inch layout units) over dtMs into a Switch right-stick deflection
+     * in [-1..1] (y up) with inner deadzone lift so gentle drags register immediately on Switch games.
+     */
+    static void touchpadDeltaToStick(float dxUnits, float dyUnits, long dtMs, float sens, float[] outXY) {
+        float dist = (float) Math.hypot(dxUnits, dyUnits);
+        if (dist < 0.25f) { outXY[0] = 0f; outXY[1] = 0f; return; }
+        float dt = Math.max(4f, Math.min(40f, dtMs > 0 ? dtMs : 16f));
+        float s = clampCameraSens(sens);
+        float vx = dxUnits * (1000f / dt);
+        float vy = -dyUnits * (1000f / dt);   // screen y down -> stick y up
+        float speed = (float) Math.hypot(vx, vy);
+        float norm = Math.min(1f, speed / (550f / s));
+        // Lift above input_map.c STICK_DEAD (0.10) and typical Switch game inner deadzone (~0.12-0.15)
+        float mag = Math.min(1f, 0.16f + 0.84f * (float) Math.pow(norm, 0.85f));
+        outXY[0] = (vx / speed) * mag;
+        outXY[1] = (vy / speed) * mag;
+    }
+
+    /** Converts offset from a floating stick anchor (in layout units) into [-1..1] (y up) matching input_map.c STICK_FULL/DEAD. */
+    static void floatingDeltaToStick(float dxUnits, float dyUnits, float radiusUnits, float[] outXY) {
+        if (radiusUnits <= 0f) { outXY[0] = 0f; outXY[1] = 0f; return; }
+        float full = radiusUnits * 0.8f;
+        float sx = dxUnits / full, sy = -dyUnits / full;
+        float m = (float) Math.hypot(sx, sy);
+        if (m < 0.1f) { outXY[0] = 0f; outXY[1] = 0f; return; }
+        if (m > 1f) { sx /= m; sy /= m; }
+        outXY[0] = sx;
+        outXY[1] = sy;
     }
 
     static String gameProfileId(String titleId) { return PREFIX_GAME + normTitle(titleId); }
@@ -257,6 +299,8 @@ final class TouchLayoutSpec {
         sb.append(",\"opacity\":").append(fmtFloat(p.opacity));
         sb.append(",\"scale\":").append(fmtFloat(p.scale));
         sb.append(",\"haptics\":").append(p.haptics);
+        if (p.rightStickMode != RSTICK_STANDARD) sb.append(",\"rstickMode\":").append(p.rightStickMode);
+        if (Math.abs(p.cameraSens - DEFAULT_CAMERA_SENS) > 1e-3f) sb.append(",\"camSens\":").append(fmtFloat(p.cameraSens));
         sb.append(",\"screens\":{");
         boolean firstScr = true;
         for (Map.Entry<String, ScreenLayout> e : p.screens.entrySet()) {
@@ -307,6 +351,8 @@ final class TouchLayoutSpec {
         p.opacity = clampOpacity(numVal(m.get("opacity"), DEFAULT_OPACITY));
         p.scale = clampScale(numVal(m.get("scale"), DEFAULT_SCALE));
         p.haptics = boolVal(m.get("haptics"), true);
+        p.rightStickMode = clampRightStickMode((int) longVal(m.get("rstickMode"), RSTICK_STANDARD));
+        p.cameraSens = clampCameraSens(numVal(m.get("camSens"), DEFAULT_CAMERA_SENS));
         Object scrObj = m.get("screens");
         if (scrObj instanceof Map<?, ?>) {
             @SuppressWarnings("unchecked")
