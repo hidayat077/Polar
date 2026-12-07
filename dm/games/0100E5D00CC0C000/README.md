@@ -2,7 +2,7 @@
 
 Base version 1.0.1 (`v65536`), Nintendo SDK 6.4.0, NVN and FMOD. Coldwood's PhyreEngine (`Phyre::PRendering` throughout `main`). The host loads `main`, `subsdk0` (NintendoSDK_movie 6.4.0) and `sdk`; `subsdk1` (GLSLC) is not loaded, as `main` imports nothing from it that the host does not supply.
 
-Profile made from a survey of the user's own `.nup`, read in place (no unpacking/extraction); **bring-up is still open** — no Mac, iPhone or Android run has been made. This is a provisional profile: it has no shader tables yet (see [Files and shaders](#files-and-shaders)), so it carries no `readiness.tsv` status row and is not in the APK's `nxGames` list.
+Profile made from a survey of the user's own `.nup`, read in place (no unpacking/extraction); its shader tables come from the kit reader added for it (see [Files and shaders](#files-and-shaders)). **Bring-up is still open** — no Mac, iPhone or Android run has been made, and no Android shader library has been built yet, so `readiness.tsv` carries only the `status` row.
 
 ## Identity
 
@@ -23,12 +23,12 @@ Profile made from a survey of the user's own `.nup`, read in place (no unpacking
   - `NVN/Sounds/Switch/`: FMOD banks (`Master Bank.bank` 164 MB, `Music Bank.bank` 350 MB, `Master Bank.strings.bank`), and `NVN/Sounds/Pike/Pike.fspro.NVN.phyre` (2,607 bytes, `RYHPP`).
   - `NVN/V/*.mp4` (4 trailers) and `NVN/Video/video_info.txt`.
 - `romfs_marker NVNKits/Data.kit`.
-- **No shader tables yet.** A full `shader_split.py` scan of this RomFS and `main`, read in place, finds **0 shaders**: the effects in the kit parts are `RYHP` records with an `!NVN` chunk (148 `RYHP` in the first 8 MB of `Data.kit.1`), but no Maxwell GFX code header, NVN control-section magic or GLSL `#version` occurs in that range — the programs are not in the NVN control/code form `phyre_shaders` reads from FFX's `.vbf` entries, and there is no kit reader. `subsdk1` is GLSLC, but `main` imports no `glslcCompile` symbol, so a run-time compile path from the effect data is unconfirmed. The open work is a `Data.kit`/`!NVN` reader for the split (the `kit!` index in `Data.kit` names the entries the parts hold); tables, readiness rows and the `nxGames` listing follow from it.
+- **Shaders:** the NVN programs are in the `RYHP` effect entries of `Data.kit.0`, LZ4X-compressed in the kit ([kit archives](../../../docs/agents/01-extract.md#compressed-romfs-content): the `kit!` index names 22,268 entries across the 12 parts, 5.21 GB decompressed). `dm/gfx/tools/kit.py` reads the index and decompresses LZ4X; `shader_split.py`'s `kit_jobs`/`kit_shaders` scan each part's entries (a targeted split that wants a part runs its job). The split finds **2,231 shaders** in [`shader_map.tsv`](shader_map.tsv): 438 vertex and 1,793 pixel, all from `Data.kit.0` (`ps_kit.bin`/`vs_kit.bin`), with 876 variation pairs in [`shader_pairs.tsv`](shader_pairs.tsv) and no compute shaders (hence an empty [`shader_facts.tsv`](shader_facts.tsv) answer table and [`pso_pairs.tsv`](pso_pairs.tsv)). The other parts' 11,109 `RYHP` entries are scene objects whose `!NVN` chunks hold no programs. The 438 vertex shaders are single-stage programs the split pairs with a cover of 2 pixel shaders. `subsdk1` is GLSLC, but `main` imports no `glslcCompile` symbol; no run-time compile path was needed for the tables.
 
 ## Open
 
-- A `Data.kit` reader in `shader_split.py` (index + `!NVN` chunk layout), then the shader tables, `readiness.tsv` and the Android pack/library.
 - Bring-up: no boot run (Mac first, then Android on system driver and Turnip). Memory keys above are `profile_guess`'s, unmeasured; `mem_used` follows from the rewritten modules.
+- No Android shader library has been built from these tables yet, so `readiness.tsv` carries only the `status` row; add its feature/memory rows from a measured Prepare (`dm/tools/library_caps.py`). A pack's split must run the kit reader: the parts are decompressed entry by entry, as a PAK's entries are.
 - iPhone: untested; no IPA has been built.
 
 ## Found on this game

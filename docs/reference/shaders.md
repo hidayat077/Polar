@@ -663,6 +663,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Check:** `test_split_nvn_dumps.py` `test_stage_bank_in_job`, and a subset build of the game's mesh, vertex and pixel keys (`vk_android_build.py` on the split package: before, all failed with this error; after, all `ok`).
 - **Found on:** [Devil May Cry 5](../../dm/games/0400CA902660C000/README.md#files-and-shaders), first met on its mesh programs right after the PrimitiveId layout above (`1b6a6b4020f5aa07` reading `c[26]`), then on its vertex (`7288c2beb19a717d`, `c[25]`) and paired pixel shaders (`c[29]`).
 
+### PhyreEngine kit archives read no shaders
+
+- **Symptom:** the split finds 0 shaders in a PhyreEngine game whose RomFS is a `kit!` index (`Data.kit`) and its `Data.kit.0` … parts full of `RYHP` effects.
+- **Cause:** the parts do not start with `RYHP` (part 0 begins with a JSON entry; its first effect is 137 MB in), the NVN programs are inside LZ4X-compressed entries, and `phyre_shaders` is only routed files that start with `RYHP` or a GFX code header. Loose scans of the parts see compressed bytes (the control/code magics appear only as LZ4 literals in the shader part).
+- **Fix:** general: `dm/gfx/tools/kit.py` reads the index (56-byte entries from 37 + info offset: flags, part, 48-bit offset, stored and plain sizes) and decompresses LZ4X (blocks of LZ4 whose matches may reach into the entry's earlier blocks); `shader_split.py`'s `kit_jobs` makes one job per part (its rel is the part's, so a targeted split that wants the part runs it) and `kit_shaders` scans each decompressed entry (`RYHP` by `phyre_shaders`, the rest by `scan_blob`). The layout is in [01-extract.md](../../docs/agents/01-extract.md#compressed-romfs-content).
+- **Check:** `test_kit.py` (index parsing and LZ4X, including a match into the previous block).
+- **Found on:** [Unravel Two](../../dm/games/0100E5D00CC0C000/README.md#files-and-shaders): 2,231 shaders (438 vertex, 1,793 pixel, no compute) from the `RYHP` entries of `Data.kit.0`; the other parts' effects are scene objects holding no programs.
+
 ### Compute code with and without a header
 
 - **Cause:** compute code areas have a header in Mario (`0x12345679`), not in D2R. 3D World's particle compute shaders (SDK 10) start their instructions at code +0 (like D2R), not after a `0x12345679` header.

@@ -23,6 +23,7 @@
 #       ROMANCE OF THE THREE KINGDOMS 8 REMAKE's newer RDB keeps them in .fdata files (a PDRK header, then IDRK entries of zlib or LZ4 chunks)
 #   · SPKG (the older KTGL of Fire Emblem: Three Houses): shader packages of G2S containers, loose and inside the LINKDATA archive DATA0.bin / DATA1.bin, see kt_shaders and linkdata_jobs
 #   · SDF (Capcom's RE Engine, Monster Hunter Rise): shader definitions inside the PAK archives (KPKA, entries zstd / deflate compressed), only the newest copy of each path, see kpka_jobs and sdf_shaders
+#   · kit (PhyreEngine, Unravel Two): RYHP effects among the LZ4X entries of the NVNKits/Data.kit parts (kit.py), see kit_jobs and kit_shaders
 #   · HGPAK (Hello Games, No Man's Sky): NVN shader binaries (.nvb) among the 21,117 members of NMSARC.Shaders.pak, each member stored in Oodle-compressed 0x20000-byte chunks, see hgpak_jobs, hgpak_shaders and nvb_shaders
 #   · Trinity packs (Game Freak, Pokémon Legends: Z-A): BNSH inside the files of arc/data.trpfs (Oodle Mermaid, decoded by the game's own decoder in the Mac host), see trpfs_jobs and trinity_shaders
 #   · SPK (Capcom's MT Framework, The Great Ace Attorney Chronicles): the shader package inside an ARC archive (zlib entries), code area + control section per shader, see mtarc_members and mtspk_shaders
@@ -926,6 +927,7 @@ def linkdata_shaders(path, rel, rng, out):
             if n: kt_shaders(d[off:off + (stored if comp else n)], f'/{rel}#{i}', out)
 
 KPKA = b'KPKA'
+KIT = b'KIT!'              # job tag: entries of a PhyreEngine kit part (kit_jobs, kit.py)
 HGPAK = b'HGPAK\0\0\0'     # Hello Games' pak (No Man's Sky): an index of MD5-named files, then Oodle chunks on Switch
 HGPAK_CHUNK = 0x20000      # the decompressed size of one Oodle chunk of a Switch HGPAK
 KPKA_BLOCKS = 0x20         # header feature: a block table follows the entries
@@ -1126,6 +1128,61 @@ def kpka_shaders(path, rel, ents, out):
             head = kpka_data(d, e, 4, blocks)
             if head == b'SDF\0': out.extend(sdf_shaders(kpka_data(d, e, blocks=blocks), f'/{rel}#{e[0]:016x}'))
             elif head == OCIO: out.extend(ocio_shaders(kpka_data(d, e, blocks=blocks), f'/{rel}#{e[0]:016x}'))
+
+def kit_jobs(files, parts=64):
+    """PhyreEngine kit archives (Unravel Two's NVNKits/Data.kit + Data.kit.0..11, kit.py): the `kit!` index names every entry (part, offset, stored and
+    plain sizes); a job is one part file's entries in ranges of stored sizes, its rel the part's (so a targeted split that wants the part runs it).
+    → (jobs, the index and part paths taken)"""
+    jobs, taken = [], set()
+    byrel = {r: p for p, r in files}
+    for p, r in files:
+        if not r.endswith('.kit'):
+            continue
+        with open(p, 'rb') as f:
+            if f.read(4) != b'kit!':
+                continue
+        import kit
+        try:
+            ents = kit.entries(open(p, 'rb').read())
+        except ValueError as e:
+            print(f'[RED] {p}: kit index is not read ({e})', flush=True); continue
+        taken.add(p)
+        bypak = collections.defaultdict(list)
+        for flags, pak, off, zsize, size in ents:
+            bypak[pak].append((off, zsize, size))
+        whole = max(1, sum(z for es in bypak.values() for _, z, _ in es) // parts)
+        for pak, es in sorted(bypak.items()):
+            prel = f'{r}.{pak}'
+            if prel not in byrel:
+                print(f'[RED] {prel}: a part of {r} its kit index names is not in the RomFS (its {len(es)} entries are left out)', flush=True); continue
+            taken.add(byrel[prel])
+            cur, size = [], 0
+            for e in es:
+                cur.append(e); size += e[1]
+                if size >= whole:
+                    jobs.append((byrel[prel], prel, (KIT, tuple(cur)))); cur, size = [], 0
+            if cur:
+                jobs.append((byrel[prel], prel, (KIT, tuple(cur))))
+    return jobs, taken
+
+def kit_shaders(path, rel, ents, out):
+    """One kit part's entries (kit_jobs): stored plain or LZ4X (kit.py), then scanned as the loose files they are (RYHP effects by phyre_shaders)"""
+    import kit
+    with open(path, 'rb') as f:
+        for off, zsize, size in ents:
+            f.seek(off); z = f.read(zsize)
+            if len(z) != zsize:
+                print(f'[RED] /{rel}@{off:#x}: kit entry runs past the part file', flush=True); continue
+            try:
+                data = z if zsize == size else kit.decompress(z)
+            except ValueError as e:
+                print(f'[RED] /{rel}@{off:#x}: {e}', flush=True); continue
+            if len(data) != size:
+                print(f'[RED] /{rel}@{off:#x}: kit entry decompresses to {len(data)} of {size} bytes', flush=True); continue
+            if data[:4] == b'RYHP':
+                out.extend(phyre_shaders(data, f'/{rel}@{off:#x}'))
+            else:
+                scan_blob(data, f'/{rel}@{off:#x}', out)
 
 OCIO = b'OCIO'
 def ocio_shaders(d, label):
@@ -4122,6 +4179,9 @@ def scan_file_in(args):
     if len(args) > 2 and head[:4] == CPK:   # entries of a CRI CPK (cpk_jobs)
         cpk_shaders(path, rel, args[2], found)
         return rel, uniq_keys(found), var_pairs(found), trees
+    if len(args) > 2 and args[2][0] == KIT:   # entries of a PhyreEngine kit part (kit_jobs)
+        kit_shaders(path, rel, args[2][1], found)
+        return rel, uniq_keys(found), var_pairs(found), trees
     if len(args) > 2 and head[:4] == KPKA:   # entries of an RE Engine PAK (kpka_jobs)
         kpka_shaders(path, rel, args[2], found)
         return rel, uniq_keys(found), var_pairs(found), trees
@@ -4711,8 +4771,9 @@ def scan_jobs(files, want=None, mains=(), nros=()):
     tt_jobs, ttdats = ttdat_jobs(files)   # TT Games' DATs: only indexed .nnx_shaders, Oodle through the game's own decoder
     fg_jobs, forges = forge_jobs(by_head)   # Ubisoft Anvil .forge archives, THFIRE Oodle blocks decoded into GPUCODEONLY shaders
     ls_jobs, lsps = lspk_jobs(files)   # Larian's packages: indexed BSHD programs, without reading unrelated assets
-    big += pak_jobs + hg_jobs + tr_jobs + ue_jobs + bd_jobs + pk_j + arc_jobs + pz_jobs + ck_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + pd_jobs + tt_jobs + fg_jobs + ls_jobs
-    files = [(p, r) for p, r in files if not linkdata_jobs(p, r) and p not in paks and p not in hg_paks and p not in trp and p not in uep and p not in bdts and p not in pks and p not in arcs and p not in pkzs and p not in cpks and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in pdats and p not in ttdats and p not in forges and p not in lsps]
+    kit_j, kits = kit_jobs(files)   # PhyreEngine kit archives (Unravel Two): entries of the Data.kit parts by the kit! index, LZ4X compressed
+    big += pak_jobs + hg_jobs + tr_jobs + ue_jobs + bd_jobs + pk_j + arc_jobs + pz_jobs + ck_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + pd_jobs + tt_jobs + fg_jobs + ls_jobs + kit_j
+    files = [(p, r) for p, r in files if not linkdata_jobs(p, r) and p not in paks and p not in hg_paks and p not in trp and p not in uep and p not in bdts and p not in pks and p not in arcs and p not in pkzs and p not in cpks and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in pdats and p not in ttdats and p not in forges and p not in lsps and p not in kits]
     if want is not None: big, files = [j for j in big if j[1] in want], [f for f in files if f[1] in want]
     return big, files
 
