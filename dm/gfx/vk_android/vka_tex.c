@@ -2961,7 +2961,18 @@ static void copy_mirror_land(const tex_t *t, int was_clean) {   // caller holds 
         root->from_mem = 1;
         root->last_frame = vka_frame();
         root->last_fence = vka_fence_last();
-        if (was_clean && root->track && root->span) {
+        // A texture whose first use was CopyTextureToTexture / CopyBufferToTexture (e.g. UE3 AsyncReallocateTexture2D
+        // copying coarse mips 3..10 into a newly allocated 1024x1024 texture before the CPU streams fine mips 0..2 into
+        // its pool memory) was created as ST_ZERO (track = 0) because its storage was still zero and g_first_sampled was 0.
+        // Start dirty-page tracking once the mirror lands so subsequent CPU writes to the remaining mip levels are uploaded.
+        if (!root->track && !root->wt && root->cpu_vis && VKA_ENV("DM_VK_TEX_TRACK", 1) != 0 &&
+            (root->span = nvn_dirty_span(root->mem, root->L.size))) {
+            root->track = 1;
+            root->mode = ST_TRACK;
+            root->stamp = nvn_dirty_now();
+            nvn_dirty_protect(root->mem, root->L.size);
+            img_edges_take(root);
+        } else if (was_clean && root->track && root->span) {
             root->stamp = nvn_dirty_now();
             nvn_dirty_protect(root->mem, root->L.size);
             img_edges_take(root);
