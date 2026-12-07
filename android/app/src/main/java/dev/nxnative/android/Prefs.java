@@ -556,6 +556,9 @@ final class Prefs {
     /** Soft textures (DM_VK_TEX_SOFT=1): drops the finest mip level of large block-compressed textures to save memory */
     static boolean texSoft(Context c, String titleId) { return of(c).getBoolean(gameKey("tex_soft", titleId), false); }
     static void texSoft(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("tex_soft", titleId), on).commit(); }
+    /** Unreal Engine performance preset (DM_UE_PERF): 0 = Off (game default), 1 = Balanced (less heat), 2 = Performance (max FPS) */
+    static int uePerf(Context c, String titleId) { int v = of(c).getInt(gameKey("ue_perf", titleId), 0); return v < 0 ? 0 : Math.min(v, 2); }
+    static void uePerf(Context c, String titleId, int mode) { of(c).edit().putInt(gameKey("ue_perf", titleId), mode < 0 ? 0 : Math.min(mode, 2)).commit(); }
     /** Game settings › Classic render passes (DM_VK_CLASSIC_RP): VkRenderPasses with imageless framebuffers instead of dynamic rendering. Off by default (a GPU loss on Adreno 830 with Turnip, open) */
     static boolean classicPasses(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_classic_rp", titleId), false); }
     static void classicPasses(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_classic_rp", titleId), on).commit(); }

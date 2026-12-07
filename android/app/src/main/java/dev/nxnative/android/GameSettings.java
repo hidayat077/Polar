@@ -433,6 +433,8 @@ final class GameSettings {
         }
         if (Prefs.drsGame(id) && !simple)   // the host's dynamic resolution slider: testers only for a game with Resolution presets (Quality is the game's own dynamic resolution)
             speed.add(track(recRows, Recommend.DRS, new Ui.Setting(a, "📏", Tx.s(R.string.common_dynamic_resolution), v -> drs(a, g, again)).value(drsValue(Prefs.drs(a, id))).chevron(a)));
+        if (Profile.hasUePerfCvars(g.packDir != null ? new File(g.packDir) : null))
+            speed.add(new Ui.Setting(a, "🚀", Tx.s(R.string.game_ue_perf), v -> uePerf(a, g, again)).value(uePerfLabel(Prefs.uePerf(a, id))).chevron(a));
         speed.add(track(recRows, Recommend.DRIVER, new Ui.Setting(a, "🎮", Tx.s(R.string.common_gpu_driver), v -> driver(a, g, again)).value(driverShort(a, id)).chevron(a)));
 
         // ---- Game options: the profile's own switches ----
@@ -895,6 +897,34 @@ final class GameSettings {
         });
         Ui.add(box, rg, 8);
         d[0] = Ui.sheet(a, Tx.s(R.string.game_title_for, Tx.s(R.string.game_gpu_timing), g.name), box).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+    }
+
+    private static String uePerfLabel(int mode) {
+        return mode == 1 ? Tx.s(R.string.game_ue_perf_balanced) : mode == 2 ? Tx.s(R.string.game_ue_perf_performance) : Tx.s(R.string.game_ue_perf_off);
+    }
+
+    private static void uePerf(MainActivity a, Game g, Runnable done) {
+        String[] labels = {Tx.s(R.string.game_ue_perf_off), Tx.s(R.string.game_ue_perf_balanced), Tx.s(R.string.game_ue_perf_performance)};
+        int cur = Prefs.uePerf(a, g.titleId);
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        AlertDialog[] d = new AlertDialog[1];
+        box.addView(Ui.small(a, Tx.s(R.string.game_ue_perf_explain)));
+        android.widget.RadioGroup rg = new android.widget.RadioGroup(a);
+        for (int k = 0; k < labels.length; k++) {
+            android.widget.RadioButton rb = new android.widget.RadioButton(a);
+            rb.setText(labels[k]);
+            rb.setId(k + 1);
+            rg.addView(rb);
+        }
+        rg.check(cur + 1);
+        rg.setOnCheckedChangeListener((x, w) -> {
+            Prefs.uePerf(a, g.titleId, w - 1);
+            d[0].dismiss();
+            done.run();
+        });
+        Ui.add(box, rg, 8);
+        d[0] = Ui.sheet(a, Tx.s(R.string.game_title_for, Tx.s(R.string.game_ue_perf), g.name), box).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
     }
 
     /** The pack's scene_res rows (Pack.scenes), empty without a pack or from one that cannot be read */

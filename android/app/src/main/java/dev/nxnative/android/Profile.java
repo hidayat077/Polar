@@ -179,6 +179,22 @@ final class Profile {
         return buildOptionsEnv(options, isOptionOn);
     }
 
+    /** Whether a pack's main.fixups.tsv has Unreal Engine renderer performance CVars (ue_cvar.py; DM_UE_PERF) */
+    static boolean hasUePerfCvars(File packDir) {
+        if (packDir == null || !packDir.isDirectory()) return false;
+        File f = new File(packDir, "main.fixups.tsv");
+        if (!f.isFile()) return false;
+        try (BufferedReader r = Files.newBufferedReader(f.toPath(), StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (line.startsWith("# UE_CVAR:r.ScreenPercentage") || line.startsWith("# UE_CVAR:r.ShadowQuality")) return true;
+            }
+        } catch (IOException e) {
+            return false;
+        }
+        return false;
+    }
+
     /** Whether a pack's main.fixups.tsv has "# <marker> 1" */
     static boolean hasFixupMarker(File packDir, String marker) {
         if (packDir == null || !packDir.isDirectory() || marker == null || marker.trim().isEmpty()) return false;

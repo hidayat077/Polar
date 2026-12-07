@@ -699,6 +699,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         env.add("DM_VK_PSO_ASYNC=" + (Prefs.psoAsync(this, id) ? 2 : 0));   // Game settings › Background pipelines (an env.txt line of the player's comes later and wins)
         if (Prefs.ramSaver(this, id)) { env.add("DM_MEM_FILEBACK=1"); env.add("DM_MEM_FILEBACK_KINDS=shader,texture"); env.add("DM_VK_RAM_SAVER=1"); }   // Game settings › RAM saver: texture pools in a file in TMPDIR, the cache folder (vka_mem.c "File-backed pools"); lines of env.txt or the game's own come later and win
         if (Prefs.texSoft(this, id)) env.add("DM_VK_TEX_SOFT=1");   // Game settings › Soft textures: drop finest mip level of large block-compressed textures
+        int uePerf = Prefs.uePerf(this, id);   // Game settings › Unreal performance (DM_UE_PERF=1|2): Unreal Engine 4/5 renderer CVar preset (hle_uecvar.c)
+        if (uePerf > 0) env.add("DM_UE_PERF=" + uePerf);
         String padMap = Prefs.padMap(this, id);   // Button mapping (Game settings, Settings): wins over the label swap's A/B for the buttons it names
         if (!padMap.isEmpty()) env.add("DM_PAD_MAP=" + padMap);
         env.add("DM_MOTION_SENS=" + Prefs.motionFactor(this, id));   // Game settings › Controls › Motion sensitivity (the phone's gyro, 50 % unless the player chose; env.txt lines come later and win)

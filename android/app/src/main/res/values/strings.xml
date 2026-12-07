@@ -326,6 +326,11 @@
     <string name="game_position_this_screen">Position (this screen)</string>
     <string name="game_press_l_r">Press L + R</string>
     <string name="game_ram_saver">RAM saver</string>
+    <string name="game_ue_perf">Unreal performance</string>
+    <string name="game_ue_perf_off">Off (game default)</string>
+    <string name="game_ue_perf_balanced">Balanced (less heat)</string>
+    <string name="game_ue_perf_performance">Performance (max FPS)</string>
+    <string name="game_ue_perf_explain">Tunes Unreal Engine renderer settings (resolution scale, shadows, AO, post-processing) to cut GPU load and heat. Takes effect on next start; DM_UE_CVARS in Extra environment overrides individual values.</string>
     <string name="game_ram_saver_strong">RAM saver: Strong</string>
     <string name="game_ram_saver_strong_off">Same as RAM saver</string>
     <string name="game_ram_saver_strong_on">Even less RAM: the two finest texture levels left out (a texture keeps a sixteenth), a texture cache of a sixth of RAM, one background pipeline at a time. Includes RAM saver; frame generation is not turned on for you</string>
