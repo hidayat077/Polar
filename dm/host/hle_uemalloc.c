@@ -27,7 +27,7 @@
 #include <stdatomic.h>
 
 // Slot layouts: which slots the host fills and which do nothing (up to 6; 0 ends the list); the others keep the guest's own functions
-enum { UE5, UE4_27, UE5_6, UE3, UE4_24 };
+enum { UE5, UE4_27, UE5_6, UE3, UE4_24, UE3_ANSI };
 // name: the slot of the name getter, which the rewriter reports (UE_MALLOC_SLOT); size32: the size arguments and results are 32-bit (UE3); try_malloc / try_realloc 0: no such slot
 static const struct { int name, nslot, malloc_, try_malloc, realloc_, try_realloc, free_, quantize, get_size, trim, nothing[6]; bool size32; } k_lay[] = {
     [UE5] = { 22, 26, 6, 7, 8, 9, 10, 11, 12, 13, { 14, 15, 19 } },      // Trim -> m_Trim; TLS cache setup/teardown, DumpAllocatorStats -> m_Nothing
@@ -35,14 +35,16 @@ static const struct { int name, nslot, malloc_, try_malloc, realloc_, try_reallo
     [UE4_24] = { 17, 18, 3, 0, 4, 0, 5, 6, 7, 8, { 9, 10, 14 } },        // UE 4.24: no TryMalloc / TryRealloc (DRAGON BALL Z: KAKAROT)
     [UE5_6] = { 26, 32, 6, 7, 8, 9, 10, 13, 14, 15, { 16, 17, 18, 19, 23 } },   // Trim -> m_Trim; four TLS cache calls, DumpAllocatorStats -> m_Nothing
     [UE3] = { -1, 25, 4, 0, 5, 0, 6, 3, 20, 22, { 13, 21 }, true },      // Trim -> m_Trim; TLS cache flush and setup -> m_Nothing
+    // UE3 FMallocAnsi (Outlast): 0 Exec (returns 0), 1 QuantizeSize, 2 Malloc, 3 Realloc, 4 Free, 5 PhysicalAlloc, 6 PhysicalFree, 7 Tick, 8 IsInternallyThreadSafe, 14 GetAllocationSize.
+    // Keep guest slot 0 (Exec -> mov w0, wzr; ret) and the other trivial slots intact: putting void m_Nothing in slot 0 left x0 (= GMalloc, non-zero) as TRUE, swallowing every UE3 console/exec input command!
+    [UE3_ANSI] = { -1, 25, 2, 0, 3, 0, 4, 1, 14, 0, { 0 }, true },
 };
 static const struct { const char *build, *what; int layout; uint64_t obj, vtable, cut; uint32_t cut_insn; bool gate; } k_ue[] = {   // cut_insn: the instruction the cut leaves
     // Batman: Arkham Knight 1.0.5: the allocator object (main+0x51818c0, bss), its vtable (main+0x329a408, 25 slots), the cut (main+0x192ec14: a branch past the inlined constructor)
     { "feae83dc9e9fb34c77d0a62f1fa9ae9f", "Batman: Arkham Knight 1.0.5", UE3, 0x51818c0, 0x329a408, 0x192ec14, 0x140004a4, false },
     // Outlast 1.0.1: GMalloc's 8-byte object is allocated at run time, so the host vtable goes in at the OBS on the GMalloc store (x0 = the object).
-    // Its UE3 vtable is main+0x2a71840 (25 slots); the cut removes the guest's vtable store at main+0xb6f93c. Its GMalloc dispatch calls Malloc at vptr+0x10
-    // (Batman's at +0x20), so the object's vptr is the host table past its two leading destructor slots.
-    { "c3d46bb3c7059db1b2127371f6603ddd", "Outlast: Bundle of Terror 1.0.1", UE3, 0, 0x2a71840, 0xb6f93c, 0xd503201f, true },
+    // Its real FMallocAnsi vtable is main+0x2bd9f40 (25 slots; main+0xb6f934 loads [0x2ce1f10]+0x10); the cut removes the guest's vtable store at main+0xb6f93c.
+    { "c3d46bb3c7059db1b2127371f6603ddd", "Outlast: Bundle of Terror 1.0.1", UE3_ANSI, 0, 0x2bd9f40, 0xb6f93c, 0xd503201f, true },
 };
 enum { NSLOT = 32 };
 
@@ -185,15 +187,6 @@ void dm_ue_malloc_install(void) {
         for (int k = 0; k < (int)(sizeof k_ue / sizeof k_ue[0]); k++) if (!strcmp(m->build_id, k_ue[k].build)) {
             if (*(uint32_t *)(b + k_ue[k].cut) != (k_ue[k].cut_insn ? k_ue[k].cut_insn : 0xd503201f)) { LOG("[RED] %s: main is rewritten without the allocator cut (its patches.py): Unreal's own allocator runs", k_ue[k].what); return; }
             fill(b + k_ue[k].vtable, k_ue[k].layout, k_ue[k].what);
-            // Outlast's UE3 build has a different FMalloc slot order from Batman's: its dispatchers call Malloc at
-            // vptr+0x10, Realloc at +0x18, Free at +0x20 and QuantizeSize at +0x28 (slots 2,3,4,5), not 4,5,6,3.
-            if (k_ue[k].gate && k_lay[k_ue[k].layout].size32) {
-                // Workarounds (open): the 8-byte host object has none of the guest allocator's fields a destructor
-                // would read, and two game call sites reach slots 0 and 7 that are not part of its allocator interface.
-                g_vt[0] = (void *)m_Nothing; g_vt[1] = (void *)m_Nothing; g_vt[7] = (void *)m_Nothing;
-                g_vt[2] = (void *)m_Malloc32; g_vt[3] = (void *)m_Realloc32;
-                g_vt[4] = (void *)m_Free; g_vt[5] = (void *)m_QuantizeSize32;
-            }
             if (k_ue[k].gate) {
                 // Install runs before the pack's gate table is registered, so gate_obs_present is false here; the gate fires later, after registration.
                 gate_obs_set(OBS_UE_MALLOC, obj_made);
