@@ -1322,6 +1322,13 @@ A game that renders with Vulkan (a profile's `guest_vulkan` or `guest_spirv` row
 - **Cause:** the host's frame limiter waits in the NVN present (`nvnQueuePresentTexture`), which a guest Vulkan game never calls.
 - **Fix:** the guest's `vkQueuePresentKHR` calls `dm_fps_lock_tick` before it holds the window, so `fps_limit`, `DM_FPS_LIMIT` and the in-game panel's cap apply as for an NVN game. A `guest frame times` line every 30 s gives p50 / p95 / max for the last 30 s and the whole run.
 
+### OUT_OF_DATE every few presents (guest Vulkan)
+
+- **Symptom:** a few presents succeed, then every recreated real swapchain gives `VK_ERROR_OUT_OF_DATE_KHR` on its fourth present (`guest vkQueuePresentKHR #3`, `#7`, …; between recreations the surface caps report `current 0x0`); the host converts it to SUCCESS for the guest, so the loop is silent in the game until it crashes in its own allocation after hundreds of cycles (Mewgenics, `main+0xb186a4` writing to a null `malloc` result).
+- **Cause:** the guest's swapchain extent (SDL_GPU's 1920x1080, from its window size) differs from the Android window (2400x1080). libvulkan sets the window's buffer geometry to the swapchain extent at creation, and the resize that follows made the driver answer OUT_OF_DATE a few frames in; dropping and remaking the real swapchain repeats it. Hades never hits it: The Forge sizes its swapchain from the surface caps' current extent, which is the window's.
+- **Fix:** size the window buffers to the guest extent (transform-aware) before creating the real swapchain (`swap_window`), so the resize precedes the swapchain. Device retest open.
+- **Found on:** [Mewgenics](../../dm/games/04009B802881A000/README.md) (first device run with the pass-through, 2026-12-07, Turnip).
+
 ## OpenGL layer
 
 Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.4.0) and Balatro (LÖVE 11.4, "love-nx", with SDL and LuaJIT) render with **NVIDIA's desktop OpenGL 4.5 core profile through EGL**, not NVN. The host implements GL itself on Metal (`dm/gfx/gl/hle_gl.m`), as it does Vulkan for Hades; NVIDIA's GL driver (`subsdk0`) is not loaded. Balatro's graphics module is LÖVE's own OpenGL backend, so its choices follow what the context reports.

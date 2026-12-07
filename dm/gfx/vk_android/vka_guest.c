@@ -277,8 +277,23 @@ static int swap_window(GSwap *s) {
     if (s->real && s->epoch == s->surf->epoch) return 1;
     if (s->real) swap_drop_real(s);
     uint64_t e = s->surf->epoch;
-    if (!vka_guest_begin_wsi(e)) return 0;
+    ANativeWindow *win = vka_guest_begin_wsi(e);
+    if (!win) return 0;
     VkSwapchainCreateInfoKHR ci = s->ci;
+    // Size the window's buffers to the guest extent before the swapchain exists: libvulkan sets them at creation, and the
+    // resize that follows made presents OUT_OF_DATE a few frames in (Mewgenics, 1920x1080 guest extent on a 2400x1080 window:
+    // 3 good presents, then OUT_OF_DATE on every recreation, caps reporting 0x0 between them). A quarter-turn preTransform
+    // swaps the buffer dimensions, as WSI does.
+    {
+        uint32_t bw = ci.imageExtent.width, bh = ci.imageExtent.height;
+        if (ci.preTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || ci.preTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) { uint32_t t = bw; bw = bh; bh = t; }
+        int32_t cur_w = ANativeWindow_getWidth(win), cur_h = ANativeWindow_getHeight(win);
+        int32_t fmt = ANativeWindow_getFormat(win);
+        if (fmt && bw && bh && (cur_w != (int32_t)bw || cur_h != (int32_t)bh)) {
+            int32_t err = ANativeWindow_setBuffersGeometry(win, (int32_t)bw, (int32_t)bh, fmt);
+            static int told; if (told++ < 8) VLOG("guest swapchain: window buffers %dx%d -> %ux%u (%d)", cur_w, cur_h, bw, bh, err);
+        }
+    }
     ci.surface = s->surf->real; ci.oldSwapchain = VK_NULL_HANDLE; ci.minImageCount = s->want_min;
     ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (last_physical) {   // Android lists IDENTITY / rotations and OPAQUE / INHERIT; a Switch game may ask for a transform or alpha the Android surface lacks
