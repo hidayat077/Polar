@@ -1,0 +1,38 @@
+# Unravel Two (Switch, base version 1.0.1 = v65536), Nintendo SDK 6.4.0, NVN and FMOD.
+# Coldwood's PhyreEngine (the NVNKits/Data.kit effects). Profile made from a survey of the user's own .nup (read in place, no extraction); bring-up is still open. See README.md.
+# Format: see dm/games/README.md.
+
+# ---- Identity ----
+title_id	0100E5D00CC0C000
+program_id	0100E5D00CC0C000
+
+# ---- App ----
+name	Unravel Two
+ipa	UnravelTwo.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v65536	1.0.1	main=f04d4fe8bf580369c4a44a810645ece7	subsdk0=b2bfdeddd143de2d821031fe668d097b	sdk=e29be8ad6778527aa248310d0c71a8a5
+package	v65536
+shader_versions	v65536
+
+# ---- Files ----
+# not loaded, main takes nothing from it the host does not supply: subsdk1 (GLSLC); subsdk0 is NintendoSDK_movie
+modules	main subsdk0 sdk
+romfs_marker	NVNKits/Data.kit
+zip_store	.bank:.kit:.mp4:.phyre:.txt:.metallib
+
+# ---- Memory ----
+# From the survey (dm/games/profile_guess.py's rules): the NPDM declares 0 MB of system resource
+# (IsVirtualAddressMemoryEnabled is false); main sets a heap of at most pool - 64 MB - 171 MB of bss
+# (main: 13.7 MB loaded, 0xabb90dc of bss, counted as used memory): a 3072 MB heap region.
+# Provisional until a real boot and the heap check refine them.
+mem_reserve	0xf0000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+
+# ---- Shader split ----
+shader_groups	/NVNKits/=kit
+shader_note	Unravel Two shaders
