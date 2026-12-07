@@ -28,8 +28,8 @@ zip_store	.ogg:.png:.prx:.pswf:.ucp:.metallib
 
 # ---- Memory ----
 # the NPDM declares 64 MB of system resource (virtual address memory) and main sets a heap: a 5 GB block with a large alias region; the heap check sizes the heap region from the heap the game asks for
-# Android boot 2026-12-07 (Turnip): nninitStartup asked SetHeapSize 0xdc400000 (3524 MB) > cap 0x8000000 and aborted (nn::diag Result 0x1003 at main+0x1dee54) — the guess's 128 MB heap remainder was too small. Heap region rounded up to 0xe0000000 (3.5 GB) by profile_guess.heap_signals' rule, the block grown beside the alias region (256 MB front + 4.375 GB alias + 256 MB stack + 3.5 GB heap = 0x218000000). Alias reach is still unmeasured (no DM_REGIONS run yet).
-mem_reserve	0x218000000
+# Android boot 2026-12-07 (Turnip): nninitStartup asked SetHeapSize 0xdc400000 (3524 MB) > cap 0x8000000 and aborted (nn::diag Result 0x1003 at main+0x1dee54) — the guess's 128 MB heap remainder was too small. Heap region was first rounded up to 0xe0000000 (3.5 GB) by profile_guess.heap_signals' rule from that Android request — but that boot ran with app_pool() clamped to ~5.5 GB on the 7.3 GB phone (hle_svc.c lowered the profile pool), and nninitStartup sizes its heap as reported total - used - 2 GB, so the 3.5 GB cap held only the clamped request and the game's allocator ran out in play (malloc 283 MB -> NULL at main+0xb186a4). With the pool no longer lowered, the request on hardware is 0x240000000 - 64 MB (used) - 0x80000000 = 0x1bc000000 (6.94 GB); the heap region is now 0x1d0000000 (7.25 GB, the heap_signals rule rounded to 256 MB), the block grown beside the alias region (256 MB front + 4.375 GB alias + 256 MB stack + 7.25 GB heap = 0x308000000). Alias reach is still unmeasured (no DM_REGIONS run yet).
+mem_reserve	0x308000000
 mem_alias	0x118000000
 mem_stack	0x10000000
 # the sdk is built for the Switch 2 (spec: Ounce): its 9 GB pool

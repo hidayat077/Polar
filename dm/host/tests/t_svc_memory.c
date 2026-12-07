@@ -596,6 +596,16 @@ static void alias_probe(const char *mode) {
     printf("alias probe %s: cap %#zx reserve %#zx heap_cap %#zx\n", mode, cap, g_reserve, g_heap_cap);
     free(g_alias_bits); free(g_alias_exposed); assert(!munmap(g_as, g_reserve));
 }
+// Android host-RAM scaling (hle_svc.c app_pool_scaled): raise a too-small pool toward a safe share of RAM,
+// never lower the profile's pool -- a Switch 2 (Ounce) profile's 9 GB pool on a 7.3 GB phone reports 9 GB.
+static void app_pool_scaling(void) {
+    const uint64_t total73 = (UINT64_C(73) << 30) / 10;   // the 7.3 GiB phone of the Mewgenics log (ceiling ~5.48 GiB)
+    assert(app_pool_scaled(UINT64_C(0x240000000), total73) == UINT64_C(0x240000000));
+    assert(app_pool_scaled(UINT64_C(0x40000000), UINT64_C(8) << 30) == (UINT64_C(3) << 30));   // raised to MemTotal*3/8
+    assert(app_pool_scaled(UINT64_C(0x40000000), total73) == ((total73 * 3 / 8) & ~UINT64_C(0x1fffff)));
+    assert(app_pool_scaled(UINT64_C(0x240000000), 0) == UINT64_C(0x240000000));                 // unknown RAM: unchanged
+    assert(app_pool_scaled(UINT64_C(0x240000000), UINT64_C(1) << 30) == UINT64_C(0x240000000)); // no ceiling room: still not lowered
+}
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--heap-probe")) {
         mem_init();
@@ -609,7 +619,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 8; ++i) assert(!pthread_create(&threads[i], NULL, init_worker, &addresses[i]));
     for (unsigned i = 0; i < 8; ++i) { assert(!pthread_join(threads[i], NULL)); assert(addresses[i] == addresses[0]); }
     alias = addresses[0]; stack = info(I_StackAddr); heap = info(I_HeapAddr);
-    alias_api(); lazy_commit(); alias_lifecycle(); ownership(); unmap_gives_pages_back(); module_sources(); module_back_patch(); failures(); release_fallback(); concurrency(); fragmented_queries();
+    alias_api(); app_pool_scaling(); lazy_commit(); alias_lifecycle(); ownership(); unmap_gives_pages_back(); module_sources(); module_back_patch(); failures(); release_fallback(); concurrency(); fragmented_queries();
     guest_helper(); read_mapped_race();
     if (!DM_GAME_MEM_MAP_LIMIT) metadata_limit();
     else reported_lower();

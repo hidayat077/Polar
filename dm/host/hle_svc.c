@@ -157,6 +157,22 @@ static void mem_init(void) {
 // explicit cap override, in bytes; 0 = not set
 static uint64_t env_app_pool_mb(void) { const char *e = getenv("DM_APP_POOL_MB"); long long mb = (e && *e) ? atoll(e) : 0; return mb > 0 ? (uint64_t)mb << 20 : 0; }
 
+// Android host-RAM scaling of the pool (app_pool): raise a too-small profile pool toward a safe share of RAM --
+// target = MemTotal*3/8, never above the ceiling MemTotal - max(MemTotal/4, 1 GiB) -- but never lower the
+// profile's pool: the reported total is the hardware's (a Switch 2 profile's 9 GB pool on a 7.3 GB phone
+// still reports 9 GB, and nninitStartup sizes its heap from that total; lowering it here shrank Mewgenics'
+// heap to the clamped pool minus used minus 2 GB and its allocator ran out). Lowering stays with
+// DM_APP_POOL_MB and the separate reported-total low_ram_app_pool_mb. 0 total (unknown RAM) leaves eff as is.
+static __attribute__((unused)) uint64_t app_pool_scaled(uint64_t eff, uint64_t total) {
+    if (!total) return eff;
+    uint64_t reserve = total / 4; if (reserve < (UINT64_C(1) << 30)) reserve = UINT64_C(1) << 30;
+    uint64_t ceiling = total > reserve + APP_POOL_MIN ? total - reserve : 0;
+    uint64_t target = total * 3 / 8;       // ~3 GB on an 8 GB device, leaving ~5 GB; scales with RAM
+    target -= target % APP_POOL_MIN;
+    uint64_t scaled = target < ceiling ? target : ceiling;   // the ceiling bounds only the raised value
+    return scaled > eff ? scaled : eff;
+}
+
 #if defined(__ANDROID__)
 // Host total RAM in bytes, read once from /proc/meminfo MemTotal (sysconf fallback); 0 = not known
 static uint64_t host_total_ram_bytes(void) {
@@ -180,16 +196,7 @@ uint64_t app_pool(void) {
 #if defined(__ANDROID__)
     else {
         uint64_t total = host_total_ram_bytes();
-        if (total) {
-            // leave headroom against Android lmkd + GPU + host + system; cap the pool at a safe share of RAM
-            uint64_t reserve = total / 4; if (reserve < (UINT64_C(1) << 30)) reserve = UINT64_C(1) << 30;
-            uint64_t ceiling = total > reserve + APP_POOL_MIN ? total - reserve : 0;
-            uint64_t target = total * 3 / 8;       // ~3 GB on an 8 GB device, leaving ~5 GB; scales with RAM
-            target -= target % APP_POOL_MIN;
-            uint64_t scaled = target < ceiling ? target : ceiling;
-            if (scaled > eff) eff = scaled;        // raise a too-small provisional pool on a big-RAM device
-            if (ceiling && eff > ceiling) eff = ceiling;   // never exceed the safe share
-        }
+        if (total) eff = app_pool_scaled(eff, total);   // raise-only; the profile's pool is never lowered (above)
     }
 #endif
     if (eff < APP_POOL_MIN) eff = APP_POOL_MIN;
