@@ -49,13 +49,13 @@ GUEST_FP(FP_WRAP)
 // submissions and queue waits hold their queue's lock (queue_lock below): the host's present copy may go on another queue than the
 // present's (Hades presents on Turnip's queue family 1, which runs no commands), one the game may be submitting to from another thread
 static pthread_mutex_t *queue_lock(VkQueue q);
-static void bc_retire_submit(VkQueue q);   // the BC-to-UNORM shim's staging fences (below, with the BC handling): retired after each guest submit
+static void bc_retire_submit(VkQueue q, const VkSubmitInfo *subs, uint32_t nsubs);   // the BC-to-UNORM shim's staging fences (below, with the BC handling): retired after each guest submit
 static PFN_vkQueueSubmit fpreal_vkQueueSubmit; static PFN_vkQueueWaitIdle fpreal_vkQueueWaitIdle;
 static VkResult fp_vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) __attribute__((used));
 static VkResult fp_vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) {
     pthread_mutex_t *m = queue_lock(q); pthread_mutex_lock(m);
     FP_IN; VkResult r = fpreal_vkQueueSubmit(q, n, s, f); FP_OUT;
-    pthread_mutex_unlock(m); bc_retire_submit(q); return r;
+    pthread_mutex_unlock(m); bc_retire_submit(q, s, n); return r;
 }
 GUEST_BIGSTACK(fp_vkQueueSubmit)
 static VkResult fp_vkQueueWaitIdle(VkQueue q) __attribute__((used));
@@ -966,7 +966,7 @@ static void bc_decode_block(const uint8_t *b, int fmt, uint8_t px[16][4]) {
         px[p][0] = cols[ci][0]; px[p][1] = cols[ci][1]; px[p][2] = cols[ci][2]; px[p][3] = al[p];
     }
 }
-typedef struct { VkBuffer buf; VkDeviceMemory mem; VkFence fence; VkDevice dev; int submitted; } bc_stage_t;
+typedef struct { VkBuffer buf; VkDeviceMemory mem; VkFence fence; VkDevice dev; VkCommandBuffer cb; int submitted; } bc_stage_t;   // cb: the guest command buffer the copy was recorded into (its submit orders the fence)
 static bc_stage_t bc_stages[16]; static unsigned bc_nstage;
 static int bc_memtype(void) {
     static int t = -1;
@@ -978,11 +978,18 @@ static int bc_memtype(void) {
     return t;
 }
 static void bc_stage_free(bc_stage_t *s) { na_vkDestroyBuffer(s->dev, (uint64_t)(uintptr_t)s->buf, NULL); px_vkFreeMemory(s->dev, s->mem, NULL); if (s->fence) px_vkDestroyFence(s->dev, s->fence, NULL); }
-static void bc_retire_submit(VkQueue q) {
+static void bc_retire_submit(VkQueue q, const VkSubmitInfo *subs, uint32_t nsubs) {
     if (!bc_nstage) return;
+    // Fences only for stagings whose command buffer this submit carried: an empty submit enqueued after it on the same queue
+    // signals strictly after that buffer's work. (Submitting fences on unrelated submits freed staging whose upload buffer had
+    // not been submitted yet -- the copy then read freed staging and the atlas came out white.)
     for (unsigned i = 0; i < bc_nstage; i++) {
-        VkFence f; pthread_mutex_lock(&bc_mu); int done = bc_stages[i].submitted; f = bc_stages[i].fence; pthread_mutex_unlock(&bc_mu);
+        VkFence f; VkCommandBuffer cb; int done;
+        pthread_mutex_lock(&bc_mu); done = bc_stages[i].submitted; f = bc_stages[i].fence; cb = bc_stages[i].cb; pthread_mutex_unlock(&bc_mu);
         if (done || !f) continue;
+        int carried = 0;
+        for (uint32_t s = 0; s < nsubs && !carried; s++) for (uint32_t c = 0; c < subs[s].commandBufferCount; c++) if (subs[s].pCommandBuffers[c] == cb) carried = 1;
+        if (!carried) continue;
         VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO};
         pthread_mutex_t *m = queue_lock(q); pthread_mutex_lock(m);
         FP_IN; fpreal_vkQueueSubmit(q, 0, &si, f); FP_OUT;
@@ -990,7 +997,9 @@ static void bc_retire_submit(VkQueue q) {
         pthread_mutex_lock(&bc_mu); bc_stages[i].submitted = 1; pthread_mutex_unlock(&bc_mu);
     }
     while (bc_nstage > 2) {
-        bc_stage_t s; pthread_mutex_lock(&bc_mu); s = bc_stages[0]; memmove(bc_stages, bc_stages + 1, --bc_nstage * sizeof *bc_stages); pthread_mutex_unlock(&bc_mu);
+        bc_stage_t s; pthread_mutex_lock(&bc_mu);
+        if (!bc_stages[0].submitted) { pthread_mutex_unlock(&bc_mu); break; }   // its buffer has not been submitted yet: freeing it would race the copy
+        s = bc_stages[0]; memmove(bc_stages, bc_stages + 1, --bc_nstage * sizeof *bc_stages); pthread_mutex_unlock(&bc_mu);
         if (s.fence) { FP_IN; fpreal_vkWaitForFences(s.dev, 1, &s.fence, VK_TRUE, UINT64_MAX); FP_OUT; }
         bc_stage_free(&s);
     }
@@ -1004,7 +1013,7 @@ static int bc_stage_copy(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageL
     int mt = bc_memtype(); if (!dev || mt < 0) return 0;
     uint32_t blk = fmt >= VK_FORMAT_BC2_UNORM_BLOCK ? 16 : 8, total = 0;
     for (uint32_t i = 0; i < n; i++) total += regs[i].imageSubresource.layerCount;
-    uint64_t bytes = 0; for (uint32_t i = 0; i < n; i++) bytes += (uint64_t)regs[i].imageExtent.width * regs[i].imageExtent.height * 4 * regs[i].imageSubresource.layerCount + 256;
+    uint64_t bytes = 256; for (uint32_t i = 0; i < n; i++) bytes += (((uint64_t)regs[i].imageExtent.width * regs[i].imageExtent.height * 4 + 255) & ~UINT64_C(255)) * regs[i].imageSubresource.layerCount;
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     VkBuffer buf; if (px_vkCreateBuffer(dev, &bi, NULL, &buf) != VK_SUCCESS) return 0;
     VkMemoryRequirements mr; px_vkGetBufferMemoryRequirements(dev, buf, &mr);
@@ -1031,14 +1040,15 @@ static int bc_stage_copy(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageL
             at += ((uint64_t)w * h * 4 + 255) & ~UINT64_C(255);
         }
     }
+    if (guest_dump_images()) { static _Atomic unsigned nst; if (atomic_fetch_add(&nst, 1) < 3) { const uint8_t *spx = mp; VLOG("guest bc decompressed: px0=%u,%u,%u,%u px1=%u,%u,%u,%u", spx[0], spx[1], spx[2], spx[3], spx[4], spx[5], spx[6], spx[7]); } }
     real_unmap_memory(dev, mem);
     if (!ok) { free(out); na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return 0; }
     px_vkCmdCopyBufferToImage(cb, buf, dst, dl, total, out);
     free(out);
     VkFence fence = VK_NULL_HANDLE; VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; px_vkCreateFence(dev, &fi, NULL, &fence);
     pthread_mutex_lock(&bc_mu);
-    if (bc_nstage < sizeof bc_stages / sizeof *bc_stages) bc_stages[bc_nstage++] = (bc_stage_t){buf, mem, fence, dev, 0};
-    else { /* ring full (guest recorded many uploads without submitting): wait the device idle is the only safe retirement here */ bc_stage_t s = bc_stages[0]; memmove(bc_stages, bc_stages + 1, --bc_nstage * sizeof *bc_stages); bc_stages[bc_nstage++] = (bc_stage_t){buf, mem, fence, dev, 0}; pthread_mutex_unlock(&bc_mu); FP_IN; fpreal_vkDeviceWaitIdle(dev); FP_OUT; bc_stage_free(&s); return 1; }
+    if (bc_nstage < sizeof bc_stages / sizeof *bc_stages) bc_stages[bc_nstage++] = (bc_stage_t){buf, mem, fence, dev, cb, 0};
+    else { /* ring full (guest recorded many uploads without submitting): wait the device idle is the only safe retirement here */ bc_stage_t s = bc_stages[0]; memmove(bc_stages, bc_stages + 1, --bc_nstage * sizeof *bc_stages); bc_stages[bc_nstage++] = (bc_stage_t){buf, mem, fence, dev, cb, 0}; pthread_mutex_unlock(&bc_mu); FP_IN; fpreal_vkDeviceWaitIdle(dev); FP_OUT; bc_stage_free(&s); return 1; }
     pthread_mutex_unlock(&bc_mu);
     return 1;
 }
