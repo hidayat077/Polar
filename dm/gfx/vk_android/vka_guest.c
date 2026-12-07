@@ -773,12 +773,41 @@ typedef void (*na_self_fn)(void *, const void *);
 // layers of the atlas/framebuffer images say whether the corruption is in the driver's mip generation or sampling, not the data.
 static int guest_dump_images(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_GUEST_VK_DUMP_IMAGES"); v = e && atoi(e) > 0; } return v; }
 static na_create_fn na_real_vkCreateImage;
+// handle -> format (BC3 atlas identification for the staging dump below) and buffer -> (memory, offset, device) for reading a
+// guest staging buffer back at upload-record time: is the uploaded BC3 data itself sane, or is the sampling the fault?
+static pthread_mutex_t bc_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct { uint64_t h; int fmt; } bc_imgs[1024]; static unsigned bc_nimg;
+static struct { uint64_t buf, mem; uint64_t off; void *dev; } bc_bufs[1024]; static unsigned bc_nbuf;
+static int bc_img_format(VkImage img) { int fmt = 0; pthread_mutex_lock(&bc_mu); for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == (uint64_t)(uintptr_t)img) { fmt = bc_imgs[i].fmt; break; } pthread_mutex_unlock(&bc_mu); return fmt; }
 static VkResult na_vkCreateImage(void *d, const void *ci_, const void *a, void *o) {
     (void)a; const VkImageCreateInfo *ci = ci_;
     VkResult r = na_real_vkCreateImage(d, ci, NULL, o);
+    if (r == VK_SUCCESS) {
+        uint64_t h = (uint64_t)(uintptr_t)*(VkImage *)o;
+        pthread_mutex_lock(&bc_mu);
+        unsigned i = 0; while (i < bc_nimg && bc_imgs[i].h != h) i++;
+        if (i == bc_nimg && bc_nimg < sizeof bc_imgs / sizeof *bc_imgs) bc_nimg++;
+        if (i < sizeof bc_imgs / sizeof *bc_imgs) { bc_imgs[i].h = h; bc_imgs[i].fmt = (int)ci->format; }
+        pthread_mutex_unlock(&bc_mu);
+    }
     if (guest_dump_images()) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 160) VLOG("guest image %p: %ux%ux%u mip%u layers%u samples%d format%d tiling%d usage0x%x flags0x%x: %d", r == VK_SUCCESS ? (void *)*(VkImage *)o : NULL, ci->extent.width, ci->extent.height, ci->extent.depth, ci->mipLevels, ci->arrayLayers, (int)ci->samples, (int)ci->format, (int)ci->tiling, ci->usage, ci->flags, r); }
     return r;
 }
+static PFN_vkBindBufferMemory real_bind_buffer;
+static VkResult guest_vkBindBufferMemory(VkDevice d, VkBuffer buf, VkDeviceMemory mem, VkDeviceSize off) __attribute__((used));   // named only from the big-stack entry below
+static VkResult guest_vkBindBufferMemory(VkDevice d, VkBuffer buf, VkDeviceMemory mem, VkDeviceSize off) {
+    VkResult r = real_bind_buffer(d, buf, mem, off);
+    if (r == VK_SUCCESS) {
+        pthread_mutex_lock(&bc_mu);
+        unsigned i = 0; while (i < bc_nbuf && bc_bufs[i].buf != (uint64_t)(uintptr_t)buf) i++;
+        if (i == bc_nbuf && bc_nbuf < sizeof bc_bufs / sizeof *bc_bufs) bc_nbuf++;
+        if (i < sizeof bc_bufs / sizeof *bc_bufs) { bc_bufs[i].buf = (uint64_t)(uintptr_t)buf; bc_bufs[i].mem = (uint64_t)(uintptr_t)mem; bc_bufs[i].off = off; bc_bufs[i].dev = d; }
+        pthread_mutex_unlock(&bc_mu);
+    }
+    return r;
+}
+GUEST_BIGSTACK(guest_vkBindBufferMemory)
+static PFN_vkMapMemory real_map_memory; static PFN_vkUnmapMemory real_unmap_memory;
 // DM_GUEST_VK_LOD0=1 clamps every guest sampler to LOD 0 (experiment for the corrupted bitmap-atlas sampling on Turnip: if the
 // background goes clean but aliased, the fault is in mip-level sampling/generation of the BC3 atlas, not the uploaded data)
 static int guest_lod0(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_GUEST_VK_LOD0"); v = e && atoi(e) > 0; } return v; }
@@ -868,6 +897,28 @@ static void guest_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkIma
     if (guest_dump_images()) { static _Atomic unsigned nc; unsigned k = atomic_fetch_add(&nc, 1); if (k < 320) for (uint32_t i = 0; i < n; i++) VLOG("guest upload %p: mip%u L%u+%u %ux%ux%u @%d,%d off0x%llx row%u h%u", (void *)dst,
         regs[i].imageSubresource.mipLevel, regs[i].imageSubresource.baseArrayLayer, regs[i].imageSubresource.layerCount, regs[i].imageExtent.width, regs[i].imageExtent.height, regs[i].imageExtent.depth,
         regs[i].imageOffset.x, regs[i].imageOffset.y, (unsigned long long)regs[i].bufferOffset, regs[i].bufferRowLength, regs[i].bufferImageHeight); }
+    if (guest_dump_images() && n) {   // BC3 staging sanity: sample blocks straight out of the guest's staging buffer (data fault vs sampling fault)
+        static _Atomic unsigned nbc;
+        int fmt = bc_img_format(dst);
+        if ((fmt == VK_FORMAT_BC3_UNORM_BLOCK || fmt == VK_FORMAT_BC3_SRGB_BLOCK) && atomic_fetch_add(&nbc, 1) < 3) {
+            VkDeviceMemory mem = VK_NULL_HANDLE; VkDeviceSize boff = 0; void *dev = NULL;
+            pthread_mutex_lock(&bc_mu);
+            for (unsigned i = 0; i < bc_nbuf; i++) if (bc_bufs[i].buf == (uint64_t)(uintptr_t)buf) { mem = (VkDeviceMemory)(uintptr_t)bc_bufs[i].mem; boff = bc_bufs[i].off; dev = bc_bufs[i].dev; break; }
+            pthread_mutex_unlock(&bc_mu);
+            if (mem && dev) {
+                uint32_t blocks = ((regs[0].imageExtent.width + 3) / 4) * ((regs[0].imageExtent.height + 3) / 4);
+                for (uint32_t s = 0; s < 8; s++) {
+                    uint64_t at = boff + regs[0].bufferOffset + (uint64_t)(blocks * s / 8) * 16, base = at & ~UINT64_C(0xfff);
+                    void *p = NULL;
+                    if (real_map_memory(dev, mem, base, (at - base) + 16, 0, &p) == VK_SUCCESS) {
+                        const uint8_t *b = (const uint8_t *)p + (at - base);
+                        VLOG("guest bc3 block %u/%u: a0=%u a1=%u c0=%02x%02x c1=%02x%02x idx=%02x%02x%02x%02x", s, 8, b[0], b[1], b[8], b[9], b[10], b[11], b[2], b[3], b[12], b[13]);
+                        real_unmap_memory(dev, mem);
+                    }
+                }
+            } else VLOG("guest bc3 dump: staging buffer %p not tracked (no vkBindBufferMemory seen)", (void *)buf);
+        }
+    }
     real_copy_buffer_image(cb, buf, dst, dl, n, regs);
 }
 GUEST_BIGSTACK(guest_vkCmdCopyBufferToImage)
@@ -879,6 +930,9 @@ static void load_noalloc(void) {
     na_real_vkCreateSampler = (na_create_fn)dlsym(loader, "vkCreateSampler");
     real_blit_image = (PFN_vkCmdBlitImage)dlsym(loader, "vkCmdBlitImage");
     real_copy_buffer_image = (PFN_vkCmdCopyBufferToImage)dlsym(loader, "vkCmdCopyBufferToImage");
+    real_bind_buffer = (PFN_vkBindBufferMemory)dlsym(loader, "vkBindBufferMemory");
+    real_map_memory = (PFN_vkMapMemory)dlsym(loader, "vkMapMemory");
+    real_unmap_memory = (PFN_vkUnmapMemory)dlsym(loader, "vkUnmapMemory");
     if (!tr_create_pool || !tr_destroy_pool || !tr_reset_pool || !tr_alloc_cbs || !tr_free_cbs || !tr_reset_cb) die("[RED] guest Vulkan: selected loader lacks the command pool functions");
     if (!na_real_vkCreateImage || !na_real_vkCreateSampler || !real_blit_image || !real_copy_buffer_image) die("[RED] guest Vulkan: selected loader lacks vkCreateImage/vkCreateSampler/vkCmdBlitImage/vkCmdCopyBufferToImage");
 #define NA_L(f) na_real_##f = (__typeof__(na_real_##f))dlsym(loader, #f);
@@ -957,6 +1011,7 @@ static void *wrapped(const char *name) {
 #undef TR_W
     if (!strcmp(name, "vkCreateImage")) return na_real_vkCreateImage ? (void *)na_vkCreateImage : NULL;
     if (!strcmp(name, "vkCreateSampler")) return na_real_vkCreateSampler ? (void *)na_vkCreateSampler : NULL;
+    if (!strcmp(name, "vkBindBufferMemory")) return real_bind_buffer ? (void *)guest_vkBindBufferMemory_bs : NULL;
     if (!strcmp(name, "vkCmdBlitImage")) return (void *)guest_vkCmdBlitImage_bs;
     if (!strcmp(name, "vkCmdCopyBufferToImage")) return (void *)guest_vkCmdCopyBufferToImage_bs;
 #define NA_W(f) if (!strcmp(name, #f)) return na_real_##f ? (void *)na_##f : NULL;
