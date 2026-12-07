@@ -1041,6 +1041,13 @@ static int bc_stage_copy(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageL
         }
     }
     if (guest_dump_images()) { static _Atomic unsigned nst; if (atomic_fetch_add(&nst, 1) < 3) { const uint8_t *spx = mp; VLOG("guest bc decompressed: px0=%u,%u,%u,%u px1=%u,%u,%u,%u", spx[0], spx[1], spx[2], spx[3], spx[4], spx[5], spx[6], spx[7]); } }
+    if (guest_dump_images() && n && ok) { static _Atomic unsigned nst2; if (atomic_fetch_add(&nst2, 1) < 64) {   // alpha/colour stats of the first region's slice (translucent bitmaps vs opaque)
+        const uint8_t *spx = mp; uint32_t w = regs[0].imageExtent.width, h = regs[0].imageExtent.height, step = w * h / 512 + 1;
+        unsigned amin = 255, amax = 0; uint64_t asum = 0, rsum = 0, gsum = 0, bsum = 0, cnt = 0;
+        for (uint64_t p = 0; p < (uint64_t)w * h; p += step) { const uint8_t *q = spx + p * 4; if (q[3] < amin) amin = q[3]; if (q[3] > amax) amax = q[3]; asum += q[3]; rsum += q[0]; gsum += q[1]; bsum += q[2]; cnt++; }
+        VLOG("guest bc stats: mip%u L%u %ux%u @%d,%d alpha %u..%u mean%u rgb %u,%u,%u", regs[0].imageSubresource.mipLevel, regs[0].imageSubresource.baseArrayLayer, w, h, regs[0].imageOffset.x, regs[0].imageOffset.y,
+             amin, amax, cnt ? (unsigned)(asum / cnt) : 0, cnt ? (unsigned)(rsum / cnt) : 0, cnt ? (unsigned)(gsum / cnt) : 0, cnt ? (unsigned)(bsum / cnt) : 0);
+    } }
     real_unmap_memory(dev, mem);
     if (!ok) { free(out); na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return 0; }
     px_vkCmdCopyBufferToImage(cb, buf, dst, dl, total, out);
