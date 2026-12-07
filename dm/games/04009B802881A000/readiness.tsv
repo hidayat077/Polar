@@ -1,0 +1,5 @@
+# Mewgenics (04009B802881A000): guest Vulkan on Android pass-through (dm/gfx/vk_android/vka_guest.c), ported from Peanuts Native's Hades path; bring-up on Android is still open (no device run with it yet).
+# A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
+status	bring-up
+
+# No rows for the phone's needs yet: no Android shader library of this game has been built or measured here (the guest brings its own SPIR-V).

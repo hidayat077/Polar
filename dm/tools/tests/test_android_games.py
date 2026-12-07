@@ -35,8 +35,11 @@ class Games(unittest.TestCase):
         for g in default_games():
             d = REPO / 'dm/games' / g
             self.assertTrue((d / 'game.tsv').is_file(), f'{g}: no game.tsv')
-            self.assertTrue(any(l.startswith('build\t') for l in (d / 'game.tsv').read_text(encoding='utf-8').splitlines()), f'{g}: no build row (Prepare checks dumps against them)')
-            self.assertTrue((d / 'shader_map.tsv').is_file(), f'{g}: no shader_map.tsv (Prepare builds its shaders from it)')
+            rows = (d / 'game.tsv').read_text(encoding='utf-8').splitlines()
+            self.assertTrue(any(l.startswith('build\t') for l in rows), f'{g}: no build row (Prepare checks dumps against them)')
+            # a guest_vulkan / guest_spirv profile brings its own SPIR-V: Prepare builds no NVN library from a shader map for it
+            guest = any(l.startswith(('guest_vulkan\t', 'guest_spirv\t')) for l in rows)
+            self.assertTrue(guest or (d / 'shader_map.tsv').is_file(), f'{g}: no shader_map.tsv (Prepare builds its shaders from it)')
 
     def test_no_single_game_default(self):   # the old one-game default (nxGame) is gone: build.gradle reads nxGames
         self.assertNotIn('\nnxGame=', '\n' + PROPS.read_text(encoding='utf-8'))

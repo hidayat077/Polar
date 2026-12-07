@@ -3,6 +3,13 @@
 #include <stdint.h>
 
 struct ANativeWindow;
+// Opt-in guest Vulkan (vka_guest.c): a verified profile's vk* imports go to the phone's loader/driver, the VI surface
+// presented through the current game window. A WSI call holds its window generation until it returns.
+void *vka_guest_import(const char *name);
+int vka_guest_enabled(void);
+struct ANativeWindow *vka_guest_acquire_window(uint64_t *epoch);
+struct ANativeWindow *vka_guest_begin_wsi(uint64_t epoch);
+void vka_guest_end_wsi(void);
 
 // The surface to present to: the launcher calls it from any thread, before or after nxhost_main, again with every new surface (surfaceCreated / surfaceChanged) and with NULL when the
 // surface goes (surfaceDestroyed, before it returns). The replay holds its own reference (ANativeWindow_acquire) until the next call. Without a window, presents are counted and dropped

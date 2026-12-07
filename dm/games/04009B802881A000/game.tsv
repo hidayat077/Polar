@@ -15,6 +15,11 @@ build	v0	1.1.21220	main=2b5b50dd34e74ff21c7488a7507523bd	sdk=41d4de4a3b78214ad20
 package	v0
 shader_versions	v0
 
+# ---- Graphics ----
+# on Android the guest's Vulkan goes straight to the phone's loader/driver (dm/gfx/vk_android/vka_guest.c, DM_GUEST_VULKAN): the SPIR-V from the RomFS
+# (shaders/spirv/) is the driver's input as it is. guest_vulkan <main build>: the launcher and pack_android.py allow that path only for this build
+guest_vulkan	2b5b50dd34e74ff21c7488a7507523bd
+
 # ---- Files ----
 # not loaded: subsdk0 (NintendoSDK_Vulkan) and subsdk1 (NintendoSDK_OpenGL) are NVIDIA GPU drivers, never loaded (dm/games/profile_guess.py's rule); subsdk2 (NintendoSDK_movie) is not loaded, main imports nothing from it
 modules	main sdk

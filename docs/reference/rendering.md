@@ -1282,6 +1282,46 @@ The Vulkan layer (`dm/gfx/vk/hle_vk.m`) was written for Hades; Super Mario Galax
 - **Cause:** two geometry shaders (GX points and lines expanded to quads) are not translated (Metal has no geometry stage).
 - **Found on:** [Super Mario Galaxy](../../dm/games/010099C022B96000/README.md).
 
+## Guest Vulkan on Android
+
+A game that renders with Vulkan (a profile's `guest_vulkan` or `guest_spirv` row) calls the phone's own Vulkan loader and driver through `dm/gfx/vk_android/vka_guest.c`; the host wraps only the window, the swapchain, the calls that reach the driver's compiler, and the few calls below. Ported from Peanuts Native, where it was first run with [Hades](../../dm/games/0100535012974000/README.md) on an AYN Thor with Turnip (title, Play, a save slot, the intro and the House of Hades with movement, attacks and dashes, sound; 2026-11-30); [Mewgenics](../../dm/games/04009B802881A000/README.md)'s first device run with it is open. Direct `vk*` imports and names the game looks up itself (`vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`) both dispatch there (`dm/host/hle.c` `resolve_import`, gated by `DM_GUEST_VULKAN=<title ID>` from the launcher for a `vulkan:` / `spirv:` profile — the pack side verifies the build first, `scripts/pack_android.py` `verified_guest_bank`). The guest's SPIR-V (RomFS files, or the verified bank in a rewritten `main`) is the driver's input as it is: no offline translation and no NVN shader library. Instance creation and enumeration translate the surface extension: the driver offers `VK_KHR_android_surface`, the guest sees (and enables) `VK_NN_vi_surface`, and when the driver does not also offer `VK_KHR_surface` the enumeration presents that one extension under both names and instance creation enables it once (SDL_GPU requires both beside `VK_NN_vi_surface`; Hades needs only the latter). `vkCreateViSurfaceNN` is answered with a host surface handle over the current game window (`vka_present.c` lends it under its window mutex; a replaced window invalidates the generation and drains in-flight WSI calls first).
+
+### A fourth swapchain image on Android (guest Vulkan)
+
+- **Symptom:** `CRASH` in `libvulkan_freedreno.so` `vkResetCommandPool` after the first three presents; the pool handle is a command buffer, or garbage.
+- **Cause:** the game indexes its per-frame arrays (command pools, command buffers) with the acquired image index and has as many entries as the `minImageCount` it asked for. The Switch gives exactly that many images; Android's swapchain adds the compositor's buffers (4 images for 3), so image 3 read past the arrays.
+- **Fix:** the swapchain is made again with a lower `minImageCount` until it has as many images as the game asked for (`guest swapchain: 3 images for minImageCount 2 (game asked 3)`).
+
+### SUBOPTIMAL presents (guest Vulkan)
+
+- **Symptom:** after a few frames the game tears its frame objects down and crashes in the driver; every `guest vkQueuePresentKHR` returned `1000001003`.
+- **Cause:** Android returns `VK_SUBOPTIMAL_KHR` while the swapchain's size or transform differs from the window's (a 1280x720 IDENTITY swapchain on a 1920x1080 ROTATE_90 window). The VI layer has no such result, and the game treats it as a lost swapchain.
+- **Fix:** `VK_SUBOPTIMAL_KHR` from acquire and present reaches the game as `VK_SUCCESS`; the image was presented.
+
+### The game's allocation callbacks reached the driver (guest Vulkan)
+
+- **Symptom:** `vkResetCommandPool` reads a command buffer object where its pool should be (SIGSEGV in Turnip).
+- **Cause:** the game passes its own `VkAllocationCallbacks`, and the driver then placed its objects in the game's heap.
+- **Fix:** the create and destroy calls drop the guest's callbacks, so the driver allocates its own objects. A command buffer handed to `vkResetCommandPool` is reset on its own, and an unknown handle is ignored.
+
+### A present queue that runs no commands (guest Vulkan)
+
+- **Symptom:** the picture stays black while frames are counted; a copy or a clear into the swapchain image never shows (`guest present: on family 1 (flags 0x8)`).
+- **Cause:** the game presents on a queue of Turnip's second family, which has only the sparse binding flag. Commands submitted there do not run.
+- **Fix:** the host's present copy goes on a queue the game took from a graphics family, and every submission and queue wait holds a lock for its queue (`fp_vkQueueSubmit`), since the game may submit to that queue from another thread.
+
+### The window went away under a guest swapchain (Android)
+
+- **Symptom:** after the screen goes off and on, or Home and back, the game crashes in `libvulkan_freedreno.so` (`CRASH sig=11` right after `graphics resumed`).
+- **Cause:** Android destroys the window when the game leaves the screen. On the Switch the VI layer never goes away, so a Switch game has no path for a lost surface: it went on with a swapchain on the old window.
+- **Fix:** the game gets surface and swapchain handles of the host's. Its swapchain images are plain images; each present copies one into an image of the real Android swapchain. While there is no window, acquire and present wait in 16 ms slices that never hold the window. When a window comes back the host makes the Android surface and swapchain again (`guest vkQueuePresentKHR: a window again after 479 waits`) and the game never sees the change.
+
+### The frame limit on guest Vulkan presents
+
+- **Symptom:** the game runs at the panel's rate (118 fps on a 120 Hz panel) whatever the frame rate cap; the Switch runs it at 60.
+- **Cause:** the host's frame limiter waits in the NVN present (`nvnQueuePresentTexture`), which a guest Vulkan game never calls.
+- **Fix:** the guest's `vkQueuePresentKHR` calls `dm_fps_lock_tick` before it holds the window, so `fps_limit`, `DM_FPS_LIMIT` and the in-game panel's cap apply as for an NVN game. A `guest frame times` line every 30 s gives p50 / p95 / max for the last 30 s and the whole run.
+
 ## OpenGL layer
 
 Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.4.0) and Balatro (LÖVE 11.4, "love-nx", with SDL and LuaJIT) render with **NVIDIA's desktop OpenGL 4.5 core profile through EGL**, not NVN. The host implements GL itself on Metal (`dm/gfx/gl/hle_gl.m`), as it does Vulkan for Hades; NVIDIA's GL driver (`subsdk0`) is not loaded. Balatro's graphics module is LÖVE's own OpenGL backend, so its choices follow what the context reports.
@@ -1320,8 +1360,8 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 
 - **Symptom:** `UNIMPL vkGetInstanceProcAddr (x0=0 …)`, then an `nn::diag` abort (`sdk+0xb9d68`, returning through `main+0xaecfa0`) right after `vi::CreateLayer` — a provisional profile classified NVN from `main`'s `nvnBootstrapLoader` import (below, [Telling a GL game from an NVN or Vulkan one](#telling-a-gl-game-from-an-nvn-or-vulkan-one)).
 - **Cause:** the game renders through SDL_GPU's Vulkan backend, which loads the rest of Vulkan dynamically: `main` imports only `vkGetInstanceProcAddr` (the loader entry point in the dropped `subsdk0`), and SDL_GPU's init (`main+0xc44600`) queries `vkEnumerateInstanceExtensionProperties` through it, requiring both `VK_KHR_surface` and the Nintendo-only `VK_NN_vi_surface` ("Installed Vulkan doesn't implement the VK_KHR_surface extension" / "…the VK_NN_vi_surface extension" beside the probe; its shaders are the SPIR-V set, here `shaders/spirv/*.vert` / `.frag`). `profile_guess.py` `shader_sources` leaves the loader out of its Vulkan count and sees `nvnBootstrapLoader` first, so it says NVN. The Android host has no `vkGetInstanceProcAddr` hook at all — the guest-Vulkan layer (`dm/gfx/vk/hle_vk.m`) is Mac/iOS-only and the Android build stubs its entry points (`dm/gfx/nvn/android_stub.c`, `android/host/CMakeLists.txt`) — so the import is an unimplemented stub returning null, the probe fails, and the engine aborts on its window-claim path ("Could not claim window: ", followed by no EGL or NVN graphics init in that boot).
-- **Fix:** classify by what the loader is used for, not by the import census: SDL_GPU's probe strings and required extensions, and a shipped SPIR-V shader set beside the `.shader` sources, mark a Vulkan game even when `main` also imports `nvnBootstrapLoader` and EGL. Its profile then carries no NVN shader tables and no Android readiness row (`nxGames` builds only profiles with a status row; Hades and Super Mario Galaxy are the same shape) until the host has a guest-Vulkan layer on Android: the `vk*` hooks backed by the phone's real Vulkan, with `VK_NN_vi_surface` translated onto the `nn::vi` layer — the Mac layer already synthesizes both surface extensions and `vkCreateViSurfaceNN` (`hle_vk.m`'s `g_inst_ext`), so bring-up goes through the Mac first.
-- **Found on:** [Mewgenics](../../dm/games/04009B802881A000/README.md) (SDK 21.4.4, Ounce; first Android boots 2026-12-07, Turnip: past `nninitStartup` after the heap resize in [memory.md](memory.md#the-provisional-virtual-address-layout-leaves-a-128-mb-heap), through `nnMain` and the RomFS mount, then this abort).
+- **Fix:** classify by what the loader is used for, not by the import census: SDL_GPU's probe strings and required extensions, and a shipped SPIR-V shader set beside the `.shader` sources, mark a Vulkan game even when `main` also imports `nvnBootstrapLoader` and EGL. Its profile then carries no NVN shader tables. On Android the guest-Vulkan pass-through (port of Peanuts Native's Hades work, [Guest Vulkan on Android](#guest-vulkan-on-android)) dispatches the loader import and everything SDL loads through it to the phone's driver, presents the `VK_NN_vi_surface` surface through the game window, and presents the synthesized `VK_KHR_surface` beside it when the driver offers only `VK_KHR_android_surface`; the Mac layer already synthesizes both surface extensions and `vkCreateViSurfaceNN` (`hle_vk.m`'s `g_inst_ext`).
+- **Found on:** [Mewgenics](../../dm/games/04009B802881A000/README.md) (SDK 21.4.4, Ounce; first Android boots 2026-12-07, Turnip: past `nninitStartup` after the heap resize in [memory.md](memory.md#the-provisional-virtual-address-layout-leaves-a-128-mb-heap), through `nnMain` and the RomFS mount, then this abort; device run with the ported pass-through open).
 
 ### Draws from client memory
 

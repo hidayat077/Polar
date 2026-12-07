@@ -53,3 +53,11 @@ General host changes first needed here; each applies to every game:
 
 - The memory partition is Link's Awakening's, not measured for this game (`game.tsv`).
 - Online SDKs in NROs: always load them, refuse them (as now) or decide per profile is an open question for the maintainer ([Online SDKs in NROs are never loaded](../../../docs/reference/services.md#online-sdks-in-nros-are-never-loaded)).
+
+## Android
+
+On Android the game's Vulkan calls go to the phone's own loader and driver (`dm/gfx/vk_android/vka_guest.c`, the `guest_vulkan` row in [`game.tsv`](game.tsv)). Its SPIR-V files from the RomFS are the driver's input as they are, so the pack needs no shader library. Guest Vulkan details: [rendering.md, Guest Vulkan on Android](../../../docs/reference/rendering.md#guest-vulkan-on-android).
+
+### Status
+
+Plays on Android in Peanuts Native (2026-11-30, AYN Thor (Snapdragon 8 Gen 2), Android 13, Turnip 27.0.0-R2): title, Play, a save slot, the intro, the House of Hades with movement, attacks and dashes, sound. The pass-through is ported here from that work (`vka_guest.c`, `guest_vulkan` profile row, `fps_limit 60` with `present_interval display`); the first device run on this tree is open.
