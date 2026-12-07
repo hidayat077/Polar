@@ -3961,6 +3961,9 @@ def mesh_facts(key, st, ctl, code, keys, mesh_pairs):
     (control +0x5f) when it is not 3 (triangles, the translator's default): 1 for points (Zelda: Ocarina of Time's five point meshes, one index byte per primitive;
     lines are not seen and refused). The per-primitive values are the output map of the program's second header, at control +0x64 in the code area (0: none;
     a geometry-type header, which NVK reads as a passthrough geometry stage's for per-primitive attributes; after pahorema/kartnative docs/reference/shaders-sm86.md, MIT).
+    Byte 0x35 bit 0 there is the PrimitiveId output (attribute 0x60; Devil May Cry 5's mesh template declares only it, in 2,381 programs):
+    plane -3 (MeshShaderInfo's NoOutput, a written value no SPIR-V output takes: its count sets the store stride, and the pixel shader reads
+    the PrimitiveId built-in), before the generics in output-map order. The other system bits there (layer, viewport index, point size) are refused.
     The flat inputs (pixel SPH from byte 0x18, 2 bits per component, 1 = flat) of the pixel shaders its BAHS variation draws it with (var_pairs) that the mesh does not write
     per vertex must be those values: Mario Kart World 1.8.0's 19 mesh programs agree; a difference is a red line. A task program has [0, 0, task memory bytes].
     "pair": the mesh's pixel shaders / the task's mesh programs, for the library build"""
@@ -3990,10 +3993,12 @@ def mesh_facts(key, st, ctl, code, keys, mesh_pairs):
     second = struct.unpack_from('<I', ctl, 0x64)[0]
     if second and len(code) < second + 0x50: return warn(f'control +0x64 {second:#x} is past its code area ({len(code):#x} bytes)')
     h = code[second:second + 0x50] if second else bytes(0x50)
-    if any(h[0x30:0x35]) or h[0x35] & 0xf or any(h[0x46:0x50]): return warn('its per-primitive header has outputs besides position and the generic vectors')
+    if any(h[0x30:0x35]) or h[0x35] & 0xe or any(h[0x46:0x50]): return warn('its per-primitive header has outputs besides primitive id, position and the generic vectors')
     prim = tuple(c for c in range(4) if h[0x35] >> (4 + c) & 1) + tuple(4 + i for i in range(128) if h[0x36 + i // 8] >> (i % 8) & 1)
     if flats and next(iter(flats)) != prim: print(f'[RED] mesh program {key}: per-primitive values {list(prim)} (second header) are not the flat inputs {list(next(iter(flats)))} of its pixel shaders {pairs}', flush=True)
-    if prim: layout += [-1, *prim]
+    # primitive id (byte 0x35 bit 0) precedes position and the generics in output-map order: a written plane no output takes (-3), kept for the store stride
+    prim_vals = ([-3] if h[0x35] & 1 else []) + list(prim)
+    if prim_vals: layout += [-1, *prim_vals]
     # -2: generic vectors the pixel shaders read that the mesh writes neither per vertex nor per primitive, given as (0, 0, 0, 1) like a vertex shader's padded outputs
     have = {(c - 4) // 4 for c in planes + list(prim) if 4 <= c < 132}
     pad = sorted(reads - have)

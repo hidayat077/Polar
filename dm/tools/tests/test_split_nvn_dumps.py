@@ -1,6 +1,8 @@
 """Shaders the host saved (DM_NVN_SHDUMP) enter the split through nvn_dumps, and runtime_shaders.py reports an NVN2 control section no reader pairs. Synthetic bytes only."""
+import ast
 import contextlib
 import io
+import os
 import struct
 import sys
 import tempfile
@@ -86,6 +88,34 @@ class TaskMesh(unittest.TestCase):
         self.assertIn('[RED] mesh program m', log.getvalue()); self.assertEqual(g['mesh'][:11], f['mesh'][:11])
         t = ss.mesh_facts('t', 'ts', nvn2(6)[0], code, keys, {('t', 'm', 'task')})
         self.assertEqual(t['mesh'], [0, 0, 0]); self.assertEqual(t['pair'], ['m'])
+
+    def test_primitive_id_per_primitive(self):   # Devil May Cry 5's mesh template: the second header declares only the PrimitiveId output (byte 0x35 bit 0, attribute 0x60)
+        ctl, code = self.mesh(); ctl, code = bytearray(ctl), bytearray(code)
+        code[0x80 + 0x36] = 0; code[0x80 + 0x35] = 0x01   # primitive id alone, no per-primitive generics
+        f = ss.mesh_facts('m', 'ms', bytes(ctl), bytes(code), {}, set())
+        self.assertEqual(f['mesh'], [128, 64, 256, 0, 1, 2, 3, 4, 5, -1, -3])   # -3: a written value no output takes (its count sets the store stride)
+        code[0x80 + 0x36] = 0x10   # with a generic too, primitive id comes first in output-map order
+        f = ss.mesh_facts('m', 'ms', bytes(ctl), bytes(code), {}, set())
+        self.assertEqual(f['mesh'][-3:], [-1, -3, 8])
+        code[0x80 + 0x35] = 0x02   # layer (bit 1) is not laid out and stays a red line without a layout
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            g = ss.mesh_facts('m', 'ms', bytes(ctl), bytes(code), {}, set())
+        self.assertNotIn('mesh', g); self.assertIn('per-primitive header', log.getvalue())
+
+    def test_stage_bank_in_job(self):   # dmsh_build.job_for gives an NVN2 graphics stage its buffer bank c[25 + stage index] (the translator refuses any other bank past c[24])
+        import dmsh_ampere
+        tree = ast.parse((REPO / 'dm/gfx/tools/dmsh_build.py').read_text())
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'job_for')
+        ns = {'os': os, 'struct': struct, 'dmsh_ampere': dmsh_ampere, 'FACTS': {}}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'dmsh_build.py', 'exec'), ns)
+        ctl, code = nvn2(7)
+        rec = bytes(0x38) + code + ctl
+        with tempfile.TemporaryDirectory() as t:
+            for name, bank in {'vs': 25, 'hs': 26, 'ms': 26, 'ds': 27, 'gs': 28, 'ps': 29}.items():
+                job, _ = ns['job_for']('k', f'{name}_sdf.bin', rec, t)
+                self.assertEqual((job['arch'], job['stage_bank']), ('sm86', bank), name)
+            job, _ = ns['job_for']('k', 'cs_sdf.bin', rec, t)
+            self.assertNotIn('stage_bank', job)   # compute takes its tables from c[0] (nvn2_cs), not a stage bank
 
 
 class RuntimeShaders(unittest.TestCase):

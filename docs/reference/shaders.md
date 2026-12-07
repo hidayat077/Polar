@@ -647,6 +647,22 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game): five mesh programs, the agl point mesh `2582bd7ea6490d33` (`AglShader.sharcb`, which also writes one value per primitive) and the four `#var1` variations of the foliage meshes (`28f82c129deea140`, `58d06e7230b59741`, `3a6340a04bf09797`, `a203347bb7bdbd03`), each a points program with position and point size only. None of the other four Switch 2 games on hand has a points program.
 - **Check:** `test_dmsh_ampere_mesh.py` `test_point_mesh` and the refusals beside it (`DMSH_TEST_XLATE`).
 
+### Mesh programs with a per-primitive PrimitiveId had no mesh layout
+
+- **Symptom:** in the split `[RED] ms program <key>: its per-primitive header has outputs besides position and the generic vectors`, and `mesh program without a mesh layout` in the shader build; the mesh programs are left out and their draws skipped.
+- **Cause:** the program's second header (geometry-type SPH at control +0x64) declares the PrimitiveId output per primitive (byte 0x35 bit 0, attribute 0x60) and nothing else. The split refused any low-nibble bit of that byte, so the programs got no layout, although the translator already had the plane for it: `-3` (`MeshShaderInfo.NoOutput`, a written value no SPIR-V output takes, whose count sets the store stride; the pixel shader reads the PrimitiveId built-in, as elsewhere).
+- **Fix:** general, in `shader_split.py` `mesh_facts`: bit 0 of the second header's byte 0x35 is accepted as plane `-3`, before the generics in output-map order (the layout's `-1` group). The other system bits there (layer, viewport index, point size) and colours/clip distances after the generics are still refused without a layout. `vk_android_build.py`'s `MESH_PRIM` already only takes plane codes `>= 4`, so `-3` declares no pixel input. Whether the built-in's value on a mesh draw is the per-workgroup primitive index the NVN program writes is for the game's first device run to confirm.
+- **Check:** `test_split_nvn_dumps.py` `test_primitive_id_per_primitive` (primitive id alone, with a generic, and layer refused).
+- **Found on:** [Devil May Cry 5](../../dm/games/0400CA902660C000/README.md#files-and-shaders): a census of its 2,427 mesh programs' second headers — 2,381 declare only PrimitiveId, 45 have no second header, one declares generics only.
+
+### NVN2 graphics stages reading their stage bank failed translation
+
+- **Symptom:** `NotSupportedException: Ampere …: constant bank c[26], which is not this stage's buffer bank` (mesh), `c[25]` (vertex) and `c[29]` (pixel) in the shader build's per-shader results; those shaders are left out of the library.
+- **Cause:** an NVN2 graphics stage reads the buffer entries the game pushes for it from its own bank, `c[25 + stage index]` (vertex 0, hull or mesh 1, domain 2, geometry 3, pixel 4), which the translator maps to the stage's push block in `c[24]` (`InstEmitAmpere.cs` `AStageBlock`, `QueryAmpereStageBank`). No job producer set that field, so the accessor returned `-1` and every immediate or indexed read of a bank past the push constants was refused. Games whose shaders never read a stage bank (Nintendo EPD's) were unaffected; RE Engine's stages read theirs.
+- **Fix:** general, in `dmsh_build.py` `job_for` (the producer `Program.cs` names): an NVN2 graphics stage's job carries `stage_bank = 25 + stage index` (mesh counts as hull, 1); compute/task jobs carry none, as they take their tables from `c[0]`. A chain tool, so `DMSH_CHAIN` and `DMSH_VK_CHAIN` moved (headers regenerated); a shader that never reads a bank past `c[24]` builds as before.
+- **Check:** `test_split_nvn_dumps.py` `test_stage_bank_in_job`, and a subset build of the game's mesh, vertex and pixel keys (`vk_android_build.py` on the split package: before, all failed with this error; after, all `ok`).
+- **Found on:** [Devil May Cry 5](../../dm/games/0400CA902660C000/README.md#files-and-shaders), first met on its mesh programs right after the PrimitiveId layout above (`1b6a6b4020f5aa07` reading `c[26]`), then on its vertex (`7288c2beb19a717d`, `c[25]`) and paired pixel shaders (`c[29]`).
+
 ### Compute code with and without a header
 
 - **Cause:** compute code areas have a header in Mario (`0x12345679`), not in D2R. 3D World's particle compute shaders (SDK 10) start their instructions at code +0 (like D2R), not after a `0x12345679` header.

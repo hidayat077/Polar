@@ -506,6 +506,11 @@ def job_for(key, name, rec, w):
         c1 = dmsh_ampere.c1_segment(rec[ci:], code)
         code = code[:dmsh_ampere.inst_len(rec[ci:])]
         extra['arch'] = 'sm86'
+        # a graphics stage reads the buffer entries the game pushes for it from its own bank, c[25 + stage index] (vertex 0, hull or mesh 1, domain 2,
+        # geometry 3, pixel 4); the translator maps that bank to the stage's push block in c[24] and refuses any other bank past the push constants
+        # (InstEmitAmpere.cs AStageBlock, dmsh_xlate's QueryAmpereStageBank). RE Engine's stages read theirs (Devil May Cry 5's mesh c[26], vertex c[25],
+        # pixel c[29]); without the field every such read failed translation. Compute and task shaders take their tables from c[0] instead (below)
+        if stage in ('vs', 'hs', 'ms', 'ds', 'gs', 'ps'): extra['stage_bank'] = 25 + {'vs': 0, 'hs': 1, 'ms': 1, 'ds': 2, 'gs': 3, 'ps': 4}[stage]
         # compute lays out its driver constants in c[0] per shader: the control section gives its push constants' words (+0xa9), counts its uniform buffer, storage
         # buffer, texture, separate texture and separate sampler entries (+0xb1, +0xb2, +0xb3, +0xb4, +0xb5; images, +0xb6, come last) and gives the size (+0xba);
         # the translator maps them to c[24] and NVN's fixed tables (InstEmitAmpere.cs AMapC0). Graphics keeps NVN's tables
