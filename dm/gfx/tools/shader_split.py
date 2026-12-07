@@ -2409,8 +2409,19 @@ def sumo_shaders(d, label):
         out.append(sumo_program(d, h, size, co, ko, cn, kn, f'{label}#NVNSH@{h:#x}', STAGES[stage]))
     return out
 
+def _is_maxwell_cs(ctl, code):
+    """True when code looks like a Maxwell compute code area (with CS_MAGIC header or headerless SASS with valid control words and an EXIT)."""
+    s = 0x100 if code[:4] == CS_MAGIC else 0
+    if len(code) < s + 32 or (len(code) - s) % 8 != 0: return False
+    c1 = struct.unpack_from('<I', ctl, 0x700)[0]
+    e = c1 if s < c1 <= len(code) else len(code)
+    return (e - s) >= 32 and all(struct.unpack_from('<Q', code, i)[0] >> 63 == 0 for i in range(s, e - 7, 32)) and any(
+        struct.unpack_from('<Q', code, i)[0] >> 52 == 0xe30 for i in range(s, e - 7, 8) if (i - s) % 32)
+
+
 def phyre_shaders(d, label):
-    """Phyre's NVN code immediately precedes its control section, unaligned in RYHP effects; loose blobs also prefix their two lengths (FFX/X-2)."""
+    """Phyre's NVN code immediately precedes its control section, unaligned in RYHP effects; loose blobs also prefix their two lengths (FFX/X-2).
+    Graphics stages carry GFX_MAGIC; compute stages are CS_MAGIC or headerless Maxwell SASS (Unravel Two's Data.kit.0)."""
     out = []
     for m in re.finditer(re.escape(CTL_MAGIC), d):
         c = m.start()
@@ -2418,9 +2429,14 @@ def phyre_shaders(d, label):
         cn = struct.unpack_from('<I', d, c + 0x20)[0]
         kn = struct.unpack_from('<I', d, c + 0x704)[0]
         k = c - kn
-        if k < 0 or kn < 0x80 or cn < 0x760 or c + cn > len(d) or d[k:k + 4] != GFX_MAGIC: continue
+        if k < 0 or cn < 0x760 or c + cn > len(d): continue
         ctl, code = d[c:c + cn], d[k:c]
-        st = sph_stage(code)
+        if kn >= 0x80 and code[:4] == GFX_MAGIC:
+            st = sph_stage(code)
+        elif kn >= 0x20 and _is_maxwell_cs(ctl, code):
+            st = 'cs'
+        else:
+            continue
         if st and not check(label, st, ctl, code): out.append((f'{label}#PHYRE@{k:#x}', st, ctl, code))
     return out
 
