@@ -23,7 +23,8 @@ zip_store	.ogg:.png:.prx:.pswf:.ucp:.metallib
 
 # ---- Memory ----
 # the NPDM declares 64 MB of system resource (virtual address memory) and main sets a heap: a 5 GB block with a large alias region; the heap check sizes the heap region from the heap the game asks for
-mem_reserve	0x140000000
+# Android boot 2026-12-07 (Turnip): nninitStartup asked SetHeapSize 0xdc400000 (3524 MB) > cap 0x8000000 and aborted (nn::diag Result 0x1003 at main+0x1dee54) — the guess's 128 MB heap remainder was too small. Heap region rounded up to 0xe0000000 (3.5 GB) by profile_guess.heap_signals' rule, the block grown beside the alias region (256 MB front + 4.375 GB alias + 256 MB stack + 3.5 GB heap = 0x218000000). Alias reach is still unmeasured (no DM_REGIONS run yet).
+mem_reserve	0x218000000
 mem_alias	0x118000000
 mem_stack	0x10000000
 # the sdk is built for the Switch 2 (spec: Ounce): its 9 GB pool

@@ -2,7 +2,7 @@
 
 Switch 2 base package `v0`, display version 1.1.21220, Nintendo SDK 21.4.4 built for the Switch 2 (`Ounce`), NVN2 (provisional, see [Open](#open)). Nicalis' engine is not named by its files; what they show is the asset tree: PSWF art and cutscene packs, `.gon` data, loose WAV/OGG audio, and GLSL sources (`shaders/*.shader`) shipped with NVN, SPIR-V and PSSL shader variants side by side.
 
-Profile made from a survey of the user's own `.nup`, read in place through `dm/tools/nup.py` (TOC and file streams only; the `.nup` was not unpacked or extracted anywhere); **bring-up is still open** — no Mac, iPhone or Android run has been made.
+Profile made from a survey of the user's own `.nup`, read in place through `dm/tools/nup.py` (TOC and file streams only; the `.nup` was not unpacked or extracted anywhere); **bring-up is still open** — the first Android boot (2026-12-07, Turnip) aborted in `nninitStartup` on its heap request, and the resized block below awaits its retest. No Mac or iPhone run has been made.
 
 ## Identity
 
@@ -14,7 +14,7 @@ Profile made from a survey of the user's own `.nup`, read in place through `dm/t
 ## Memory
 
 - The NPDM declares 64 MB of system resource (`sys_resource 0x4000000`, virtual address memory on), and `main` imports `nn::os::SetMemoryHeapSize` (and `nn::mem::StandardAllocator`).
-- Initial keys from `dm/games/profile_guess.py`'s rules for that combination (provisional, refine on a real boot; the heap check sizes the alias/heap split from the heap the game asks for): `mem_reserve 0x140000000`, `mem_alias 0x118000000`, `mem_stack 0x10000000`, `app_pool 0x240000000` (the Switch 2's 9 GB pool, `spec: Ounce` in `sdk`).
+- Initial keys from `dm/games/profile_guess.py`'s rules for that combination: `mem_alias 0x118000000`, `mem_stack 0x10000000`, `app_pool 0x240000000` (the Switch 2's 9 GB pool, `spec: Ounce` in `sdk`), and a 5 GB block whose 128 MB heap remainder the heap check is meant to resize. That first Android boot (2026-12-07, Turnip) stopped exactly there: `SetHeapSize OOM: req 0xdc400000 > cap 0x8000000`, then an `nn::diag` abort (Result `0x1003`) at `main+0x1dee54` in `nninitStartup`, before `nnMain`. Sized from that measured request by `profile_guess.heap_signals`' rule — the heap region rounded up to 0xe0000000 (3.5 GB), the block grown beside the alias region instead of shrinking it to the 1 GB minimum — `mem_reserve` is now `0x218000000` (256 MB front + 4.375 GB alias + 256 MB stack + 3.5 GB heap). Alias reach is still unmeasured (no `DM_REGIONS` run yet), so the split stays provisional.
 
 ## Files and shaders
 
@@ -30,13 +30,13 @@ Profile made from a survey of the user's own `.nup`, read in place through `dm/t
 
 | Setting | Where | Why |
 |---|---|---|
-| 5 GB guest layout with the 9 GB Ounce pool: `mem_reserve 0x140000000`, `mem_alias 0x118000000`, `mem_stack 0x10000000`, `app_pool 0x240000000`, `sys_resource 0x4000000` | [`game.tsv`](game.tsv) | profile_guess's rules for a virtual-address-memory game that sets a heap on an Ounce `sdk`; provisional until the heap check measures it |
+| 8.375 GB guest layout with the 9 GB Ounce pool: `mem_reserve 0x218000000` (a 3.5 GB heap region beside the 4.375 GB alias region), `mem_alias 0x118000000`, `mem_stack 0x10000000`, `app_pool 0x240000000`, `sys_resource 0x4000000` | [`game.tsv`](game.tsv) | profile_guess's rules for a virtual-address-memory game that sets a heap on an Ounce `sdk`, with the block grown from the measured 3524 MB heap request of the first Android boot; provisional until a `DM_REGIONS` run measures the alias reach |
 
 Not set yet (bring-up's to find): `pad_layout` (a 2D tactics game played with a cursor; the files alone do not decide the layout), `depth_mode`, and the frame-rate keys.
 
 ## Open
 
-- Bring-up: no boot run has been made (Mac loop first, then the Android pack and a phone run on the system driver and Turnip). The provisional memory layout and the dropped `subsdk0`/`subsdk1`/`subsdk2` are unmeasured.
+- Bring-up: the first Android boot (2026-12-07, Turnip) reached `nninitStartup` and aborted on the heap request (see [Memory](#memory)); with the block grown it needs a retest, then the Mac loop and a phone run on the system driver and Turnip. The alias reach (a `DM_REGIONS` run) and the dropped `subsdk0`/`subsdk1`/`subsdk2` are still unmeasured.
 - The run-time graphics backend and shader folder (`nvn/` assumed, see [Files and shaders](#files-and-shaders)) are unconfirmed until a boot.
 - No Android shader library has been built, so `readiness.tsv` carries only the `status` row; add its feature/memory rows from a measured Prepare (`dm/tools/library_caps.py`).
 - `pso_manifest.tsv` (the prewarm seed list) is empty until recorded from runs.
@@ -44,4 +44,4 @@ Not set yet (bring-up's to find): `pad_layout` (a 2D tactics game played with a 
 
 ## Found on this game
 
-No recorded findings yet.
+- **Resolved (pending retest): `SetHeapSize OOM: req 0xdc400000 > cap 0x8000000`, then an `nn::diag` abort (Result `0x1003`) at `main+0x1dee54` in `nninitStartup` ([The provisional virtual-address layout leaves a 128 MB heap](../../../docs/reference/memory.md#the-provisional-virtual-address-layout-leaves-a-128-mb-heap)):** the guess's VA+heap layout left only the 128 MB remainder of the 5 GB block for the heap, and the game asks for 3524 MB. `mem_reserve` is grown to `0x218000000` so the heap region is 3.5 GB beside the unchanged 4.375 GB alias region; the retest on Android (Turnip and the system driver) is still open.

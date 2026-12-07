@@ -30,6 +30,13 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Fix:** `profile_guess.py` gives the alias region exactly 64 GB (`0x1000000000`), leaving 128 MB for the initial heap before the heap check measures the game. `test_profile_guess.py` checks the partition through the real profile generator.
 - **Found on:** [SHIN MEGAMI TENSEI V: Vengeance](../../dm/games/010069C01AB82000/README.md) 1.0.3, whose C library asks for 6 MB.
 
+### The provisional virtual-address layout leaves a 128 MB heap
+
+- **Symptom:** `SetHeapSize OOM: req 0xdc400000 > cap 0x8000000`, then an `nn::diag` abort (Result `0x1003`) at `main+0x1dee54` in `nninitStartup`, before `nnMain` — on the first Android boot of a provisional profile (no Mac heap check had run).
+- **Cause:** for a virtual-address-memory game that sets a heap, `profile_guess.py`'s starting layout is a 5 GB block with a 4.375 GB alias region, which leaves only 128 MB for the heap region; the heap check is supposed to resize it from the game's request (the Mac boot) before the profile is used. Mewgenics (SDK 21.4.4, Ounce) asks for 3524 MB, the host answers ResultOutOfMemory (`0xD001`, which the SDK turns into `os::ResultOutOfMemory` `0x1003`; [A heap request beyond the heap region returns ResultOutOfMemory](#a-heap-request-beyond-the-heap-region-returns-resultoutofmemory)), and `nninitStartup` aborts.
+- **Fix:** size the heap region from the measured request by `heap_signals`' rule (rounded up to 128 MB steps: 3.5 GB here) and grow the block beside the profile's alias region — `mem_reserve 0x218000000` with `mem_alias` unchanged — rather than shrinking the alias region to the 1 GB minimum the check's first pass computes; a `DM_REGIONS` run then measures whether the alias region holds. Devil May Cry 5's provisional profile has the same starting layout until its heap check.
+- **Found on:** [Mewgenics](../../dm/games/04009B802881A000/README.md) (first Android boot, 2026-12-07, Turnip; retest open).
+
 ### Heap sized from the application pool less used memory
 
 - **Symptom:** `nnMain` returns right after `nv::InitializeGraphics`, with no error (Hyrule Warriors: Age of Calamity); `[mem] SetHeapSize … + modules … > app pool` (Monster Hunter Rise), `[mem] SetHeapSize … + modules 0x5c00000 > app pool` (Catherine: Full Body); `SetHeapSize` asks for almost the whole application pool and fails at boot (Metroid Dread: 0xc9400000, larger than the heap region); the memory pool for the game's 96 MB GPU heap has no storage (`MemoryPoolInitialize` red line), then a null read at `main+0x2eb954` (Catherine: Full Body); heap allocations fail late in a busy scene.
