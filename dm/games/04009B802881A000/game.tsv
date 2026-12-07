@@ -1,4 +1,4 @@
-# Mewgenics (Switch 2): base package v0, display version 1.1.21220, SDK 21.4.4 (Ounce), NVN2; Nicalis' engine (PSWF/.gon assets; GLSL sources with NVN, SPIR-V and PSSL shader variants). See README.md
+# Mewgenics (Switch 2): base package v0, display version 1.1.21220, SDK 21.4.4 (Ounce), Vulkan through SDL_GPU; Nicalis' engine (PSWF/.gon assets; GLSL sources with NVN, SPIR-V and PSSL shader variants — the Switch 2 build loads the SPIR-V set). See README.md
 # Profile made from a survey of the user's own .nup (read in place through dm/tools/nup.py, no unpacking/extraction); bring-up is still open.
 
 # ---- Identity ----
@@ -32,5 +32,4 @@ app_pool	0x240000000
 sys_resource	0x4000000
 
 # ---- Shader split ----
-shader_groups	/shaders/nvn/=nvn
-shader_note	Mewgenics shaders
+shader_note	Mewgenics has no NVN shaders on its Vulkan path (its SPIR-V shaders go through the Vulkan layer)
