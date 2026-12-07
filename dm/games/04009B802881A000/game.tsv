@@ -1,0 +1,35 @@
+# Mewgenics (Switch 2): base package v0, display version 1.1.21220, SDK 21.4.4 (Ounce), NVN2; Nicalis' engine (PSWF/.gon assets; GLSL sources with NVN, SPIR-V and PSSL shader variants). See README.md
+# Profile made from a survey of the user's own .nup (read in place through dm/tools/nup.py, no unpacking/extraction); bring-up is still open.
+
+# ---- Identity ----
+title_id	04009B802881A000
+program_id	04009B802881A000
+
+# ---- App ----
+name	Mewgenics
+ipa	Mewgenics.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v0	1.1.21220	main=2b5b50dd34e74ff21c7488a7507523bd	sdk=41d4de4a3b78214ad20c896960df0e5e
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# not loaded: subsdk0 (NintendoSDK_Vulkan) and subsdk1 (NintendoSDK_OpenGL) are NVIDIA GPU drivers, never loaded (dm/games/profile_guess.py's rule); subsdk2 (NintendoSDK_movie) is not loaded, main imports nothing from it
+modules	main sdk
+romfs_marker	pswfs/events.pswf
+zip_store	.ogg:.png:.prx:.pswf:.ucp:.metallib
+
+# ---- Memory ----
+# the NPDM declares 64 MB of system resource (virtual address memory) and main sets a heap: a 5 GB block with a large alias region; the heap check sizes the heap region from the heap the game asks for
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+# the sdk is built for the Switch 2 (spec: Ounce): its 9 GB pool
+app_pool	0x240000000
+sys_resource	0x4000000
+
+# ---- Shader split ----
+shader_groups	/shaders/nvn/=nvn
+shader_note	Mewgenics shaders
