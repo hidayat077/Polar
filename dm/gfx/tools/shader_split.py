@@ -2890,32 +2890,61 @@ def trinity_shaders(path, rel, packs, out):
                 else: red(f'/{rel}#{name}: file {k} has compression {comp} ({sz} → {n} bytes), which is not known')
                 scan_blob(data, f'/{rel}#{name}#{struct.unpack_from("<Q", d, hs[0] + 8 * k)[0]:016x}', out)
 
-UE3_TAG = bytes.fromhex('c1832a9e')   # an Unreal package's tag; Unreal Engine 3 has a positive file version after it (u16, Batman: Arkham Knight 0x360), Unreal Engine 4 a negative legacy version (i32)
-def ue3_package(head): return head[:4] == UE3_TAG and len(head) >= 6 and 0 < struct.unpack_from('<H', head, 4)[0] < 0x8000
+UE3_TAG = bytes.fromhex('c1832a9e')   # an Unreal package's tag; Unreal Engine 3 has a positive file version after it (u16, Batman: Arkham Knight 0x360, Outlast 0x364), Unreal Engine 4 a negative legacy version (i32); whole-file compressed UE3 packages start directly with a compressed chunk header (power-of-two block size at +4)
+def ue3_chunk(d, i=0, full=True):
+    """Whether d[i:] starts a UE3 compressed chunk header: tag, power-of-two block size (4 KB–4 MB), compressed and raw totals"""
+    if i + 16 > len(d) or d[i:i + 4] != UE3_TAG: return False
+    bs, cs, us = struct.unpack_from('<III', d, i + 4)
+    if not (0x1000 <= bs <= 0x400000 and bs & (bs - 1) == 0 and 0 < cs and 0 < us < 0x40000000): return False
+    return not full or i + 16 + 8 * ((us + bs - 1) // bs) + cs <= len(d)
+
+def ue3_package(head):
+    return head[:4] == UE3_TAG and len(head) >= 6 and (0 < struct.unpack_from('<H', head, 4)[0] < 0x8000 or ue3_chunk(head, 0, full=False))
+
+def _ue3_block(blk, u):
+    """One block of a UE3 compressed chunk: raw when stored whole, zlib, LZ4 block (Outlast: 0x80000-byte blocks), else the game's Oodle decoder (Batman: Arkham Knight)"""
+    if len(blk) == u: return blk
+    if blk[:1] == b'\x78':
+        try:
+            dec = zlib.decompress(blk)
+            if len(dec) == u: return dec
+        except zlib.error: pass
+    import lz4.block
+    try:
+        dec = lz4.block.decompress(blk, uncompressed_size=u)
+        if len(dec) == u: return dec
+    except lz4.block.LZ4BlockError: pass
+    return oodle(blk, u)
 
 def ue3_body(d, label):
-    """An Unreal Engine 3 package with its compressed chunks decoded: the summary, then chunks, each {tag, u32 block size, u32 compressed and raw size of the chunk, then per block a u32
-    compressed and raw size} and the blocks (Batman: Arkham Knight: blocks of 0x20000 bytes, Oodle Mermaid, 8C 0A; a block stored whole has its two sizes equal). Zlib blocks are inflated here,
-    the others go to the game's own decoder (oodle). A package without chunks is returned as it is"""
-    i = d.find(UE3_TAG, 4)
-    if i < 0: return d
-    out = [d[:i]]
+    """An Unreal Engine 3 package with its compressed chunks decoded: the summary (or offset 0 for a whole-file compressed package), then chunks, each {tag, u32 block size, u32 compressed and raw size of the chunk, then per block a u32
+    compressed and raw size} and the blocks (Batman: Arkham Knight: 0x20000-byte Oodle Mermaid; Outlast: 0x80000-byte LZ4 blocks, often followed by zero alignment padding). A package without chunks is returned as it is"""
+    if ue3_chunk(d, 0): i, out = 0, bytearray()
+    else:
+        i = d.find(UE3_TAG, 4)
+        if i < 0: return d
+        out = bytearray(d[:i])
     while i < len(d):
-        if d[i:i + 4] != UE3_TAG or i + 16 > len(d): red(f'{label}: no compressed chunk at {i:#x} (the chunks do not run to the end of the package)')
+        if d[i:i + 4] != UE3_TAG:
+            if not any(d[i:]): break   # trailing zero padding to the package's alignment (Outlast: 330 of 332 .xxx files)
+            red(f'{label}: no compressed chunk at {i:#x} (the chunks do not run to the end of the package)')
+        if i + 16 > len(d): red(f'{label}: truncated compressed chunk header at {i:#x}')
         bs, cs, us = struct.unpack_from('<III', d, i + 4)
         if not bs: red(f'{label}: chunk at {i:#x} has block size 0')
         nb = (us + bs - 1) // bs; o = i + 16 + 8 * nb
         for k in range(nb):
             c, u = struct.unpack_from('<II', d, i + 16 + 8 * k)
             blk = span(d, o, c, f'{label} chunk at {i:#x} block {k}')
-            out.append(blk if c == u else zlib.decompress(blk) if blk[:1] == b'\x78' else oodle(blk, u)); o += c
+            out += _ue3_block(blk, u); o += c
         i = o
-    return b''.join(out)
+    return bytes(out)
+
+UE3_LZ4_CTL_RE = re.compile(rb'[\x48\x50\x80\x8c]\x08')   # u16 control length 0x848 / 0x850 / 0x880 / 0x88c inside a UE3 LZ4 shader record header
 
 def ue3_shaders(d, label):
-    """Shader records of an Unreal Engine 3 game's shader caches (Batman: Arkham Knight: GlobalShaderCache-Switch.bin, 'BMSG', 1,847 shaders; CombinedShaderCache-Switch.xxx, a package holding
-    22,874 once its chunks are decoded, ue3_body; none of 68 other packages sampled holds any): u32 record length, u32 code area length, u32 control length (0x880), on the global cache one more u32,
-    then the code area, right followed by its control section. Found by the control section's magic, its code area length (+0x704) back to the code area's magic, and the two lengths in front.
+    """Shader records of an Unreal Engine 3 game's shader caches:
+    - Uncompressed (Batman: Arkham Knight, SDK 14): u32 record length, u32 code area length, u32 control length (0x880), on the global cache one more u32, then code area + control section.
+    - LZ4-compressed (Outlast, SDK 4): TArray<uint8> {u32 arr_len}, {u16 code_len, u16 ctl_len (0x848), u16 flags, u16 extra_count}, 2*extra_count bytes, then an LZ4 block decoding to code[code_len] + ctl[ctl_len].
     The engine combines vertex and pixel shaders per draw, so they are paired as single-stage programs (separable_pairs)"""
     out = []
     for m in re.finditer(re.escape(CTL_MAGIC), d):
@@ -2930,6 +2959,26 @@ def ue3_shaders(d, label):
         why = check(label, st, ctl, code) if st else 'no stage in the code area header'
         if why: red(f'{label}: shader record at {c:#x} ({st}): {why}')
         out.append((f'{label}#UE3@{c:x}', st, ctl, code))
+    import lz4.block
+    n = len(d); skip_until = 0
+    for m in UE3_LZ4_CTL_RE.finditer(d):
+        off = m.start() - 2
+        if off < skip_until or off < 4 or off + 8 > n: continue
+        code_len, ctl_len, _, extra = struct.unpack_from('<HHHH', d, off)
+        if not (0x80 <= code_len <= 0xf800 and extra < 512): continue
+        arr_len, = struct.unpack_from('<I', d, off - 4)
+        hdr = 8 + 2 * extra
+        if not (hdr < arr_len < 0x10000 and off + arr_len <= n): continue
+        try: raw = lz4.block.decompress(d[off + hdr:off + arr_len], uncompressed_size=code_len + ctl_len)
+        except lz4.block.LZ4BlockError: continue
+        if len(raw) != code_len + ctl_len: continue
+        code, ctl = raw[:code_len], raw[code_len:]
+        if code[:4] not in (GFX_MAGIC, CS_MAGIC) or ctl[:4] != CTL_MAGIC or len(ctl) < 0x708: continue
+        if struct.unpack_from('<I', ctl, 0x704)[0] != code_len: continue
+        st = 'cs' if code[:4] == CS_MAGIC else sph_stage(code)
+        if not st or check(label, st, ctl, code): continue
+        out.append((f'{label}#UE3@{off:x}', st, ctl, code))
+        skip_until = off + arr_len
     return out
 
 UE_LEGACY, UE_IO = 'UE legacy pak', 'UE IoStore'
@@ -4108,8 +4157,15 @@ def scan_file_in(args):
         kt_shaders(open(path, 'rb').read(), '/' + rel, found)
         return rel, uniq_keys(found), var_pairs(found), trees
     if head[:4] == b'BMSG' or ue3_package(head):   # an Unreal Engine 3 global shader cache or package (ue3_body, ue3_shaders)
-        with open(path, 'rb') as f: d = f.read()
-        found += ue3_shaders(ue3_body(d, '/' + rel) if d[:4] == UE3_TAG else d, '/' + rel)
+        large = LARGE_LOCK is not None and os.path.getsize(path) >= LARGE_FILE // 8
+        if large: LARGE_LOCK.acquire()
+        try:
+            with open(path, 'rb') as f: d = f.read()
+            body = ue3_body(d, '/' + rel) if d[:4] == UE3_TAG else d
+            del d
+            found += ue3_shaders(body, '/' + rel)
+        finally:
+            if large: LARGE_LOCK.release()
         return rel, uniq_keys(found), var_pairs(found), trees
     if head[:4] == RFRM:   # a Retro Studios form or pack (rfrm_shaders)
         from romfs import mmap   # mapped, not read: Metroid Prime 4's packs reach 3.9 GB and only their MTRL resources are looked at

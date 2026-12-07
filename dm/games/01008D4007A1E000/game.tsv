@@ -1,5 +1,5 @@
 # Outlast: Bundle of Terror (Red Barrels), base game 1.0.1 (NCM v65536), SDK 4.4.1, NVN, Unreal Engine 3 (package 864), Wwise.
-# Profile made from a survey of the user's own .nup (read in place, no extraction); bring-up on Android is still open. See README.md.
+# Profile made from a survey of the user's own .nup (read in place, no extraction); boots to frame loop on Android. See README.md.
 # Format: see dm/games/README.md.
 
 # ---- Identity ----
@@ -33,4 +33,4 @@ sys_resource	0x1000000
 
 # ---- Shader split ----
 shader_groups	/OLGame/=olgame /.nrr/=nrr
-shader_note	Outlast: Bundle of Terror shaders (Unreal Engine 3; the reader for its SDK 4 caches is still open)
+shader_note	Outlast: Bundle of Terror shaders (Unreal Engine 3, SDK 4 LZ4 caches and cooked packages)
