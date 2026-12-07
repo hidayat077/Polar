@@ -8,9 +8,9 @@ static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 int main(void) {
-    // An ordinary sampled colour texture: Switch 2 always, Switch 1 when the storage holds data
+    // An ordinary sampled colour texture: tracked on both Switch 2 and Switch 1, even when empty at first use (async CPU texture streaming)
     CHECK(vka_tc_sampled_content(0, 0, 0, 0, 0, 0, 1, 1), "NVN1 colour texture with data");
-    CHECK(!vka_tc_sampled_content(0, 0, 0, 0, 0, 0, 1, 0), "NVN1 colour texture with empty storage");
+    CHECK(vka_tc_sampled_content(0, 0, 0, 0, 0, 0, 1, 0), "NVN1 colour texture with empty storage");
     CHECK(vka_tc_sampled_content(1, 0, 0, 0, 0, 0, 1, 0), "NVN2 colour texture with empty storage");
     CHECK(!vka_tc_sampled_content(0, 0, 0, 0, 0, 0, 0, 1), "not sampled first");
     // The regression: this exclusion was moved to the NVN2-only branch, so NVN1 render targets took stale storage
