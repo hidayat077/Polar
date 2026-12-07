@@ -2824,18 +2824,28 @@ NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *buf, const NVNbufferBuilder *b) 
 }
 NVN(nvnBufferFinalize, void, NVNbuffer *buf) { ((buf_t *)buf)->magic = 0; }
 NVN(nvnBufferSetDebugLabel, void, NVNbuffer *buf, const char *s) { (void)buf; (void)s; }
-NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) { if ((uintptr_t)buf < 0x100) return 0;   // workaround (open): Outlast still passes a null render object at its first frame; the cause is not known
-    if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(BF(buf)->pool->mem + BF(buf)->off), BF(buf)->size)) mtl_pool_need(BF(buf)->pool->mem + BF(buf)->off, BF(buf)->size, "a buffer's address"); return (NVNbufferAddress)(BF(buf)->pool->mem + BF(buf)->off); }   // (again here: a virtual pool's storage may have moved since the buffer was made)
+// The buffer's pool, if the object passed is a buffer over a live pool. A game can hand these getters something that is not the NVNbuffer it made
+// (Unravel Two passes its Phyre wrapper at frame ~2712: the field at +8 holds a GPU address, and GetAddress dereferenced it as the pool and segfaulted).
+// nvn_pool_live answers from the pool registry without touching the object, so an unregistered or finalized pool reads as no pool here.
+static const pool_t *buf_pool(const NVNbuffer *buf) {
+    if ((uintptr_t)buf < 0x100) return NULL;   // workaround (open): Outlast still passes a null render object at its first frame; the cause is not known
+    const pool_t *p = BF(buf)->pool;
+    if (p && nvn_pool_live(p, NULL, NULL)) return p;
+    ONCE_LOG("[RED] nvnBuffer*: object %p is not a buffer over a live pool (pool %p): the call is ignored", (void *)buf, (void *)p);
+    return NULL;
+}
+NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) { const pool_t *p = buf_pool(buf); if (!p) return 0;
+    if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(p->mem + BF(buf)->off), BF(buf)->size)) mtl_pool_need(p->mem + BF(buf)->off, BF(buf)->size, "a buffer's address"); return (NVNbufferAddress)(p->mem + BF(buf)->off); }   // (again here: a virtual pool's storage may have moved since the buffer was made)
 // A buffer or pool the CPU has no access to (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) maps to NULL, as in NVN, though the host's storage is CPU memory: EA SPORTS FC 27's Frostbite
 // renderer takes a buffer's GPU address as GetAddress + (its data pointer − Map), with a null data pointer for such a buffer (OpcodeCopySubresource), so a real pointer made the
 // copy's destination address 0 (FATAL buffer copy address is in no memory pool)
-NVN(nvnBufferMap, void *, const NVNbuffer *buf) { uint8_t *base = pool_cpu_map(BF(buf)->pool); return base ? base + BF(buf)->off : NULL; }
+NVN(nvnBufferMap, void *, const NVNbuffer *buf) { const pool_t *p = buf_pool(buf); uint8_t *base = p ? pool_cpu_map(p) : NULL; return base ? base + BF(buf)->off : NULL; }
 NVN(nvnBufferGetSize, size_t, const NVNbuffer *buf) { return (size_t)BF(buf)->size; }
-NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *buf) { return (NVNmemoryPool *)BF(buf)->pool; }
+NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *buf) { return (NVNmemoryPool *)buf_pool(buf); }
 NVN(nvnBufferGetMemoryOffset, ptrdiff_t, const NVNbuffer *buf) { return (ptrdiff_t)BF(buf)->off; }
 // Unified memory, but the host keeps its own copies of what the CPU wrote (textures mirrored from the storage), which learn of the write through the pool's flush tracking:
 // forwarded with the buffer's offset in its pool added
-NVN(nvnBufferFlushMappedRange, void, const NVNbuffer *buf, ptrdiff_t off, size_t n) { h_nvnMemoryPoolFlushMappedRange((const NVNmemoryPool *)BF(buf)->pool, BF(buf)->off + off, n); }
+NVN(nvnBufferFlushMappedRange, void, const NVNbuffer *buf, ptrdiff_t off, size_t n) { const pool_t *p = buf_pool(buf); if (p) h_nvnMemoryPoolFlushMappedRange((const NVNmemoryPool *)p, BF(buf)->off + off, n); }
 NVN(nvnBufferInvalidateMappedRange, void, const NVNbuffer *buf, ptrdiff_t off, size_t n) { (void)buf; (void)off; (void)n; }
 
 // Memory pool queries

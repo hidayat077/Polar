@@ -869,3 +869,10 @@ Games read this count as a position in their own command memory and size their h
 - **Cause:** `nvnSyncWait` returned `NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED` when `!o->fenced`. In NVN, a newly initialized `NVNsync` starts signaled (nothing pending to wait for); ring-buffered renderers wait on each frame slot's sync and the acquire sync on frame 0 before calling `nvnQueueFenceSync` or `nvnWindowAcquireTexture` for the first time.
 - **Fix:** `nvnSyncWait` (`hle_nvn.c`) returns `NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED` when `!o->fenced`, matching `nvnQueueWaitSync` and native NVN semantics (`t_nvn.c` updated).
 - **Found on:** [No Man's Sky](../../dm/games/0100853015E86000/README.md) (SDK 20.5.17, NVN 55.15, `main+0x240b0d4` and `main+0x240b1a8`).
+
+### Buffer getters dereferenced a pool that was never a pool
+
+- **Symptom:** SIGSEGV in `h_nvnBufferGetAddress` reading `[pool + 8]` (fault address like `0xbc900000020` + 8) after thousands of frames, through `dm_bigstack_ret` from guest code.
+- **Cause:** the object handed to `nvnBufferGetAddress` is not the `NVNbuffer` the host initialized: its `BUF` magic sits at `+0x10`, not `+0`, and the field at `+8` holds a GPU address, which the getter dereferenced as a `pool_t *` (`pool->mem`). The getters trusted `BF(buf)->pool` blindly.
+- **Fix:** `hle_nvn.c` `buf_pool()` validates the pool through the live-pool registry (`nvn_pool_live`, which answers without touching the object): `nvnBufferGetAddress`, `nvnBufferMap`, `nvnBufferGetMemoryPool` and `nvnBufferFlushMappedRange` now return 0/NULL/nothing with one `[RED]` line for an object over no live pool, instead of faulting. Buffers from `nvnBufferInitialize` (registered at pool initialize, ring allocators included) are unaffected. What the guest meant to pass (its wrapper object, with the buffer embedded at `+0x10`) is still open.
+- **Found on:** [Unravel Two](../../dm/games/0100E5D00CC0C000/README.md#found-on-this-game) (frame ~2712 on Turnip/Adreno 650, during a burst of new pipelines and textures).

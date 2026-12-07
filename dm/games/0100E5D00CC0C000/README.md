@@ -33,4 +33,5 @@ Profile made from a survey of the user's own `.nup`, read in place (no unpacking
 
 ## Found on this game
 
-No recorded findings yet.
+- **Crash in `nvnBufferGetAddress` at frame ~2712 (first device run, Turnip/Adreno 650):** the game ran 2,681 frames at 30 fps, committed saves, then segfaulted in the host reading `[pool + 8]` for `0xbc900000020` — the object passed carries the host's `BUF` magic at `+0x10`, not `+0`, and a GPU address at `+8` (its Phyre wrapper, not the `NVNbuffer`). The getters now validate the pool through the live-pool registry and ignore such an object with one `[RED]` line ([Buffer getters dereferenced a pool that was never a pool](../../../docs/reference/nvn-objects.md#buffer-getters-dereferenced-a-pool-that-was-never-a-pool)). Still open: which pointer the game means to pass (decompile the call site), and the compute shaders it requests at run time that no library can hold (list-only on the layer for Maxwell).
+- **First device run reached gameplay:** boot, title and play at 30 fps on Turnip (Adreno 650, Vulkan 1.3) with the guessed memory keys (heap 2.98 GB of the 3.00 GB region) and the full 2,231-shader library (all built `ok`); `DM_VK_LAYER` cannot build the run-time compute programs it asks for (Maxwell control sections are list-only), so those dispatches are skipped.
