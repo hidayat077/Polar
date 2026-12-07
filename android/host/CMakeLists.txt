@@ -108,13 +108,11 @@ function(_nxhost_configure tgt incdir)
   target_include_directories(${tgt} PRIVATE ${incdir} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/dav1d/include ${TP}/stb_vorbis ${HOST} ${NX_COOP_VENDOR_DIR})
   # DM_NUP_ZSTD: compressed files of a NUP container are decompressed with zstddec (dm/host/nup_image.h)
   target_compile_definitions(${tgt} PRIVATE _GNU_SOURCE DM_NUP_ZSTD NX_COOP_VENDOR=${NX_COOP_VENDOR} $<$<BOOL:${NX_LSFG}>:NX_LSFG>)
-  # As the Mac host (-O1 -g -Wall -Wno-unused-function). Hidden visibility: the assembly reaches C symbols with adrp, which a shared library allows only for symbols it binds itself
-  # -Wno-format: the host prints uint64_t with %ll* (unsigned long long on Darwin, unsigned long on Linux: the same 64 bits)
-  target_compile_options(${tgt} PRIVATE -O1 -g -Wall -Wno-unused-function -Wno-format -fvisibility=hidden)
-  # The replay's draw path runs per draw (thousands a frame): -O2 there (the rest stays at the Mac host's -O1, a later option wins)
-  file(GLOB VKA_C ${GFX}/vk_android/*.c)
-  set_source_files_properties(${VKA_C} PROPERTIES COMPILE_OPTIONS -O2)
-  target_link_options(${tgt} PRIVATE -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--error-limit=0 -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
+  # Hidden visibility: the assembly reaches C symbols with adrp, which a shared library allows only for symbols it binds itself.
+  # -Wno-format: the host prints uint64_t with %ll* (unsigned long long on Darwin, unsigned long on Linux: the same 64 bits).
+  # -O2 + ThinLTO + -moutline-atomics across the whole host (HLE/NVN front and Vulkan replay): keeps armv8-a baseline compatibility while using LSE atomics on newer cores.
+  target_compile_options(${tgt} PRIVATE -O2 -g -Wall -Wno-unused-function -Wno-format -fvisibility=hidden $<$<COMPILE_LANGUAGE:C>:-moutline-atomics -flto=thin>)
+  target_link_options(${tgt} PRIVATE -flto=thin -Wl,--lto-O2 -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--error-limit=0 -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
   set_target_properties(${tgt} PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
   target_link_libraries(${tgt} PRIVATE vpx dav1d zstddec aaudio mediandk android log m dl z)   # libvulkan.so is opened at run time (vka_dev.c)
 endfunction()

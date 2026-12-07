@@ -553,6 +553,7 @@ DM_VK_GPUPROF	developer	Diagnostics			text			both
 DM_VK_GPUPROF_LIST	developer	Diagnostics			text			both							
 DM_VK_GPUPROF_SPLIT	developer	Diagnostics			text			both							
 DM_VK_GPU_FLOOR	developer	Graphics			text			both							
+DM_VK_GPU_FLOOR_ADAPT	developer	Graphics			text			both							
 DM_VK_GPU_FLOOR_ADPF	developer	Graphics			text			both							
 DM_VK_GPU_FLOOR_AUTO	developer	Graphics			text			both							
 DM_VK_GPU_FLOOR_HI	developer	Graphics			text			both							
