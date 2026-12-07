@@ -756,7 +756,7 @@ done:
 // the guest's VkAllocationCallbacks never reach the driver. Hades passes its own allocator; Turnip then placed a command
 // buffer over a live command pool's memory (vkResetCommandPool read a COMMAND_BUFFER object, SIGSEGV in libvulkan_freedreno.so, 2026-11-30).
 // Every driver object is allocated by the driver itself. Create-shaped: (dispatchable, info, allocator, out); destroy-shaped: (dispatchable, handle, allocator).
-#define NA_CREATE(X) X(vkAllocateMemory) X(vkCreateBuffer) X(vkCreateBufferView) X(vkCreateImageView) X(vkCreateSampler) \
+#define NA_CREATE(X) X(vkAllocateMemory) X(vkCreateBuffer) X(vkCreateBufferView) X(vkCreateImageView) \
     X(vkCreateFence) X(vkCreateSemaphore) X(vkCreateEvent) X(vkCreateQueryPool) X(vkCreateRenderPass) X(vkCreateFramebuffer) \
     X(vkCreatePipelineLayout) X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) \
     X(vkCreateDescriptorUpdateTemplate) X(vkCreateSamplerYcbcrConversion) X(vkCreateRenderPass2)
@@ -776,8 +776,17 @@ static na_create_fn na_real_vkCreateImage;
 static VkResult na_vkCreateImage(void *d, const void *ci_, const void *a, void *o) {
     (void)a; const VkImageCreateInfo *ci = ci_;
     VkResult r = na_real_vkCreateImage(d, ci, NULL, o);
-    if (guest_dump_images()) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 128) VLOG("guest image: %ux%ux%u mip%u layers%u samples%d format%d tiling%d usage0x%x flags0x%x: %d", ci->extent.width, ci->extent.height, ci->extent.depth, ci->mipLevels, ci->arrayLayers, (int)ci->samples, (int)ci->format, (int)ci->tiling, ci->usage, ci->flags, r); }
+    if (guest_dump_images()) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 160) VLOG("guest image %p: %ux%ux%u mip%u layers%u samples%d format%d tiling%d usage0x%x flags0x%x: %d", r == VK_SUCCESS ? (void *)*(VkImage *)o : NULL, ci->extent.width, ci->extent.height, ci->extent.depth, ci->mipLevels, ci->arrayLayers, (int)ci->samples, (int)ci->format, (int)ci->tiling, ci->usage, ci->flags, r); }
     return r;
+}
+// DM_GUEST_VK_LOD0=1 clamps every guest sampler to LOD 0 (experiment for the corrupted bitmap-atlas sampling on Turnip: if the
+// background goes clean but aliased, the fault is in mip-level sampling/generation of the BC3 atlas, not the uploaded data)
+static int guest_lod0(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_GUEST_VK_LOD0"); v = e && atoi(e) > 0; } return v; }
+static na_create_fn na_real_vkCreateSampler;
+static VkResult na_vkCreateSampler(void *d, const void *ci_, const void *a, void *o) {
+    (void)a;
+    if (guest_lod0()) { VkSamplerCreateInfo ci = *(const VkSamplerCreateInfo *)ci_; ci.maxLod = 0; return na_real_vkCreateSampler(d, &ci, NULL, o); }
+    return na_real_vkCreateSampler(d, ci_, NULL, o);
 }
 #define NA_C(f) static na_create_fn na_real_##f; static VkResult na_##f(void *d, const void *ci, const void *a, void *o) { (void)a; return na_real_##f(d, ci, NULL, o); }
 #define NA_D(f) static na_destroy_fn na_real_##f; static void na_##f(void *d, uint64_t h, const void *a) { (void)a; na_real_##f(d, h, NULL); }
@@ -853,14 +862,25 @@ static void guest_vkCmdBlitImage(VkCommandBuffer cb, VkImage src, VkImageLayout 
     real_blit_image(cb, src, sl, dst, dl, n, regs, f);
 }
 GUEST_BIGSTACK(guest_vkCmdBlitImage)
+static PFN_vkCmdCopyBufferToImage real_copy_buffer_image;
+static void guest_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage dst, VkImageLayout dl, uint32_t n, const VkBufferImageCopy *regs) __attribute__((used));   // named only from the big-stack entry below
+static void guest_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage dst, VkImageLayout dl, uint32_t n, const VkBufferImageCopy *regs) {
+    if (guest_dump_images()) { static _Atomic unsigned nc; unsigned k = atomic_fetch_add(&nc, 1); if (k < 320) for (uint32_t i = 0; i < n; i++) VLOG("guest upload %p: mip%u L%u+%u %ux%ux%u @%d,%d off0x%llx row%u h%u", (void *)dst,
+        regs[i].imageSubresource.mipLevel, regs[i].imageSubresource.baseArrayLayer, regs[i].imageSubresource.layerCount, regs[i].imageExtent.width, regs[i].imageExtent.height, regs[i].imageExtent.depth,
+        regs[i].imageOffset.x, regs[i].imageOffset.y, (unsigned long long)regs[i].bufferOffset, regs[i].bufferRowLength, regs[i].bufferImageHeight); }
+    real_copy_buffer_image(cb, buf, dst, dl, n, regs);
+}
+GUEST_BIGSTACK(guest_vkCmdCopyBufferToImage)
 static void load_noalloc(void) {
     tr_create_pool = (PFN_vkCreateCommandPool)dlsym(loader, "vkCreateCommandPool"); tr_destroy_pool = (PFN_vkDestroyCommandPool)dlsym(loader, "vkDestroyCommandPool");
     tr_reset_pool = (PFN_vkResetCommandPool)dlsym(loader, "vkResetCommandPool"); tr_alloc_cbs = (PFN_vkAllocateCommandBuffers)dlsym(loader, "vkAllocateCommandBuffers");
     tr_free_cbs = (PFN_vkFreeCommandBuffers)dlsym(loader, "vkFreeCommandBuffers"); tr_reset_cb = (PFN_vkResetCommandBuffer)dlsym(loader, "vkResetCommandBuffer");
     na_real_vkCreateImage = (na_create_fn)dlsym(loader, "vkCreateImage");
+    na_real_vkCreateSampler = (na_create_fn)dlsym(loader, "vkCreateSampler");
     real_blit_image = (PFN_vkCmdBlitImage)dlsym(loader, "vkCmdBlitImage");
+    real_copy_buffer_image = (PFN_vkCmdCopyBufferToImage)dlsym(loader, "vkCmdCopyBufferToImage");
     if (!tr_create_pool || !tr_destroy_pool || !tr_reset_pool || !tr_alloc_cbs || !tr_free_cbs || !tr_reset_cb) die("[RED] guest Vulkan: selected loader lacks the command pool functions");
-    if (!na_real_vkCreateImage || !real_blit_image) die("[RED] guest Vulkan: selected loader lacks vkCreateImage/vkCmdBlitImage");
+    if (!na_real_vkCreateImage || !na_real_vkCreateSampler || !real_blit_image || !real_copy_buffer_image) die("[RED] guest Vulkan: selected loader lacks vkCreateImage/vkCreateSampler/vkCmdBlitImage/vkCmdCopyBufferToImage");
 #define NA_L(f) na_real_##f = (__typeof__(na_real_##f))dlsym(loader, #f);
     NA_CREATE(NA_L) NA_DESTROY(NA_L) NA_DESTROY_SELF(NA_L)
 #undef NA_L
@@ -936,7 +956,9 @@ static void *wrapped(const char *name) {
     TR_W(vkCreateCommandPool) TR_W(vkDestroyCommandPool) TR_W(vkResetCommandPool) TR_W(vkAllocateCommandBuffers) TR_W(vkFreeCommandBuffers)
 #undef TR_W
     if (!strcmp(name, "vkCreateImage")) return na_real_vkCreateImage ? (void *)na_vkCreateImage : NULL;
+    if (!strcmp(name, "vkCreateSampler")) return na_real_vkCreateSampler ? (void *)na_vkCreateSampler : NULL;
     if (!strcmp(name, "vkCmdBlitImage")) return (void *)guest_vkCmdBlitImage_bs;
+    if (!strcmp(name, "vkCmdCopyBufferToImage")) return (void *)guest_vkCmdCopyBufferToImage_bs;
 #define NA_W(f) if (!strcmp(name, #f)) return na_real_##f ? (void *)na_##f : NULL;
     NA_CREATE(NA_W) NA_DESTROY(NA_W) NA_DESTROY_SELF(NA_W)
 #undef NA_W
