@@ -756,7 +756,7 @@ done:
 // the guest's VkAllocationCallbacks never reach the driver. Hades passes its own allocator; Turnip then placed a command
 // buffer over a live command pool's memory (vkResetCommandPool read a COMMAND_BUFFER object, SIGSEGV in libvulkan_freedreno.so, 2026-11-30).
 // Every driver object is allocated by the driver itself. Create-shaped: (dispatchable, info, allocator, out); destroy-shaped: (dispatchable, handle, allocator).
-#define NA_CREATE(X) X(vkAllocateMemory) X(vkCreateBuffer) X(vkCreateBufferView) X(vkCreateImage) X(vkCreateImageView) X(vkCreateSampler) \
+#define NA_CREATE(X) X(vkAllocateMemory) X(vkCreateBuffer) X(vkCreateBufferView) X(vkCreateImageView) X(vkCreateSampler) \
     X(vkCreateFence) X(vkCreateSemaphore) X(vkCreateEvent) X(vkCreateQueryPool) X(vkCreateRenderPass) X(vkCreateFramebuffer) \
     X(vkCreatePipelineLayout) X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) \
     X(vkCreateDescriptorUpdateTemplate) X(vkCreateSamplerYcbcrConversion) X(vkCreateRenderPass2)
@@ -768,6 +768,17 @@ done:
 typedef VkResult (*na_create_fn)(void *, const void *, const void *, void *);
 typedef void (*na_destroy_fn)(void *, uint64_t, const void *);
 typedef void (*na_self_fn)(void *, const void *);
+// DM_GUEST_VK_DUMP_IMAGES=1 logs the guest's image creations (and blits) -- the diagnostic for a guest-Vulkan picture that renders
+// corrupted in its bitmap/postprocess layers while solid-colour draws are clean (Mewgenics' background): format, size, mips and
+// layers of the atlas/framebuffer images say whether the corruption is in the driver's mip generation or sampling, not the data.
+static int guest_dump_images(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_GUEST_VK_DUMP_IMAGES"); v = e && atoi(e) > 0; } return v; }
+static na_create_fn na_real_vkCreateImage;
+static VkResult na_vkCreateImage(void *d, const void *ci_, const void *a, void *o) {
+    (void)a; const VkImageCreateInfo *ci = ci_;
+    VkResult r = na_real_vkCreateImage(d, ci, NULL, o);
+    if (guest_dump_images()) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 128) VLOG("guest image: %ux%ux%u mip%u layers%u samples%d format%d tiling%d usage0x%x flags0x%x: %d", ci->extent.width, ci->extent.height, ci->extent.depth, ci->mipLevels, ci->arrayLayers, (int)ci->samples, (int)ci->format, (int)ci->tiling, ci->usage, ci->flags, r); }
+    return r;
+}
 #define NA_C(f) static na_create_fn na_real_##f; static VkResult na_##f(void *d, const void *ci, const void *a, void *o) { (void)a; return na_real_##f(d, ci, NULL, o); }
 #define NA_D(f) static na_destroy_fn na_real_##f; static void na_##f(void *d, uint64_t h, const void *a) { (void)a; na_real_##f(d, h, NULL); }
 #define NA_S(f) static na_self_fn na_real_##f; static void na_##f(void *d, const void *a) { (void)a; na_real_##f(d, NULL); }
@@ -833,11 +844,23 @@ static VkResult tr_vkResetCommandPool(VkDevice d, VkCommandPool p, VkCommandPool
     if (told[0]++ < 3) VLOG("guest vkResetCommandPool: unknown handle 0x%llx ignored", (unsigned long long)p);
     return VK_SUCCESS;
 }
+static PFN_vkCmdBlitImage real_blit_image;
+static void guest_vkCmdBlitImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageBlit *regs, VkFilter f) __attribute__((used));   // named only from the big-stack entry below
+static void guest_vkCmdBlitImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageBlit *regs, VkFilter f) {
+    if (guest_dump_images() && n) { static _Atomic unsigned nb; if (atomic_fetch_add(&nb, 1) < 48) VLOG("guest blit: %u regions filter%d src[%d,%d..%d,%d]mip%uL%u dst[%d,%d..%d,%d]mip%uL%u", n, (int)f,
+        regs[0].srcOffsets[0].x, regs[0].srcOffsets[0].y, regs[0].srcOffsets[1].x, regs[0].srcOffsets[1].y, regs[0].srcSubresource.mipLevel, regs[0].srcSubresource.baseArrayLayer,
+        regs[0].dstOffsets[0].x, regs[0].dstOffsets[0].y, regs[0].dstOffsets[1].x, regs[0].dstOffsets[1].y, regs[0].dstSubresource.mipLevel, regs[0].dstSubresource.baseArrayLayer); }
+    real_blit_image(cb, src, sl, dst, dl, n, regs, f);
+}
+GUEST_BIGSTACK(guest_vkCmdBlitImage)
 static void load_noalloc(void) {
     tr_create_pool = (PFN_vkCreateCommandPool)dlsym(loader, "vkCreateCommandPool"); tr_destroy_pool = (PFN_vkDestroyCommandPool)dlsym(loader, "vkDestroyCommandPool");
     tr_reset_pool = (PFN_vkResetCommandPool)dlsym(loader, "vkResetCommandPool"); tr_alloc_cbs = (PFN_vkAllocateCommandBuffers)dlsym(loader, "vkAllocateCommandBuffers");
     tr_free_cbs = (PFN_vkFreeCommandBuffers)dlsym(loader, "vkFreeCommandBuffers"); tr_reset_cb = (PFN_vkResetCommandBuffer)dlsym(loader, "vkResetCommandBuffer");
+    na_real_vkCreateImage = (na_create_fn)dlsym(loader, "vkCreateImage");
+    real_blit_image = (PFN_vkCmdBlitImage)dlsym(loader, "vkCmdBlitImage");
     if (!tr_create_pool || !tr_destroy_pool || !tr_reset_pool || !tr_alloc_cbs || !tr_free_cbs || !tr_reset_cb) die("[RED] guest Vulkan: selected loader lacks the command pool functions");
+    if (!na_real_vkCreateImage || !real_blit_image) die("[RED] guest Vulkan: selected loader lacks vkCreateImage/vkCmdBlitImage");
 #define NA_L(f) na_real_##f = (__typeof__(na_real_##f))dlsym(loader, #f);
     NA_CREATE(NA_L) NA_DESTROY(NA_L) NA_DESTROY_SELF(NA_L)
 #undef NA_L
@@ -912,6 +935,8 @@ static void *wrapped(const char *name) {
 #define TR_W(f) if (!strcmp(name, #f)) return (void *)tr_##f;
     TR_W(vkCreateCommandPool) TR_W(vkDestroyCommandPool) TR_W(vkResetCommandPool) TR_W(vkAllocateCommandBuffers) TR_W(vkFreeCommandBuffers)
 #undef TR_W
+    if (!strcmp(name, "vkCreateImage")) return na_real_vkCreateImage ? (void *)na_vkCreateImage : NULL;
+    if (!strcmp(name, "vkCmdBlitImage")) return (void *)guest_vkCmdBlitImage_bs;
 #define NA_W(f) if (!strcmp(name, #f)) return na_real_##f ? (void *)na_##f : NULL;
     NA_CREATE(NA_W) NA_DESTROY(NA_W) NA_DESTROY_SELF(NA_W)
 #undef NA_W
