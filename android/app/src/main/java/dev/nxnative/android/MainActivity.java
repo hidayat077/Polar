@@ -1743,6 +1743,7 @@ public final class MainActivity extends Activity {
         if (SaveUi.documentResult(this, request, data.getData())) return;
         if (CheatsUi.documentResult(this, request, data.getData())) return;
         if (ModsUi.documentResult(this, request, data.getData())) return;
+        if (DlcUi.documentResult(this, request, data.getData())) return;
         if (ShaderCacheUi.documentResult(this, request, data.getData())) return;
         if (request == PICK_NUP_HERE) { nupHere(data.getData()); return; }
         if (request == PICK_NUP) {

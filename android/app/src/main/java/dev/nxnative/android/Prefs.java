@@ -528,8 +528,15 @@ final class Prefs {
         if (off) s.add(name); else s.remove(name);
         of(c).edit().putString(gameKey("mods_off", titleId), Mods.encodeOff(s)).commit();
     }
+    /** The DLC add-on indices the player turned off for a game; an index not listed is on */
+    static java.util.Set<String> dlcOff(Context c, String titleId) { return Mods.decodeOff(of(c).getString(gameKey("dlc_off", titleId), "")); }
+    static void dlcSetOff(Context c, String titleId, String idx, boolean off) {
+        java.util.Set<String> s = dlcOff(c, titleId);
+        if (off) s.add(idx); else s.remove(idx);
+        of(c).edit().putString(gameKey("dlc_off", titleId), Mods.encodeOff(s)).commit();
+    }
     static boolean cheatsGame(String titleId) { Profile p = Profile.of(titleId); return p != null && p.cheats; }
-    static boolean cheats(Context c, String titleId) { return cheatsGame(titleId) && of(c).getBoolean(gameKey("cheats", titleId), false); }
+    static boolean cheats(Context c, String titleId) { return of(c).getBoolean(gameKey("cheats", titleId), false); }
     static void cheats(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("cheats", titleId), on).commit(); }
     /** The cheats turned on in the in-game panel, by key (Cheats.Entry.key), kept per game and written into &lt;build&gt;.enabled before each start (Cheats.install) */
     static java.util.Set<String> cheatsOn(Context c, String titleId) { return Cheats.decodeOn(of(c).getString(gameKey("cheats_on", titleId), "")); }

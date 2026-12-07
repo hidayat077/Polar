@@ -886,8 +886,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     List<Cheats.Entry> cheats() { return cheatList; }
 
     private void cheatsEnv(String id, Pack pack, File packDir, List<String> env) {
-        boolean has = Prefs.cheatsGame(id), on = Prefs.cheats(this, id);
-        if (!has || !on) return;
+        if (!Prefs.cheats(this, id)) return;
         java.util.Set<String> builds = Cheats.builds16(String.join(" ", pack.builds));
         String build = builds.isEmpty() ? null : builds.iterator().next();
         if (build == null) { unknownNotes.add("[nxlaunch] Cheats: the pack names no main build; this start runs without cheats"); return; }
@@ -935,7 +934,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             File save = saveDir(files, game, saveId), temp = mkdirs(new File(files, "temp/" + id)), root = mkdirs(new File(files, "root"));
             // The DLC links live in internal app storage: the external files folder is shared storage (FUSE), which refuses symbolic links (errno not yet confirmed on a phone; a refused link is now a [RED] line), so
             // every link failed there and no game saw its DLC (docs/reference/packing.md "DLC links in shared storage"). Their targets stay where they are
-            File aoc = aocLinks(mkdirs(new File(getFilesDir(), "aoc/" + id)), game, pack, nupFd);
+            File aoc = aocLinks(mkdirs(new File(getFilesDir(), "aoc/" + id)), id, game, pack, nupFd);
             Pack.removeDir(new File(files, "aoc/" + id));   // the folder earlier builds used (empty, or links on a device that took them)
             log = new File(LogProvider.dir(this), id + "-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()) + ".log");
             pruneLogs(id);
@@ -1277,9 +1276,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
      * A link that cannot be made, or a pack.tsv aoc row whose DLC the game's folder or .nup has not got (Pack.aocLinks skipped), is a [RED] line in the run's
      * log (aocProblems): the game runs without that DLC
      */
-    private File aocLinks(File dir, File game, Pack pack, int nupFd) {
+    private File aocLinks(File dir, String id, File game, Pack pack, int nupFd) {
         List<String> skipped = new ArrayList<>();
-        Map<String, String> links = pack.aocLinks(game, skipped);
+        Map<String, String> links = DlcUi.activeLinks(this, id, pack.aocLinks(game, skipped));
         for (String p : skipped) aocProblems.add("[RED] [nxlaunch] DLC: " + p);
         for (String p : Pack.makeAocLinks(dir, links, t -> nupFd >= 0 ? PickedPath.forHost(t, game, nupFd) : t, (target, path) -> {
             try { Os.symlink(target, path); } catch (ErrnoException e) { throw new IOException(android.system.OsConstants.errnoName(e.errno) + " (" + e.getMessage() + ")"); }

@@ -88,9 +88,8 @@ final class ModsUi {
         return p == null ? "mod" : p;
     }
 
-    /** The overlay folders for a start: the mods that are on, "" when the game has none or the profile has no mods key */
+    /** The overlay folders for a start: the mods that are on, "" when the game has none */
     static String overlay(Context c, String titleId) {
-        Profile p = Profile.of(titleId);
-        return p == null || !p.mods ? "" : Mods.overlay(root(c, titleId), Prefs.modsOff(c, titleId));
+        return Mods.overlay(root(c, titleId), Prefs.modsOff(c, titleId));
     }
 }

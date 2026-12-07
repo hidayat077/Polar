@@ -494,8 +494,9 @@ final class GameSettings {
             updateRows.run();
         }
 
-        if (Prefs.cheatsGame(id)) CheatsUi.rows(a, g, options::add, again);   // a profile with cheat files (game.tsv cheats): the switch, off by default, and the files
-        { Profile mp = Profile.of(id); if (mp != null && mp.mods) ModsUi.row(a, g, options::add, again); }   // game.tsv mods 1: folders of replacement files over the RomFS
+        CheatsUi.rows(a, g, options::add, again);   // Cheats: off by default; profile cheat files (if any) plus player-imported files
+        ModsUi.row(a, g, options::add, again);      // Mods: folders of replacement files over the RomFS (DM_ROMFS_OVERLAY)
+        DlcUi.row(a, g, options::add, again);       // DLC: bundled / companion / imported add-ons (DM_AOC_DIR)
         if (LinkPlay.has(id))
             options.add(new Ui.Setting(a, "🔗", Tx.s(R.string.game_link_play), v -> LinkPlay.dialog(a, g, again)).value(LinkPlay.label(a, id)).chevron(a));
         options.add(new Ui.Setting(a, "🌐", Tx.s(R.string.game_game_language), v -> language(a, g, again)).value(GameLanguage.label(Prefs.gameLang(a, id), "en-US")).chevron(a));   // not a tester's knob: with the game's options, never folded
