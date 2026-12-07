@@ -209,6 +209,8 @@ static GSurf *surfaces; static GSwap *swaps;
 static pthread_mutex_t present_mu = PTHREAD_MUTEX_INITIALIZER;   // the surface / swapchain lists and every real swapchain call but the acquire
 static int crop_applied;  // reset on swapchain creation, even for a recycled native window
 static guest_crop_rect last_crop;
+static uint64_t crop_epoch;   // the window generation last_crop was applied on (0 = never)
+static uint32_t geom_w, geom_h; static uint64_t geom_epoch;   // window buffer geometry last set, and on which generation
 static struct { VkQueue q; uint32_t family; pthread_mutex_t mu; } queues[16] = {[0 ... 15] = {.mu = PTHREAD_MUTEX_INITIALIZER}}; static _Atomic unsigned nqueues;
 static pthread_mutex_t other_queue_mu = PTHREAD_MUTEX_INITIALIZER;   // a queue not from vkGetDeviceQueue
 static pthread_mutex_t *queue_lock(VkQueue q) {
@@ -285,13 +287,15 @@ static int swap_window(GSwap *s) {
     // 3 good presents, then OUT_OF_DATE on every recreation, caps reporting 0x0 between them). A quarter-turn preTransform
     // swaps the buffer dimensions, as WSI does.
     {
+        // Once per window generation (and size): getWidth reports the view size, not the buffers', so it cannot tell
+        // whether the geometry is already set — and setting it on every recreation re-triggers the resize it precedes.
         uint32_t bw = ci.imageExtent.width, bh = ci.imageExtent.height;
         if (ci.preTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || ci.preTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) { uint32_t t = bw; bw = bh; bh = t; }
-        int32_t cur_w = ANativeWindow_getWidth(win), cur_h = ANativeWindow_getHeight(win);
         int32_t fmt = ANativeWindow_getFormat(win);
-        if (fmt && bw && bh && (cur_w != (int32_t)bw || cur_h != (int32_t)bh)) {
+        if (fmt && bw && bh && (geom_epoch != e || geom_w != bw || geom_h != bh)) {
             int32_t err = ANativeWindow_setBuffersGeometry(win, (int32_t)bw, (int32_t)bh, fmt);
-            static int told; if (told++ < 8) VLOG("guest swapchain: window buffers %dx%d -> %ux%u (%d)", cur_w, cur_h, bw, bh, err);
+            static int told; if (told++ < 8) VLOG("guest swapchain: window buffers -> %ux%u (%d)", bw, bh, err);
+            if (!err) { geom_w = bw; geom_h = bh; geom_epoch = e; }
         }
     }
     ci.surface = s->surf->real; ci.oldSwapchain = VK_NULL_HANDLE; ci.minImageCount = s->want_min;
@@ -616,10 +620,13 @@ static VkResult guest_vkQueuePresentKHR(VkQueue q, const VkPresentInfoKHR *info)
         // The Android swapchain scales the queued source rectangle to the window. Do not redraw or resize the guest image
         int xywh[4]; dm_vi_layer_crop(xywh);
         guest_crop_rect rect = guest_buffer_crop(xywh, s->ci.imageExtent.width, s->ci.imageExtent.height);
-        if (!crop_applied || memcmp(&rect, &last_crop, sizeof rect)) {
+        // An empty crop on a recreated swapchain of the same window needs no re-apply (the window kept it; re-performing
+        // SET_CROP re-triggers the resize behind the OUT_OF_DATE loop above). A non-empty one is re-applied: the driver
+        // may have reset it with the old swapchain.
+        if (memcmp(&rect, &last_crop, sizeof rect) || crop_epoch != s->epoch || (!crop_applied && (rect.right || rect.bottom))) {
             int err = guest_set_buffer_crop(win, &rect);
             if (err) VRED("guest VI buffer crop rejected: %d", err);
-            else { last_crop = rect; crop_applied = 1; VLOG("guest VI source [%d,%d..%d,%d] on %ux%u (empty = full)", rect.left, rect.top, rect.right, rect.bottom, s->ci.imageExtent.width, s->ci.imageExtent.height); }
+            else { last_crop = rect; crop_applied = 1; crop_epoch = s->epoch; VLOG("guest VI source [%d,%d..%d,%d] on %ux%u (empty = full)", rect.left, rect.top, rect.right, rect.bottom, s->ci.imageExtent.width, s->ci.imageExtent.height); }
         }
         r = copy_submit(s, q, i, j, info, own);
         if (r == VK_SUCCESS) {
