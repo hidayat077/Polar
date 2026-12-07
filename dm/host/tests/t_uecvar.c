@@ -26,6 +26,25 @@ static void check(int which) {
     setenv("DM_UE_TEXTURE_POOL", which == 2 ? "0" : "1000", 1);
     if (which == 1) { assert(!dm_ue_cvar("r.Streaming.PoolSize")); dm_ue_cvar_tick(); assert(vals[0] == 200 && writes == 0); return; }
     if (which == 2) { dm_ue_cvar_tick(); assert(vals[0] == 200 && vals[1] == 200 && writes == 0); return; }
+    if (which == 3) {
+        uint64_t obj_sp = 0x20600, obj_sh = 0x20640;
+        cvar("r.ScreenPercentage", obj_sp);
+        cvar("r.ShadowQuality", obj_sh);
+        float sp_vals[2] = {100.0f, 100.0f};
+        int32_t sh_vals[2] = {3, 3};
+        *(uintptr_t *)(base + obj_sp + 0x10) = (uintptr_t)sp_vals;
+        *(uintptr_t *)(base + obj_sh + 0x10) = (uintptr_t)sh_vals;
+        setenv("DM_UE_TEXTURE_POOL", "0", 1);
+        setenv("DM_UE_PERF", "1", 1);
+        setenv("DM_UE_CVARS", "r.ScreenPercentage=70", 1);
+        dm_ue_cvar_tick();
+        assert(sp_vals[0] == 70.0f && sp_vals[1] == 70.0f);
+        assert(sh_vals[0] == 2 && sh_vals[1] == 2);
+        assert(writes == 4);
+        dm_ue_cvar_tick(); assert(writes == 4);                        // idempotent
+        sp_vals[0] = 100.0f; dm_ue_cvar_tick(); assert(sp_vals[0] == 70.0f && writes == 5);
+        munmap(base, SIZE); return;
+    }
     assert(dm_ue_cvar("r.Streaming.PoolSize") == obj && dm_ue_cvar("t.MaxFPS") == 0x20100);
     assert(!dm_ue_cvar("r.Streaming.LimitPoolSizeToVRAM"));            // not named
     dm_ue_cvar_tick(); assert(vals[0] == 1000 && vals[1] == 1000 && writes == 2);
@@ -37,7 +56,7 @@ static void check(int which) {
 
 int main(void) {
     // Each process starts the one-time lookup with fresh state
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         pid_t p = fork(); assert(p >= 0);
         if (!p) { check(i); _exit(0); }
         int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);

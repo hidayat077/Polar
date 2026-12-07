@@ -10,9 +10,17 @@ before the name (registered_at, base_of). A name registered at two objects gives
 Usage on its own: ue_cvar.py <module>... (the objects of NAMES in each)"""
 import re, struct, sys, os
 
-# The variables the host may write: the engine's frame limit, its present interval (rhi., or nvn. in the Switch RHI of UE 4.18), the texture streaming pool, and a game's own frame-limit
-# variable a profile names with ue_fps_cvar (SHIN MEGAMI TENSEI V: Vengeance's Project.FrameRateLimit, which its settings apply to t.MaxFPS). A name a profile names must be listed here
-NAMES = ('t.MaxFPS', 'rhi.SyncInterval', 'nvn.SyncInterval', 'r.Streaming.PoolSize', 'Project.FrameRateLimit')
+# The variables the host may write: the engine's frame limit, its present interval (rhi., or nvn. in the Switch RHI of UE 4.18), the texture streaming pool, a game's own frame-limit
+# variable a profile names with ue_fps_cvar (SHIN MEGAMI TENSEI V: Vengeance's Project.FrameRateLimit, which its settings apply to t.MaxFPS), and universal UE4/UE5 renderer CVars
+# driven by DM_UE_PERF / DM_UE_CVARS (hle_uecvar.c). A name a profile or host names must be listed here
+NAMES = (
+    't.MaxFPS', 'rhi.SyncInterval', 'nvn.SyncInterval', 'r.Streaming.PoolSize', 'Project.FrameRateLimit',
+    'r.ScreenPercentage', 'r.DynamicRes.OperationMode', 'r.DynamicRes.MinScreenPercentage', 'r.DynamicRes.MaxScreenPercentage',
+    'r.ShadowQuality', 'r.Shadow.MaxResolution', 'r.Shadow.CSM.MaxCascades', 'r.Shadow.DistanceScale',
+    'r.AmbientOcclusionLevels', 'r.BloomQuality', 'r.DepthOfFieldQuality', 'r.MotionBlurQuality',
+    'r.AntiAliasingMethod', 'r.Fog',
+    'r.ViewDistanceScale', 'foliage.LODDistanceScale', 'r.StaticMeshLODDistanceScale',
+)
 RET = 0xD65F03C0
 
 def adrp_page(w, pc):
