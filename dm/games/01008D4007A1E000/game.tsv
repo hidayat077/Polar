@@ -23,10 +23,10 @@ romfs_marker	OLGame/CookedSwitch/PluginInfo.xml
 zip_store	.bnk:.mp4:.nro:.tfc:.upk:.xml:.xxx:.metallib
 
 # ---- Memory ----
-# The NPDM declares 16 MB of system resource (virtual address memory) and main sets a heap: the survey's 5 GB block with a 4.375 GB alias region.
-# Refine on the heap check or a real boot; UE3's own allocator may need the host zone as Batman's engine does.
+# The NPDM declares 16 MB of system resource (virtual address memory) and main calls svcSetHeapSize(0xc8800000) (~3.13 GB).
+# Keep 512 MB for alias (MapMemory uses only small thread stacks) so the 5 GB block leaves a 4.0 GB guest heap region instead of OOM at 128 MB.
 mem_reserve	0x140000000
-mem_alias	0x118000000
+mem_alias	0x20000000
 mem_stack	0x10000000
 app_pool	0xCD500000
 sys_resource	0x1000000

@@ -6,7 +6,7 @@ Base game 1.0.1 (NCM version `v65536`), SDK 4.4.1, NVN, Red Barrels' Unreal Engi
 
 - One `base` package with ExeFS and RomFS. The `.nup` carries the game's meta block (title `Outlast`, publisher Red Barrels, version 1.0.1). The ExeFS has no `control.nacp`, so the display version comes from the meta block.
 - Modules `main` (`c3d46bb3c7059db1b2127371f6603ddd`), `subsdk0` (NintendoSDK_movie, `d367871ea581edfb44fe7f9b934487de`), `sdk` (`9f834fc45b7849a9472b28f7167698f1`) and `rtld`. `main` imports from `subsdk0`, so the movie module is kept; `rtld` is replaced by the host.
-- The NPDM declares 16 MB of system resource (virtual address memory) and `main` sets a heap. `game.tsv` uses the usual 5 GB block with a 4.375 GB alias region; these are survey values, not measured.
+- The NPDM declares 16 MB of system resource (virtual address memory) and `main` calls `svcSetHeapSize(0xc8800000)` (~3.13 GB). `game.tsv` uses a 5 GB block with a 512 MB alias region (`mem_alias 0x20000000`), leaving a 4.0 GB guest heap region so `SetHeapSize` succeeds instead of failing OOM at 128 MB.
 - RomFS: 726 files, about 5.69 GB, under `OLGame/CookedSwitch` (352 files) and `OLGame/CookedSwitchDLC` (353 files), plus 13 Sofdec `.mp4` movies under `OLGame/Movies`. The cooked packages are UE3 `.xxx` files (332) with a `.tfc` texture cache; Wwise `.bnk` files carry the audio.
 - Four PhysX NROs (`PhysXCooking`, `PhysXCore`, `PhysXExtensions`, `PhysXLoader`) are registered by `.nrr` files at the RomFS root. They import nothing outside `main subsdk0 sdk`, so no extra module is needed; the NRO collector takes the four.
 
