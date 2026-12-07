@@ -199,7 +199,11 @@ static VkResult create(const VkInstanceCreateInfo *in, const VkAllocationCallbac
 // records the real index each guest slot was handed (real_of) and present copies into that real image: never a blind guest==real index, which
 // presented a never-acquired image every (n+1)-th frame and looped SURFACE_LOST on every recreation. After a window change a present may copy
 // into another real image than its index (acquired by the host itself).
-// The swap extent is in the same pre-transform buffer coordinates as the VI source crop (not the display size).
+// Orientation: the guest sees Switch VI semantics (caps report IDENTITY at the VI layer's size, guest_vkGetPhysicalDeviceSurfaceCapabilitiesKHR),
+// so its proxy frames are upright. The real swapchain is IDENTITY at the window size and each present aspect-fits the proxy (the VI crop
+// rectangle as source) into it with black bars -- the compositor neither rotates nor stretches (Mewgenics on a 2400x1080 window: guest
+// 1920x1080 at the panel's ROTATE_270 showed rotated and stretched to fill). The launcher locks sensor-landscape, so the window size is
+// already in the orientation the picture is shown in.
 enum { GMAX = 8 };
 typedef struct GSurf { struct GSurf *next; VkInstance inst; VkSurfaceKHR real; uint64_t epoch; } GSurf;
 typedef struct GSwap {
@@ -208,13 +212,12 @@ typedef struct GSwap {
     VkSwapchainKHR real; uint64_t epoch; uint32_t nreal; VkImage img[GMAX]; VkSemaphore copied[GMAX], acq[GMAX]; uint32_t acq_at;
     uint32_t n; VkImage proxy[GMAX]; VkDeviceMemory mem[GMAX]; VkFence done[GMAX]; int busy[GMAX];
     uint32_t real_of[GMAX];   // the real image index the guest's slot i was acquired with; UINT32_MAX while the slot is not acquired (awaiting its present)
+    VkExtent2D rext;   // extent of the real swapchain last made (the window size; the guest's extent is ci.imageExtent)
+    int blit;   // 1 when the guest format can be blit-scaled linearly, -1 when it cannot (centre-crop copy then); 0 = not yet asked
     uint32_t family; VkQueue cq; VkCommandPool pool; VkCommandBuffer cb[GMAX];
 } GSwap;
 static GSurf *surfaces; static GSwap *swaps;
 static pthread_mutex_t present_mu = PTHREAD_MUTEX_INITIALIZER;   // the surface / swapchain lists and every real swapchain call but the acquire
-static int crop_applied;  // reset on swapchain creation, even for a recycled native window
-static guest_crop_rect last_crop;
-static uint64_t crop_epoch;   // the window generation last_crop was applied on (0 = never)
 static uint32_t geom_w, geom_h; static uint64_t geom_epoch;   // window buffer geometry last set, and on which generation
 static struct { VkQueue q; uint32_t family; pthread_mutex_t mu; } queues[16] = {[0 ... 15] = {.mu = PTHREAD_MUTEX_INITIALIZER}}; static _Atomic unsigned nqueues;
 static pthread_mutex_t other_queue_mu = PTHREAD_MUTEX_INITIALIZER;   // a queue not from vkGetDeviceQueue
@@ -225,8 +228,8 @@ static pthread_mutex_t *queue_lock(VkQueue q) {
 }
 #define PROXY_FNS(X) X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindImageMemory) \
     X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkAllocateCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkResetCommandBuffer) \
-    X(vkCmdPipelineBarrier) X(vkCmdCopyImage) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkCreateFence) X(vkDestroyFence) X(vkResetFences) \
-    X(vkGetPhysicalDeviceMemoryProperties) \
+    X(vkCmdPipelineBarrier) X(vkCmdCopyImage) X(vkCmdBlitImage) X(vkCmdClearColorImage) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkCreateFence) X(vkDestroyFence) X(vkResetFences) \
+    X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceFormatProperties) \
     X(vkGetPhysicalDeviceQueueFamilyProperties)
 #define PX_DECL(f) static PFN_##f px_##f;
 PROXY_FNS(PX_DECL)
@@ -305,15 +308,18 @@ static int swap_window(GSwap *s) {
     ANativeWindow *win = vka_guest_begin_wsi(e);
     if (!win) return 0;
     VkSwapchainCreateInfoKHR ci = s->ci;
-    // Size the window's buffers to the guest extent before the swapchain exists: libvulkan sets them at creation, and the
-    // resize that follows made presents OUT_OF_DATE a few frames in (Mewgenics, 1920x1080 guest extent on a 2400x1080 window:
-    // 3 good presents, then OUT_OF_DATE on every recreation, caps reporting 0x0 between them). A quarter-turn preTransform
-    // swaps the buffer dimensions, as WSI does.
+    // The real swapchain is window-sized with an IDENTITY preTransform (below): the guest proxy is drawn upright into it by the
+    // copy/blit (aspect-fit), so SurfaceFlinger neither rotates nor scales it. The launcher's window is landscape (sensorLandscape),
+    // so the window size is already in the orientation the picture is shown in -- ANativeWindow_getWidth/Height, not the panel-native
+    // caps extent (1080x1920 ROTATE_270 on this phone). Size the window's buffers to that extent before the swapchain exists:
+    // libvulkan sets them at creation, and the resize that follows made presents OUT_OF_DATE a few frames in (Mewgenics, 1920x1080
+    // guest extent on a 2400x1080 window: 3 good presents, then OUT_OF_DATE on every recreation, caps reporting 0x0 between them).
     {
+        int32_t ww = ANativeWindow_getWidth(win), wh = ANativeWindow_getHeight(win);
+        if (ww > 0 && wh > 0) ci.imageExtent = (VkExtent2D){(uint32_t)ww, (uint32_t)wh};
         // Once per window generation (and size): getWidth reports the view size, not the buffers', so it cannot tell
         // whether the geometry is already set — and setting it on every recreation re-triggers the resize it precedes.
         uint32_t bw = ci.imageExtent.width, bh = ci.imageExtent.height;
-        if (ci.preTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || ci.preTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) { uint32_t t = bw; bw = bh; bh = t; }
         int32_t fmt = ANativeWindow_getFormat(win);
         if (fmt && bw && bh && (geom_epoch != e || geom_w != bw || geom_h != bh)) {
             int32_t err = ANativeWindow_setBuffersGeometry(win, (int32_t)bw, (int32_t)bh, fmt);
@@ -326,7 +332,11 @@ static int swap_window(GSwap *s) {
     if (last_physical) {   // Android lists IDENTITY / rotations and OPAQUE / INHERIT; a Switch game may ask for a transform or alpha the Android surface lacks
         VkSurfaceCapabilitiesKHR caps;
         if (real_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(last_physical, ci.surface, &caps) == VK_SUCCESS) {
-            if (!(caps.supportedTransforms & ci.preTransform)) ci.preTransform = caps.currentTransform;
+            // IDENTITY for the real swapchain: the proxy content is upright (the guest is told IDENTITY too, below at caps), and the
+            // copy/blit draws it upright into the window-sized image. Taking the guest's or the panel's quarter-turn instead made
+            // SurfaceFlinger rotate the already-upright landscape frame (Mewgenics: 1920x1080 at ROTATE_270 shown rotated+stretched).
+            if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ci.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+            else if (!(caps.supportedTransforms & ci.preTransform)) ci.preTransform = caps.currentTransform;
             if (!(caps.supportedCompositeAlpha & ci.compositeAlpha))
                 ci.compositeAlpha = caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
             if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) VRED("guest swapchain: the Android surface lists no transfer destination use (0x%x)", caps.supportedUsageFlags);
@@ -353,12 +363,11 @@ static int swap_window(GSwap *s) {
         if (!s->copied[i]) r = px_vkCreateSemaphore(s->dev, &sci, NULL, &s->copied[i]);
         if (r == VK_SUCCESS && !s->acq[i]) r = px_vkCreateSemaphore(s->dev, &sci, NULL, &s->acq[i]);
     }
-    VLOG("guest vkCreateSwapchainKHR: %d (%ux%u, format %d, %u images, transform 0x%x, present mode %d; Android swapchain under the guest's)", r, ci.imageExtent.width, ci.imageExtent.height,
-         ci.imageFormat, s->nreal, ci.preTransform, ci.presentMode);
-    crop_applied = 0;  // WSI may reconfigure the producer, including on a failed replacement
+    VLOG("guest vkCreateSwapchainKHR: %d (%ux%u for guest %ux%u, format %d, %u images, transform 0x%x, present mode %d; Android swapchain under the guest's)", r, ci.imageExtent.width, ci.imageExtent.height,
+         s->ci.imageExtent.width, s->ci.imageExtent.height, ci.imageFormat, s->nreal, ci.preTransform, ci.presentMode);
     vka_guest_end_wsi();
     if (r != VK_SUCCESS) { if (s->real) swap_drop_real(s); s->real = VK_NULL_HANDLE; return 0; }
-    s->want_min = ci.minImageCount; s->mode = ci.presentMode; s->epoch = e;
+    s->want_min = ci.minImageCount; s->mode = ci.presentMode; s->epoch = e; s->rext = ci.imageExtent;
     if (s->nreal != s->n) VRED("guest swapchain: %u Android images for the guest's %u", s->nreal, s->n);
     return 1;
 }
@@ -466,7 +475,30 @@ static void guest_vkGetDeviceQueue(VkDevice d, uint32_t family, uint32_t index, 
     if (g && surf_window(g) && vka_guest_begin_wsi(g->epoch)) { VkSurfaceKHR rs = g->real; r = real_##name args; vka_guest_end_wsi(); } \
     pthread_mutex_unlock(&present_mu); return r; }
 SURFACE_QUERY(vkGetPhysicalDeviceSurfaceSupportKHR, (VkPhysicalDevice d, uint32_t queue, VkSurfaceKHR s, VkBool32 *out), (d, queue, rs, out))
-SURFACE_QUERY(vkGetPhysicalDeviceSurfaceCapabilitiesKHR, (VkPhysicalDevice d, VkSurfaceKHR s, VkSurfaceCapabilitiesKHR *out), (d, rs, out))
+void dm_vi_layer_size(int *w, int *h);   // hle_vi.c: the VI layer's size (what a Switch guest sizes its swapchain from)
+// The Switch's VI surface is upright landscape: report IDENTITY and the VI layer's extent, not Android's panel caps
+// (1080x1920 ROTATE_270 here). Forwarding the panel transform made SDL_GPU create a landscape swapchain with a
+// quarter-turn preTransform -- an already-upright frame the compositor then rotated and stretched (Mewgenics).
+// Only when the driver supports IDENTITY at all; the extent falls back to the window size, then to the real caps.
+static VkResult guest_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice d, VkSurfaceKHR s, VkSurfaceCapabilitiesKHR *out) {
+    pthread_mutex_lock(&present_mu);
+    GSurf *g = surf_of(s); VkResult r = VK_ERROR_SURFACE_LOST_KHR;
+    if (g && surf_window(g)) {
+        ANativeWindow *win = vka_guest_begin_wsi(g->epoch);
+        if (win) {
+            r = real_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d, g->real, out);
+            if (r == VK_SUCCESS && out && (out->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)) {
+                int lw = 0, lh = 0; dm_vi_layer_size(&lw, &lh);
+                if (lw > 0 && lh > 0) out->currentExtent = (VkExtent2D){(uint32_t)lw, (uint32_t)lh};
+                else { int32_t ww = ANativeWindow_getWidth(win), wh = ANativeWindow_getHeight(win); if (ww > 0 && wh > 0) out->currentExtent = (VkExtent2D){(uint32_t)ww, (uint32_t)wh}; }
+                out->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+                out->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+            }
+            vka_guest_end_wsi();
+        }
+    }
+    pthread_mutex_unlock(&present_mu); return r;
+}
 SURFACE_QUERY(vkGetPhysicalDeviceSurfaceFormatsKHR, (VkPhysicalDevice d, VkSurfaceKHR s, uint32_t *n, VkSurfaceFormatKHR *out), (d, rs, n, out))
 SURFACE_QUERY(vkGetPhysicalDeviceSurfacePresentModesKHR, (VkPhysicalDevice d, VkSurfaceKHR s, uint32_t *n, VkPresentModeKHR *out), (d, rs, n, out))
 #undef SURFACE_QUERY
@@ -558,8 +590,10 @@ static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImage
         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS}};
     px_vkCmdPipelineBarrier(cb, ss, ds, 0, 0, NULL, 0, NULL, 1, &b);
 }
-// Copy the guest's image i into real image j and submit it on q after the guest's waits (and the host's own acquire, own_acq); under present_mu
-static VkResult copy_submit(GSwap *s, VkQueue q, uint32_t i, uint32_t j, const VkPresentInfoKHR *info, VkSemaphore own_acq) {
+// Copy the guest's image i into real image j and submit it on q after the guest's waits (and the host's own acquire, own_acq); under present_mu.
+// src_rect is the VI crop in guest pixels (empty = the whole guest image). The real image is window-sized IDENTITY, the proxy upright:
+// the source rect is aspect-fit and centred in it (black bars), instead of the compositor stretching a guest-sized buffer to the window.
+static VkResult copy_submit(GSwap *s, VkQueue q, uint32_t i, uint32_t j, const VkPresentInfoKHR *info, VkSemaphore own_acq, const guest_crop_rect *src_rect) {
     if (!s->pool) {
         // The copy goes on a queue whose family runs transfer commands: the present's if it does, else one the game took of a graphics family
         VkQueueFamilyProperties fp[16]; uint32_t nf = 16;
@@ -578,6 +612,9 @@ static VkResult copy_submit(GSwap *s, VkQueue q, uint32_t i, uint32_t j, const V
         if (r == VK_SUCCESS) r = px_vkAllocateCommandBuffers(s->dev, &ai, s->cb);
         if (r != VK_SUCCESS) { VRED("guest present: the copy's command buffers: %d", r); if (s->pool) px_vkDestroyCommandPool(s->dev, s->pool, NULL); s->pool = VK_NULL_HANDLE; return r; }
         s->family = fam;
+        VkFormatProperties fmtp; px_vkGetPhysicalDeviceFormatProperties(last_physical, s->ci.imageFormat, &fmtp);
+        s->blit = (fmtp.optimalTilingFeatures & (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) ==
+                  (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? 1 : -1;
     }
     if (s->busy[i]) { FP_IN; fpreal_vkWaitForFences(s->dev, 1, &s->done[i], VK_TRUE, UINT64_MAX); FP_OUT; s->busy[i] = 0; }
     px_vkResetFences(s->dev, 1, &s->done[i]);
@@ -588,9 +625,34 @@ static VkResult copy_submit(GSwap *s, VkQueue q, uint32_t i, uint32_t j, const V
     px_vkBeginCommandBuffer(cb, &bi);
     barrier(cb, s->proxy[i], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     barrier(cb, s->img[j], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    VkImageCopy rg = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                      .extent = {s->ci.imageExtent.width, s->ci.imageExtent.height, 1}};
-    px_vkCmdCopyImage(cb, s->proxy[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->img[j], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+    {   // aspect-fit the source rect into the window-sized real image, centred; black outside it
+        uint32_t sw = s->ci.imageExtent.width, sh = s->ci.imageExtent.height;
+        int32_t sx = 0, sy = 0;
+        if (src_rect && src_rect->right > src_rect->left && src_rect->bottom > src_rect->top) { sx = src_rect->left; sy = src_rect->top; sw = (uint32_t)(src_rect->right - sx); sh = (uint32_t)(src_rect->bottom - sy); }
+        uint32_t rw = s->rext.width ? s->rext.width : sw, rh = s->rext.height ? s->rext.height : sh;
+        uint32_t dw, dh;   // the fitted size: scale by min(rw/sw, rh/sh), integer-only
+        if ((uint64_t)rw * sh <= (uint64_t)rh * sw) { dw = rw; dh = (uint32_t)((uint64_t)sh * rw / sw); } else { dh = rh; dw = (uint32_t)((uint64_t)sw * rh / sh); }
+        if (!dw) dw = 1; if (!dh) dh = 1;
+        uint32_t dx = (rw - dw) / 2, dy = (rh - dh) / 2;
+        VkClearColorValue black = {0};
+        VkImageSubresourceRange full = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        px_vkCmdClearColorImage(cb, s->img[j], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &full);
+        if (dw == sw && dh == sh) {
+            VkImageCopy rg = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffset = {sx, sy, 0},
+                              .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffset = {(int32_t)dx, (int32_t)dy, 0}, .extent = {sw, sh, 1}};
+            px_vkCmdCopyImage(cb, s->proxy[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->img[j], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+        } else if (s->blit > 0) {
+            VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{sx, sy, 0}, {sx + (int32_t)sw, sy + (int32_t)sh, 1}},
+                              .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{(int32_t)dx, (int32_t)dy, 0}, {(int32_t)(dx + dw), (int32_t)(dy + dh), 1}}};
+            px_vkCmdBlitImage(cb, s->proxy[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->img[j], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+        } else {   // no linear blit for this format: centre-crop at 1:1 (aspect kept, edges cropped) instead of scaling wrong
+            uint32_t cw = dw < sw ? dw : sw, ch = dh < sh ? dh : sh;
+            VkImageCopy rg = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffset = {sx + (int32_t)(sw - cw) / 2, sy + (int32_t)(sh - ch) / 2, 0},
+                              .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffset = {(int32_t)(dx + (dw - cw) / 2), (int32_t)(dy + (dh - ch) / 2), 0}, .extent = {cw, ch, 1}};
+            px_vkCmdCopyImage(cb, s->proxy[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->img[j], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+            static int told; if (!told++) VLOG("guest present: format %d has no linear blit: centre-crop copy instead of scaling", s->ci.imageFormat);
+        }
+    }
     barrier(cb, s->img[j], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     barrier(cb, s->proxy[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     px_vkEndCommandBuffer(cb);
@@ -654,18 +716,12 @@ static VkResult guest_vkQueuePresentKHR(VkQueue q, const VkPresentInfoKHR *info)
         goto done;
     }
     if (r == VK_SUCCESS) {
-        // The Android swapchain scales the queued source rectangle to the window. Do not redraw or resize the guest image
+        // The VI crop is the copy's source rectangle in guest pixels (empty = the whole guest image); copy_submit aspect-fits it
+        // in the window. No ANativeWindow crop any more: SurfaceFlinger scaling the crop rectangle to the frame is what stretched
+        // the aspect (and re-setting it re-triggered the resize behind the OUT_OF_DATE loop).
         int xywh[4]; dm_vi_layer_crop(xywh);
         guest_crop_rect rect = guest_buffer_crop(xywh, s->ci.imageExtent.width, s->ci.imageExtent.height);
-        // An empty crop on a recreated swapchain of the same window needs no re-apply (the window kept it; re-performing
-        // SET_CROP re-triggers the resize behind the OUT_OF_DATE loop above). A non-empty one is re-applied: the driver
-        // may have reset it with the old swapchain.
-        if (memcmp(&rect, &last_crop, sizeof rect) || crop_epoch != s->epoch || (!crop_applied && (rect.right || rect.bottom))) {
-            int err = guest_set_buffer_crop(win, &rect);
-            if (err) VRED("guest VI buffer crop rejected: %d", err);
-            else { last_crop = rect; crop_applied = 1; crop_epoch = s->epoch; VLOG("guest VI source [%d,%d..%d,%d] on %ux%u (empty = full)", rect.left, rect.top, rect.right, rect.bottom, s->ci.imageExtent.width, s->ci.imageExtent.height); }
-        }
-        r = copy_submit(s, q, i, j, info, own);
+        r = copy_submit(s, q, i, j, info, own, &rect);
         if (r == VK_SUCCESS) {
             VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &s->copied[j],
                                    .swapchainCount = 1, .pSwapchains = &s->real, .pImageIndices = &j};
