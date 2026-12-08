@@ -198,6 +198,7 @@ class BuildWorker(QtCore.QThread):
                     d, max(1, t), f'Migrating cache: {d:,}/{t:,} (r:{s["from_r"]:,} lib:{s["from_lib"]:,} hit:{s["already"]:,})'
                 ),
                 stop_flag=lambda: self._stop,
+                tools_digest=ctx.target_tools,
             )
             self.log_line.emit(
                 f'Migration done -> reused .r: {st["from_r"]:,}, extracted from lib: {st["from_lib"]:,}, already cached: {st["already"]:,}',

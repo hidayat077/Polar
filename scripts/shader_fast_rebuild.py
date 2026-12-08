@@ -238,6 +238,7 @@ class GameContext:
     old_libs: list[Path] = field(default_factory=list)
     old_results_dirs: list[Path] = field(default_factory=list)
     profile_error: str | None = None
+    target_tools: str = ''
 
 
 def current_vk_version() -> str:
@@ -245,6 +246,13 @@ def current_vk_version() -> str:
     if not m:
         raise RuntimeError(f'DMSH_VK_CHAIN not found in {HEADER_VK}')
     return m.group(1)
+
+
+def current_vk_tools_digest() -> str:
+    """Tools digest that vk_android_build.py stamps into <key>.r files (may differ from DMSH_VK_CHAIN when mapped via vk_android_same.tsv)."""
+    r = subprocess.run([sys.executable, str(REPO / 'dm/gfx/tools/vk_android_build.py'), '--digest'], capture_output=True, text=True)
+    d = r.stdout.strip()
+    return d if r.returncode == 0 and re.fullmatch(r'[0-9a-f]{12}', d) else current_vk_version()
 
 
 def spirv_val_version(spirv_val: str | None = None) -> str:
@@ -379,6 +387,7 @@ def inspect_source(path_str: str | Path) -> GameContext:
         old_libs=old_libs,
         old_results_dirs=old_results,
         profile_error=profile_err,
+        target_tools=current_vk_tools_digest(),
     )
 
 
@@ -534,6 +543,7 @@ def migrate_to_results(
     results_dirs: list[Path] | tuple[Path, ...] = (),
     progress_cb=None,
     stop_flag=None,
+    tools_digest: str | None = None,
 ) -> dict[str, int]:
     """Populate <res_dir>/<key>.r for every key in keep_keys without re-translating.
 
@@ -543,6 +553,7 @@ def migrate_to_results(
     lib_p = Path(lib_path)
     res_p = Path(res_dir)
     res_p.mkdir(parents=True, exist_ok=True)
+    stamp_vk = tools_digest or target_vk
     L = delta.Library(str(lib_p))
     stats = {'already': 0, 'from_r': 0, 'from_lib': 0, 'total': len(keep_keys)}
     done = 0
@@ -560,14 +571,14 @@ def migrate_to_results(
             if idx is None:
                 continue
             dst = res_p / f'{ks}.r'
-            if dst.is_file() and _is_valid_target_r(dst, target_vk, target_inputs, val_id, expected_reused=expected_reused):
+            if dst.is_file() and _is_valid_target_r(dst, stamp_vk, target_inputs, val_id, expected_reused=expected_reused):
                 stats['already'] += 1
             else:
                 copied = False
                 for rd in res_dirs:
                     src_r = rd / f'{ks}.r'
                     if src_r.is_file() and src_r.resolve() != dst.resolve():
-                        if _try_copy_r(src_r, dst, target_vk, target_inputs, val_id, expected_vk=old_ver):
+                        if _try_copy_r(src_r, dst, stamp_vk, target_inputs, val_id, expected_vk=old_ver):
                             copied = True
                             stats['from_r'] += 1
                             break
@@ -581,7 +592,7 @@ def migrate_to_results(
                         'lib': {'entry': delta.zeroed(e).hex(), 'binds': b.hex(), 'c1': c1.hex()},
                     }
                     h = {
-                        'vk': target_vk,
+                        'vk': stamp_vk,
                         'inputs': target_inputs,
                         'raw': False,
                         'val': val_id,
@@ -656,12 +667,14 @@ def build_vk_command(ctx: GameContext, threads: int, require_all: bool = True) -
     """Build command and environment for vk_android_win.py (cross-platform dotnet/spirv-val)."""
     polar_env.apply()
     env = os.environ.copy()
+    env.setdefault('DMSH_VK_BATCH', '256')
     env['DM_GAME'] = ctx.title_id
     env['J'] = str(max(1, threads))
     swork = ctx.work_dir / 'android-shaders' / 'work' / f'v-{ctx.target_vk}'
     swork.mkdir(parents=True, exist_ok=True)
     env['WORK'] = str(swork)
     env['DMSH_VK_REQUIRE_ALL'] = '1' if require_all else '0'
+    env.setdefault('DMSH_VK_BATCH', '256')
     ctx.lib_dir.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, str(VK_BUILD_WIN), '--target', 'vulkan', str(ctx.pkg_dir), str(ctx.lib_dir)]
     return cmd, env
@@ -742,6 +755,7 @@ def build_pack_command(
         raise RuntimeError('Select a dump folder or .nup file; pack_android.py requires it')
     polar_env.apply()
     env = os.environ.copy()
+    env.setdefault('DMSH_VK_BATCH', '256')
     if ooz_path:
         env['DM_OODLE_OOZ'] = str(ooz_path)
     else:
@@ -843,6 +857,7 @@ def _cli():
         src_lib, res_dir, ctx.target_vk, ctx.target_inputs, ctx.val_id, keep_keys,
         results_dirs=ctx.old_results_dirs,
         progress_cb=lambda d, t, s: print(f'migrate {d}/{t} (r:{s["from_r"]} lib:{s["from_lib"]} cached:{s["already"]})', flush=True) if d == t or d % 10000 == 0 else None,
+        tools_digest=ctx.target_tools,
     )
     print(f'Migrasi selesai: {st}')
 
