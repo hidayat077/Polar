@@ -1,7 +1,9 @@
 """SPIR-V reading and the few rewrites the Android Vulkan library needs (vk_android_build.py): the descriptor set / binding renumbering into the Vulkan ABI
 (dm/gfx/nvn/dmsh_abi_vk.h), vertex outputs that start as (0, 0, 0, 1), the GL depth and alpha test constants, the integer-output and dual-source variants, the
 viewport mask of an emulated passthrough geometry shader, and the facts the reflection reads (resources, vertex inputs, colour outputs, capabilities). The translator's modules are taken as they come; every rewrite keeps the module valid for spirv-val --target-env vulkan1.3."""
-import collections, struct
+import array, collections, itertools, struct, sys
+
+_LITTLE = sys.byteorder == 'little'
 
 MAGIC = 0x07230203
 # opcodes
@@ -51,31 +53,70 @@ def lit_string(text):
 class Module:
     def __init__(self, data):
         if len(data) % 4 or len(data) < 20: raise ValueError('not a SPIR-V module (length)')
-        w = list(struct.unpack('<%dI' % (len(data) // 4), data))
+        if _LITTLE:
+            a = array.array('I')
+            a.frombytes(data)
+            w = a.tolist()
+        else:
+            w = list(struct.unpack('<%dI' % (len(data) // 4), data))
         if w[0] != MAGIC: raise ValueError('not a SPIR-V module (magic)')
-        self.header, self.ins, i = w[:5], [], 5
-        while i < len(w):
+        self.header = w[:5]
+        ins = []; append = ins.append; i = 5; nw = len(w)
+        while i < nw:
             n = w[i] >> 16
-            if not n or i + n > len(w): raise ValueError('malformed SPIR-V instruction at word %d' % i)
-            self.ins.append(w[i:i + n]); i += n
+            if not n or i + n > nw: raise ValueError('malformed SPIR-V instruction at word %d' % i)
+            append(w[i:i + n]); i += n
+        self.ins = ins
         self.index()
 
-    def index(self):
-        self.names, self.decos, self.types, self.consts, self.vars, self.caps, self.exts = {}, {}, {}, {}, {}, [], []
-        self.entry = None; self.modes = []
-        for x in self.ins:
+    def clone(self):
+        """A deep copy of this module's instructions and index without serializing to bytes and re-parsing"""
+        c = Module.__new__(Module)
+        c.header = self.header.copy()
+        ins = [x.copy() for x in self.ins]
+        c.ins = ins
+        c.names = self.names.copy()
+        c.decos = {k: {dk: dv.copy() for dk, dv in v.items()} for k, v in self.decos.items()}
+        c.consts = self.consts.copy()
+        c.vars = self.vars.copy()
+        c.caps = self.caps.copy()
+        c.exts = self.exts.copy()
+        c.modes = [x.copy() for x in self.modes]
+        c.types = {}
+        c.entry = None
+        for x in ins:
             op = x[0] & 0xffff
-            if op == OP_NAME: self.names[x[1]] = string_at(x, 2)[0]
-            elif op == OP_DECORATE: self.decos.setdefault(x[1], {})[x[2]] = x[3:]
-            elif op == OP_CAPABILITY: self.caps.append(x[1])
-            elif op == OP_EXTENSION: self.exts.append(string_at(x, 1)[0])
-            elif op == OP_ENTRY_POINT: self.entry = x
-            elif op == OP_EXECUTION_MODE: self.modes.append(x[2:])
-            elif 19 <= op <= 39: self.types[x[1]] = x
-            elif op == OP_CONSTANT: self.consts[x[2]] = (x[1], x[3:])
-            elif op == OP_VARIABLE and len(x) >= 4: self.vars[x[2]] = (x[1], x[3])
+            if op == OP_FUNCTION: break
+            if 19 <= op <= 39: c.types[x[1]] = x
+            elif op == OP_ENTRY_POINT: c.entry = x
+        return c
+
+    def index(self):
+        names, decos, types, consts, vars_, caps, exts, modes = {}, {}, {}, {}, {}, [], [], []
+        entry = None
+        ins = self.ins
+        fn_at = len(ins)
+        for k, x in enumerate(ins):
+            op = x[0] & 0xffff
+            if op == OP_FUNCTION: fn_at = k; break
+            if op == OP_NAME: names[x[1]] = string_at(x, 2)[0]
+            elif op == OP_DECORATE: decos.setdefault(x[1], {})[x[2]] = x[3:]
+            elif op == OP_CAPABILITY: caps.append(x[1])
+            elif op == OP_EXTENSION: exts.append(string_at(x, 1)[0])
+            elif op == OP_ENTRY_POINT: entry = x
+            elif op == OP_EXECUTION_MODE: modes.append(x[2:])
+            elif 19 <= op <= 39: types[x[1]] = x
+            elif op == OP_CONSTANT: consts[x[2]] = (x[1], x[3:])
+            elif op == OP_VARIABLE and len(x) >= 4: vars_[x[2]] = (x[1], x[3])
+        for k in range(fn_at, len(ins)):
+            x = ins[k]
+            if (x[0] & 0xffff) == OP_VARIABLE and len(x) >= 4: vars_[x[2]] = (x[1], x[3])
+        self.names, self.decos, self.types, self.consts, self.vars, self.caps, self.exts = names, decos, types, consts, vars_, caps, exts
+        self.entry, self.modes = entry, modes
 
     def data(self):
+        if _LITTLE:
+            return array.array('I', itertools.chain(self.header, *self.ins)).tobytes()
         return struct.pack('<%dI' % (5 + sum(len(x) for x in self.ins)), *self.header, *(v for x in self.ins for v in x))
 
     def new_id(self):
@@ -162,14 +203,17 @@ class Module:
         return out
 
     def set_binding(self, vid, s, b):
-        for x in self.ins:
-            if x[0] & 0xffff == OP_DECORATE and x[1] == vid:
+        first = None
+        for k, x in enumerate(self.ins):
+            op = x[0] & 0xffff
+            if op == OP_FUNCTION: break
+            if op == OP_DECORATE and x[1] == vid:
+                if first is None: first = k
                 if x[2] == DEC_SET: x[3] = s
                 elif x[2] == DEC_BINDING: x[3] = b
         d = self.decos.setdefault(vid, {})
         if DEC_SET not in d:   # a resource without a set decoration is in set 0: give it its set explicitly
-            at = next(k for k, y in enumerate(self.ins) if y[0] & 0xffff == OP_DECORATE and y[1] == vid)
-            self.ins.insert(at, [4 << 16 | OP_DECORATE, vid, DEC_SET, s])
+            self.ins.insert(first, [4 << 16 | OP_DECORATE, vid, DEC_SET, s])
         d[DEC_SET] = [s]; d[DEC_BINDING] = [b]
 
     def io(self, sc):
@@ -347,19 +391,19 @@ def integer_only_inputs(m):
 
 def int_outputs(m):
     """Colour outputs (fragment Output locations) some store writes from integer bits (a bit cast of an integer value, whole or through an access chain)"""
-    u = value_uses(m); defs = {}
+    outs = m.io(SC_OUTPUT)
+    if not outs: return set()
+    var_loc = {var: loc for loc, (var, _) in outs.items()}
+    ptrs = dict(var_loc)
+    bitcasts, stores = set(), []
     for x in m.ins:
-        d = defined_id(x)
-        if d is not None: defs[d] = x
-    found = set()
-    for loc, (var, _) in m.io(SC_OUTPUT).items():
-        ptrs = [var] + [x[2] for x, p in u.get(var, []) if x[0] & 0xffff in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and p == 3]
-        for ptr in ptrs:
-            for x, p in u.get(ptr, []):
-                if x[0] & 0xffff == OP_STORE and p == 1:
-                    d = defs.get(x[2])
-                    if d and d[0] & 0xffff == OP_BITCAST: found.add(loc)   # the translator bit-casts only between integers and floats
-    return found
+        op = x[0] & 0xffff
+        if op == OP_BITCAST: bitcasts.add(x[2])
+        elif op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN):
+            if x[3] in var_loc: ptrs[x[2]] = var_loc[x[3]]
+        elif op == OP_STORE:
+            if x[1] in ptrs: stores.append((ptrs[x[1]], x[2]))
+    return {loc for loc, val in stores if val in bitcasts}
 
 
 def functions_named(m):
@@ -393,17 +437,34 @@ def strip_unused_caps(m):
     """Capabilities the translator declares in every module whatever it uses (its host answers say the device has them), dropped where nothing needs them, so a module asks the device
     only for what it uses: Float64 without a 64-bit float type (the phone has no shaderFloat64; a shader that used doubles was already lowered, Program.cs softfloat64), fragment shader
     interlock without an interlock instruction (with its extension and modes), the subgroup capabilities without a subgroup instruction or builtin. → names of those dropped"""
+    caps_set = set(m.caps)
+    chk_f64 = CAP_FLOAT64 in caps_set
+    chk_il = bool(caps_set & CAP_INTERLOCK)
+    chk_sg = bool(caps_set & CAP_SUBGROUP)
+    if not (chk_f64 or chk_il or chk_sg): return []
+    has_f64 = not chk_f64
+    has_il = not chk_il
+    has_sg = not chk_sg or any(d.get(DEC_BUILTIN, [None])[0] in SUBGROUP_BUILTINS for d in m.decos.values())
+    if not (has_f64 and has_il and has_sg):
+        for x in m.ins:
+            op = x[0] & 0xffff
+            if not has_f64 and op == OP_TYPE_FLOAT and x[2] == 64: has_f64 = True
+            elif not has_il and op in INTERLOCK_OPS: has_il = True
+            elif not has_sg and (op in SUBGROUP_OPS or (op == OP_MEMBER_DECORATE and x[3] == DEC_BUILTIN and x[4] in SUBGROUP_BUILTINS)): has_sg = True
+            if has_f64 and has_il and has_sg: break
     drop = set()
-    if not any(x[0] & 0xffff == OP_TYPE_FLOAT and x[2] == 64 for x in m.ins): drop.add(CAP_FLOAT64)
-    if not any(x[0] & 0xffff in INTERLOCK_OPS for x in m.ins): drop |= CAP_INTERLOCK
-    if not subgroup_used(m): drop |= CAP_SUBGROUP
-    drop &= set(m.caps)
+    if not has_f64: drop.add(CAP_FLOAT64)
+    if not has_il: drop |= CAP_INTERLOCK
+    if not has_sg: drop |= CAP_SUBGROUP
+    drop &= caps_set
+    if not drop: return []
+    drop_il = bool(drop & CAP_INTERLOCK)
     keep = []
     for x in m.ins:
         op = x[0] & 0xffff
         if op == OP_CAPABILITY and x[1] in drop: continue
-        if op == OP_EXTENSION and drop & CAP_INTERLOCK and string_at(x, 1)[0] == 'SPV_EXT_fragment_shader_interlock': continue
-        if op == OP_EXECUTION_MODE and drop & CAP_INTERLOCK and x[2] in INTERLOCK_MODES: continue
+        if drop_il and op == OP_EXTENSION and string_at(x, 1)[0] == 'SPV_EXT_fragment_shader_interlock': continue
+        if drop_il and op == OP_EXECUTION_MODE and x[2] in INTERLOCK_MODES: continue
         keep.append(x)
     m.ins = keep; m.index()
     return sorted(CAPS.get(c, str(c)) for c in drop)
@@ -493,6 +554,9 @@ def formatless_storage_caps(m):
     return sorted(CAPS[c] for c in need)
 
 
+_MAYBE_IDS_MASK_AT = {87: 5, 88: 5, 91: 5, 92: 5, 95: 5, 98: 5, 89: 6, 90: 6, 93: 6, 94: 6, 96: 6, 97: 6, 99: 4}   # image sample / fetch / gather / read / write: the image operands mask
+
+
 def maybe_ids(x):
     """The words of a function-body instruction that may be ids (the literal operands of the instructions whose literals could pass for an id left out; others whole)"""
     op = x[0] & 0xffff
@@ -500,7 +564,7 @@ def maybe_ids(x):
     if op == OP_COMPOSITE_EXTRACT: return x[1:4]
     if op in (OP_COMPOSITE_INSERT, 79): return x[1:5]   # 79: OpVectorShuffle
     if op == 251: return [x[1]] + x[2:3] + x[4::2]   # OpSwitch: selector, default, the targets after each literal
-    mask_at = {87: 5, 88: 5, 91: 5, 92: 5, 95: 5, 98: 5, 89: 6, 90: 6, 93: 6, 94: 6, 96: 6, 97: 6, 99: 4}.get(op)   # image sample / fetch / gather / read / write: the image operands mask
+    mask_at = _MAYBE_IDS_MASK_AT.get(op)
     if mask_at is not None and len(x) > mask_at: return x[1:mask_at] + x[mask_at + 1:]
     return x[1:]
 
@@ -598,19 +662,21 @@ def retype_outputs(m, locs):
             chains.append((x, et, fv[0]))
     for x, et, n in chains:
         ptr_of[x[2]] = (et, utype(n)); x[1] = m.add_type(OP_TYPE_POINTER, SC_OUTPUT, utype(n))
-    out, in_fn = [], False
+    out, in_fn, ptr_set = [], False, set(ptr_of)
+    out_append = out.append; isdisjoint = ptr_set.isdisjoint
     for x in m.ins:
         op = x[0] & 0xffff
-        in_fn = (in_fn or op == OP_FUNCTION) and op != OP_FUNCTION_END
+        if op == OP_FUNCTION: in_fn = True
+        elif op == OP_FUNCTION_END: in_fn = False
         if op == OP_VARIABLE and x[2] in want: continue   # declared again below, after its new pointer type
         if op == OP_STORE and x[1] in ptr_of:
-            v = m.new_id(); out.append([4 << 16 | OP_BITCAST, ptr_of[x[1]][1], v, x[2]]); out.append([3 << 16 | OP_STORE, x[1], v, *x[3:]]); continue
+            v = m.new_id(); out_append([4 << 16 | OP_BITCAST, ptr_of[x[1]][1], v, x[2]]); out_append([3 << 16 | OP_STORE, x[1], v, *x[3:]]); continue
         if op == OP_LOAD and x[3] in ptr_of:
-            v = m.new_id(); out.append([x[0], ptr_of[x[3]][1], v, *x[3:]]); out.append([4 << 16 | OP_BITCAST, x[1], x[2], v]); continue
-        if op in (OP_STORE, OP_LOAD) or op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN): out.append(x); continue
-        if in_fn and any(v in ptr_of for v in maybe_ids(x)):
-            raise ValueError(f'colour output used by opcode {op}')
-        out.append(x)
+            v = m.new_id(); out_append([x[0], ptr_of[x[3]][1], v, *x[3:]]); out_append([4 << 16 | OP_BITCAST, x[1], x[2], v]); continue
+        if in_fn and op not in (OP_STORE, OP_LOAD, OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and not isdisjoint(x):
+            if any(v in ptr_of for v in maybe_ids(x)):
+                raise ValueError(f'colour output used by opcode {op}')
+        out_append(x)
     m.ins = out
     for var in want: m._insert_decl([4 << 16 | OP_VARIABLE, newptr[var], var, SC_OUTPUT])
     m.index()
@@ -1035,7 +1101,7 @@ def simplify_helpers(m):
     (the physical pointer inside its true block): the helpers since a319e773 open with the last-entry and hint branches, whose blocks hold no access, so they keep
     every branch"""
     ent = m.entry_function()
-    ro_fns = {}
+    ro_fns, changed = {}, False
     for f in [x[2] for x in m.ins if x[0] & 0xffff == OP_FUNCTION and x[2] != ent]:
         a, e = m.function_range(f)
         body = m.ins[a:e + 1]
@@ -1052,7 +1118,7 @@ def simplify_helpers(m):
                     del body[k0 + 1:km + 1]
                     m.ins[a:e + 1] = body
                     m.ins = [y for y in m.ins if not (y[0] & 0xffff in (OP_NAME, OP_DECORATE) and y[1] in gone)]
-                    a, e = m.function_range(f); body = m.ins[a:e + 1]
+                    a, e = m.function_range(f); body = m.ins[a:e + 1]; changed = True
         ksel = next((i for i, x in enumerate(body) if (x[0] & 0xffff) == OP_SELECTION_MERGE), None) if raw else None
         if ksel is not None and ksel + 2 < len(body) and (body[ksel + 1][0] & 0xffff) == OP_BRANCH_CONDITIONAL:
             merge_lbl = body[ksel][1]
@@ -1082,14 +1148,14 @@ def simplify_helpers(m):
                         m.ins[a:e + 1] = body
                         gone_lbls = {merge_lbl, true_lbl}
                         m.ins = [y for y in m.ins if not ((y[0] & 0xffff) in (OP_NAME, OP_DECORATE) and y[1] in gone_lbls)]
-                        a, e = m.function_range(f); body = m.ins[a:e + 1]
+                        a, e = m.function_range(f); body = m.ins[a:e + 1]; changed = True
                 elif op_rt == OP_RETURN and op_rf == OP_RETURN:
                     del body[km_lbl:km_lbl + 2]
                     del body[ksel:ksel + 3]
                     m.ins[a:e + 1] = body
                     gone_lbls = {merge_lbl, true_lbl}
                     m.ins = [y for y in m.ins if not ((y[0] & 0xffff) in (OP_NAME, OP_DECORATE) and y[1] in gone_lbls)]
-                    a, e = m.function_range(f); body = m.ins[a:e + 1]
+                    a, e = m.function_range(f); body = m.ins[a:e + 1]; changed = True
         params = []
         k = 1
         while k < len(body) and (body[k][0] & 0xffff) == OP_FUNCTION_PARAMETER:
@@ -1121,7 +1187,7 @@ def simplify_helpers(m):
         body[0][4] = m.add_type(OP_TYPE_FUNCTION_, body[0][1], *new_ptys)
         a, e = m.function_range(f)
         m.ins[a:e + 1] = body
-        ro_fns[f] = ro
+        ro_fns[f] = ro; changed = True
     if ro_fns:
         out = []
         for x in m.ins:
@@ -1133,7 +1199,8 @@ def simplify_helpers(m):
                     x[4 + idx] = r
             out.append(x)
         m.ins = out
-    m.index()
+    if changed: m.index()
+    return changed
 
 
 OP_INOT_EQUAL, OP_PHI, LOOP_DONT_UNROLL = 171, 245, 0x2
@@ -1737,64 +1804,106 @@ def promote_locals(m):
     lower_image_offsets(m)
     simplify_helpers(m)
     def _promote():
-        for f in [x[2] for x in m.ins if x[0] & 0xffff == OP_FUNCTION]:
+        decos = m.decos
+        ins = m.ins
+        fn_spans = []
+        first_fn = None
+        i, n_ins = 0, len(ins)
+        while i < n_ins:
+            if (ins[i][0] & 0xffff) == OP_FUNCTION:
+                if first_fn is None: first_fn = i
+                a = i
+                i += 1
+                while i < n_ins and (ins[i][0] & 0xffff) != OP_FUNCTION_END: i += 1
+                fn_spans.append((a, i))
+            i += 1
+        if not fn_spans: return
+        all_good = set()
+        new_bodies = {}
+        for a, e in fn_spans:
+            body = ins[a:e + 1]
+            dominates = None
+            changed_fn = False
             while True:
-                a, e = m.function_range(f)
-                body = m.ins[a:e + 1]
-                blks = [x[1] for x in body if x[0] & 0xffff == OP_LABEL]
-                fvars = {x[2] for x in body if x[0] & 0xffff == OP_VARIABLE and len(x) == 4 and x[3] == SC_FUNCTION and x[2] not in m.decos}
-                if not fvars or not blks: break
-                preds = {b: set() for b in blks}
+                fvars = {x[2] for x in body if (x[0] & 0xffff) == OP_VARIABLE and len(x) == 4 and x[3] == SC_FUNCTION and x[2] not in decos}
+                if not fvars: break
+                need_cfg = dominates is None
+                blks = [] if need_cfg else None
+                preds = {} if need_cfg else None
                 bad, stores, loads = set(), {}, {}
+                fvars_isdisjoint = fvars.isdisjoint
                 blk = None
                 for idx, x in enumerate(body):
                     op = x[0] & 0xffff
-                    if op == OP_LABEL: blk = x[1]
-                    elif op == OP_BRANCH: preds[x[1]].add(blk)
-                    elif op == OP_BRANCH_CONDITIONAL: preds[x[2]].add(blk); preds[x[3]].add(blk)
-                    elif op == OP_SWITCH:
-                        preds[x[2]].add(blk)
-                        for t in x[4::2]: preds[t].add(blk)
+                    if op == OP_LABEL:
+                        blk = x[1]
+                        if need_cfg: blks.append(blk); preds.setdefault(blk, set())
+                        continue
+                    if need_cfg:
+                        if op == OP_BRANCH: preds.setdefault(x[1], set()).add(blk)
+                        elif op == OP_BRANCH_CONDITIONAL:
+                            preds.setdefault(x[2], set()).add(blk); preds.setdefault(x[3], set()).add(blk)
+                        elif op == OP_SWITCH:
+                            preds.setdefault(x[2], set()).add(blk)
+                            for t in x[4::2]: preds.setdefault(t, set()).add(blk)
                     if op == OP_VARIABLE and x[2] in fvars: continue
                     if op == OP_STORE and len(x) == 3 and x[1] in fvars and x[2] not in fvars:
-                        if x[1] in stores: bad.add(x[1])
-                        else: stores[x[1]] = (blk, idx, x[2])
+                        v = x[1]
+                        if v in stores: bad.add(v)
+                        else: stores[v] = (blk, idx, x[2])
                         continue
                     if op == OP_LOAD and len(x) == 4 and x[3] in fvars:
                         loads.setdefault(x[3], []).append((blk, idx, x[2]))
                         continue
-                    for w in x[1:]:
-                        if w in fvars: bad.add(w)
-                dominates = _dominance(blks, preds)
+                    if not fvars_isdisjoint(x):
+                        for w in x[1:]:
+                            if w in fvars: bad.add(w)
+                if need_cfg and not blks: break
+                cand = fvars - bad
+                if not cand: break
+                if dominates is None:
+                    dominates = (lambda a_, b_: True) if len(blks) == 1 else _dominance(blks, preds)
                 good, remap = set(), {}
-                for v in fvars - bad:
-                    ls = loads.get(v, [])
+                for v in cand:
+                    ls = loads.get(v)
                     if v not in stores:
                         if not ls: good.add(v)
                         continue
                     sblk, sidx, val = stores[v]
-                    if all(dominates(sblk, lblk) and (lblk != sblk or lidx > sidx) for lblk, lidx, _ in ls):
+                    if not ls or all((lblk == sblk and lidx > sidx) or (lblk != sblk and dominates(sblk, lblk)) for lblk, lidx, _ in ls):
                         good.add(v)
-                        for _, _, lres in ls: remap[lres] = val
+                        if ls:
+                            for _, _, lres in ls: remap[lres] = val
                 if not good: break
-                for k in list(remap):
-                    v = remap[k]
-                    while v in remap: v = remap[v]
-                    remap[k] = v
-                out = []
+                if remap:
+                    for k in list(remap):
+                        v = remap[k]
+                        while v in remap: v = remap[v]
+                        remap[k] = v
+                out = []; out_append = out.append
                 for x in body:
                     op = x[0] & 0xffff
                     if op == OP_VARIABLE and x[2] in good: continue
                     if op == OP_STORE and len(x) == 3 and x[1] in good: continue
                     if op == OP_LOAD and len(x) == 4 and x[3] in good: continue
                     if remap: _remap_operands(x, remap)
-                    out.append(x)
-                m.ins[a:e + 1] = out
-                m.ins = [y for y in m.ins if not (y[0] & 0xffff in (OP_NAME, OP_DECORATE) and y[1] in good)]
+                    out_append(x)
+                body = out
+                all_good |= good
+                changed_fn = True
+            if changed_fn: new_bodies[a] = (e, body)
+        if not new_bodies: return
+        rebuilt = [y for y in ins[:first_fn] if not ((y[0] & 0xffff) in (OP_NAME, OP_DECORATE) and y[1] in all_good)]
+        pos = first_fn
+        for a, e in fn_spans:
+            if a > pos: rebuilt.extend(ins[pos:a])
+            rebuilt.extend(new_bodies[a][1] if a in new_bodies else ins[a:e + 1])
+            pos = e + 1
+        if pos < n_ins: rebuilt.extend(ins[pos:])
+        m.ins = rebuilt
         m.index()
     _promote()
-    simplify_helpers(m)
-    _promote()
+    if simplify_helpers(m): _promote()
 
 
 def hmma_helper(m):

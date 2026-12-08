@@ -145,6 +145,20 @@ class SpirvValLib:
         return (msg.splitlines() or ['spirv-val failed'])[0] if msg is not None else None
 
 
+def find_spirv_val_lib():
+    """Locate libSPIRV-Tools-shared (.so / .dylib) when available on this machine, so desktop builds validate in-process via ctypes without spawning spirv-val per module"""
+    import ctypes.util
+    cands = ['/usr/lib64/libSPIRV-Tools-shared.so', '/usr/lib/x86_64-linux-gnu/libSPIRV-Tools-shared.so', '/usr/lib/aarch64-linux-gnu/libSPIRV-Tools-shared.so',
+             '/usr/lib/libSPIRV-Tools-shared.so', '/opt/homebrew/lib/libSPIRV-Tools-shared.dylib', '/usr/local/lib/libSPIRV-Tools-shared.dylib']
+    found = ctypes.util.find_library('SPIRV-Tools-shared')
+    if found and found not in cands: cands.append(found)
+    for p in cands:
+        if os.path.sep in p and not os.path.exists(p): continue
+        try: return SpirvValLib(p)
+        except OSError: continue
+    return None
+
+
 def spirv_validator(path):
     """→ a function SPIR-V bytes → None when valid for Vulkan 1.3, else the first error line: SPIRV-Tools in this process (a .so / .dylib), else spirv-val as a program"""
     if is_lib(path): return SpirvValLib(path)
@@ -345,13 +359,18 @@ if f'"{CHAIN}"' not in open(dmsh_chain.HEADER).read(): sys.exit(f'[RED] {dmsh_ch
 if committed_version() != VKV or committed_version('DMSH_VK_ABI') != delta.abi_digest():
     sys.exit(f'[RED] {HEADER_VK} does not hold the current Vulkan library version {VKV} and ABI {delta.abi_digest()}: run vk_android_build.py --header and commit it')
 ABI = delta.abi_digest()
-SPIRV_VAL = os.environ.get('SPIRV_VAL') or shutil.which('spirv-val')
-if not SPIRV_VAL: sys.exit('[RED] no spirv-val (SPIRV-Tools: brew install spirv-tools, or micromamba install -c conda-forge spirv-tools)')
-VALIDATE = spirv_validator(SPIRV_VAL); VAL_ID = VALIDATE.version   # in each result's stamp: another validator builds the results again
+SPIRV_VAL = os.environ.get('SPIRV_VAL')
+VALIDATE = spirv_validator(SPIRV_VAL) if SPIRV_VAL else (find_spirv_val_lib() or ((p := shutil.which('spirv-val')) and spirv_validator(p)))
+if not VALIDATE: sys.exit('[RED] no spirv-val (SPIRV-Tools: brew install spirv-tools, or micromamba install -c conda-forge spirv-tools)')
+VAL_ID = VALIDATE.version   # in each result's stamp: another validator builds the results again
 XLATE = os.environ.get('XLATE', os.path.join(dmsh_chain.XLATE_DIR, 'dmsh_xlate'))
 XLATE_LIB = XlateLib(XLATE) if is_lib(XLATE) else None
 WORKER = globals().get("VK_BUILD_WORKER")   # set when this run is one of the build's worker interpreters (DMSH_VK_PROCS, Pool below)
-_bad = [] if WORKER else check_translator(XLATE_LIB)   # (the parent checked the same translator)
+PROC_WORKER = os.environ.get('VK_BUILD_PROC_WORKER')   # set when this run is a child worker process on desktop (ProcPool below)
+if PROC_WORKER:
+    _PROTO_OUT = sys.stdout
+    sys.stdout = open(os.devnull, 'w')
+_bad = [] if (WORKER or PROC_WORKER) else check_translator(XLATE_LIB)   # (the parent checked the same translator)
 if _bad: sys.exit('\n'.join('[RED] translator does not match the lock file: ' + b for b in _bad))
 GAME = dmsh_chain.load_game(); INPUTS = dmsh_chain.inputs(GAME)
 import dmsh_facts
@@ -549,7 +568,7 @@ CAP_FLAGS = {'Float64': None, 'GeometryShaderPassthroughNV': 'F_NV_PASSTHROUGH',
              'FragmentShaderSampleInterlockEXT': 'F_INTERLOCK', 'FragmentShaderShadingRateInterlockEXT': 'F_INTERLOCK'}
 
 
-def facts_of(key, stage, m, job, res):
+def facts_of(key, stage, m, job, res, iout=None):
     caps = sorted(spv.CAPS.get(c, str(c)) for c in set(m.caps))
     f = 0
     if job.get('early_fragment_tests'): f |= VK['F_EARLY_Z']
@@ -566,7 +585,7 @@ def facts_of(key, stage, m, job, res):
     def ty(t):
         it = m.int_type(m.scalar_of(t))
         return VK['TYPE_FLOAT'] if not it else VK['TYPE_SINT'] if it[1] else VK['TYPE_UINT']
-    iout = spv.int_outputs(m) if stage == 'ps' else set()
+    if iout is None: iout = spv.int_outputs(m) if stage == 'ps' else set()
     if iout - {l for l, t in fout.items() if ty(t) != VK['TYPE_FLOAT']}: f |= VK['F_INT_OUT']
     return {'flags': f, 'caps': caps, 'exts': sorted(set(m.exts)), 'vin': {l: ty(t) for l, t in vin.items()}, 'fout': {l: ty(t) for l, t in fout.items()},
             'hmma_fns': sorted(n for n in fn if 'mma' in n.lower())}
@@ -645,20 +664,20 @@ def finish(key, w, job, c1):
         gl = any(d.get(spv.DEC_SPEC_ID) == [VK['SPEC_GL_DEPTH']] for d in m.decos.values())
     alpha = stage == 'ps' and spv.alpha_test(m, VK['SPEC_ALPHA_FUNC'])
     mods = [(VK['MOD_BASE'], m.data())]
-    uint_mask = 0
+    uint_mask, iout = 0, None
     if stage == 'ps':   # the variants of the same module (dmsh_abi_vk.h DMSH_VK_MOD_*)
-        mods_, uint_mask = ps_variants(key, m)
+        mods_, uint_mask, iout = ps_variants(key, m)
         mods += mods_
     if stage == 'cs':   # its subgroup shuffles through workgroup memory, for drivers without an arbitrary-index shuffle instruction (vk_android_spv.py shuffle_lds)
-        x = spv.Module(m.data())
+        x = m.clone()
         if spv.shuffle_lds(x, VK['SHARED_MAX']): mods.append((VK['MOD_SHUFFLE_LDS'], x.data()))
     if stage == 'vs' and job.get('tf'):   # transform feedback capture (vk_android_spv.py tf_capture)
-        x = spv.Module(m.data())
+        x = m.clone()
         if spv.tf_capture(x, job['tf']): mods.append((VK['MOD_TF'], x.data()))
     for variant, data in mods:
         err = validate(data, w, f'{key}_{variant}')
         if err: return 'spirv-val failed', err, None
-    fa = facts_of(key, stage, m, job, res)
+    fa = facts_of(key, stage, m, job, res, iout)
     if hmma: fa['flags'] |= VK['F_HMMA']; fa['hmma_fns'] = [spv.HMMA_NAME]   # (lowered: the helper function is gone)
     if gl: fa['flags'] |= VK['F_GL_DEPTH']
     if alpha: fa['flags'] |= VK['F_ALPHA_TEST']
@@ -682,20 +701,21 @@ def finish(key, w, job, c1):
 def ps_variants(key, m):
     """A pixel shader's extra modules (dmsh_build.py fs_uint / fs_dual on SPIR-V): MOD_UINT when it writes an output from integer bits or only constants (a clear into an
     integer target), MOD_UINT_MIXED when it also writes float outputs (uint_mask: the integer ones), MOD_DUAL for the profile's dual_want.tsv shaders writing exactly
-    colours 0 and 1. → ([(variant, SPIR-V)], uint_mask)"""
+    colours 0 and 1. → ([(variant, SPIR-V)], uint_mask, int_outputs)"""
     out, mask = [], 0
     fl = {l for l, (_, t) in m.io(spv.SC_OUTPUT).items() if not m.int_type(m.scalar_of(t))}
-    from_int = spv.int_outputs(m) & fl
+    iout = spv.int_outputs(m)
+    from_int = iout & fl
     if from_int or spv.const_written_outputs(m):
-        u = spv.Module(m.data())
+        u = m.clone()
         if spv.retype_outputs(u, fl): out.append((VK['MOD_UINT'], u.data()))
         if from_int and fl - from_int:
-            u = spv.Module(m.data()); done = spv.retype_outputs(u, from_int)
+            u = m.clone(); done = spv.retype_outputs(u, from_int)
             if done: out.append((VK['MOD_UINT_MIXED'], u.data())); mask = sum(1 << l for l in done if l < 8)
     if key in DUAL_WANT:
-        d = spv.Module(m.data())
+        d = m.clone()
         if spv.dual_source(d): out.append((VK['MOD_DUAL'], d.data()))
-    return out, mask
+    return out, mask, iout
 
 
 def key_int(k): return int(k, 16)
@@ -994,11 +1014,13 @@ def run_batch(batch, count=True):
     if r.returncode not in (0, 1):   # the translator itself failed (killed, crashed): nothing of this batch is a result
         shutil.rmtree(bd, ignore_errors=True)
         raise RuntimeError(f'translator exit code {r.returncode} on {len(batch)} shaders from {batch[0]}: ' + (r.stderr.strip().splitlines() or [''])[-1][:200])
+    tmps = []
     for key in batch:
         if stopped(): break   # a worker told to stop (Pool.close): the shaders left have no result, a rerun translates them
         res = fin(key, bd, jobs[key], c1s[key], xerr)
         if res[1] == 'translation failed' and key not in xerr: continue   # neither a module nor the translator's reason: not a result (a rerun translates it again)
-        write_result(key, *res[1:], PS_INPUTS.get(key) if STAGE_OF[key] != 'vs' else None)
+        tmps.append((write_result(key, *res[1:], PS_INPUTS.get(key) if STAGE_OF[key] != 'vs' else None, sync=False), key))
+    sync_results(tmps)
     shutil.rmtree(bd, ignore_errors=True)
     if count: progress('translate', len(batch))
 
@@ -1070,6 +1092,36 @@ if WORKER:
         for fd in fds.values(): os.close(fd)
 
     serve()
+    raise SystemExit(0)
+
+
+if PROC_WORKER:
+    def serve_proc():
+        global w, _rec
+        w = PROC_WORKER
+        proto_out = _PROTO_OUT
+        fds, at = {}, {}
+        def rec(name, k):
+            off, n = at[(name, k)]
+            if name not in fds: fds[name] = os.open(os.path.join(dm_dir, name), os.O_RDONLY)
+            return os.pread(fds[name], n, off)
+        _rec = rec
+        proto_out.write(worker_message('ready', 0) + '\n'); proto_out.flush()
+        for line in sys.stdin:
+            line = line.strip()
+            if not line: continue
+            n, batch, where, ps_in = json.loads(line)
+            try:
+                for key, (name, k, off, ln) in where.items(): loc[key] = (name, k); at[(name, k)] = (off, ln)
+                if ps_in: PS_INPUTS.update((p, set(v)) for p, v in ps_in.items())
+                run_batch(batch, count=False)
+                proto_out.write(worker_message('ok', n) + '\n'); proto_out.flush()
+            except BaseException as e:
+                import traceback
+                proto_out.write(worker_message('err', n, f'{type(e).__name__}: {e}\n' + ''.join(traceback.format_exception(e))[-1500:]) + '\n'); proto_out.flush()
+        for fd in fds.values(): os.close(fd)
+
+    serve_proc()
     raise SystemExit(0)
 
 
@@ -1184,10 +1236,19 @@ if _wk: w = tempfile.mkdtemp(prefix='dmshvk_', dir=_wk)
 else:   # in the result folder: a killed build's leftovers go with the next run
     w = os.path.join(RES, '.work'); shutil.rmtree(w, ignore_errors=True); os.makedirs(w)
 # DMSH_VK_PROCS worker interpreters (default 1: this process's threads only). Workers need the library forms of the translator and the validator: a sub-interpreter
-# may not start programs. Each worker runs J / PROCS threads (at least one)
-PROCS = max(1, int(os.environ.get('DMSH_VK_PROCS') or '1'))
+# may not start programs. Each worker runs J / PROCS threads (at least one). On desktop (not Android), when the translator or validator is a program, ProcPool runs
+# child worker processes instead so the Python SPIR-V rewriter scales across CPU cores without GIL contention.
+_PROCS_ENV = os.environ.get('DMSH_VK_PROCS')
+_DESKTOP = not os.environ.get('ANDROID_ROOT') and sys.platform != 'android'
+PROCS = max(1, int(_PROCS_ENV or '1'))
+PROC_PROCS = 1
 if PROCS > 1 and not (XLATE_LIB and isinstance(VALIDATE, SpirvValLib)):
-    print(f'DMSH_VK_PROCS={PROCS}: the translator or the validator is a program, which a worker interpreter cannot start: threads of this process only', flush=True); PROCS = 1
+    if _DESKTOP:
+        PROC_PROCS, PROCS = PROCS, 1
+    else:
+        print(f'DMSH_VK_PROCS={PROCS}: the translator or the validator is a program, which a worker interpreter cannot start: threads of this process only', flush=True); PROCS = 1
+elif not _PROCS_ENV and _DESKTOP and not (XLATE_LIB and isinstance(VALIDATE, SpirvValLib)):
+    PROC_PROCS = max(1, min(os.cpu_count() or 1, NJ))
 WORKER_SETUP = '''if 1:
     import json, os, sys
     sys.argv, sys.path[:] = json.loads(argv), json.loads(path)
@@ -1309,6 +1370,91 @@ def close_pool():
     POOL.clear()
 
 
+class ProcPool:
+    """n child worker processes on desktop (serve_proc): each runs one batch at a time with its own Python GIL and reads package records by offset"""
+    def __init__(self, n):
+        self.n, self.procs, self.closed = n, [], False
+        script = os.path.join(HERE, 'vk_android_win.py') if (os.name == 'nt' or sys.platform.startswith('linux')) else os.path.abspath(__file__)
+        env = dict(os.environ, VK_BUILD_PROC_WORKER=w, J='1', DMSH_VK_PROCS='1')
+        cmd = [sys.executable, script, '--target', 'vulkan', dm_dir, cache_root]
+        try:
+            for _ in range(n):
+                p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+                self.procs.append(p)
+            for p in self.procs:
+                line = p.stdout.readline()
+                if not line: raise WorkerSetupFailed(f'worker exited with code {p.wait()}')
+                kind, _, text = json.loads(line)
+                if kind != 'ready': raise WorkerSetupFailed(text or kind)
+        except Exception as e:
+            self.close()
+            raise WorkerSetupFailed(f'{type(e).__name__}: {e}') from e
+        except BaseException:
+            self.close(); raise
+
+    def run(self, batches, count):
+        import queue
+        q = queue.Queue()
+        for idx, b in enumerate(batches): q.put((idx, b))
+        err = []
+        def feed(p):
+            while not err:
+                try: idx, b = q.get_nowait()
+                except queue.Empty: return
+                where = {}
+                for k in b:
+                    name, i = loc[k]; offs = packs[name][1]
+                    where[k] = [name, i, offs[i], offs[i + 1] - offs[i]]
+                ps_in = {pk: sorted(PS_INPUTS[pk]) for k in b for pk in PAIRS.get(k, ()) if pk in PS_INPUTS} if STAGE_OF[b[0]] == 'vs' else None
+                try:
+                    p.stdin.write(json.dumps([idx, b, where, ps_in]) + '\n'); p.stdin.flush()
+                    line = p.stdout.readline()
+                    if not line: err.append(RuntimeError(f'shader worker ended (exit {p.poll()}) on batch from {b[0]}')); return
+                    kind, _, text = json.loads(line)
+                    if kind != 'ok': err.append(RuntimeError(f'shader worker, the batch from {b[0]}: {text or kind}')); return
+                except BaseException as e:
+                    err.append(e); return
+                if count: progress('translate', len(b))
+        ts = [threading.Thread(target=feed, args=(p,)) for p in self.procs]
+        for t in ts: t.start()
+        for t in ts:
+            while t.is_alive(): t.join(0.1)
+        if err: raise err[0]
+
+    def close(self):
+        if self.closed: return
+        self.closed = True
+        for p in self.procs:
+            try:
+                if p.stdin: p.stdin.close()
+            except OSError: pass
+        for p in self.procs:
+            try: p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                p.terminate()
+                try: p.wait(timeout=2)
+                except subprocess.TimeoutExpired: p.kill()
+
+
+PROC_POOL = []
+
+
+def proc_pool_for(nbatches):
+    if not PROC_POOL and (PROC_PROCS < 2 or nbatches < 2): return None
+    if not PROC_POOL:
+        try:
+            PROC_POOL.append(ProcPool(min(PROC_PROCS, nbatches)))
+            print(f'shader workers: {PROC_POOL[0].n} processes', flush=True)
+        except WorkerSetupFailed as e:
+            print(f'[RED] shader worker processes (DMSH_VK_PROCS={PROC_PROCS}) did not start ({e}): threads of this process only', flush=True); PROC_POOL.append(None)
+    return PROC_POOL[0]
+
+
+def close_proc_pool():
+    if PROC_POOL and PROC_POOL[0]: PROC_POOL[0].close()
+    PROC_POOL.clear()
+
+
 def translate_keys(ks, count=True):
     """Translate the shaders ks (pixel shaders first, then the vertex shaders their inputs pad) and write their result files"""
     for _phase in ([k for k in ks if STAGE_OF[k] != 'vs'], [k for k in ks if STAGE_OF[k] == 'vs']):
@@ -1330,7 +1476,7 @@ def translate_keys(ks, count=True):
                         PS_INPUTS[k] = set(spv.Module(delta.spirv(stored_bytes(_b[2]), _b[3], zstd)).io(spv.SC_INPUT))
         batches = [_phase[i:i + BATCH] for i in range(0, len(_phase), BATCH)]
         if not batches: continue
-        pool = pool_for(-(-len(ks) // BATCH))
+        pool = pool_for(-(-len(ks) // BATCH)) or proc_pool_for(-(-len(ks) // BATCH))
         if pool: pool.run(batches, count); continue
         with cf.ThreadPoolExecutor(NJ) as ex:
             for _ in ex.map(lambda b: run_batch(b, count), batches): pass
@@ -1359,7 +1505,7 @@ try:   # the package descriptors are closed however the translation ends (the ph
         results, _cut = read_all()
         if _cut: sys.exit(f'[RED] {len(_cut)} result files are still cut short after translating them again (from {result_path(_cut[0])}): the storage does not keep whole files')
 finally:
-    close_pool(); close_packs()
+    close_proc_pool(); close_pool(); close_packs()
 shutil.rmtree(w, ignore_errors=True)
 progress('library')
 _bad = [r for r in results if r[1] != 'ok']
