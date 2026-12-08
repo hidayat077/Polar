@@ -215,6 +215,7 @@ typedef struct GSwap {
     uint32_t real_of[GMAX];   // the real image index the guest's slot i was acquired with; UINT32_MAX while the slot is not acquired (awaiting its present)
     VkExtent2D rext;   // extent of the real swapchain last made (the window size; the guest's extent is ci.imageExtent)
     int blit;   // 1 when the guest format can be blit-scaled linearly, -1 when it cannot (centre-crop copy then); 0 = not yet asked
+    uint8_t cleared[GMAX]; uint32_t last_dx, last_dy, last_dw, last_dh;   // black bars cleared once per real image unless the dst rect changes
     uint32_t family; VkQueue cq; VkCommandPool pool; VkCommandBuffer cb[GMAX];
 } GSwap;
 static GSurf *surfaces; static GSwap *swaps;
@@ -261,7 +262,7 @@ static VkResult surface(VkInstance instance, const VkViSurfaceCreateInfoNN *in, 
 // The real swapchain's images, semaphores, the copies' command buffers; under present_mu
 static void swap_drop_real(GSwap *s) {
     for (uint32_t i = 0; i < s->n; i++) if (s->busy[i]) { FP_IN; fpreal_vkWaitForFences(s->dev, 1, &s->done[i], VK_TRUE, UINT64_MAX); FP_OUT; s->busy[i] = 0; }
-    for (uint32_t i = 0; i < GMAX; i++) { s->img[i] = VK_NULL_HANDLE; s->real_of[i] = UINT32_MAX; }   // the semaphores stay: a failed present still waits on its semaphore, and they serve the next swapchain
+    for (uint32_t i = 0; i < GMAX; i++) { s->img[i] = VK_NULL_HANDLE; s->real_of[i] = UINT32_MAX; s->cleared[i] = 0; }   // the semaphores stay: a failed present still waits on its semaphore, and they serve the next swapchain
     if (s->real) real_vkDestroySwapchainKHR(s->dev, s->real, NULL);
     s->real = VK_NULL_HANDLE; s->nreal = 0; s->epoch = 0;
 }
@@ -625,7 +626,6 @@ static VkResult copy_submit(GSwap *s, VkQueue q, uint32_t i, uint32_t j, const V
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     px_vkBeginCommandBuffer(cb, &bi);
     barrier(cb, s->proxy[i], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    barrier(cb, s->img[j], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     {   // aspect-fit the source rect into the window-sized real image, centred; black outside it
         uint32_t sw = s->ci.imageExtent.width, sh = s->ci.imageExtent.height;
         int32_t sx = 0, sy = 0;
@@ -635,9 +635,21 @@ static VkResult copy_submit(GSwap *s, VkQueue q, uint32_t i, uint32_t j, const V
         if ((uint64_t)rw * sh <= (uint64_t)rh * sw) { dw = rw; dh = (uint32_t)((uint64_t)sh * rw / sw); } else { dh = rh; dw = (uint32_t)((uint64_t)sw * rh / sh); }
         if (!dw) dw = 1; if (!dh) dh = 1;
         uint32_t dx = (rw - dw) / 2, dy = (rh - dh) / 2;
-        VkClearColorValue black = {0};
-        VkImageSubresourceRange full = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        px_vkCmdClearColorImage(cb, s->img[j], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &full);
+        if (dx != s->last_dx || dy != s->last_dy || dw != s->last_dw || dh != s->last_dh) {
+            memset(s->cleared, 0, sizeof s->cleared); s->last_dx = dx; s->last_dy = dy; s->last_dw = dw; s->last_dh = dh;
+        }
+        int has_bars = dx > 0 || dy > 0 || dw < rw || dh < rh;
+        int need_clear = has_bars && !s->cleared[j];
+        // Clear black bars once per swapchain image instead of rewriting the full 2400x1080 image every frame (~600 MB/s saved).
+        // When keeping previous bars, transition from PRESENT_SRC_KHR so TBDR drivers preserve the bar pixels.
+        barrier(cb, s->img[j], (has_bars && s->cleared[j]) ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        if (need_clear) {
+            VkClearColorValue black = {0};
+            VkImageSubresourceRange full = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            px_vkCmdClearColorImage(cb, s->img[j], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &full);
+            s->cleared[j] = 1;
+        }
         if (dw == sw && dh == sh) {
             VkImageCopy rg = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffset = {sx, sy, 0},
                               .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffset = {(int32_t)dx, (int32_t)dy, 0}, .extent = {sw, sh, 1}};
@@ -785,7 +797,7 @@ enum { BC_STATE_LAYERS = 8, BC_STATE_MIPS = 16 };
 typedef struct { uint64_t h; int fmt, unorm, mip; uint32_t w, h_px, layers, usage; uint8_t state[BC_STATE_LAYERS][BC_STATE_MIPS]; } bc_img_t;
 typedef struct { uint64_t buf, mem, off; void *dev; } bc_buf_t;
 typedef struct { uint64_t mem, off, size; void *ptr; } bc_map_t;
-static bc_img_t *bc_imgs; static unsigned bc_nimg, bc_capimg;
+static bc_img_t *bc_imgs; static unsigned bc_nimg, bc_capimg; static _Atomic unsigned bc_img_count;
 static bc_buf_t *bc_bufs; static unsigned bc_nbuf, bc_capbuf;
 static bc_map_t *bc_maps; static unsigned bc_nmap, bc_capmap;   // the guest's own vkMapMemory mappings (read for BC staging; never map/unmap guest memory ourselves -- unmapping it under the guest crashed it at the next staging write)
 static int bc_unorm_equiv(int fmt) {
@@ -815,17 +827,17 @@ static VkResult na_vkCreateImage(void *d, const void *ci_, const void *a, void *
         r = na_real_vkCreateImage(d, &ci2, NULL, o);
         if (r != VK_SUCCESS) r = na_real_vkCreateImage(d, ci, NULL, o), unorm = 0;   // the driver refused the replacement: keep the guest's image
     } else r = na_real_vkCreateImage(d, ci, NULL, o);
-    if (r == VK_SUCCESS) {
+    if (r == VK_SUCCESS && (unorm || (ci->mipLevels > 1 && (ci->usage & VK_IMAGE_USAGE_SAMPLED_BIT)))) {
         uint64_t h = (uint64_t)(uintptr_t)*(VkImage *)o;
         pthread_mutex_lock(&bc_mu);
         unsigned i = 0; while (i < bc_nimg && bc_imgs[i].h != h) i++;
         if (i == bc_nimg) {
             if (bc_nimg == bc_capimg) {
-                unsigned nc = bc_capimg ? bc_capimg * 2 : 256;
+                unsigned nc = bc_capimg ? bc_capimg * 2 : 64;
                 bc_img_t *nb = realloc(bc_imgs, nc * sizeof *nb);
                 if (nb) { bc_imgs = nb; bc_capimg = nc; }
             }
-            if (bc_nimg < bc_capimg) bc_nimg++;
+            if (bc_nimg < bc_capimg) { bc_nimg++; atomic_store_explicit(&bc_img_count, bc_nimg, memory_order_release); }
         }
         if (i < bc_capimg) {
             memset(&bc_imgs[i], 0, sizeof bc_imgs[i]);
@@ -842,9 +854,9 @@ static VkResult na_vkCreateImage(void *d, const void *ci_, const void *a, void *
 static na_destroy_fn na_real_vkDestroyImage, na_real_vkDestroyBuffer, na_real_vkFreeMemory;
 static void na_vkDestroyImage(void *d, uint64_t h, const void *a) {
     (void)a;
-    if (h) {
+    if (h && atomic_load_explicit(&bc_img_count, memory_order_acquire)) {
         pthread_mutex_lock(&bc_mu);
-        for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == h) { bc_imgs[i] = bc_imgs[--bc_nimg]; break; }
+        for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == h) { bc_imgs[i] = bc_imgs[--bc_nimg]; atomic_store_explicit(&bc_img_count, bc_nimg, memory_order_release); break; }
         pthread_mutex_unlock(&bc_mu);
     }
     na_real_vkDestroyImage(d, h, NULL);
@@ -1027,7 +1039,7 @@ static void bc_decode_block(const uint8_t *b, int fmt, uint8_t px[16][4]) {
 }
 typedef struct { VkDevice dev; VkFence fence; unsigned refs; int signaled; } bc_fence_t;
 typedef struct { VkBuffer buf; VkDeviceMemory mem; VkDevice dev; VkCommandBuffer cb; bc_fence_t *fence; } bc_stage_t;   // cb: the guest command buffer the copy was recorded into; fence == NULL until that cb is submitted
-static bc_stage_t *bc_stages; static unsigned bc_nstage, bc_capstage;
+static bc_stage_t *bc_stages; static unsigned bc_nstage, bc_capstage; static _Atomic unsigned bc_stage_count;
 static int bc_memtype(void) {
     static int t = -1;
     if (t >= 0 || !last_physical) return t;
@@ -1088,6 +1100,7 @@ static void bc_reap(unsigned max_submitted) {
             if (bc_stages[i].fence) { if (!wait_bf) wait_bf = bc_stages[i].fence; nsub++; }
             i++;
         }
+        atomic_store_explicit(&bc_stage_count, bc_nstage, memory_order_release);
         if (!nbatch && max_submitted && nsub > max_submitted && wait_bf) wait_bf->refs++; else wait_bf = NULL;
         pthread_mutex_unlock(&bc_mu);
         for (unsigned i = 0; i < nbatch; i++) bc_stage_free(&batch[i]);
@@ -1102,6 +1115,7 @@ static void bc_reap(unsigned max_submitted) {
     }
 }
 static void bc_retire_submit(VkQueue q, const VkSubmitInfo *subs, uint32_t nsubs) {
+    if (!atomic_load_explicit(&bc_stage_count, memory_order_acquire)) return;
     // One shared fence per submit carrying any unsubmitted staging command buffers: an empty submit enqueued immediately after on
     // the same queue signals strictly after every buffer in subs completes. Never retire staging whose cb has not been submitted.
     VkDevice dev = NULL;
@@ -1138,7 +1152,7 @@ static void bc_stage_push(VkDevice dev, VkCommandBuffer cb, VkBuffer buf, VkDevi
         bc_stage_t *nb = realloc(bc_stages, nc * sizeof *nb);
         if (nb) { bc_stages = nb; bc_capstage = nc; }
     }
-    if (bc_nstage < bc_capstage) bc_stages[bc_nstage++] = (bc_stage_t){buf, mem, dev, cb, NULL};
+    if (bc_nstage < bc_capstage) { bc_stages[bc_nstage++] = (bc_stage_t){buf, mem, dev, cb, NULL}; atomic_store_explicit(&bc_stage_count, bc_nstage, memory_order_release); }
     pthread_mutex_unlock(&bc_mu);
     bc_reap(0);
 }
@@ -1384,7 +1398,7 @@ static PFN_vkCmdPipelineBarrier real_pipeline_barrier;
 static void guest_vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage, VkDependencyFlags flags,
                                        uint32_t nm, const VkMemoryBarrier *mb, uint32_t nb, const VkBufferMemoryBarrier *bb,
                                        uint32_t ni, const VkImageMemoryBarrier *ib) {
-    if (ni && ib && bc_nimg) {
+    if (ni && ib && atomic_load_explicit(&bc_img_count, memory_order_acquire)) {
         pthread_mutex_lock(&bc_mu);
         for (uint32_t k = 0; k < ni; k++) {
             uint64_t h = (uint64_t)(uintptr_t)ib[k].image;

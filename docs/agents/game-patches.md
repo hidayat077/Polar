@@ -71,6 +71,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | Mario Kart World camera and 2D layer aspect callback in main 1.8.0 | rendering | blocked: one build on hand; the aspect stores and the getter calls could be found by function fingerprint | judgement | 1 | [Mario Kart World](../../dm/games/0400C3F00006E000/README.md) | the callback reads sead's PerspectiveProjection fields and nn::ui2d's DrawInfo matrix, the same in every title of this engine, but its five gates (two camera aspect stores, two projection getter calls and one rows read) are fixed addresses of this build |
 | `build` → `game` | Mario Tennis Fever scene size callback (Phone 540p), frame skip callback and camera and 2D layer aspect callback in nro0 1.1.1 | rendering | blocked: one build on hand; the join of the size function (the 4/5 and 2/3 multiplies after GetCurrentGraphicsScale) and the layout setter (its two aspect stores into the camera array) could be found by function fingerprint | judgement | 1 | [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md) | the size callback writes the scene's size record the game's own size function fills, the frame skip callback the game's draw flag after reading its job table, and the aspect callback the camera aspect its display layout setter stores, the fovy its projection builders load and the layout projection its setup copies; all are layouts of this build at fixed gate addresses (the two nn::ui2d sites are SDK code) |
 | `build` → `game` | Max Resolution: optional full-scale dynamic resolution path | rendering | blocked: one full build ID and branch verified | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | the title has its own dynamic resolution controller and full-scale branch |
+| `build` → `game` | Mewgenics Android perf defaults (2x MSAA, 0.75 render_scale) in main v0 | rendering | blocked: one build on hand; future updates require offset and original-word verification | judgement | 1 | [Mewgenics](../../dm/games/04009B802881A000/README.md) | Mewgenics hardcodes 4x MSAA and 1.0 render_scale at fixed instructions in main v0 with no in-game AA setting; both instructions are validated before patching |
 | `build` → `game` | model LOD distance: LodStartDistCoef and MaxLevelDistScale scaled (Game settings > Advanced > Model detail distance, DM_OOT_LOD_SCALE) | frame rate | blocked: one build on hand; the gate and the manager offsets are this build's, the LOD function could be found by fingerprint (its ModelLodParam handle +0xd50) | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | a per-game rule because no general one can do it: the game picks each model's LOD level from its own distance and parameters, the host sees only draw calls; one gate on the scene manager's per-frame view update writes the two shared inputs |
 | `build` → `game` | movie player: the plain player instead of the NDVE-enhanced one | frame rate | blocked: one build on hand; the faster tensor path is translator work (docs/reference/shaders.md, Ampere HMMA through simdgroup_matrix, Open) | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | a workaround: the tensor network costs 47.5 ms of GPU a movie frame; a function fingerprint could carry it over updates, and once the translator keeps LDSM / MOVM / HMMA chains in matrices the cut can go |
 | `build` → `game` | Ocarina of Time camera and 2D layer aspect callback, and foliage distance and fog callbacks, in main v131072 | rendering | blocked: one build on hand; the projection reads are plain sead code a function fingerprint could find | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | the aspect callback reads sead's PerspectiveProjection fields, the same in every title of this engine, but its eight gates (five cameras, the HUD canvas, the movie viewport and the save picture) are fixed addresses of this build; the foliage callback's six gates are loads of the foliage update of this build, the fog callback's two gates the scene manager's loads of its sky in this build |
@@ -116,6 +117,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Mario Tennis Fever](#mario-tennis-fever) | 0 | 10 | 0 | 0 | 4 | `build` → `game` ×5 |
 | [METAL GEAR SOLID: Peace Walker - Master Collection Version (Game)](#metal-gear-solid-peace-walker---master-collection-version-game) | 0 | 0 | 3 | 0 | 0 | `game` |
 | [Metroid Dread](#metroid-dread) | 0 | 0 | 1 | 0 | 0 | `build` → unreviewed |
+| [Mewgenics](#mewgenics) | 0 | 0 | 0 | 0 | 1 | `build` → `game` |
 | [Minecraft Dungeons II](#minecraft-dungeons-ii) | 0 | 0 | 1 | 0 | 0 | `game` |
 | [Monster Hunter Rise](#monster-hunter-rise) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [NARUTO SHIPPUDEN™: Ultimate Ninja® STORM 3 Full Burst](#naruto-shippuden-ultimate-ninja-storm-3-full-burst) | 0 | 0 | 0 | 1 | 0 | `game` |
@@ -541,6 +543,15 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **2.1.0 `main`** `646761f6…` ([patches.py:30](../../dm/games/010093801237C000/patches.py#L30))
   - frame step `+0x119a320`: cutscene frame time: the audio clock only below a 60 fps target (state page target fps; 0 and 30 = the original predicate)
+
+### Mewgenics
+
+[Mewgenics](../../dm/games/04009B802881A000/README.md), `04009B802881A000`.
+
+- **`build` → `game`**, rendering, blocked: one build on hand; future updates require offset and original-word verification, judgement: Mewgenics Android perf defaults (2x MSAA, 0.75 render_scale) in main v0. Mewgenics hardcodes 4x MSAA and 1.0 render_scale at fixed instructions in main v0 with no in-game AA setting; both instructions are validated before patching
+
+- **1.1.21220 `main`** `2b5b50dd…`
+  - host [loader.c:963](../../dm/host/loader.c#L963): build check
 
 ### Minecraft Dungeons II
 

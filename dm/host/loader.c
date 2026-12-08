@@ -954,6 +954,37 @@ static uint8_t *module_mmap(const char *name, size_t len, int nro) {   // the ne
     return p;
 }
 
+// Mewgenics (Switch 2 / Ounce, build 2b5b50dd34e74ff21c7488a7507523bd) hardcodes 1920x1080 with 4x MSAA (main+0xa4235c: mov w8, #4)
+// and render_scale 1.0 (main+0xa422c0: mov x8, #0x3ff0000000000000), while every SWF shader writes gl_FragDepth (disabling Early-Z on
+// mobile tile-based GPUs). On Android, default to 2x MSAA and 0.75 render_scale (1440x810) to cut GMEM/fillrate/postprocess heat by ~70%
+// at full 60 fps; DM_MEW_MSAA (1/2/4) and DM_MEW_SCALE (0.5/0.6875/0.75/1.0) override if set. Build-ID and instruction-word gated.
+static void mew_perf_apply(module_t *m) {
+#ifdef __ANDROID__
+    if (strcmp(m->name, "main") || strcmp(m->build_id, "2b5b50dd34e74ff21c7488a7507523bd") || m->text_end <= 0xa42364) return;
+    uint32_t *w = (uint32_t *)m->base;
+    if (w[0xa4235c / 4] != 0x52800088u || w[0xa422c0 / 4] != 0xd2e7fe08u) return;
+    int msaa = 2;
+    const char *em = getenv("DM_MEW_MSAA");
+    if (em && *em) { int v = atoi(em); if (v == 1 || v == 2 || v == 4) msaa = v; }
+    const char *es = getenv("DM_MEW_SCALE");
+    uint32_t sc_ins = 0xd2e7fd08u; double sc_val = 0.75;   // 0x3fe8000000000000 = 0.75 (1440x810)
+    if (es && *es) {
+        double v = atof(es);
+        if (v >= 0.95) { sc_ins = 0xd2e7fe08u; sc_val = 1.0; }
+        else if (v >= 0.72) { sc_ins = 0xd2e7fd08u; sc_val = 0.75; }
+        else if (v >= 0.60) { sc_ins = 0xd2e7fcc8u; sc_val = 0.6875; }
+        else if (v > 0.0) { sc_ins = 0xd2e7fc08u; sc_val = 0.5; }
+    }
+    if (msaa == 2) w[0xa4235c / 4] = 0x52800048u;
+    else if (msaa == 1) w[0xa4235c / 4] = 0x52800028u;
+    w[0xa422c0 / 4] = sc_ins;
+    LOG("%s: Mewgenics Android perf: antialias 4x -> %dx, render_scale 1.0 -> %.4g (%dx%d)",
+        m->name, msaa, sc_val, (int)(1920.0 * sc_val), (int)(1080.0 * sc_val));
+#else
+    (void)m;
+#endif
+}
+
 // Seal the code area immediately after copying into anonymous pages (16 KB pages): [0, text_end) and the patch area are read-only+execute, and from then on any write to the code area crashes on the spot;
 // what lies between (ro and data on the same page can only go together) is writable
 static void map_image(module_t *m, const char *dir) {
@@ -970,7 +1001,7 @@ static void map_image(module_t *m, const char *dir) {
         if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + m->size));
         m->base = a + pre;
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
-        free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
+        free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); mew_perf_apply(m);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
         if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
@@ -981,7 +1012,7 @@ static void map_image(module_t *m, const char *dir) {
     m->size = (sz + 0x3FFF) & ~0x3FFFull;
     m->base = module_mmap(m->name, m->size, m->nro);   // the module arena (see above)
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
-    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
+    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); mew_perf_apply(m);
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;

@@ -31,12 +31,14 @@ Profile made from a survey of the user's own `.nup`, read in place through `dm/t
 | Setting | Where | Why |
 |---|---|---|
 | 12.125 GB guest layout with the 9 GB Ounce pool: `mem_reserve 0x308000000` (a 7.25 GB heap region beside the 4.375 GB alias region), `mem_alias 0x118000000`, `mem_stack 0x10000000`, `app_pool 0x240000000`, `sys_resource 0x4000000` | [`game.tsv`](game.tsv) | profile_guess's rules for a virtual-address-memory game that sets a heap on an Ounce `sdk`, with the block grown to the unclamped pool's heap request (0x1bc000000: total 9 GB − used − 2 GB at `main+0x1dedb4`); provisional until a `DM_REGIONS` run measures the alias reach |
+| `fps_limit 60` | [`game.tsv`](game.tsv) | paces guest Vulkan presents at 60 fps (`dm_fps_lock_tick`), so 120 Hz panels sleep cleanly between frames |
+| Android perf patch (`mew_perf_apply` in `dm/host/loader.c`) | build `2b5b50dd34e74ff21c7488a7507523bd` | lowers Mewgenics' hardcoded 4× MSAA (`main+0xa4235c`) to 2× MSAA and `render_scale` (`main+0xa422c0`) from 1.0 (1080p) to 0.75 (1440×810) on Android to cut tile-GPU GMEM/fillrate/postprocess heat at 60 fps; `DM_MEW_MSAA` (1/2/4) and `DM_MEW_SCALE` (0.5/0.6875/0.75/1.0) override |
 
-Not set yet (bring-up's to find): `pad_layout` (a 2D tactics game played with a cursor; the files alone do not decide the layout) and the frame-rate keys.
+Not set yet (bring-up's to find): `pad_layout` (a 2D tactics game played with a cursor; the files alone do not decide the layout).
 
 ## Open
 
-- Bring-up: the guest-Vulkan pass-through runs the game cleanly on device (2026-12-08, Turnip v27.0.0-R3, Snapdragon 870): `[mem] heap 6.94 GB`, SDL_GPU's probe/instance/device/swapchain all succeed, ~60 fps into gameplay (intro, title, save-data select, character select) with graphics clean. The system driver has no Vulkan 1.3 on this device (black screen), so Turnip is the only Android Vulkan path here. Touch coordinate scaling for Switch 2 (`1920×1080`) is fixed and awaits device retest.
+- Bring-up: the guest-Vulkan pass-through runs the game cleanly on device (2026-12-08, Turnip v27.0.0-R3, Snapdragon 870): `[mem] heap 6.94 GB`, SDL_GPU's probe/instance/device/swapchain all succeed, ~60 fps into gameplay (intro, title, save-data select, character select) with graphics clean. The system driver has no Vulkan 1.3 on this device (black screen), so Turnip is the only Android Vulkan path here. Touch coordinate scaling for Switch 2 (`1920×1080`) is device-verified (2026-12-08).
 - Memory: the alias reach (a `DM_REGIONS` run) is still unmeasured; the heap request is measured (see [Memory](#memory)).
 - iPhone: untested; no IPA has been built.
 
