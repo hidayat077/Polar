@@ -13,7 +13,7 @@
 #define QMAX 16
 #define PENDING_MAX 8   // packets in the decoder without a picture out before mavc_decode waits for one
 struct mavc {
-    uint8_t sps[512], pps[512]; int nsps, npps, dirty;
+    uint8_t sps[512], pps[512]; int nsps, npps, dirty, lsz;   // lsz: length-prefix size of the stream's NAL units (0 = none seen yet; Annex B packets leave it)
     AMediaCodec *c; int cw, chh; char name[64];
     nx_yuv_layout L; int bt709, full;
     struct { uint8_t *nv12; int w, h; int64_t pts; } q[QMAX]; int nq;
@@ -29,6 +29,7 @@ void mavc_drop(mavc *a) {
     a->nq = 0;
     if (a->c && (a->pending || a->eos_sent)) AMediaCodec_flush(a->c);   // the decoder's own pictures belong to the old position too; csd given at configure is sent again by MediaCodec
     a->pending = a->eos_sent = a->eos_done = 0;
+    a->lsz = 0;   // the framing is re-detected from the next csd / packets; the parameter sets stay (the stream's config, re-sent on reopen)
 }
 void mavc_free(mavc *a) { if (!a) return; mavc_drop(a); close_codec(a); free(a->au); free(a); }
 int mavc_queued(const mavc *a) { return a->nq; }
@@ -40,27 +41,61 @@ static void keep_ps(mavc *a, const uint8_t *nal, size_t n) {
     if ((size_t)*dn == n && !memcmp(dst, nal, n)) return;
     memcpy(dst, nal, n); *dn = (int)n; a->dirty = 1;
 }
-// NAL units of p: Annex B start codes, or else 4-byte lengths (as hle_movie_avc.c's each_nal)
+// NAL units of p: Annex B start codes (00 00 01 / 00 00 00 01, a few leading zeros allowed) or length-prefixed with the prefix size the stream uses (4 bytes as
+// before, 1-3 from an avcC length size or a parameter-set buffer). A length-prefixed stream is accepted only when it parses whole (every NAL header sane, at most
+// trailing zero padding after the last unit), so a prefix size is never guessed from a stream of another framing. A prefix size this decoder already knows wins
+// over the Annex B reading (a 4-byte length of 256-511 starts 00 00 01 xx, which is also a start code); an Annex B stream still parses when the known size does
+// not. lsz is the size already seen for this decoder (0 = none, reset by mavc_drop). Returns the framing used: 0 Annex B, >0 the prefix size, -1 nothing parsed
+// (as hle_movie_avc.c's each_nal)
 static size_t next_sc(const uint8_t *p, size_t n, size_t i) { for (; i + 3 <= n; i++) if (!p[i] && !p[i + 1] && p[i + 2] == 1) return i; return n; }
-static void each_nal(const uint8_t *p, size_t n, void (*fn)(void *, const uint8_t *, size_t), void *ctx) {
-    size_t s = next_sc(p, n, 0);
-    if (s < n && s <= 1) {
-        while (s < n) {
-            size_t b = s + 3, e = next_sc(p, n, b), end = e;
-            while (end > b && !p[end - 1]) end--;
-            if (end > b) fn(ctx, p + b, end - b);
-            s = e;
-        }
-    } else for (size_t i = 0; i + 4 <= n;) {
-        size_t len = (size_t)p[i] << 24 | (size_t)p[i + 1] << 16 | (size_t)p[i + 2] << 8 | p[i + 3]; i += 4;
-        if (!len || len > n - i) break;
+static int nal_hdr_ok(const uint8_t *p) { int t = p[0] & 31; return !(p[0] & 0x80) && t >= 1 && t <= 19; }   // forbidden_zero_bit clear, type in the defined/reserved range
+static int nal_len_ok(const uint8_t *p, size_t n, int lsz) {
+    size_t i = 0; int cnt = 0;
+    while (i < n) {
+        if (!p[i]) { int pad = 1; for (size_t k = i; k < n; k++) if (p[k]) { pad = 0; break; } if (pad) return cnt > 0; }
+        if (n - i <= (size_t)lsz) return 0;
+        size_t len = 0; for (int k = 0; k < lsz; k++) len = len << 8 | p[i++];
+        if (!len || len > n - i || !nal_hdr_ok(p + i)) return 0;
+        i += len; cnt++;
+    }
+    return cnt > 0;
+}
+static void each_len(const uint8_t *p, size_t n, void (*fn)(void *, const uint8_t *, size_t), void *ctx, int lsz) {   // the units of a validated length-prefixed stream
+    for (size_t i = 0; i + (size_t)lsz < n;) {
+        size_t len = 0; for (int k = 0; k < lsz; k++) len = len << 8 | p[i++];
+        if (!len || len > n - i) break;   // trailing zero padding (nal_len_ok accepted it): no more units
         fn(ctx, p + i, len); i += len;
     }
 }
+static int each_nal(const uint8_t *p, size_t n, void (*fn)(void *, const uint8_t *, size_t), void *ctx, int lsz) {
+    if (lsz >= 1 && lsz <= 4 && nal_len_ok(p, n, lsz)) { each_len(p, n, fn, ctx, lsz); return lsz; }   // the size this decoder already knows, before any start-code reading
+    size_t s = next_sc(p, n, 0), z = 0; while (z < s && z < n && !p[z]) z++;   // an Annex B stream's leading bytes are start-code zeros only (a length prefix's are not)
+    if (s < n && s <= 3 && z == s && s + 3 < n && nal_hdr_ok(p + s + 3)) {
+        int t = p[s + 3] & 31;   // a stream starts with a slice, a parameter set, SEI, an access unit delimiter or an SPS extension -- not filler (12), whose header
+        if (t == 1 || t == 2 || t == 3 || t == 4 || t == 5 || t == 6 || t == 7 || t == 8 || t == 9 || t == 13 || t == 19) {   // would also read as a 256-511 length prefix's last byte
+            while (s < n) {
+                size_t b = s + 3, e = next_sc(p, n, b), end = e;
+                while (end > b && !p[end - 1]) end--;
+                if (end > b) fn(ctx, p + b, end - b);
+                s = e;
+            }
+            return 0;
+        }
+    }
+    if (lsz < 1 || lsz > 4 || !nal_len_ok(p, n, lsz)) { lsz = 0; for (int k = 4; k >= 1; k--) if (nal_len_ok(p, n, k)) { lsz = k; break; } }
+    if (!lsz) return -1;
+    each_len(p, n, fn, ctx, lsz);
+    return lsz;
+}
 static void ps_only(void *ctx, const uint8_t *nal, size_t n) { int t = nal[0] & 31; if (t == 7 || t == 8) keep_ps(ctx, nal, n); }
-void mavc_param_sets(mavc *a, const uint8_t *p, size_t n) { each_nal(p, n, ps_only, a); }
+void mavc_param_sets(mavc *a, const uint8_t *p, size_t n) {   // a stream of (Annex B / length-prefixed) NAL units, or one raw parameter set (a Configure csd-0 / csd-1 without a prefix)
+    int l = each_nal(p, n, ps_only, a, a->lsz);
+    if (l > 0) a->lsz = l;
+    else if (l < 0 && n && nal_hdr_ok(p) && ((p[0] & 31) == 7 || (p[0] & 31) == 8)) keep_ps(a, p, n);
+}
 void mavc_avcc(mavc *a, const uint8_t *p, size_t n) {
     if (n < 7 || p[0] != 1) { if (!a->red++) LOG("[RED] movie: unrecognized avcC record (%zu bytes, version %d)", n, n ? p[0] : -1); return; }
+    a->lsz = (p[4] & 3) + 1;   // the record's NAL length size: the packets of the stream use it too
     size_t i = 5;
     for (int set = 0; set < 2 && i < n; set++) {
         int cnt = set ? p[i] : p[i] & 31; i++;
@@ -153,7 +188,7 @@ static void au_add(void *ctx, const uint8_t *nal, size_t n) {   // the access un
     uint8_t *o = a->au + c->len; o[0] = o[1] = o[2] = 0; o[3] = 1; memcpy(o + 4, nal, n); c->len += 4 + n;
 }
 int mavc_decode(mavc *a, const uint8_t *p, int n, int64_t pts_us) {
-    au_ctx c = {a, 0, 0}; each_nal(p, (size_t)n, au_add, &c);
+    au_ctx c = {a, 0, 0}; int l = each_nal(p, (size_t)n, au_add, &c, a->lsz); if (l > 0) a->lsz = l;
     if (!c.len) return 0;
     if ((a->dirty || !a->c) && !open_codec(a)) return -1;
     if (a->eos_sent) { AMediaCodec_flush(a->c); a->pending = a->eos_sent = a->eos_done = 0; }   // packets after the end of a stream without a seek: a new stream

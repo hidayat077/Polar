@@ -6,8 +6,8 @@
 typedef struct mavc mavc;
 mavc *mavc_new(void);
 void mavc_free(mavc *a);
-void mavc_param_sets(mavc *a, const uint8_t *p, size_t n);   // SPS / PPS (Configure's csd-0 / csd-1), with or without Annex B start codes
-void mavc_avcc(mavc *a, const uint8_t *p, size_t n);         // SPS / PPS from an AVCDecoderConfigurationRecord (the MP4 avcC box)
+void mavc_param_sets(mavc *a, const uint8_t *p, size_t n);   // SPS / PPS (Configure's csd-0 / csd-1, or nn::codec's parameter sets): Annex B, length-prefixed (any prefix size, remembered for the packets) or one raw set
+void mavc_avcc(mavc *a, const uint8_t *p, size_t n);         // SPS / PPS from an AVCDecoderConfigurationRecord (the MP4 avcC box); its length size is remembered for the packets too
 int mavc_decode(mavc *a, const uint8_t *p, int n, int64_t pts_us);   // one access unit; 0 = decoded (or nothing to decode), -1 = error
 // the next picture in presentation order, as NV12 (Y stride w, then interleaved UV at w*h, stride w; a smaller picture is padded with black, a larger one cropped):
 // 1 = a picture was written (its time in *pts_us), 0 = none yet; with flush every queued picture comes out (end of stream)

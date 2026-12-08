@@ -419,6 +419,7 @@ memory: $(B)/t_svc_memory $(B)/t_svc_memory_unlimited $(B)/t_svc_memory_16k
 	$(B)/t_svc_memory_16k
 	$(B)/t_svc_memory --alias-probe dm-alias-size
 	$(B)/t_svc_memory --alias-probe auto
+	$(B)/t_svc_memory --alias-probe android-floor
 memory-tsan: $(B)/t_svc_memory_tsan
 	$(B)/t_svc_memory_tsan
 memory-dirty: $(B)/t_svc_memory_dirty

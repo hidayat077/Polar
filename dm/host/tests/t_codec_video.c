@@ -58,7 +58,7 @@ int main(void) {
     for (int i = 0; i < 3; i++) assert(!h_cv_pool(pool[i], mem, size, &pref, 1, 0) && pool_of(pool[i]));
 
     // Decoder: the submission-ready event is bound in its type and signalled
-    assert(!h_cv_vp9init2(dec, 0x10000, 16, 16, 1, 1, 3));
+    assert(!h_cv_vp9init2(dec, 0x10000, 16, 16, 1, 1, 3, NULL, 0));
     cv_dec *d = cv_of(dec); assert(d && d->vpx_ok);
     void *ev = NULL; assert(!h_cv_vp9event(&ev, dec) && ev == dec + CV_EVENT_OFF && g_ev[ev_slot(ev)].bound && ev_set(ev));
 
@@ -120,7 +120,7 @@ int main(void) {
     assert(!h_cv_vp9fin(dec) && !cv_of(dec) && !g_ev[ev_slot(ev)].bound);
     // A decoder initialised again in the same memory, cleared in between (Donkey Kong Bananza's second movie): its event is bound anew
     memset(dec, 0, sizeof dec);
-    assert(!h_cv_vp9init2(dec, 0x10000, 16, 16, 1, 1, 3) && cv_of(dec) && g_ev[ev_slot(ev)].bound && ev_set(ev));
+    assert(!h_cv_vp9init2(dec, 0x10000, 16, 16, 1, 1, 3, NULL, 0) && cv_of(dec) && g_ev[ev_slot(ev)].bound && ev_set(ev));
     // The session's second decoder and later (Donkey Kong Bananza's guide movies): every packet gives its picture, and the decoder reports no end of stream the player did not
     // send. Ended by the host after 4 packets (the default before), and again at every later packet, the second movie's player aborted (main+0xe1ae94)
     d = cv_of(dec); assert(d->seq >= 2 && !getenv("DM_MOVIE_SKIP"));
@@ -154,7 +154,7 @@ int main(void) {
     // VP8 (libvpx) and H.264 (VideoToolbox) take the same protocol: one released buffer, one key frame, its picture read back red
     {   _Alignas(16) static uint8_t d8[0x400], p8[0x40], m8[16 * 16 * 4];
         assert(!h_cv_poolsize(&size, &align, &pref, 1) && !h_cv_pool(p8, m8, size, &pref, 1, 0));
-        assert(!h_cv_vp8init2(d8, 0x10000, 16, 16, 1, 1, 3) && cv_of(d8) && cv_of(d8)->codec == CV_VP8 && cv_of(d8)->vpx_ok);
+        assert(!h_cv_vp8init2(d8, 0x10000, 16, 16, 1, 1, 3, NULL, 0) && cv_of(d8) && cv_of(d8)->codec == CV_VP8 && cv_of(d8)->vpx_ok);
         assert(!h_cv_vp8reg(d8, 0, p8, 0) && !h_cv_vp8acq(&idx, &sync, d8) && idx == 0);
         h_cv_vp8rel(d8, 0, sync); assert(!h_cv_vp8acq(&idx, &sync, d8) && !h_gs_trywait(&sync));
         assert(!h_cv_vp8submit(&id, d8, vp8, sizeof vp8, 7000, false) && h_gs_trywait(&sync));
@@ -190,7 +190,7 @@ int main(void) {
     {   _Alignas(16) static uint8_t dh[0x400], ph[0x40], mh[64 * 64 * 4]; static uint8_t yuv[64 * 64 * 3 / 2];
         cv_pref p64 = h_cv_pref(64, 64, 3, 0);
         assert(!h_cv_poolsize(&size, &align, &p64, 1) && !h_cv_pool(ph, mh, size, &p64, 1, 0));
-        assert(!h_cv_h264init2(dh, 0x10000, 64, 64, 1, 1, 3) && cv_of(dh) && cv_of(dh)->codec == CV_H264 && cv_of(dh)->avc);
+        assert(!h_cv_h264init2(dh, 0x10000, 64, 64, 1, 1, 3, NULL, 0) && cv_of(dh) && cv_of(dh)->codec == CV_H264 && cv_of(dh)->avc);
         assert(!h_cv_h264reg(dh, 0, ph, 0) && !h_cv_h264acq(&idx, &sync, dh));
         h_cv_h264rel(dh, 0, sync); assert(!h_cv_h264acq(&idx, &sync, dh) && !h_gs_trywait(&sync));
         assert(!h_cv_h264submit(&id, dh, h264, sizeof h264, 5000000, true) && h_gs_trywait(&sync));   // end of stream: VideoToolbox gives its picture out
@@ -200,12 +200,56 @@ int main(void) {
         for (int i = 4096; i < 6144; i += 2) { assert(abs(yuv[i] - 90) <= 6); assert(abs(yuv[i + 1] - 240) <= 6); }
         assert(!h_cv_h264fin(dh) && !cv_of(dh)); h_cv_poolfin(ph);
     }
+    // H.264 parameter sets from Initialize's csd (the plain overloads): Annex B through init2, an avcC record through init, and 2-byte lengths (the csd's, and the
+    // packet's too, as an avcC length size gives one) through init2; every packet below is slice-only (the IDR at h264+33, no parameter sets in band), so each
+    // decoder opens on its own csd's sets (h264 +4 is the 21-byte SPS, +29 the 4-byte PPS). Before this, the plain handlers dropped the csd and no picture came.
+    {   _Alignas(16) static uint8_t dh2[0x400], ph2[0x40], mh2[64 * 64 * 4]; static uint8_t yuv[64 * 64 * 3 / 2];
+        uint8_t csd[sizeof h264]; memcpy(csd, h264, 33);   // Annex B up to the slice's start code: SPS and PPS
+        cv_pref p64 = h_cv_pref(64, 64, 3, 0);
+        assert(!h_cv_poolsize(&size, &align, &p64, 1) && !h_cv_pool(ph2, mh2, size, &p64, 1, 0));
+        assert(!h_cv_h264init2(dh2, 0x10000, 64, 64, 1, 1, 3, csd, 33) && cv_of(dh2) && cv_of(dh2)->csd_n == 33);
+        assert(!h_cv_h264reg(dh2, 0, ph2, 0) && !h_cv_h264acq(&idx, &sync, dh2));
+        h_cv_h264rel(dh2, 0, sync); assert(!h_cv_h264acq(&idx, &sync, dh2) && !h_gs_trywait(&sync));
+        assert(!h_cv_h264submit(&id, dh2, h264 + 33, sizeof h264 - 33, 6000000, true) && h_gs_trywait(&sync));
+        assert(!h_cv_h264props(&w, &h, &cw, &ch, &ts, &eos, dh2, 0) && w == 64 && h == 64 && ts == 6000000 && eos);
+        assert(!h_cv_nv12(ph2, 0, 0, 0, 64, 64, yuv, 64, 4096, yuv + 4096, 64, 2048));
+        for (int i = 0; i < 4096; i++) assert(abs(yuv[i] - 81) <= 4);
+        assert(!h_cv_h264fin(dh2) && !cv_of(dh2)); h_cv_poolfin(ph2);
+    }
+    {   _Alignas(16) static uint8_t dh3[0x400], ph3[0x40], mh3[64 * 64 * 4];
+        uint8_t avcc[8 + 21 + 1 + 2 + 4]; size_t n = 0;   // an avcC record over the same SPS and PPS (6 header bytes + 2-byte SPS length before the SPS)
+        avcc[n++] = 1; avcc[n++] = h264[5]; avcc[n++] = h264[6]; avcc[n++] = h264[7]; avcc[n++] = 0xff; avcc[n++] = 0xe1;
+        avcc[n++] = 0; avcc[n++] = 21; memcpy(avcc + n, h264 + 4, 21); n += 21; avcc[n++] = 1; avcc[n++] = 0; avcc[n++] = 4; memcpy(avcc + n, h264 + 29, 4); n += 4;
+        assert(n == sizeof avcc);
+        cv_pref p64 = h_cv_pref(64, 64, 3, 0);
+        assert(!h_cv_poolsize(&size, &align, &p64, 1) && !h_cv_pool(ph3, mh3, size, &p64, 1, 0));
+        assert(!h_cv_h264init(dh3, NULL, 0, 0x10000, 64, 64, 1, 1, 3, avcc, n) && cv_of(dh3) && cv_of(dh3)->codec == CV_H264 && cv_of(dh3)->csd_n == n);
+        assert(!h_cv_h264reg(dh3, 0, ph3, 0) && !h_cv_h264acq(&idx, &sync, dh3));
+        h_cv_h264rel(dh3, 0, sync); assert(!h_cv_h264acq(&idx, &sync, dh3) && !h_gs_trywait(&sync));
+        assert(!h_cv_h264submit(&id, dh3, h264 + 33, sizeof h264 - 33, 7000000, true) && h_gs_trywait(&sync));
+        assert(!h_cv_h264props(&w, &h, &cw, &ch, &ts, &eos, dh3, 0) && w == 64 && h == 64 && ts == 7000000 && eos);
+        assert(!h_cv_h264fin(dh3) && !cv_of(dh3)); h_cv_poolfin(ph3);
+    }
+    {   _Alignas(16) static uint8_t dh4[0x400], ph4[0x40], mh4[64 * 64 * 4];
+        uint8_t csd2[2 + 21 + 2 + 4], pkt[2 + 31]; size_t n = 0, m = 0;   // 2-byte-length parameter sets and a 2-byte-length slice-only packet (the IDR NAL at h264+36, 31 bytes)
+        csd2[n++] = 0; csd2[n++] = 21; memcpy(csd2 + n, h264 + 4, 21); n += 21; csd2[n++] = 0; csd2[n++] = 4; memcpy(csd2 + n, h264 + 29, 4); n += 4;
+        pkt[m++] = 0; pkt[m++] = 31; memcpy(pkt + m, h264 + 36, 31); m += 31;
+        assert(n == sizeof csd2 && m == sizeof pkt);
+        cv_pref p64 = h_cv_pref(64, 64, 3, 0);
+        assert(!h_cv_poolsize(&size, &align, &p64, 1) && !h_cv_pool(ph4, mh4, size, &p64, 1, 0));
+        assert(!h_cv_h264init2(dh4, 0x10000, 64, 64, 1, 1, 3, csd2, n) && cv_of(dh4) && cv_of(dh4)->codec == CV_H264 && cv_of(dh4)->csd_n == n);
+        assert(!h_cv_h264reg(dh4, 0, ph4, 0) && !h_cv_h264acq(&idx, &sync, dh4));
+        h_cv_h264rel(dh4, 0, sync); assert(!h_cv_h264acq(&idx, &sync, dh4) && !h_gs_trywait(&sync));
+        assert(!h_cv_h264submit(&id, dh4, pkt, m, 8000000, true) && h_gs_trywait(&sync));
+        assert(!h_cv_h264props(&w, &h, &cw, &ch, &ts, &eos, dh4, 0) && w == 64 && h == 64 && ts == 8000000 && eos);
+        assert(!h_cv_h264fin(dh4) && !cv_of(dh4)); h_cv_poolfin(ph4);
+    }
     // The decode thread (the default): Submit returns at once and the picture comes from the thread; the thread decodes while the pictures have room (CV_HOLD waiting), the
     // packets queue apart and Submit refuses at CV_QMAX of them; a flush drops the queued packets and waits for a decode running; finalize ends the thread
     unsetenv("DM_CODEC_THREAD");
     {   _Alignas(16) static uint8_t dt[0x400], pt[0x40], mt[16 * 16 * 4];
         assert(!h_cv_poolsize(&size, &align, &pref, 1) && !h_cv_pool(pt, mt, size, &pref, 1, 0));
-        assert(!h_cv_vp9init2(dt, 0x10000, 16, 16, 1, 1, 3) && cv_of(dt) && cv_of(dt)->th_ok);
+        assert(!h_cv_vp9init2(dt, 0x10000, 16, 16, 1, 1, 3, NULL, 0) && cv_of(dt) && cv_of(dt)->th_ok);
         assert(!h_cv_vp9reg(dt, 0, pt, 0) && !h_cv_vp9acq(&idx, &sync, dt) && idx == 0);
         for (int i = 0; i < 4; i++) {
             h_cv_vp9rel(dt, 0, sync); assert(!h_cv_vp9acq(&idx, &sync, dt) && idx == 0);
@@ -228,7 +272,7 @@ int main(void) {
         assert(!h_cv_vp9fin(dt) && !cv_of(dt)); h_cv_poolfin(pt);
     }
     {   _Alignas(16) uint8_t da[0x400]; memset(da, 0xab, sizeof da);   // AV1: a host decoder (VideoToolbox or dav1d; the stand-ins here), freed with it
-        assert(!h_cv_av1init2(da, 0x10000, 16, 16, 1, 1, 3) && cv_of(da) && cv_of(da)->codec == CV_AV1 && !h_cv_av1fin(da) && !cv_of(da) && !g_av1_live); }
+        assert(!h_cv_av1init2(da, 0x10000, 16, 16, 1, 1, 3, NULL, 0) && cv_of(da) && cv_of(da)->codec == CV_AV1 && !h_cv_av1fin(da) && !cv_of(da) && !g_av1_live); }
     printf("t_codec_video: all passed\n");
     return 0;
 }

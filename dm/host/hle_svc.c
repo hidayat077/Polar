@@ -22,7 +22,7 @@
 // with an 8 GB reservation, builds from developer accounts that cannot sign that entitlement (free accounts) would exit at this step.
 #define RESERVE DM_GAME_MEM_RESERVE   // SMBW: the heap needs only 1.47 GB, so the block stays at 5 GB (the total proven on a real device; a single 6 GB block can be reserved, but Metal etc. still need address space)
 static uint8_t *g_as;              // ASLR region base = the whole block
-static size_t g_reserve;           // its size: RESERVE, or more with a DM_ALIAS_SIZE alias region
+static size_t g_reserve;           // its size: RESERVE, or more with a DM_ALIAS_SIZE alias region (or the Android default floor, mem_init_once)
 static uint8_t *g_heap; static _Atomic size_t g_heap_cur; static size_t g_heap_cap;
 // The address range lies entirely within the currently opened (readable and writable) part of the guest heap: such reads need no kernel trap to check, memcpy directly (used where guest memory is read every tick, such as diag.c tk_rd)
 int dm_guest_heap_readable(uint64_t a, size_t n) { uint64_t b = (uint64_t)(uintptr_t)g_heap; size_t cur = g_heap_cur; return g_heap && a >= b && n <= cur && a - b <= cur - n; }
@@ -36,7 +36,7 @@ void dm_guest_heap_range(uint64_t *base, size_t *open_len) {
 }
 static uint8_t *g_alias; static size_t g_alias_cap;
 // The alias region as mem_init_once partitions it (guest addresses): base + cap; 0 / 0 before mem_init. No lock: set once in mem_init_once before any caller.
-// Runtime replacement for reading the profile's DM_GAME_MEM_ALIAS: the region can be wider than the profile (DM_ALIAS_SIZE, or auto-expansion when app_pool() exceeds DM_GAME_APP_POOL).
+// Runtime replacement for reading the profile's DM_GAME_MEM_ALIAS: the region can be wider than the profile (DM_ALIAS_SIZE, the Android default floor, or auto-expansion when app_pool() exceeds DM_GAME_APP_POOL).
 void dm_guest_alias_range(uint64_t *base, size_t *cap) {
     if (base) *base = (uint64_t)(uintptr_t)g_alias;
     if (cap) *cap = g_alias_cap;
@@ -60,10 +60,9 @@ uint64_t app_pool(void);   // defined below; called in mem_init_once before g_as
 #define ALIAS_EXPAND_MIN UINT64_C(0x200000000)   // 8 GiB: floor for an auto-expanded alias region
 #define ALIAS_EXPAND_MAX UINT64_C(0x400000000)   // 16 GiB: safe upper bound
 #define ALIAS_ALIGN UINT64_C(0x200000)           // 2 MiB: matches GUEST_ALIGN (plat_android.c); a multiple of 4 KiB and 16 KiB host pages
-#if defined(__ANDROID__)
 #define ANDROID_GUEST_VA_END (UINT64_C(1) << 39)    // plat_android.c GUEST_VA_END
 #define ANDROID_GUEST_VA_MARGIN (UINT64_C(1) << 30) // keep the whole block comfortably below ANDROID_GUEST_VA_END
-#endif
+#define ALIAS_FLOOR_ANDROID UINT64_C(0x1000000000)  // 64 GiB: the Switch's alias region ("On hardware the alias region is 64 GB", docs/reference/memory.md), the Android default floor when DM_ALIAS_SIZE is not set
 static size_t alias_auto_expand(uint64_t base_alias, uint64_t pool) {
     // pool > DM_GAME_APP_POOL (caller checked). delta extra pool -> 2x delta extra alias VA, on top of the profile's alias.
     uint64_t delta = pool - (uint64_t)DM_GAME_APP_POOL;
@@ -78,6 +77,20 @@ static size_t alias_auto_expand(uint64_t base_alias, uint64_t pool) {
     LOG("[mem] alias region expanded %.2f GB -> %.2f GB (app pool %.2f GB)", base_alias / 1073741824.0, target / 1073741824.0, pool / 1073741824.0);
     return (size_t)target;
 }
+// The alias region Android reserves when DM_ALIAS_SIZE is not set: at least the profile's, raised to the Switch's 64 GiB where the 39-bit guard below leaves
+// room for the whole block beside it (the rest of the profile's block: front pad, stacks, heap cap). Clamped to that room and never below the profile's alias;
+// the reserve itself may still fail on a narrow-VA kernel, and mem_init_once then falls back to the pre-floor alias. Only VA is reserved here (bitmap cost at
+// 64 GiB: a few MiB, mem_init_once below); commits stay bounded by app_pool. Defined on every platform so the sizing is unit-tested (t_svc_memory.c alias probe);
+// applied only under __ANDROID__ (an iPhone has no room for a 64 GiB block beside Metal, a Mac host keeps the profile's alias for its measuring runs).
+static __attribute__((unused)) size_t alias_android_floor(void) {   // unused off Android (the caller below is __ANDROID__-only; t_svc_memory.c's probe calls it there)
+    uint64_t rest = (uint64_t)RESERVE, maxb = ANDROID_GUEST_VA_END - ANDROID_GUEST_VA_MARGIN - 1, want = ALIAS_FLOOR_ANDROID;   // one byte under the guard: mem_init_once dies at >= END - MARGIN, so rest + want must stay strictly below it (the align-down below only shrinks want)
+    if (DM_GAME_MEM_ALIAS > RESERVE) return (size_t)DM_GAME_MEM_ALIAS;
+    rest -= (uint64_t)DM_GAME_MEM_ALIAS;
+    if (rest >= maxb) return (size_t)DM_GAME_MEM_ALIAS;
+    if (want > maxb - rest) want = maxb - rest;
+    want &= ~(ALIAS_ALIGN - 1);
+    return want > (uint64_t)DM_GAME_MEM_ALIAS ? (size_t)want : (size_t)DM_GAME_MEM_ALIAS;
+}
 static void mem_init_once(void) {
     size_t pg = (size_t)getpagesize();
     if (RESERVE < 0x10000000 || DM_GAME_MEM_ALIAS > RESERVE - 0x10000000 ||
@@ -85,10 +98,13 @@ static void mem_init_once(void) {
         ((RESERVE | DM_GAME_MEM_ALIAS | DM_GAME_MEM_STACK) & (pg - 1)))
         die("guest address-space profile has invalid native boundaries");
     // DM_ALIAS_SIZE=<bytes>: an alias region of that size instead of the profile's, the heap and stacks as they are; the block grows with it. A Switch-sized one (64 GB) holds what
-    // a game reserves unchanged, for measuring its address regions on the Mac (the NSP script's heap check); an iPhone has no room for more than the profile's
+    // a game reserves unchanged, for measuring its address regions on the Mac (the NSP script's heap check); an iPhone has no room for more than the profile's. On Android the
+    // 64 GiB size is the default floor when the switch is not set (below), so the switch only overrides it there
     size_t alias = (size_t)DM_GAME_MEM_ALIAS; const char *as = getenv("DM_ALIAS_SIZE");
+    size_t alias_fallback = alias;   // the alias without the Android floor below (the profile's, pool-expanded): what a failed floor reserve falls back to
     if (as && *as) {
         alias = (size_t)strtoull(as, NULL, 0); if (alias < 0x10000000 || (alias & (pg - 1))) die("DM_ALIAS_SIZE %s: at least 256 MB, in whole host pages", as);
+        alias_fallback = alias;
     } else {
         // Dynamic app-pool scaling (app_pool above: Android host-RAM scaling / DM_APP_POOL_MB): a pool larger than the profile's static app_pool
         // needs proportionally more alias virtual-address space, or SDK address regions overflow it (StandardAllocator / Unreal region reservations fail, nninitStartup aborts).
@@ -97,18 +113,31 @@ static void mem_init_once(void) {
         // so SetHeapSize / MapPhysicalMemory / GetInfo later see the same pool this alias was sized from.
         size_t pool = app_pool();
         if (pool > DM_GAME_APP_POOL) alias = alias_auto_expand((uint64_t)alias, (uint64_t)pool);
+        alias_fallback = alias;
+#if defined(__ANDROID__)
+        // Android default when DM_ALIAS_SIZE is not set: the Switch's 64 GiB alias region as a floor, so a title that reserves tens of GB of address space
+        // unchanged through nn::os::AllocateAddressRegion (which the host does not shrink, its layout may be fixed) fits without the user setting the switch.
+        // An explicit DM_ALIAS_SIZE wins over the floor in either direction (the branch above); commits stay bounded by app_pool, whichever alias is reserved.
+        { size_t floor_alias = alias_android_floor();
+          if (floor_alias > alias) { LOG("[mem] alias region expanded %.2f GB -> %.2f GB (Android default floor)", alias / 1073741824.0, floor_alias / 1073741824.0); alias = floor_alias; } }
+#endif
     }
     // reserve grows by exactly the extra alias; the heap below is unaffected (g_heap_cap stays invariant), explicit overflow check
     if (alias > SIZE_MAX - (size_t)(RESERVE - DM_GAME_MEM_ALIAS)) die("guest address-space block overflow (%#zx alias)", alias);
-    g_reserve = (size_t)(RESERVE - DM_GAME_MEM_ALIAS) + alias;
+    for (;;) {   // a floor block the kernel cannot reserve (a narrow-VA kernel, fragmented space) falls back to the pre-floor alias instead of dying
+        g_reserve = (size_t)(RESERVE - DM_GAME_MEM_ALIAS) + alias;
 #if defined(__ANDROID__)
-    // Android reserves the block at a fixed address inside the 39-bit user space (plat_android.c GUEST_VA_END = 1 << 39, 256 GiB start);
-    // keep the whole block comfortably below that so placed Vulkan memory and the guest heap still fit
-    if (g_reserve >= ANDROID_GUEST_VA_END - ANDROID_GUEST_VA_MARGIN) die("guest address-space block %#zx too large (< %#llx on Android)", g_reserve, (unsigned long long)(ANDROID_GUEST_VA_END - ANDROID_GUEST_VA_MARGIN));
+        // Android reserves the block at a fixed address inside the 39-bit user space (plat_android.c GUEST_VA_END = 1 << 39, 256 GiB start);
+        // keep the whole block comfortably below that so placed Vulkan memory and the guest heap still fit
+        if (g_reserve >= ANDROID_GUEST_VA_END - ANDROID_GUEST_VA_MARGIN) die("guest address-space block %#zx too large (< %#llx on Android)", g_reserve, (unsigned long long)(ANDROID_GUEST_VA_END - ANDROID_GUEST_VA_MARGIN));
 #endif
-    // On Android at a fixed address on a 64 GiB boundary, at least 2 MiB-aligned, so the regions start where placed Vulkan memory can be mapped (plat_android.c, dm/gfx/vk_android)
-    g_as = plat_mem_reserve(g_reserve);
-    if (!g_as) die("reserve guest AS (%#llx bytes, errno %d)", (unsigned long long)g_reserve, errno);
+        // On Android at a fixed address on a 64 GiB boundary, at least 2 MiB-aligned, so the regions start where placed Vulkan memory can be mapped (plat_android.c, dm/gfx/vk_android)
+        g_as = plat_mem_reserve(g_reserve);
+        if (g_as) break;
+        if (alias == alias_fallback) die("reserve guest AS (%#llx bytes, errno %d)", (unsigned long long)g_reserve, errno);
+        LOG("[mem] alias region: the %#zx-byte guest block could not be reserved (errno %d): falling back to a %.2f GB alias region", g_reserve, errno, alias_fallback / 1073741824.0);
+        alias = alias_fallback;
+    }
     // Fixed partition (all inside the reserved block): alias 2.875 GB, stack 256 MB, heap the remaining 1.625 GB.
     // In newer SDKs the AddressRegionManager always takes 0x3fe00000 (~1 GB) at the start of the alias region as its node area (sdk 0x134728) before handing out regions; with a 512 MB alias region the very first AllocateAddressRegion fails (0x1803).
     // SMBW also defines a 1792000 KB (1.75 GB) VirtualAddressMemory in HeapDef (System/HeapSize): it is subtracted from the memory pool before the heap is opened (SetHeapSize asks for only 0x5be00000),

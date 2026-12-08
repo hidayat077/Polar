@@ -574,10 +574,19 @@ static void alias_api(void) {
 // Expanded alias regression (no game, no SVCs): a fresh process with one expansion knob, mem_init, check dm_guest_alias_range + the invariant heap.
 //   --alias-probe dm-alias-size   DM_ALIAS_SIZE=0x40000000 explicit
 //   --alias-probe auto            app_pool() scaled up (DM_APP_POOL_MB) past DM_GAME_APP_POOL -> auto-expand
+//   --alias-probe android-floor   the Android default floor (alias_android_floor): the value asserted here, applied only under __ANDROID__ (else the profile's alias stands)
 static void alias_probe(const char *mode) {
     size_t base_heap = (size_t)(RESERVE - DM_GAME_MEM_ALIAS - DM_GAME_MEM_STACK - 0x10000000);   // g_heap_cap invariant
     size_t want;
     if (!strcmp(mode, "dm-alias-size")) { setenv("DM_ALIAS_SIZE", "0x40000000", 1); want = 0x40000000; }
+    else if (!strcmp(mode, "android-floor")) {
+        assert(alias_android_floor() == 0x1000000000ull);   // the Switch's 64 GiB: this fixture's block beside the alias is small, so the 39-bit guard leaves it whole
+#ifdef __ANDROID__
+        want = alias_android_floor();
+#else
+        want = (size_t)DM_GAME_MEM_ALIAS;
+#endif
+    }
     else {   // auto: pool 8x the profile's -> target = base + 2*delta, clamped to >= 8 GiB, 2 MiB-aligned, <= 16 GiB, never < base
         char mb[32]; snprintf(mb, sizeof mb, "%llu", (unsigned long long)((DM_GAME_APP_POOL >> 20) * 8)); setenv("DM_APP_POOL_MB", mb, 1);
         uint64_t base = (uint64_t)DM_GAME_MEM_ALIAS, pool = (uint64_t)DM_GAME_APP_POOL * 8;
