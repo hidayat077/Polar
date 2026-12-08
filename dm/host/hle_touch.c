@@ -1,7 +1,7 @@
 // Touchscreen: the front end pushes the whole set of touch points (dm_touch_set, front.h), and the game reads them every frame through nn::hid::GetTouchScreenState(s) (hle_hid.c → touch_fill_n).
 // How the game reads (main 0x1b65260): it clears 16 states, asks for 16, and looks only at state 0 -- the touch count and each touch point's finger_id / x / y; the panel coordinate system is 1280x720
-// (it writes the constant 0x2d0_00000500 = 720 << 32 | 1280 in the same function). Therefore:
-//   · front-end normalized coordinates [0,1) (origin at the top left of the output picture) → x = nx·1280, y = ny·720, clamped to [0,1279] / [0,719];
+// on Switch 1 (0x2d0_00000500 = 720 << 32 | 1280) and 1920x1080 on Switch 2 (Ounce, dm_sdk_ounce(): SDL3 divides by 1920.0f / 1080.0f). Therefore:
+//   · front-end normalized coordinates [0,1) (origin at the top left of the output picture) → x = nx·W, y = ny·H, clamped to [0,W-1] / [0,H-1];
 //   · short-press latch: the game only looks at the newest state, so a finger pressed and lifted between two reads would be lost entirely without a latch -- in this table every finger is first reported once as Start,
 //     and is released only after being reported once more as End after lifting (pressed and lifted between two reads = Start in this report, End in the next).
 // TouchState (0x28 bytes, = libnx HidTouchState): +0 delta_time (ns, i64), +8 attributes (bit0 Start / bit1 End), +0xc finger_id,
@@ -47,11 +47,14 @@ void dm_touch_set(const dm_touch *t, int n) {
 void dm_touch_script(const dm_touch *t, int n) { touch_apply(t, n); }
 
 static int32_t clampi(float v, int hi) { int32_t r = (int32_t)(v * (float)(hi + 1)); return r < 0 ? 0 : r > hi ? hi : r; }
+static int touch_hi_x(void) { return dm_sdk_ounce() ? 1919 : 1279; }
+static int touch_hi_y(void) { return dm_sdk_ounce() ? 1079 : 719; }
 // Fill one TouchScreenState<max> (out is 0x10 + 0x28 · max bytes; max 1–16); now_ns is used for delta_time. Returns the number of touch points written.
 // Fingers beyond max are left for a later read (their Start / End is not used up)
 int touch_fill_n(void *out, int max, uint64_t now_ns) {
     if (max < 1) max = 1; else if (max > 16) max = 16;
     uint8_t *o = out; memset(o, 0, 0x10 + 0x28 * (size_t)max);
+    int hix = touch_hi_x(), hiy = touch_hi_y();
     pthread_mutex_lock(&g_tl);
     int64_t samp = ++g_tsamp; int64_t dt = g_tlast_ns ? (int64_t)(now_ns - g_tlast_ns) : 0; g_tlast_ns = now_ns;
     int k = 0;
@@ -61,7 +64,7 @@ int touch_fill_n(void *out, int max, uint64_t now_ns) {
         if (!g_f[id].reported) { attr |= 1; g_f[id].reported = 1; }          // Start (reported for the first time this time)
         else if (g_f[id].st == F_LIFTED) attr |= 2;                         // End (Start already reported, already lifted)
         uint8_t *s = o + 0x10 + 0x28 * k++;
-        int32_t x = clampi(g_f[id].x, 1279), y = clampi(g_f[id].y, 719), d = 30, zero = 0, fid = id;
+        int32_t x = clampi(g_f[id].x, hix), y = clampi(g_f[id].y, hiy), d = 30, zero = 0, fid = id;
         memcpy(s + 0x00, &dt, 8); memcpy(s + 0x08, &attr, 4); memcpy(s + 0x0c, &fid, 4);
         memcpy(s + 0x10, &x, 4); memcpy(s + 0x14, &y, 4); memcpy(s + 0x18, &d, 4); memcpy(s + 0x1c, &d, 4); memcpy(s + 0x20, &zero, 4);
         if (attr & 2) {                                                      // End has been reported: release; if the same id was pressed again in the meantime, turn it into a new press
@@ -107,8 +110,9 @@ static uint64_t g_gupd_ns, g_gtap_ns; static float g_gpan_dt;
 
 static void gesture_read(gesture_props *g) {   // the fingers down now (or pressed since the last sample), in finger id order, at most 4
     memset(g, 0, sizeof *g);
+    int hix = touch_hi_x(), hiy = touch_hi_y();
     for (int id = 0; id < 16; id++) {
-        if ((g_gf[id].down || g_gf[id].pend) && g->n < 4) { g->pt[g->n][0] = clampi(g_gf[id].x, 1279); g->pt[g->n][1] = clampi(g_gf[id].y, 719); g->n++; }
+        if ((g_gf[id].down || g_gf[id].pend) && g->n < 4) { g->pt[g->n][0] = clampi(g_gf[id].x, hix); g->pt[g->n][1] = clampi(g_gf[id].y, hiy); g->n++; }
         g_gf[id].pend = 0;
     }
     for (int i = 0; i < g->n; i++) { g->mx += g->pt[i][0] / g->n; g->my += g->pt[i][1] / g->n; }

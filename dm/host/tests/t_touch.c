@@ -6,6 +6,8 @@
 typedef struct { uint32_t id; float x, y; } dm_touch;
 void dm_touch_set(const dm_touch *t, int n);
 int touch_fill(void *out, uint64_t now_ns);
+static int g_ounce;
+int dm_sdk_ounce(void) { return g_ounce; }
 static int fails, cases;
 typedef struct { int64_t dt; uint32_t attr; int32_t fid, x, y; } want_pt;
 static void expect(const char *what, uint64_t now, int64_t samp, int n, const want_pt *w) {
@@ -55,6 +57,11 @@ int main(void) {
     dm_touch_set(NULL, 0); e.x = 0.5f; e.y = 0.5f; dm_touch_set(&e, 1);
     expect("re-press: the old End first (320, 180)", T0 + 233333338, 15, 1, (want_pt[]){{16666667, 2, 3, 320, 180}});
     expect("re-press: then the new Start (640, 360)", T0 + 250000005, 16, 1, (want_pt[]){{16666667, 1, 3, 640, 360}});
+    dm_touch_set(NULL, 0); touch_fill((uint8_t[0x290]){0}, T0 + 266666672);                  // sample 17: End
+    // 8 Switch 2 (Ounce): 1920x1080 panel coordinates, clamped to [0,1919]x[0,1079]
+    g_ounce = 1;
+    dm_touch f[2] = {{0, 0.5f, 0.25f}, {1, 0.9999f, 1.5f}}; dm_touch_set(f, 2);
+    expect("Ounce (1920x1080): (0.5,0.25)->(960,270) and clamped (1919,1079)", T0 + 283333339, 18, 2, (want_pt[]){{16666667, 1, 0, 960, 270}, {16666667, 1, 1, 1919, 1079}});
     printf("== %d checks, %d failed ==\n", cases, fails);
     return fails != 0;
 }

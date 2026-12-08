@@ -585,6 +585,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** every menu, the cards, the map's drag and flick worked by touch with it. `DM_TOUCH_LOG=1` logs each gesture entry, and a `DM_CTL` line `drag <x0> <y0> <x1> <y1> [seconds]` moves a finger for testing pans and swipes on the Mac.
 - **Found on:** [Taiko Risshiden V DX](../../dm/games/0100346017304000/README.md) (SDK 12.3.3, Koei Tecmo's KTGL).
 
+### Switch 2 touchscreen coordinates are 1920x1080
+
+- **Symptom:** touching a point on the screen moves the game's cursor to a different position shrunk into the top-left two-thirds of the display (touching the centre lands around 33%, 33%; the right and bottom thirds are unreachable).
+- **Cause:** Switch 1's `nn::hid::TouchScreenState` panel space is `1280×720` (`[0, 1279] × [0, 719]`), whereas Switch 2 (`Ounce`) uses `1920×1080` (`[0, 1919] × [0, 1079]`; SDL3 in Mewgenics `main+0xc43f0c` / `+0xc43f10` divides `TouchState.x` / `y` by `1920.0f` / `1080.0f`). `dm/host/hle_touch.c` hardcoded `1279` and `719` for every title.
+- **Fix:** `hle_touch.c` (`touch_hi_x` / `touch_hi_y`) scales normalized front-end touch coordinates to `[0, 1919] × [0, 1079]` when `dm_sdk_ounce()` is true and keeps `[0, 1279] × [0, 719]` for Switch 1 titles, in both `touch_fill_n` and `gesture_read`.
+- **Check:** `t_touch` (14 checks) and `t_gesture` (44 checks) verify both Switch 1 (`1280×720`) and Ounce (`1920×1080`) scaling and clamping. Device retest open.
+- **Found on:** [Mewgenics](../../dm/games/04009B802881A000/README.md) (Switch 2 / Ounce, SDK 21.4.4, SDL3).
+
 ### Mac pointer stays over the game
 
 - **Symptom:** on the Mac, the mouse pointer stays over the game picture while playing with a controller or the keyboard, in a window and in fullscreen ([issue #675](https://github.com/seedds/nxnative/issues/675)).
