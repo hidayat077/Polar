@@ -55,7 +55,7 @@ static VkResult fp_vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *s, V
 static VkResult fp_vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) {
     pthread_mutex_t *m = queue_lock(q); pthread_mutex_lock(m);
     FP_IN; VkResult r = fpreal_vkQueueSubmit(q, n, s, f); FP_OUT;
-    pthread_mutex_unlock(m); bc_retire_submit(q, s, n); return r;
+    pthread_mutex_unlock(m); if (r == VK_SUCCESS) bc_retire_submit(q, s, n); return r;
 }
 GUEST_BIGSTACK(fp_vkQueueSubmit)
 static VkResult fp_vkQueueWaitIdle(VkQueue q) __attribute__((used));
@@ -229,7 +229,7 @@ static pthread_mutex_t *queue_lock(VkQueue q) {
 }
 #define PROXY_FNS(X) X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindImageMemory) X(vkCreateBuffer) X(vkGetBufferMemoryRequirements) \
     X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkAllocateCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkResetCommandBuffer) \
-    X(vkCmdPipelineBarrier) X(vkCmdCopyImage) X(vkCmdCopyBufferToImage) X(vkCmdBlitImage) X(vkCmdClearColorImage) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkCreateFence) X(vkDestroyFence) X(vkResetFences) \
+    X(vkCmdPipelineBarrier) X(vkCmdCopyImage) X(vkCmdCopyBufferToImage) X(vkCmdBlitImage) X(vkCmdClearColorImage) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkCreateFence) X(vkDestroyFence) X(vkResetFences) X(vkGetFenceStatus) \
     X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceFormatProperties) \
     X(vkGetPhysicalDeviceQueueFamilyProperties)
 #define PX_DECL(f) static PFN_##f px_##f;
@@ -761,7 +761,7 @@ done:
     X(vkCreateFence) X(vkCreateSemaphore) X(vkCreateEvent) X(vkCreateQueryPool) X(vkCreateRenderPass) X(vkCreateFramebuffer) \
     X(vkCreatePipelineLayout) X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) \
     X(vkCreateDescriptorUpdateTemplate) X(vkCreateSamplerYcbcrConversion) X(vkCreateRenderPass2)
-#define NA_DESTROY(X) X(vkFreeMemory) X(vkDestroyBuffer) X(vkDestroyBufferView) X(vkDestroyImage) X(vkDestroyImageView) X(vkDestroySampler) \
+#define NA_DESTROY(X) X(vkDestroyBufferView) X(vkDestroyImageView) X(vkDestroySampler) \
     X(vkDestroyFence) X(vkDestroySemaphore) X(vkDestroyEvent) X(vkDestroyQueryPool) X(vkDestroyRenderPass) X(vkDestroyFramebuffer) \
     X(vkDestroyPipelineLayout) X(vkDestroyDescriptorSetLayout) X(vkDestroyDescriptorPool) \
     X(vkDestroyDescriptorUpdateTemplate) X(vkDestroySamplerYcbcrConversion) X(vkDestroyPipeline) X(vkDestroyShaderModule) X(vkDestroyPipelineCache)
@@ -780,9 +780,14 @@ static na_create_fn na_real_vkCreateImage;
 // guest receives IS the replacement, so requirements/bind/views/copies all work on it; only view creation (format remap) and
 // buffer-to-image uploads (decompress) need interception. BC7 (complex modes) is left to the driver.
 static pthread_mutex_t bc_mu = PTHREAD_MUTEX_INITIALIZER;
-static struct { uint64_t h; int fmt, unorm, mip; uint32_t usage; uint64_t gen; } bc_imgs[1024]; static unsigned bc_nimg;   // fmt: the guest's format; unorm: its UNORM replacement format, 0 = made as asked; mip: its mipLevels; gen: (layer<4,mip) bits already generated below
-static struct { uint64_t buf, mem; uint64_t off; void *dev; } bc_bufs[1024]; static unsigned bc_nbuf;
-static struct { uint64_t mem, off, size; void *ptr; } bc_maps[256]; static unsigned bc_nmap;   // the guest's own vkMapMemory mappings (read for BC staging; never map/unmap guest memory ourselves -- unmapping it under the guest crashed it at the next staging write)
+enum { BC_STATE_LAYERS = 8, BC_STATE_MIPS = 16 };
+// state[layer][mip]: 0 = UNDEFINED, 1 = TRANSFER_DST_OPTIMAL (guest-managed for this upload), 2 = SHADER_READ_ONLY_OPTIMAL / other
+typedef struct { uint64_t h; int fmt, unorm, mip; uint32_t w, h_px, layers, usage; uint8_t state[BC_STATE_LAYERS][BC_STATE_MIPS]; } bc_img_t;
+typedef struct { uint64_t buf, mem, off; void *dev; } bc_buf_t;
+typedef struct { uint64_t mem, off, size; void *ptr; } bc_map_t;
+static bc_img_t *bc_imgs; static unsigned bc_nimg, bc_capimg;
+static bc_buf_t *bc_bufs; static unsigned bc_nbuf, bc_capbuf;
+static bc_map_t *bc_maps; static unsigned bc_nmap, bc_capmap;   // the guest's own vkMapMemory mappings (read for BC staging; never map/unmap guest memory ourselves -- unmapping it under the guest crashed it at the next staging write)
 static int bc_unorm_equiv(int fmt) {
     switch (fmt) {
     case VK_FORMAT_BC1_RGB_UNORM_BLOCK: case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: case VK_FORMAT_BC2_UNORM_BLOCK: case VK_FORMAT_BC3_UNORM_BLOCK: return VK_FORMAT_R8G8B8A8_UNORM;
@@ -814,13 +819,53 @@ static VkResult na_vkCreateImage(void *d, const void *ci_, const void *a, void *
         uint64_t h = (uint64_t)(uintptr_t)*(VkImage *)o;
         pthread_mutex_lock(&bc_mu);
         unsigned i = 0; while (i < bc_nimg && bc_imgs[i].h != h) i++;
-        if (i == bc_nimg && bc_nimg < sizeof bc_imgs / sizeof *bc_imgs) bc_nimg++;
-        if (i < sizeof bc_imgs / sizeof *bc_imgs) { bc_imgs[i].h = h; bc_imgs[i].fmt = (int)ci->format; bc_imgs[i].unorm = unorm; bc_imgs[i].mip = (int)ci->mipLevels; bc_imgs[i].usage = ci->usage; bc_imgs[i].gen = 0; }
+        if (i == bc_nimg) {
+            if (bc_nimg == bc_capimg) {
+                unsigned nc = bc_capimg ? bc_capimg * 2 : 256;
+                bc_img_t *nb = realloc(bc_imgs, nc * sizeof *nb);
+                if (nb) { bc_imgs = nb; bc_capimg = nc; }
+            }
+            if (bc_nimg < bc_capimg) bc_nimg++;
+        }
+        if (i < bc_capimg) {
+            memset(&bc_imgs[i], 0, sizeof bc_imgs[i]);
+            bc_imgs[i].h = h; bc_imgs[i].fmt = (int)ci->format; bc_imgs[i].unorm = unorm;
+            bc_imgs[i].mip = (int)ci->mipLevels; bc_imgs[i].w = ci->extent.width; bc_imgs[i].h_px = ci->extent.height;
+            bc_imgs[i].layers = ci->arrayLayers ? ci->arrayLayers : 1; bc_imgs[i].usage = ci->usage;
+        }
         pthread_mutex_unlock(&bc_mu);
         if (unorm && guest_dump_images()) VLOG("guest image %p: BC format%d made as UNORM%d", (void *)(uintptr_t)h, (int)ci->format, unorm);
     }
     if (guest_dump_images()) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 160) VLOG("guest image %p: %ux%ux%u mip%u layers%u samples%d format%d tiling%d usage0x%x flags0x%x: %d", r == VK_SUCCESS ? (void *)*(VkImage *)o : NULL, ci->extent.width, ci->extent.height, ci->extent.depth, ci->mipLevels, ci->arrayLayers, (int)ci->samples, (int)ci->format, (int)ci->tiling, ci->usage, ci->flags, r); }
     return r;
+}
+static na_destroy_fn na_real_vkDestroyImage, na_real_vkDestroyBuffer, na_real_vkFreeMemory;
+static void na_vkDestroyImage(void *d, uint64_t h, const void *a) {
+    (void)a;
+    if (h) {
+        pthread_mutex_lock(&bc_mu);
+        for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == h) { bc_imgs[i] = bc_imgs[--bc_nimg]; break; }
+        pthread_mutex_unlock(&bc_mu);
+    }
+    na_real_vkDestroyImage(d, h, NULL);
+}
+static void na_vkDestroyBuffer(void *d, uint64_t h, const void *a) {
+    (void)a;
+    if (h) {
+        pthread_mutex_lock(&bc_mu);
+        for (unsigned i = 0; i < bc_nbuf; i++) if (bc_bufs[i].buf == h) { bc_bufs[i] = bc_bufs[--bc_nbuf]; break; }
+        pthread_mutex_unlock(&bc_mu);
+    }
+    na_real_vkDestroyBuffer(d, h, NULL);
+}
+static void na_vkFreeMemory(void *d, uint64_t h, const void *a) {
+    (void)a;
+    if (h) {
+        pthread_mutex_lock(&bc_mu);
+        for (unsigned i = 0; i < bc_nmap; i++) if (bc_maps[i].mem == h) { bc_maps[i] = bc_maps[--bc_nmap]; i--; }
+        pthread_mutex_unlock(&bc_mu);
+    }
+    na_real_vkFreeMemory(d, h, NULL);
 }
 static na_create_fn na_real_vkCreateImageView;
 static VkResult na_vkCreateImageView(void *d, const void *ci_, const void *a, void *o) {
@@ -836,8 +881,15 @@ static VkResult guest_vkBindBufferMemory(VkDevice d, VkBuffer buf, VkDeviceMemor
     if (r == VK_SUCCESS) {
         pthread_mutex_lock(&bc_mu);
         unsigned i = 0; while (i < bc_nbuf && bc_bufs[i].buf != (uint64_t)(uintptr_t)buf) i++;
-        if (i == bc_nbuf && bc_nbuf < sizeof bc_bufs / sizeof *bc_bufs) bc_nbuf++;
-        if (i < sizeof bc_bufs / sizeof *bc_bufs) { bc_bufs[i].buf = (uint64_t)(uintptr_t)buf; bc_bufs[i].mem = (uint64_t)(uintptr_t)mem; bc_bufs[i].off = off; bc_bufs[i].dev = d; }
+        if (i == bc_nbuf) {
+            if (bc_nbuf == bc_capbuf) {
+                unsigned nc = bc_capbuf ? bc_capbuf * 2 : 256;
+                bc_buf_t *nb = realloc(bc_bufs, nc * sizeof *nb);
+                if (nb) { bc_bufs = nb; bc_capbuf = nc; }
+            }
+            if (bc_nbuf < bc_capbuf) bc_nbuf++;
+        }
+        if (i < bc_capbuf) { bc_bufs[i].buf = (uint64_t)(uintptr_t)buf; bc_bufs[i].mem = (uint64_t)(uintptr_t)mem; bc_bufs[i].off = off; bc_bufs[i].dev = d; }
         pthread_mutex_unlock(&bc_mu);
     }
     return r;
@@ -852,8 +904,15 @@ static VkResult guest_vkMapMemory(VkDevice d, VkDeviceMemory m, VkDeviceSize off
     if (r == VK_SUCCESS && p && *p) {
         pthread_mutex_lock(&bc_mu);
         unsigned i = 0; while (i < bc_nmap && !(bc_maps[i].mem == (uint64_t)(uintptr_t)m && bc_maps[i].off == off)) i++;
-        if (i == bc_nmap && bc_nmap < sizeof bc_maps / sizeof *bc_maps) bc_nmap++;
-        if (i < sizeof bc_maps / sizeof *bc_maps) { bc_maps[i].mem = (uint64_t)(uintptr_t)m; bc_maps[i].off = off; bc_maps[i].size = size; bc_maps[i].ptr = *p; }
+        if (i == bc_nmap) {
+            if (bc_nmap == bc_capmap) {
+                unsigned nc = bc_capmap ? bc_capmap * 2 : 128;
+                bc_map_t *nb = realloc(bc_maps, nc * sizeof *nb);
+                if (nb) { bc_maps = nb; bc_capmap = nc; }
+            }
+            if (bc_nmap < bc_capmap) bc_nmap++;
+        }
+        if (i < bc_capmap) { bc_maps[i].mem = (uint64_t)(uintptr_t)m; bc_maps[i].off = off; bc_maps[i].size = size; bc_maps[i].ptr = *p; }
         pthread_mutex_unlock(&bc_mu);
     }
     return r;
@@ -966,8 +1025,9 @@ static void bc_decode_block(const uint8_t *b, int fmt, uint8_t px[16][4]) {
         px[p][0] = cols[ci][0]; px[p][1] = cols[ci][1]; px[p][2] = cols[ci][2]; px[p][3] = al[p];
     }
 }
-typedef struct { VkBuffer buf; VkDeviceMemory mem; VkFence fence; VkDevice dev; VkCommandBuffer cb; int submitted; } bc_stage_t;   // cb: the guest command buffer the copy was recorded into (its submit orders the fence)
-static bc_stage_t bc_stages[16]; static unsigned bc_nstage;
+typedef struct { VkDevice dev; VkFence fence; unsigned refs; int signaled; } bc_fence_t;
+typedef struct { VkBuffer buf; VkDeviceMemory mem; VkDevice dev; VkCommandBuffer cb; bc_fence_t *fence; } bc_stage_t;   // cb: the guest command buffer the copy was recorded into; fence == NULL until that cb is submitted
+static bc_stage_t *bc_stages; static unsigned bc_nstage, bc_capstage;
 static int bc_memtype(void) {
     static int t = -1;
     if (t >= 0 || !last_physical) return t;
@@ -977,38 +1037,157 @@ static int bc_memtype(void) {
         if ((mp.memoryTypes[i].propertyFlags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) { t = (int)i; break; }
     return t;
 }
-static void bc_stage_free(bc_stage_t *s) { na_vkDestroyBuffer(s->dev, (uint64_t)(uintptr_t)s->buf, NULL); px_vkFreeMemory(s->dev, s->mem, NULL); if (s->fence) px_vkDestroyFence(s->dev, s->fence, NULL); }
-static void bc_retire_submit(VkQueue q, const VkSubmitInfo *subs, uint32_t nsubs) {
-    if (!bc_nstage) return;
-    // Fences only for stagings whose command buffer this submit carried: an empty submit enqueued after it on the same queue
-    // signals strictly after that buffer's work. (Submitting fences on unrelated submits freed staging whose upload buffer had
-    // not been submitted yet -- the copy then read freed staging and the atlas came out white.)
-    for (unsigned i = 0; i < bc_nstage; i++) {
-        VkFence f; VkCommandBuffer cb; int done;
-        pthread_mutex_lock(&bc_mu); done = bc_stages[i].submitted; f = bc_stages[i].fence; cb = bc_stages[i].cb; pthread_mutex_unlock(&bc_mu);
-        if (done || !f) continue;
-        int carried = 0;
-        for (uint32_t s = 0; s < nsubs && !carried; s++) for (uint32_t c = 0; c < subs[s].commandBufferCount; c++) if (subs[s].pCommandBuffers[c] == cb) carried = 1;
-        if (!carried) continue;
-        VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        pthread_mutex_t *m = queue_lock(q); pthread_mutex_lock(m);
-        FP_IN; fpreal_vkQueueSubmit(q, 0, &si, f); FP_OUT;
-        pthread_mutex_unlock(m);
-        pthread_mutex_lock(&bc_mu); bc_stages[i].submitted = 1; pthread_mutex_unlock(&bc_mu);
+static void bc_fence_unref(bc_fence_t *bf) {
+    if (!bf) return;
+    int destroy = 0;
+    pthread_mutex_lock(&bc_mu);
+    if (bf->refs && --bf->refs == 0) destroy = 1;
+    pthread_mutex_unlock(&bc_mu);
+    if (destroy) { if (bf->fence) px_vkDestroyFence(bf->dev, bf->fence, NULL); free(bf); }
+}
+static void bc_stage_free(bc_stage_t *s) {
+    na_real_vkDestroyBuffer(s->dev, (uint64_t)(uintptr_t)s->buf, NULL);
+    px_vkFreeMemory(s->dev, s->mem, NULL);
+    bc_fence_unref(s->fence);
+}
+static int bc_cb_in_subs(VkCommandBuffer cb, const VkSubmitInfo *subs, uint32_t nsubs) {
+    for (uint32_t s = 0; s < nsubs; s++)
+        for (uint32_t c = 0; c < subs[s].commandBufferCount; c++)
+            if (subs[s].pCommandBuffers[c] == cb) return 1;
+    return 0;
+}
+// Reap completed staging buffers without ever freeing an unsubmitted one (fence == NULL).
+// When max_submitted > 0 and more than max_submitted entries remain in flight, wait on the oldest submitted fence to bound memory.
+static void bc_reap(unsigned max_submitted) {
+    // 1. Poll distinct unsignaled fences non-blockingly outside bc_mu.
+    bc_fence_t *poll[32]; unsigned npoll = 0;
+    pthread_mutex_lock(&bc_mu);
+    for (unsigned i = 0; i < bc_nstage && npoll < 32; i++) {
+        bc_fence_t *bf = bc_stages[i].fence;
+        if (!bf || bf->signaled) continue;
+        int seen = 0; for (unsigned j = 0; j < npoll; j++) if (poll[j] == bf) { seen = 1; break; }
+        if (!seen) { bf->refs++; poll[npoll++] = bf; }
     }
-    while (bc_nstage > 2) {
-        bc_stage_t s; pthread_mutex_lock(&bc_mu);
-        if (!bc_stages[0].submitted) { pthread_mutex_unlock(&bc_mu); break; }   // its buffer has not been submitted yet: freeing it would race the copy
-        s = bc_stages[0]; memmove(bc_stages, bc_stages + 1, --bc_nstage * sizeof *bc_stages); pthread_mutex_unlock(&bc_mu);
-        if (s.fence) { FP_IN; fpreal_vkWaitForFences(s.dev, 1, &s.fence, VK_TRUE, UINT64_MAX); FP_OUT; }
-        bc_stage_free(&s);
+    pthread_mutex_unlock(&bc_mu);
+    for (unsigned i = 0; i < npoll; i++) {
+        if (px_vkGetFenceStatus(poll[i]->dev, poll[i]->fence) == VK_SUCCESS) {
+            pthread_mutex_lock(&bc_mu); poll[i]->signaled = 1; pthread_mutex_unlock(&bc_mu);
+        }
+        bc_fence_unref(poll[i]);
+    }
+    // 2. Pop and free all signaled entries; if submitted count still exceeds max_submitted, wait on the oldest submitted fence.
+    for (;;) {
+        bc_stage_t batch[64]; unsigned nbatch = 0, nsub = 0;
+        bc_fence_t *wait_bf = NULL;
+        pthread_mutex_lock(&bc_mu);
+        for (unsigned i = 0; i < bc_nstage; ) {
+            if (bc_stages[i].fence && bc_stages[i].fence->signaled) {
+                if (nbatch < 64) { batch[nbatch++] = bc_stages[i]; memmove(&bc_stages[i], &bc_stages[i + 1], (--bc_nstage - i) * sizeof *bc_stages); continue; }
+                break;
+            }
+            if (bc_stages[i].fence) { if (!wait_bf) wait_bf = bc_stages[i].fence; nsub++; }
+            i++;
+        }
+        if (!nbatch && max_submitted && nsub > max_submitted && wait_bf) wait_bf->refs++; else wait_bf = NULL;
+        pthread_mutex_unlock(&bc_mu);
+        for (unsigned i = 0; i < nbatch; i++) bc_stage_free(&batch[i]);
+        if (nbatch == 64) continue;
+        if (wait_bf) {
+            FP_IN; fpreal_vkWaitForFences(wait_bf->dev, 1, &wait_bf->fence, VK_TRUE, UINT64_MAX); FP_OUT;
+            pthread_mutex_lock(&bc_mu); wait_bf->signaled = 1; pthread_mutex_unlock(&bc_mu);
+            bc_fence_unref(wait_bf);
+            continue;
+        }
+        break;
     }
 }
-static void bc_stage_push(VkDevice dev, VkCommandBuffer cb, VkBuffer buf, VkDeviceMemory mem) {
-    VkFence fence = VK_NULL_HANDLE; VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; px_vkCreateFence(dev, &fi, NULL, &fence);
+static void bc_retire_submit(VkQueue q, const VkSubmitInfo *subs, uint32_t nsubs) {
+    // One shared fence per submit carrying any unsubmitted staging command buffers: an empty submit enqueued immediately after on
+    // the same queue signals strictly after every buffer in subs completes. Never retire staging whose cb has not been submitted.
+    VkDevice dev = NULL;
     pthread_mutex_lock(&bc_mu);
-    if (bc_nstage < sizeof bc_stages / sizeof *bc_stages) bc_stages[bc_nstage++] = (bc_stage_t){buf, mem, fence, dev, cb, 0};
-    else { /* ring full (guest recorded many uploads without submitting): wait the device idle is the only safe retirement here */ bc_stage_t s = bc_stages[0]; memmove(bc_stages, bc_stages + 1, --bc_nstage * sizeof *bc_stages); bc_stages[bc_nstage++] = (bc_stage_t){buf, mem, fence, dev, cb, 0}; pthread_mutex_unlock(&bc_mu); FP_IN; fpreal_vkDeviceWaitIdle(dev); FP_OUT; bc_stage_free(&s); return; }
+    for (unsigned i = 0; i < bc_nstage; i++)
+        if (!bc_stages[i].fence && bc_cb_in_subs(bc_stages[i].cb, subs, nsubs)) { dev = bc_stages[i].dev; break; }
+    pthread_mutex_unlock(&bc_mu);
+    if (dev) {
+        bc_fence_t *bf = calloc(1, sizeof *bf);
+        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (bf && px_vkCreateFence(dev, &fi, NULL, &bf->fence) == VK_SUCCESS) {
+            bf->dev = dev; bf->refs = 1;
+            VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            pthread_mutex_t *m = queue_lock(q); pthread_mutex_lock(m);
+            FP_IN; VkResult sr = fpreal_vkQueueSubmit(q, 0, &si, bf->fence); FP_OUT;
+            pthread_mutex_unlock(m);
+            if (sr == VK_SUCCESS) {
+                pthread_mutex_lock(&bc_mu);
+                for (unsigned i = 0; i < bc_nstage; i++)
+                    if (!bc_stages[i].fence && bc_stages[i].dev == dev && bc_cb_in_subs(bc_stages[i].cb, subs, nsubs)) { bc_stages[i].fence = bf; bf->refs++; }
+                pthread_mutex_unlock(&bc_mu);
+            }
+            bc_fence_unref(bf);
+        } else { free(bf); }
+    }
+    bc_reap(64);
+}
+static void bc_stage_push(VkDevice dev, VkCommandBuffer cb, VkBuffer buf, VkDeviceMemory mem) {
+    // Grow dynamically so a command buffer recording dozens or hundreds of uploads before submit (Mewgenics: 260+ atlas regions)
+    // never frees an unsubmitted staging buffer out from under itself.
+    pthread_mutex_lock(&bc_mu);
+    if (bc_nstage == bc_capstage) {
+        unsigned nc = bc_capstage ? bc_capstage * 2 : 64;
+        bc_stage_t *nb = realloc(bc_stages, nc * sizeof *nb);
+        if (nb) { bc_stages = nb; bc_capstage = nc; }
+    }
+    if (bc_nstage < bc_capstage) bc_stages[bc_nstage++] = (bc_stage_t){buf, mem, dev, cb, NULL};
+    pthread_mutex_unlock(&bc_mu);
+    bc_reap(0);
+}
+// Tracked layout transition helpers for shim-generated mip levels (both BC 4..max and UNORM 1..max).
+// When the guest transitioned only the mip it uploaded (SDL_GPU: levelCount=1), generated mips start in UNDEFINED and would
+// stay in TRANSFER_DST_OPTIMAL without a TRANSFER_WRITE -> SHADER_READ barrier; on Turnip/Adreno that leaves CCU writes unflushed.
+// When the guest already transitioned all mips to TRANSFER_DST_OPTIMAL (state == 1), skip both barriers and let the guest finish.
+static int bc_mip_pre_barrier(VkCommandBuffer cb, VkImage dst, VkImageLayout dl, uint32_t gl, uint32_t layer,
+                              VkImageMemoryBarrier *post, unsigned *npost, unsigned cap_post) {
+    for (unsigned k = 0; k < *npost; k++)
+        if (post[k].subresourceRange.baseMipLevel == gl && post[k].subresourceRange.baseArrayLayer == layer) return 0;   // already transitioned in this copy call
+    uint8_t st = 0;
+    pthread_mutex_lock(&bc_mu);
+    for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == (uint64_t)(uintptr_t)dst) {
+        if (layer < BC_STATE_LAYERS && gl < BC_STATE_MIPS) st = bc_imgs[i].state[layer][gl];
+        break;
+    }
+    pthread_mutex_unlock(&bc_mu);
+    if (st == 1) return 0;   // guest already put this subresource in TRANSFER_DST_OPTIMAL
+    VkImageMemoryBarrier pre = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = st == 0 ? 0 : (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT),
+        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .oldLayout = st == 0 ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        .newLayout = dl,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = dst,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, gl, 1, layer, 1}};
+    px_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &pre);
+    if (*npost < cap_post) {
+        post[(*npost)++] = (VkImageMemoryBarrier){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .oldLayout = dl, .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = dst,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, gl, 1, layer, 1}};
+    }
+    return 1;
+}
+static void bc_mip_post_barriers(VkCommandBuffer cb, VkImage dst, const VkImageMemoryBarrier *post, unsigned npost) {
+    if (!npost) return;
+    px_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0, 0, NULL, 0, NULL, npost, post);
+    pthread_mutex_lock(&bc_mu);
+    for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == (uint64_t)(uintptr_t)dst) {
+        for (unsigned k = 0; k < npost; k++) {
+            uint32_t gl = post[k].subresourceRange.baseMipLevel, layer = post[k].subresourceRange.baseArrayLayer;
+            if (layer < BC_STATE_LAYERS && gl < BC_STATE_MIPS) bc_imgs[i].state[layer][gl] = 2;
+        }
+        break;
+    }
     pthread_mutex_unlock(&bc_mu);
 }
 // Decompress one guest buffer-to-image upload into a fresh staging buffer and record the copy to the UNORM replacement; 1 = recorded
@@ -1018,9 +1197,9 @@ static int bc_stage_copy(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageL
     for (unsigned i = 0; i < bc_nbuf; i++) if (bc_bufs[i].buf == (uint64_t)(uintptr_t)src) { dev = bc_bufs[i].dev; break; }
     pthread_mutex_unlock(&bc_mu);
     int mt = bc_memtype(); if (!dev || mt < 0) return 0;
-    int imgmip = 0; unsigned imgidx = UINT32_MAX;   // the image's mipLevels, and its bc_imgs slot (for generated-level barriers)
+    int imgmip = 0; uint32_t imgw = 0, imgh = 0;
     pthread_mutex_lock(&bc_mu);
-    for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == (uint64_t)(uintptr_t)dst) { imgmip = bc_imgs[i].mip; imgidx = i; break; }
+    for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == (uint64_t)(uintptr_t)dst) { imgmip = bc_imgs[i].mip; imgw = bc_imgs[i].w; imgh = bc_imgs[i].h_px; break; }
     pthread_mutex_unlock(&bc_mu);
     uint32_t blk = fmt >= VK_FORMAT_BC2_UNORM_BLOCK ? 16 : 8, total = 0;
     for (uint32_t i = 0; i < n; i++) total += regs[i].imageSubresource.layerCount;
@@ -1039,18 +1218,20 @@ static int bc_stage_copy(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageL
     VkBuffer buf; if (px_vkCreateBuffer(dev, &bi, NULL, &buf) != VK_SUCCESS) return 0;
     VkMemoryRequirements mr; px_vkGetBufferMemoryRequirements(dev, buf, &mr);
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)mt};
-    VkDeviceMemory mem; if (px_vkAllocateMemory(dev, &ai, NULL, &mem) != VK_SUCCESS) { na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); return 0; }
-    if (real_bind_buffer(dev, buf, mem, 0) != VK_SUCCESS) { na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return 0; }
-    void *mp = NULL; if (real_map_memory(dev, mem, 0, bytes, 0, &mp) != VK_SUCCESS) { na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return 0; }
-    VkBufferImageCopy *out = malloc(total * sizeof *out); uint64_t at = 0; uint32_t oi = 0; int ok = 1;
+    VkDeviceMemory mem; if (px_vkAllocateMemory(dev, &ai, NULL, &mem) != VK_SUCCESS) { na_real_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); return 0; }
+    if (real_bind_buffer(dev, buf, mem, 0) != VK_SUCCESS) { na_real_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return 0; }
+    void *mp = NULL; if (real_map_memory(dev, mem, 0, mr.size, 0, &mp) != VK_SUCCESS) { na_real_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return 0; }
+    VkBufferImageCopy *out = malloc(total * sizeof *out);
+    VkImageMemoryBarrier post[64]; unsigned npost = 0;
+    uint64_t at = 0; uint32_t oi = 0; int ok = out != NULL;
     for (uint32_t i = 0; ok && i < n; i++) {
         const VkBufferImageCopy *rg = &regs[i];
         uint32_t w = rg->imageExtent.width, h = rg->imageExtent.height;
         uint32_t pitchb = rg->bufferRowLength ? (rg->bufferRowLength + 3) / 4 : (w + 3) / 4;
-        uint32_t layerblocks = pitchb * ((rg->bufferImageHeight ? rg->bufferImageHeight : h) + 3) / 4;
+        uint32_t layerblocks = pitchb * (((rg->bufferImageHeight ? rg->bufferImageHeight : h) + 3) / 4);
         for (uint32_t l = 0; ok && l < rg->imageSubresource.layerCount; l++) {
             const uint8_t *srcb = bc_guest_ptr(src, rg->bufferOffset + (uint64_t)l * layerblocks * blk);
-            if (!srcb) { ok = 0; break; }
+            if (!srcb || at + (uint64_t)w * h * 4 > bytes) { ok = 0; break; }
             uint8_t *slice = (uint8_t *)mp + at;
             for (uint32_t by = 0; by * 4 < h; by++) for (uint32_t bx = 0; bx * 4 < w; bx++) {
                 uint8_t px[16][4]; bc_decode_block(srcb + ((uint64_t)by * pitchb + bx) * blk, fmt, px);
@@ -1064,15 +1245,8 @@ static int bc_stage_copy(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageL
                 for (uint32_t gl = rg->imageSubresource.mipLevel + 1; gl < (uint32_t)imgmip; gl++) {
                     uint32_t gw = cw > 1 ? cw / 2 : 1, gh = ch > 1 ? ch / 2 : 1;
                     uint32_t layer = rg->imageSubresource.baseArrayLayer + l;
-                    int need_barrier = 0;
-                    if (imgidx != UINT32_MAX && layer < 4) { pthread_mutex_lock(&bc_mu); uint64_t bit = UINT64_C(1) << (layer * 16 + gl); if (!(bc_imgs[imgidx].gen & bit)) { bc_imgs[imgidx].gen |= bit; need_barrier = 1; } pthread_mutex_unlock(&bc_mu); }
-                    if (need_barrier) {
-                        VkImageMemoryBarrier bar = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = dst,
-                            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, gl, 1, layer, 1}};
-                        px_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &bar);
-                    }
+                    if (at + (uint64_t)gw * gh * 4 > bytes) { ok = 0; break; }
+                    bc_mip_pre_barrier(cb, dst, dl, gl, layer, post, &npost, 64);
                     uint8_t *gslice = (uint8_t *)mp + at;
                     for (uint32_t y = 0; y < gh; y++) for (uint32_t x = 0; x < gw; x++) {
                         uint32_t sum[4] = {0, 0, 0, 0}, cnt = 0;
@@ -1085,8 +1259,20 @@ static int bc_stage_copy(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageL
                         uint8_t *d = gslice + ((uint64_t)y * gw + x) * 4;
                         for (int c = 0; c < 4; c++) d[c] = (uint8_t)((sum[c] + cnt / 2) / cnt);
                     }
-                    out[oi++] = (VkBufferImageCopy){.bufferOffset = at, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, gl, layer, 1},
-                        .imageOffset = {rg->imageOffset.x >> (gl - rg->imageSubresource.mipLevel), rg->imageOffset.y >> (gl - rg->imageSubresource.mipLevel), 0}, .imageExtent = {gw, gh, 1}};
+                    uint32_t shift = gl - rg->imageSubresource.mipLevel;
+                    int32_t ox = rg->imageOffset.x >> shift, oy = rg->imageOffset.y >> shift;
+                    uint32_t ew = gw, eh = gh;
+                    if (imgw && imgh) {
+                        uint32_t mw = imgw >> gl; if (!mw) mw = 1;
+                        uint32_t mh = imgh >> gl; if (!mh) mh = 1;
+                        if (ox < 0) ox = 0; if ((uint32_t)ox >= mw) ox = (int32_t)(mw - 1);
+                        if (oy < 0) oy = 0; if ((uint32_t)oy >= mh) oy = (int32_t)(mh - 1);
+                        if ((uint32_t)ox + ew > mw) ew = mw - (uint32_t)ox;
+                        if ((uint32_t)oy + eh > mh) eh = mh - (uint32_t)oy;
+                    }
+                    out[oi++] = (VkBufferImageCopy){.bufferOffset = at, .bufferRowLength = ew != gw ? gw : 0,
+                        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, gl, layer, 1},
+                        .imageOffset = {ox, oy, 0}, .imageExtent = {ew, eh, 1}};
                     at += ((uint64_t)gw * gh * 4 + 255) & ~UINT64_C(255);
                     prev = gslice; cw = gw; ch = gh;
                 }
@@ -1102,8 +1288,9 @@ static int bc_stage_copy(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageL
              amin, amax, cnt ? (unsigned)(asum / cnt) : 0, cnt ? (unsigned)(rsum / cnt) : 0, cnt ? (unsigned)(gsum / cnt) : 0, cnt ? (unsigned)(bsum / cnt) : 0);
     } }
     real_unmap_memory(dev, mem);
-    if (!ok) { free(out); na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return 0; }
-    px_vkCmdCopyBufferToImage(cb, buf, dst, dl, total, out);
+    if (!ok) { free(out); na_real_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return 0; }
+    px_vkCmdCopyBufferToImage(cb, buf, dst, dl, oi, out);
+    bc_mip_post_barriers(cb, dst, post, npost);
     free(out);
     bc_stage_push(dev, cb, buf, mem);
     return 1;
@@ -1112,14 +1299,14 @@ static int bc_stage_copy(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageL
 // (its backend's blit generation does not appear in the dump), so minified samples read unwritten levels -- the same fault as
 // the BC atlas's levels 4-7, through plain UNORM textures (title sky, save jars). After the guest's own level-0 copy has been
 // recorded, generate levels 1..max from the staging bytes just uploaded (2x2 box downsample on the CPU, copies into the same
-// command buffer behind a one-time barrier per level/layer; a later guest upload of that level, if any, overwrites ours).
+// command buffer with pre- and post-copy barriers when the guest did not transition those levels itself).
 static void bc_unorm_mips(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageLayout dl, uint32_t n, const VkBufferImageCopy *regs) {
-    int imgmip = 0; uint32_t usage = 0, fmt = 0; unsigned imgidx = UINT32_MAX; VkDevice dev = NULL;
+    int imgmip = 0; uint32_t usage = 0, fmt = 0, imgw = 0, imgh = 0; int found = 0; VkDevice dev = NULL;
     pthread_mutex_lock(&bc_mu);
-    for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == (uint64_t)(uintptr_t)dst) { imgmip = bc_imgs[i].mip; usage = bc_imgs[i].usage; fmt = (uint32_t)bc_imgs[i].fmt; imgidx = i; break; }
+    for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == (uint64_t)(uintptr_t)dst) { imgmip = bc_imgs[i].mip; usage = bc_imgs[i].usage; fmt = (uint32_t)bc_imgs[i].fmt; imgw = bc_imgs[i].w; imgh = bc_imgs[i].h_px; found = 1; break; }
     for (unsigned i = 0; i < bc_nbuf; i++) if (bc_bufs[i].buf == (uint64_t)(uintptr_t)src) { dev = bc_bufs[i].dev; break; }
     pthread_mutex_unlock(&bc_mu);
-    if (!dev || imgmip <= 1 || imgidx == UINT32_MAX || !(usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return;
+    if (!dev || imgmip <= 1 || !found || !(usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return;
     if (fmt != VK_FORMAT_R8G8B8A8_UNORM && fmt != VK_FORMAT_R8G8B8A8_SRGB && fmt != VK_FORMAT_B8G8R8A8_UNORM && fmt != VK_FORMAT_B8G8R8A8_SRGB) return;
     int mt = bc_memtype(); if (mt < 0) return;
     uint64_t bytes = 256; uint32_t total = 0;
@@ -1133,37 +1320,29 @@ static void bc_unorm_mips(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImage
     VkBuffer buf; if (px_vkCreateBuffer(dev, &bi, NULL, &buf) != VK_SUCCESS) return;
     VkMemoryRequirements mr; px_vkGetBufferMemoryRequirements(dev, buf, &mr);
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)mt};
-    VkDeviceMemory mem; if (px_vkAllocateMemory(dev, &ai, NULL, &mem) != VK_SUCCESS) { na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); return; }
-    if (real_bind_buffer(dev, buf, mem, 0) != VK_SUCCESS) { na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return; }
-    void *mp = NULL; if (real_map_memory(dev, mem, 0, mr.size, 0, &mp) != VK_SUCCESS) { na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return; }
-    VkBufferImageCopy *out = malloc(total * sizeof *out); uint64_t at = 0; uint32_t oi = 0; int ok = 1;
+    VkDeviceMemory mem; if (px_vkAllocateMemory(dev, &ai, NULL, &mem) != VK_SUCCESS) { na_real_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); return; }
+    if (real_bind_buffer(dev, buf, mem, 0) != VK_SUCCESS) { na_real_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return; }
+    void *mp = NULL; if (real_map_memory(dev, mem, 0, mr.size, 0, &mp) != VK_SUCCESS) { na_real_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return; }
+    VkBufferImageCopy *out = malloc(total * sizeof *out);
+    VkImageMemoryBarrier post[64]; unsigned npost = 0;
+    uint64_t at = 0; uint32_t oi = 0; int ok = out != NULL;
     for (uint32_t i = 0; ok && i < n; i++) {
         const VkBufferImageCopy *rg = &regs[i];
         if (rg->imageSubresource.mipLevel) continue;
         uint32_t w = rg->imageExtent.width, h = rg->imageExtent.height;
         uint32_t rowp = rg->bufferRowLength ? rg->bufferRowLength * 4 : w * 4;
         uint64_t layerbytes = (uint64_t)rowp * (rg->bufferImageHeight ? rg->bufferImageHeight : h);
-        const uint8_t *prev = NULL; uint32_t pw = 0;
         for (uint32_t l = 0; ok && l < rg->imageSubresource.layerCount; l++) {
             const uint8_t *srcb = bc_guest_ptr(src, rg->bufferOffset + (uint64_t)l * layerbytes);
             if (!srcb || at + (uint64_t)w * h * 4 > bytes) { ok = 0; break; }
             uint8_t *slice = (uint8_t *)mp + at;   // level 0 rows for the downsample source (tight copy of the guest's upload)
             for (uint32_t y = 0; y < h; y++) memcpy(slice + (uint64_t)y * w * 4, srcb + (uint64_t)y * rowp, (uint64_t)w * 4);
             at += ((uint64_t)w * h * 4 + 255) & ~UINT64_C(255);
-            prev = slice; pw = w;
-            uint32_t cw = w, ch = h; const uint8_t *pprev = prev;
+            uint32_t cw = w, ch = h; const uint8_t *pprev = slice;
             for (int gl = 1; gl < imgmip; gl++) {
                 uint32_t gw = cw > 1 ? cw / 2 : 1, gh = ch > 1 ? ch / 2 : 1, layer = rg->imageSubresource.baseArrayLayer + l;
                 if (at + (uint64_t)gw * gh * 4 > bytes) { ok = 0; break; }   // accounting guard: never write past the staging allocation
-                int need_barrier = 0;
-                if (layer < 4) { pthread_mutex_lock(&bc_mu); uint64_t bit = UINT64_C(1) << (layer * 16 + gl); if (!(bc_imgs[imgidx].gen & bit)) { bc_imgs[imgidx].gen |= bit; need_barrier = 1; } pthread_mutex_unlock(&bc_mu); }
-                if (need_barrier) {
-                    VkImageMemoryBarrier bar = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = dst,
-                        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)gl, 1, layer, 1}};
-                    px_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &bar);
-                }
+                bc_mip_pre_barrier(cb, dst, dl, (uint32_t)gl, layer, post, &npost, 64);
                 uint8_t *gslice = (uint8_t *)mp + at;
                 for (uint32_t y = 0; y < gh; y++) for (uint32_t x = 0; x < gw; x++) {
                     uint32_t sum[4] = {0, 0, 0, 0}, cnt = 0;
@@ -1176,19 +1355,53 @@ static void bc_unorm_mips(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImage
                     uint8_t *d = gslice + ((uint64_t)y * gw + x) * 4;
                     for (int c = 0; c < 4; c++) d[c] = (uint8_t)((sum[c] + cnt / 2) / cnt);
                 }
-                out[oi++] = (VkBufferImageCopy){.bufferOffset = at, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)gl, layer, 1},
-                    .imageOffset = {rg->imageOffset.x >> gl, rg->imageOffset.y >> gl, 0}, .imageExtent = {gw, gh, 1}};
+                int32_t ox = rg->imageOffset.x >> gl, oy = rg->imageOffset.y >> gl;
+                uint32_t ew = gw, eh = gh;
+                if (imgw && imgh) {
+                    uint32_t mw = imgw >> gl; if (!mw) mw = 1;
+                    uint32_t mh = imgh >> gl; if (!mh) mh = 1;
+                    if (ox < 0) ox = 0; if ((uint32_t)ox >= mw) ox = (int32_t)(mw - 1);
+                    if (oy < 0) oy = 0; if ((uint32_t)oy >= mh) oy = (int32_t)(mh - 1);
+                    if ((uint32_t)ox + ew > mw) ew = mw - (uint32_t)ox;
+                    if ((uint32_t)oy + eh > mh) eh = mh - (uint32_t)oy;
+                }
+                out[oi++] = (VkBufferImageCopy){.bufferOffset = at, .bufferRowLength = ew != gw ? gw : 0,
+                    .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)gl, layer, 1},
+                    .imageOffset = {ox, oy, 0}, .imageExtent = {ew, eh, 1}};
                 at += ((uint64_t)gw * gh * 4 + 255) & ~UINT64_C(255);
                 pprev = gslice; cw = gw; ch = gh;
             }
-            (void)pw;
         }
     }
     real_unmap_memory(dev, mem);
-    if (!ok) { free(out); na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return; }
+    if (!ok) { free(out); na_real_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return; }
     px_vkCmdCopyBufferToImage(cb, buf, dst, dl, oi, out);
+    bc_mip_post_barriers(cb, dst, post, npost);
     free(out);
     bc_stage_push(dev, cb, buf, mem);
+}
+static PFN_vkCmdPipelineBarrier real_pipeline_barrier;
+static void guest_vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage, VkDependencyFlags flags,
+                                       uint32_t nm, const VkMemoryBarrier *mb, uint32_t nb, const VkBufferMemoryBarrier *bb,
+                                       uint32_t ni, const VkImageMemoryBarrier *ib) {
+    if (ni && ib && bc_nimg) {
+        pthread_mutex_lock(&bc_mu);
+        for (uint32_t k = 0; k < ni; k++) {
+            uint64_t h = (uint64_t)(uintptr_t)ib[k].image;
+            for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == h) {
+                uint8_t st = ib[k].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ? 1 : ib[k].newLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : 2;
+                uint32_t m0 = ib[k].subresourceRange.baseMipLevel;
+                uint32_t mc = ib[k].subresourceRange.levelCount == VK_REMAINING_MIP_LEVELS ? (uint32_t)bc_imgs[i].mip - m0 : ib[k].subresourceRange.levelCount;
+                uint32_t l0 = ib[k].subresourceRange.baseArrayLayer;
+                uint32_t lc = ib[k].subresourceRange.layerCount == VK_REMAINING_ARRAY_LAYERS ? bc_imgs[i].layers - l0 : ib[k].subresourceRange.layerCount;
+                for (uint32_t l = l0; l < l0 + lc && l < BC_STATE_LAYERS; l++)
+                    for (uint32_t m = m0; m < m0 + mc && m < BC_STATE_MIPS; m++) bc_imgs[i].state[l][m] = st;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&bc_mu);
+    }
+    real_pipeline_barrier(cb, srcStage, dstStage, flags, nm, mb, nb, bb, ni, ib);
 }
 static PFN_vkCmdBlitImage real_blit_image;
 static void guest_vkCmdBlitImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageBlit *regs, VkFilter f) __attribute__((used));   // named only from the big-stack entry below
@@ -1229,15 +1442,19 @@ static void load_noalloc(void) {
     tr_reset_pool = (PFN_vkResetCommandPool)dlsym(loader, "vkResetCommandPool"); tr_alloc_cbs = (PFN_vkAllocateCommandBuffers)dlsym(loader, "vkAllocateCommandBuffers");
     tr_free_cbs = (PFN_vkFreeCommandBuffers)dlsym(loader, "vkFreeCommandBuffers"); tr_reset_cb = (PFN_vkResetCommandBuffer)dlsym(loader, "vkResetCommandBuffer");
     na_real_vkCreateImage = (na_create_fn)dlsym(loader, "vkCreateImage");
+    na_real_vkDestroyImage = (na_destroy_fn)dlsym(loader, "vkDestroyImage");
+    na_real_vkDestroyBuffer = (na_destroy_fn)dlsym(loader, "vkDestroyBuffer");
+    na_real_vkFreeMemory = (na_destroy_fn)dlsym(loader, "vkFreeMemory");
     na_real_vkCreateImageView = (na_create_fn)dlsym(loader, "vkCreateImageView");
     na_real_vkCreateSampler = (na_create_fn)dlsym(loader, "vkCreateSampler");
+    real_pipeline_barrier = (PFN_vkCmdPipelineBarrier)dlsym(loader, "vkCmdPipelineBarrier");
     real_blit_image = (PFN_vkCmdBlitImage)dlsym(loader, "vkCmdBlitImage");
     real_copy_buffer_image = (PFN_vkCmdCopyBufferToImage)dlsym(loader, "vkCmdCopyBufferToImage");
     real_bind_buffer = (PFN_vkBindBufferMemory)dlsym(loader, "vkBindBufferMemory");
     real_map_memory = (PFN_vkMapMemory)dlsym(loader, "vkMapMemory");
     real_unmap_memory = (PFN_vkUnmapMemory)dlsym(loader, "vkUnmapMemory");
     if (!tr_create_pool || !tr_destroy_pool || !tr_reset_pool || !tr_alloc_cbs || !tr_free_cbs || !tr_reset_cb) die("[RED] guest Vulkan: selected loader lacks the command pool functions");
-    if (!na_real_vkCreateImage || !na_real_vkCreateImageView || !na_real_vkCreateSampler || !real_blit_image || !real_copy_buffer_image) die("[RED] guest Vulkan: selected loader lacks vkCreateImage/vkCreateImageView/vkCreateSampler/vkCmdBlitImage/vkCmdCopyBufferToImage");
+    if (!na_real_vkCreateImage || !na_real_vkDestroyImage || !na_real_vkDestroyBuffer || !na_real_vkFreeMemory || !na_real_vkCreateImageView || !na_real_vkCreateSampler || !real_pipeline_barrier || !real_blit_image || !real_copy_buffer_image) die("[RED] guest Vulkan: selected loader lacks image/barrier/copy functions");
 #define NA_L(f) na_real_##f = (__typeof__(na_real_##f))dlsym(loader, #f);
     NA_CREATE(NA_L) NA_DESTROY(NA_L) NA_DESTROY_SELF(NA_L)
 #undef NA_L
@@ -1313,11 +1530,15 @@ static void *wrapped(const char *name) {
     TR_W(vkCreateCommandPool) TR_W(vkDestroyCommandPool) TR_W(vkResetCommandPool) TR_W(vkAllocateCommandBuffers) TR_W(vkFreeCommandBuffers)
 #undef TR_W
     if (!strcmp(name, "vkCreateImage")) return na_real_vkCreateImage ? (void *)na_vkCreateImage : NULL;
+    if (!strcmp(name, "vkDestroyImage")) return na_real_vkDestroyImage ? (void *)na_vkDestroyImage : NULL;
+    if (!strcmp(name, "vkDestroyBuffer")) return na_real_vkDestroyBuffer ? (void *)na_vkDestroyBuffer : NULL;
+    if (!strcmp(name, "vkFreeMemory")) return na_real_vkFreeMemory ? (void *)na_vkFreeMemory : NULL;
     if (!strcmp(name, "vkCreateImageView")) return na_real_vkCreateImageView ? (void *)na_vkCreateImageView : NULL;
     if (!strcmp(name, "vkCreateSampler")) return na_real_vkCreateSampler ? (void *)na_vkCreateSampler : NULL;
     if (!strcmp(name, "vkBindBufferMemory")) return real_bind_buffer ? (void *)guest_vkBindBufferMemory_bs : NULL;
     if (!strcmp(name, "vkMapMemory")) return real_map_memory ? (void *)guest_vkMapMemory_bs : NULL;
     if (!strcmp(name, "vkUnmapMemory")) return real_unmap_memory ? (void *)guest_vkUnmapMemory_bs : NULL;
+    if (!strcmp(name, "vkCmdPipelineBarrier")) return real_pipeline_barrier ? (void *)guest_vkCmdPipelineBarrier : NULL;
     if (!strcmp(name, "vkCmdBlitImage")) return (void *)guest_vkCmdBlitImage_bs;
     if (!strcmp(name, "vkCmdCopyBufferToImage")) return (void *)guest_vkCmdCopyBufferToImage_bs;
 #define NA_W(f) if (!strcmp(name, #f)) return na_real_##f ? (void *)na_##f : NULL;
