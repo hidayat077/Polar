@@ -1125,6 +1125,7 @@ static void bc_unorm_mips(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImage
     uint64_t bytes = 256; uint32_t total = 0;
     for (uint32_t i = 0; i < n; i++) if (!regs[i].imageSubresource.mipLevel) {
         uint32_t gw = regs[i].imageExtent.width, gh = regs[i].imageExtent.height;
+        bytes += (((uint64_t)gw * gh * 4 + 255) & ~UINT64_C(255)) * regs[i].imageSubresource.layerCount;   // the level-0 slice itself (the downsample source)
         for (int gl = 1; gl < imgmip; gl++) { gw = gw > 1 ? gw / 2 : 1; gh = gh > 1 ? gh / 2 : 1; bytes += (((uint64_t)gw * gh * 4 + 255) & ~UINT64_C(255)) * regs[i].imageSubresource.layerCount; total += regs[i].imageSubresource.layerCount; }
     }
     if (!total) return;
@@ -1134,7 +1135,7 @@ static void bc_unorm_mips(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImage
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)mt};
     VkDeviceMemory mem; if (px_vkAllocateMemory(dev, &ai, NULL, &mem) != VK_SUCCESS) { na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); return; }
     if (real_bind_buffer(dev, buf, mem, 0) != VK_SUCCESS) { na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return; }
-    void *mp = NULL; if (real_map_memory(dev, mem, 0, bytes, 0, &mp) != VK_SUCCESS) { na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return; }
+    void *mp = NULL; if (real_map_memory(dev, mem, 0, mr.size, 0, &mp) != VK_SUCCESS) { na_vkDestroyBuffer(dev, (uint64_t)(uintptr_t)buf, NULL); px_vkFreeMemory(dev, mem, NULL); return; }
     VkBufferImageCopy *out = malloc(total * sizeof *out); uint64_t at = 0; uint32_t oi = 0; int ok = 1;
     for (uint32_t i = 0; ok && i < n; i++) {
         const VkBufferImageCopy *rg = &regs[i];
@@ -1145,7 +1146,7 @@ static void bc_unorm_mips(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImage
         const uint8_t *prev = NULL; uint32_t pw = 0;
         for (uint32_t l = 0; ok && l < rg->imageSubresource.layerCount; l++) {
             const uint8_t *srcb = bc_guest_ptr(src, rg->bufferOffset + (uint64_t)l * layerbytes);
-            if (!srcb) { ok = 0; break; }
+            if (!srcb || at + (uint64_t)w * h * 4 > bytes) { ok = 0; break; }
             uint8_t *slice = (uint8_t *)mp + at;   // level 0 rows for the downsample source (tight copy of the guest's upload)
             for (uint32_t y = 0; y < h; y++) memcpy(slice + (uint64_t)y * w * 4, srcb + (uint64_t)y * rowp, (uint64_t)w * 4);
             at += ((uint64_t)w * h * 4 + 255) & ~UINT64_C(255);
@@ -1153,6 +1154,7 @@ static void bc_unorm_mips(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImage
             uint32_t cw = w, ch = h; const uint8_t *pprev = prev;
             for (int gl = 1; gl < imgmip; gl++) {
                 uint32_t gw = cw > 1 ? cw / 2 : 1, gh = ch > 1 ? ch / 2 : 1, layer = rg->imageSubresource.baseArrayLayer + l;
+                if (at + (uint64_t)gw * gh * 4 > bytes) { ok = 0; break; }   // accounting guard: never write past the staging allocation
                 int need_barrier = 0;
                 if (layer < 4) { pthread_mutex_lock(&bc_mu); uint64_t bit = UINT64_C(1) << (layer * 16 + gl); if (!(bc_imgs[imgidx].gen & bit)) { bc_imgs[imgidx].gen |= bit; need_barrier = 1; } pthread_mutex_unlock(&bc_mu); }
                 if (need_barrier) {
