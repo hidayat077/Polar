@@ -4,7 +4,7 @@ Update 1.0.12 (v786432), SDK 9.3.0, NVN, Larian's engine and Wwise. Modules `mai
 
 ## What it needs
 
-The NSP script's provisional profile, with the memory split and depth mode measured by its Mac checks. No game-specific host code or rewriter cuts. The general [UDP loopback service](https://github.com/seedds/nxnative/blob/main/docs/reference/services.md#udp-loopback-works-offline) lets RakNet initialize offline; there is no networking profile flag.
+The NSP script's provisional profile, with the memory split and depth mode measured by its Mac checks. No game-specific host code or rewriter cuts. The general [UDP loopback service](../../../docs/reference/services.md#udp-loopback-works-offline) lets RakNet initialize offline; there is no networking profile flag.
 
 | Setting | Where | Why |
 |---|---|---|
@@ -64,7 +64,7 @@ After rebasing onto `f226affd`, the rebuilt Mac host reloads the autosave into t
 ## Found on this game
 
 - [Larian LSPK packages and BSHD programs](../../../docs/reference/shaders.md#larian-lspk-packages-and-bshd-programs): black rendering with the executable's shaders alone.
-- [UDP loopback works offline](https://github.com/seedds/nxnative/blob/main/docs/reference/services.md#udp-loopback-works-offline): New Game stayed on the loading artwork with an empty progress bar. Before the fix both socket attempts failed; afterward the first socket succeeded and the bind, send and receive calls executed, reaching the opening ship.
+- [UDP loopback works offline](../../../docs/reference/services.md#udp-loopback-works-offline): New Game stayed on the loading artwork with an empty progress bar. Before the fix both socket attempts failed; afterward the first socket succeeded and the bind, send and receive calls executed, reaching the opening ship. On Android (host `a773ef8`) the same hang: the artwork drew at 60 fps for ~9,000 frames with no file reads after it appeared, because this host answered every socket with ENETDOWN; the in-process loopback service above is the fix, checked by `t_net_loopback` (on-device verification still open).
 - [Time zone rules, calendar conversion and the network clock](../../../docs/reference/services.md#time-zone-rules-calendar-conversion-and-the-network-clock): found earlier on the Android host fork; the Mac host already has the general fix.
 - [Alpha-test comparisons without an alpha export](https://github.com/seedds/nxnative/blob/main/docs/reference/rendering.md#alpha-test-comparisons-without-an-alpha-export): the depth-pass warnings described below.
 

@@ -659,11 +659,15 @@ COOP_TEST_SRC = $(addprefix $(COOP_DIR)/coop_,ldn.c vnet.c mpnet.c plat.c auth.c
 COOP_TEST_LIBS = $(if $(filter Darwin,$(shell uname -s)),-ldns_sd,)
 $(B)/t_net_eventfd: t_net_eventfd.c ../hle_net.c ../hle_coop.h ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_net_eventfd.c
+$(B)/t_net_loopback: t_net_loopback.c ../hle_net.c ../hle_offline.c ../hle_coop.h ../hle.h ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_net_loopback.c -lpthread
 $(B)/t_net_coop: t_net_coop.c ../hle_net.c ../hle_offline.c ../hle_coop.c ../hle_coop.h ../hle.h ../dm.h $(GAME_H) $(COOP_TEST_SRC) | $(B)
 	$(CLANG) -O1 -g -Wall -Wno-unused-function -DNX_COOP_VENDOR=1 -I.. $(GINC) -I$(COOP_DIR) -o $@ t_net_coop.c $(COOP_TEST_SRC) $(COOP_TEST_LIBS)
-.PHONY: net-eventfd net-coop
+.PHONY: net-eventfd net-loopback net-coop
 net-eventfd: $(B)/t_net_eventfd
 	$(B)/t_net_eventfd
+net-loopback: $(B)/t_net_loopback
+	$(B)/t_net_loopback
 net-coop: $(B)/t_net_coop
 	$(B)/t_net_coop unset
 	$(B)/t_net_coop off
@@ -675,6 +679,7 @@ net-coop: $(B)/t_net_coop
 
 # The default run covers the seam that needs no module; the module's own targets only where its directory exists
 run: net-eventfd
+run: net-loopback
 ifneq ($(wildcard $(COOP_DIR)/coop.h),)
 run: net-coop
 endif

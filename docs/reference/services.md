@@ -1342,6 +1342,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** implement eventfd counters (descriptors 512..575) directly in `dm/host/hle_net.c`: tracking counts, nonblocking modes and semaphore semantics with `pthread_cond_timedwait` for poll/select.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
 
+### UDP loopback works offline
+
+- **Symptom:** New Game stays on the loading artwork with an empty progress bar while rendering and loading tips continue (Divinity: Original Sin 2). Both `nn::socket::Socket(AF_INET, SOCK_DGRAM, 0)` calls fail, so RakNet never completes initialization.
+- **Cause:** the host treated every socket as remote networking and returned ENETDOWN. RakNet's startup tests a local UDP endpoint by sending a four-byte datagram to itself at `127.0.0.1`; this works on an offline console. The missing test leaves the game's single-player client and server waiting.
+- **Fix:** `hle_net.c` serves IPv4 UDP endpoints inside the process (descriptors 576..639, beside EventFd's 512..575), with BSD sockaddr/flags/errors, local binding and ephemeral ports, bounded datagram queues, connected send/receive, nonblocking calls, SO_RCVTIMEO and Poll/Select. The enum, plain-argument and C entry points share this service (`hle_net.c`, `hle_offline.c`); a co-op node (DM_COOP) is still tried first at Socket, and its failure falls back to loopback. Queues are bounded; close wakes blocked readers and pollers, and descriptor generations prevent waits from attaching to a reused slot. Remote traffic, TCP and name resolution remain unavailable. No game key or fixed address is involved: this is host binding, its loosest correct binding.
+- **Check:** `t_net_loopback` exercises the four-byte startup test, two-endpoint exchange, connected filtering, peek/truncation, nonblocking and timed receive, remote rejection, mixed EventFd readiness, and close/reuse during waits; `t_net_eventfd` retains the existing event-descriptor checks.
+- **Found on:** [Divinity: Original Sin 2 - Definitive Edition](../../dm/games/010027400CDC6000/README.md) (update 1.0.12, SDK 9.3.0; Android: the loading screen drew at 60 fps with an empty progress bar and no asset streaming after the artwork appeared).
+
 ### An asynchronous play report opens prepo:u
 
 - **Symptom:** crash or abort at the first gameplay transition when sending an asynchronous play report (`nn::prepo::PlayReport::Send`).
