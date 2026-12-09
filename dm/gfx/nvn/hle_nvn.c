@@ -2830,7 +2830,14 @@ NVN(nvnBufferSetDebugLabel, void, NVNbuffer *buf, const char *s) { (void)buf; (v
 // nvn_pool_live answers from the pool registry without touching the object, so an unregistered or finalized pool reads as no pool here.
 static const pool_t *buf_pool(const NVNbuffer *buf) {
     if ((uintptr_t)buf < 0x100) return NULL;   // workaround (open): Outlast still passes a null render object at its first frame; the cause is not known
-    const pool_t *p = BF(buf)->pool;
+    const pool_t *p = NULL;
+    // The object itself may not even be readable memory (Outlast 2's first frame: a chunk whose buffer field is
+    // recycled garbage, 0x610000004f): reading [buf+8] directly faults the host. Read the pool word through the
+    // kernel instead and treat unreadable as no pool.
+    if (plat_mem_read((uint64_t)(uintptr_t)buf + offsetof(buf_t, pool), &p, sizeof p)) {
+        ONCE_LOG("[RED] nvnBuffer*: object %p is not readable memory (not a buffer): the call is ignored", (void *)buf);
+        return NULL;
+    }
     if (p && nvn_pool_live(p, NULL, NULL)) return p;
     ONCE_LOG("[RED] nvnBuffer*: object %p is not a buffer over a live pool (pool %p): the call is ignored", (void *)buf, (void *)p);
     return NULL;
@@ -2841,7 +2848,9 @@ NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) { const pool_t 
 // renderer takes a buffer's GPU address as GetAddress + (its data pointer − Map), with a null data pointer for such a buffer (OpcodeCopySubresource), so a real pointer made the
 // copy's destination address 0 (FATAL buffer copy address is in no memory pool)
 NVN(nvnBufferMap, void *, const NVNbuffer *buf) { const pool_t *p = buf_pool(buf); uint8_t *base = p ? pool_cpu_map(p) : NULL; return base ? base + BF(buf)->off : NULL; }
-NVN(nvnBufferGetSize, size_t, const NVNbuffer *buf) { return (size_t)BF(buf)->size; }
+NVN(nvnBufferGetSize, size_t, const NVNbuffer *buf) { uint64_t sz = 0;   // unreadable object (see buf_pool): size 0, not a host fault
+    if ((uintptr_t)buf < 0x100 || plat_mem_read((uint64_t)(uintptr_t)buf + offsetof(buf_t, size), &sz, sizeof sz)) return 0;
+    return (size_t)sz; }
 NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *buf) { return (NVNmemoryPool *)buf_pool(buf); }
 NVN(nvnBufferGetMemoryOffset, ptrdiff_t, const NVNbuffer *buf) { return (ptrdiff_t)BF(buf)->off; }
 // Unified memory, but the host keeps its own copies of what the CPU wrote (textures mirrored from the storage), which learn of the write through the pool's flush tracking:
