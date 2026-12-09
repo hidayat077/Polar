@@ -837,6 +837,7 @@ enum { NHREC = 16 };
 static struct { uint64_t fence, frame, queue, draws, ops, skipped, t_ns, sub_ns; } g_hrec[NHREC];
 static uint64_t g_sub_draws0, g_sub_ops0, g_sub_skip0, g_sub_t0;
 void vka_exec_hang_report(uint64_t fence) {
+    vka_fault_dump_flush();   // DM_VK_FAULT_DUMP: the recent draws, before the per-submission lines below
     uint64_t t = now_ns();
     for (uint64_t f = fence; f < fence + NHREC; f++) {
         int i = (int)(f % NHREC); if (g_hrec[i].fence != f) continue;
@@ -1159,6 +1160,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     vka_scratch_retire(fence);
     vka_memu_retire(fence);   // (mesh draws through compute: the submission's arena)
     if (r) {
+        vka_fault_dump_flush();   // DM_VK_FAULT_DUMP: name the recent draws at the submit that surfaced the fault
         static _Atomic int nred; if (atomic_fetch_add(&nred, 1) < 8) VRED("submission %llu: %d (its effects run without the GPU)", (unsigned long long)fence, r);
         vka_qtrace(QT_SUBMIT_ERR, S.serial, fence, 0, (uint32_t)r, 0, 0, 0, NULL);
         VkResult sr = VK_SUCCESS;

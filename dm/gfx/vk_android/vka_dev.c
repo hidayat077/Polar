@@ -102,6 +102,17 @@ static VkResult VKAPI_CALL fp_cgp(VkDevice d, VkPipelineCache c, uint32_t n, con
     uint64_t f = vka_fp_host(NULL); VkResult r = g_cgp(d, c, n, ci, a, p); vka_fp_back(f); return r; }
 static VkResult VKAPI_CALL fp_ccp(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) {
     uint64_t f = vka_fp_host(NULL); VkResult r = g_ccp(d, c, n, ci, a, p); vka_fp_back(f); return r; }
+// A lost device's reason, printed where vk_device_set_lost only forwards it to a registered messenger (dropped in release
+// builds without one: vk_log.c's early return). Only device-lost-shaped messages are printed (DM_VK_FAULT_DUMP=0: no messenger)
+static VkBool32 VKAPI_CALL lost_reason_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type,
+                                          const VkDebugUtilsMessengerCallbackDataEXT *data, void *user) {
+    (void)type; (void)user;
+    const char *m = data && data->pMessage ? data->pMessage : "";
+    if (sev >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT &&
+        (strstr(m, "submit failed") || strstr(m, "GPU faulted") || strstr(m, "device is lost") || strstr(m, "device lost") || strstr(m, "DEVICE_LOST")))
+        VRED("driver lost reason (%s): %s", data && data->pMessageIdName ? data->pMessageIdName : "?", m);
+    return VK_FALSE;
+}
 static void fp_wrap_compiles(void) {
     if (vka_fp_guest()) return;
     if ((g_csm = vk.vkCreateShaderModule)) vk.vkCreateShaderModule = fp_csm;
@@ -121,6 +132,11 @@ static int init_once(void) {
     VkExtensionProperties *ie = calloc(ne ? ne : 1, sizeof *ie); vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, ie);
     const char *iext[4]; uint32_t niext = 0;
     if (has_ext(ie, ne, VK_KHR_SURFACE_EXTENSION_NAME) && has_ext(ie, ne, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) { iext[niext++] = VK_KHR_SURFACE_EXTENSION_NAME; iext[niext++] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME; V.has_android_surface = 1; }
+    // VK_EXT_debug_utils: a messenger (below) prints a lost device's reason ("submit failed: …", "GPU faulted or hung"), which
+    // the runtime otherwise only forwards to a registered messenger and drops in release builds. DM_VK_FAULT_DUMP=0 leaves it off
+    const char *fd_env = getenv("DM_VK_FAULT_DUMP");
+    int x_dbg = has_ext(ie, ne, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) && !(fd_env && !strcmp(fd_env, "0"));
+    if (x_dbg) iext[niext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
     free(ie);
     const char *layer = "VK_LAYER_KHRONOS_validation"; uint32_t nlayer = 0;
     const char *ve = getenv("DM_VK_VALIDATE");
@@ -137,6 +153,16 @@ static int init_once(void) {
 #define I(f) vk.f = (PFN_##f)vk.vkGetInstanceProcAddr(V.inst, #f);
     VKA_INSTANCE_FNS(I)
 #undef I
+    if (x_dbg && vk.vkCreateDebugUtilsMessengerEXT) {
+        VkDebugUtilsMessengerCreateInfoEXT mci = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+        mci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        mci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+        mci.pfnUserCallback = lost_reason_cb;
+        VkDebugUtilsMessengerEXT msg = VK_NULL_HANDLE;
+        VkResult mr = vk.vkCreateDebugUtilsMessengerEXT(V.inst, &mci, NULL, &msg);
+        if (!mr) VLOG("device-lost reason messenger: on (driver submit/fault messages print here; DM_VK_FAULT_DUMP=0 off)");
+        else VRED("device-lost reason messenger: vkCreateDebugUtilsMessengerEXT %d", mr);
+    } else if (!x_dbg) VLOG("device-lost reason messenger: off (no VK_EXT_debug_utils, or DM_VK_FAULT_DUMP=0)");
     uint32_t npd = 1; VkPhysicalDevice pd[1];
     if (vk.vkEnumeratePhysicalDevices(V.inst, &npd, pd) < 0 || !npd) { VRED("no Vulkan physical device"); return 0; }
     V.pd = pd[0];

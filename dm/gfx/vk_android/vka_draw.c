@@ -3554,6 +3554,34 @@ static int ind_dump_hit(uint64_t fs) {
     return 1;
 }
 
+// DM_VK_FAULT_DUMP=<n draws> (diagnostic): a ring of the last n recorded draws' one-line descriptions, flushed whole on a
+// submit error or a GPU hang (vka_exec.c), so the draw that faulted the GPU is named from the log without per-draw logging
+// in a good run. With DM_VK_CHUNK=<small> + DM_VK_SUBMIT_WAIT=1 the flushed window tightens to the faulting part. 0 = off
+static char (*g_fd_ring)[320]; static int g_fd_n; static int g_fd_init; static uint64_t g_fd_seq, g_fd_flushed;
+uint64_t vka_frame(void);
+static void fault_dump_note(uint64_t vs, uint64_t fs, const p_draw *dw, const p_draw_idx *di) {
+    if (!g_fd_init) { g_fd_init = 1; int n = VKA_ENV("DM_VK_FAULT_DUMP", 0); if (n > 4096) n = 4096; if (n > 0 && (g_fd_ring = calloc((size_t)n, sizeof *g_fd_ring))) g_fd_n = n; }
+    if (!g_fd_ring) return;
+    char *slot = g_fd_ring[g_fd_seq % (uint64_t)g_fd_n];
+    if (di) snprintf(slot, 320, "frame %llu #%llu vs %016llx fs %016llx prim %d indexed count %u inst %u basev %d ib %#llx ind %#llx mdi %u/%u",
+                     (unsigned long long)vka_frame(), (unsigned long long)g_fd_seq, (unsigned long long)vs, (unsigned long long)fs, di->prim,
+                     (unsigned)di->count, (unsigned)(di->instances > 0 ? di->instances : 1), di->base_vertex,
+                     (unsigned long long)di->ibuf, (unsigned long long)di->ind, (unsigned)di->mdi_i, (unsigned)di->mdi_n);
+    else if (dw) snprintf(slot, 320, "frame %llu #%llu vs %016llx fs %016llx prim %d count %u first %d inst %u ind %#llx mdi %u/%u",
+                          (unsigned long long)vka_frame(), (unsigned long long)g_fd_seq, (unsigned long long)vs, (unsigned long long)fs, dw->prim,
+                          (unsigned)dw->count, dw->first, (unsigned)(dw->instances > 0 ? dw->instances : 1),
+                          (unsigned long long)dw->ind, (unsigned)dw->mdi_i, (unsigned)dw->mdi_n);
+    else return;
+    g_fd_seq++;
+}
+void vka_fault_dump_flush(void) {
+    if (!g_fd_ring || g_fd_flushed == g_fd_seq) return;
+    uint64_t from = g_fd_seq > (uint64_t)g_fd_n ? g_fd_seq - (uint64_t)g_fd_n : 0;
+    if (from < g_fd_flushed) from = g_fd_flushed;
+    VRED("fault dump: last %llu recorded draws (DM_VK_FAULT_DUMP)", (unsigned long long)(g_fd_seq - from));
+    for (uint64_t s = from; s < g_fd_seq; s++) VRED("fault dump: %s", g_fd_ring[s % (uint64_t)g_fd_n]);
+    g_fd_flushed = g_fd_seq;
+}
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     { uint64_t vka_frame(void); vpd_tick(vka_frame()); }
@@ -4175,6 +4203,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 1);
         } else vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
     }
+    fault_dump_note(sh[0] ? sh[0]->key : sh[7] ? sh[7]->key : 0, sh[1] ? sh[1]->key : 0, dw, di);
     g_draws++;
     if (icand && !istart && !RUN.open) { if (inst_snap(&g_ia, p, i_ib, i_io, i_it, di, d)) g_ia.mark = vka_enc_total(); } else g_ia.valid = 0;   // a run may start from this draw
     PT(8);
