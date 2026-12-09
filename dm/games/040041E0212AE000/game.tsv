@@ -45,6 +45,11 @@ low_ram_app_pool_mb	5632
 # ~1.9 GiB of placed pools, over the same ceiling; one level out quarters those images, and textures the game copies from are made whole again (vka_tex.c soft_harden).
 # DM_VK_TEX_SOFT=0 turns it off
 tex_soft	on
+# Motion blur (shaders/motionblur_with_motion_vectors.shdr) is one fullscreen pass at 1920x1080 every frame (3.6 ms on Adreno 650 by DM_VK_GPUPROF, 2026-12-09);
+# dropping its draws leaves the sharp image it blends from, so the launcher's Hidden layers off skips it, recommended on: at the 30 fps cap the blur is mostly
+# smear. DM_VK_SKIP_FS=<keys> in env.txt overrides (and Game settings › Hidden layers off turns it back on)
+skip_layers	4db53bd6891ee1c8
+recommend	any	skip_layers=on
 
 # ---- Shader split ----
 depth_mode	zero
