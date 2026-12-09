@@ -558,13 +558,14 @@ static void fd_alias_gpu_probe(void) {
 // Where a placement's time goes (logged every 256 placements): buffer and allocation, the protections read, the copy, the maps, the prefault, the protections put back
 static uint64_t g_ph[6], g_ph_n;
 static __thread uint64_t t_place_bytes, t_pend_ns;   // this thread's bytes placed and time in pend_wait (mtl_pool_add's attribution: other threads place while it waits)
+static __thread int t_place_oom;   // this thread's last place_pool failed for lack of device memory (transient: the pool stays for a retry, unlike a refused placement)
 static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
     VkDeviceSize n = hi - lo; seg_t s = {lo, hi, .refs = 1}; VkResult r; uint64_t p0 = mono_ns(), p1, p2, p3, p4, p5;
     vka_fd_memory exported = {.fd = -1};
     if (V.fd_alias) {
         fd_alias_gpu_probe();
         r = vka_fd_create(&vk, V.pd, V.dev, &V.memp, n, V.bda, &exported);
-        if (r) { VRED("pool memory %#lx+%#llx: exported allocation %d", (unsigned long)lo, (unsigned long long)n, r); if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) vka_tex_oom_need(n); return 0; }
+        if (r) { VRED("pool memory %#lx+%#llx: exported allocation %d", (unsigned long)lo, (unsigned long long)n, r); if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) { vka_tex_oom_need(n); t_place_oom = 1; } return 0; }
         s.buf = exported.buf; s.mem = exported.mem; s.fd_alias = 1;
     } else {
         if (!(s.buf = seg_buffer(n))) { VRED("pool memory %#lx+%#llx: vkCreateBuffer failed", (unsigned long)lo, (unsigned long long)n); return 0; }
@@ -578,7 +579,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
         VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = V.bda ? &af : NULL, .allocationSize = mr.size, .memoryTypeIndex = V.guest_type};
         if ((r = vk.vkAllocateMemory(V.dev, &ai, NULL, &s.mem))) {
             if (n <= V.max_alloc || !V.max_alloc) VRED("pool memory %#lx+%#llx: vkAllocateMemory %d (%.2f GiB placed so far)", (unsigned long)lo, (unsigned long long)n, r, g_placed_bytes / 1073741824.0);
-            if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) vka_tex_oom_need(n);   // the next texture prune frees evictable images first; this pool is retried at its next need (its draws meanwhile read as the zeros it held)
+            if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) { vka_tex_oom_need(n); t_place_oom = 1; }   // the next texture prune frees evictable images first; this pool is retried at its next need (its draws meanwhile read as the zeros it held)
             vk.vkDestroyBuffer(V.dev, s.buf, NULL); return 0;
         }
         vk.vkBindBufferMemory(V.dev, s.buf, s.mem, 0);
@@ -1241,7 +1242,7 @@ static int place_pool(uintptr_t mem, uint64_t size, seglist *l, int *lg, uint64_
     if (lock_whole()) pthread_rwlock_wrlock(&g_rw);
     // The placement's own time and bytes: from here (not the wait for another placement), less the time cover waited for give-backs (pend_wait, which lets other
     // placements run: their bytes are theirs)
-    uint64_t b0 = t_place_bytes, tw = mono_ns(); t_pend_ns = 0;
+    uint64_t b0 = t_place_bytes, tw = mono_ns(); t_pend_ns = 0; t_place_oom = 0;
     int placed = cover(lo, hi, l); *tot = g_placed_bytes;
     uint64_t mine = t_place_bytes - b0, waitns = t_pend_ns;
     if (*tot >= g_placed_logged + (256ull << 20) || *tot + (256ull << 20) <= g_placed_logged) { g_placed_logged = *tot; *lg = 1; }
@@ -1337,7 +1338,7 @@ static int join_queue(uint64_t id, uintptr_t a, uintptr_t e, const char *why) { 
     g_join[g_njoin++] = (join_req){id, a, e, why}; atomic_store(&g_join_n, g_njoin);
     return 1;
 }
-typedef struct { uint64_t gen; uintptr_t a, e; } negent;
+typedef struct { uint64_t gen; uintptr_t a, e; uint64_t until; } negent;   // until: a record left by an out-of-device-memory failure expires (its pool is retried after it); UINT64_MAX for a range with nothing to place
 static __thread negent t_neg[NNEG];
 // [a, e) lies in parts of pool *p that were all placed by earlier asks (a buffer made over two parts that two other buffers placed): no placement, but it may lie across
 // two of them as well. Called without the locks
@@ -1358,8 +1359,9 @@ static void pool_need_phys(const void *addr, uint64_t len, const char *why, int 
     if (vka_addr(a, e - a, NULL, NULL, NULL)) return;   // placed already (the common case: one lookup, cached per thread)
     negent *ng = &t_neg[(a >> 16) & (NNEG - 1)];
     uint64_t gen = atomic_load_explicit(&g_lzgen, memory_order_acquire);
-    if (ng->gen == gen && a >= ng->a && e <= ng->e) return;
+    if (ng->gen == gen && a >= ng->a && e <= ng->e && mono_ns() < ng->until) return;
     uint64_t done[NDONE]; int ndone = 0;   // pools placed by parts this call has placed its part of (each is still not wholly placed: the scan skips it)
+    int oom_failed = 0;   // a placement in this call ran out of device memory: its pool stays lazy (below) and the negative record it leaves expires, so a later need retries it after the texture prune the failure asked for
     for (;;) {
         pthread_mutex_lock(&g_pmu);
         int k = -1, busy = 0; pool_ent cp = {0};   // cp: a pool whose parts [a, e) lies in are all placed (one segment, or a join to queue)
@@ -1371,7 +1373,7 @@ static void pool_need_phys(const void *addr, uint64_t len, const char *why, int 
         }
         if (k < 0 && busy) { pthread_cond_wait(&g_lzcv, &g_pmu); pthread_mutex_unlock(&g_pmu); continue; }
         if (k < 0) {
-            if (allow_join || !cp.id) *ng = (negent){gen, a, e};   // a multi-segment ask with allow_join == 0 must not hide a later single-segment ask over the same range
+            if (allow_join || !cp.id) *ng = (negent){gen, a, e, oom_failed ? mono_ns() + 250ull * 1000 * 1000 : UINT64_MAX};   // a multi-segment ask with allow_join == 0 must not hide a later single-segment ask over the same range (an OOM failure's record expires: the purge it asked for runs at the next texture prune, and the retry after it is what the expiry is for)
             pthread_mutex_unlock(&g_pmu);
             if (allow_join && cp.id) join_placed(&cp, a, e, why);
             return;
@@ -1386,15 +1388,15 @@ static void pool_need_phys(const void *addr, uint64_t len, const char *why, int 
         if (whole && pe.part) VLOG("memory pool %#lx+%#llx (placed by parts): placing the rest of it whole (%.0f MiB) for %#lx+%#lx (%s)", (unsigned long)pe.mem, (unsigned long long)pe.size,
                                    (pe.size - pe.pbytes) / 1048576.0, (unsigned long)a, (unsigned long)(e - a), why);   // (before: it takes seconds for a pool of GiB)
         pthread_mutex_lock(&g_pl);
-        int placed = place_pool(plo, phi - plo, &l, &lg, &tot, &mine);
+        int placed = place_pool(plo, phi - plo, &l, &lg, &tot, &mine); int oom = t_place_oom;
         if (placed && !whole && allow_join) span = !vka_addr(sa, se - sa, NULL, NULL, NULL);
         pthread_mutex_unlock(&g_pl);
         pthread_mutex_lock(&g_pmu);   // (mtl_pool_del waits while the pool is being placed: it is still in the table)
         uint32_t nparts = 0, nspan = 0;
         for (int i = 0; i < g_npool; i++) if (g_pool[i].id == pe.id) {
             pool_ent *p = &g_pool[i]; p->segs = l;
-            if (whole && (placed || !pe.part)) { g_lazy_bytes -= pe.size - (pe.pbytes < pe.size ? pe.pbytes : pe.size); p->lazy = 0; atomic_fetch_sub(&g_nlazy, 1); }
-            else {   // a part, or a whole placement of a pool placed by parts that failed: it stays not wholly placed, what was placed counted
+            if (whole && (placed || (!pe.part && !oom))) { g_lazy_bytes -= pe.size - (pe.pbytes < pe.size ? pe.pbytes : pe.size); p->lazy = 0; atomic_fetch_sub(&g_nlazy, 1); }
+            else {   // a part, a whole placement of a pool placed by parts that failed, or a placement that ran out of device memory: it stays not wholly placed (a later need retries it, throttled by the expiring negative record), what was placed counted
                 uint64_t m = mine < pe.size - p->pbytes ? mine : pe.size - p->pbytes; p->pbytes += m; g_lazy_bytes -= m; p->lazy = 1;
                 if (placed && !whole) parts_mark(p, plo, phi);
             }
@@ -1403,7 +1405,8 @@ static void pool_need_phys(const void *addr, uint64_t len, const char *why, int 
             nparts = p->nparts; nspan = span ? p->nspan : 0;
             break;
         }
-        if ((!whole || pe.part) && ndone < NDONE) done[ndone++] = pe.id;
+        if ((!whole || pe.part || oom) && ndone < NDONE) done[ndone++] = pe.id;   // (an OOM-failed whole pool stays lazy: done keeps this call from retrying it at once)
+        if (oom && !placed) oom_failed = 1;
         pthread_cond_broadcast(&g_lzcv);
         static int nlog; int first = nlog++ < 8 || (whole && (pe.pbytes || pe.part));   // (a pool placed by parts placed whole: always said, with the ask that did it)
         pthread_mutex_unlock(&g_pmu);
