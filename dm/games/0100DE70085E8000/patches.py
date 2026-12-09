@@ -13,6 +13,14 @@ CUTS = {
   # allocations at the first frame, which crashes the boot.
   'f18acda7a11cb2875beda73d69d915a1': [
     (0xf66368, '080000f9', '1f2003d5', 'UE3 allocator: str x8, [x0] (guest vtable into the GMalloc object) → nop; the host installs its own at the gate'),
+    # Workaround (open): after the GMalloc cut the first frame still crashes in this chunk walk (main+0xf3a5c0,
+    # 2026-12-09 retest): the chunk's buffer field at +0x1c0 is null (the guest allocator had left it garbage,
+    # which crashed the host's nvnBufferGetAddress instead), nvnBufferGetAddress returns 0 for it, and the walk
+    # then dereferences the null wrapper ([x8], [x8+0x18]). Zero the two loads so the tail call gets a null pool
+    # pointer instead; the cause (why the chunk has no buffer at the first frame) is not known, as on Outlast.
+    (0xf3a5bc, 'a8e240f9', 'e8031faa', 'null chunk buffer: ldr x8, [x21, #0x1c0] → mov x8, xzr (workaround, open)'),
+    (0xf3a5c0, '080540f9', 'e8031faa', 'null chunk buffer: ldr x8, [x8, #8] → mov x8, xzr (workaround, open)'),
+    (0xf3a5c4, '010d40f9', 'e1031faa', 'null chunk buffer: ldr x1, [x8, #0x18] → mov x1, xzr (workaround, open)'),
   ],
 }
 

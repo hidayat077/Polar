@@ -127,7 +127,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [NieR:Automata The End of YoRHa Edition (010056B015FE8000)](#nierautomata-the-end-of-yorha-edition-010056b015fe8000) | 8 | 0 | 0 | 0 | 1 | `build` → `game` ×2 |
 | [NieR:Automata The End of YoRHa Edition (0100B8E016F76000)](#nierautomata-the-end-of-yorha-edition-0100b8e016f76000) | 8 | 0 | 0 | 0 | 1 | `build` → `game` ×2 |
 | [Ori and the Will of the Wisps](#ori-and-the-will-of-the-wisps) | 0 | 0 | 10 | 0 | 0 | `build` → `engine` |
-| [Outlast 2](#outlast-2) | 1 | 1 | 0 | 0 | 1 | `build` → `game` ×2 |
+| [Outlast 2](#outlast-2) | 4 | 1 | 0 | 0 | 1 | `build` → `game` ×2 |
 | [Outlast: Bundle of Terror](#outlast-bundle-of-terror) | 5 | 1 | 0 | 0 | 1 | `build` → `game` ×2 |
 | [Paper Mario: The Thousand-Year Door](#paper-mario-the-thousand-year-door) | 1 | 0 | 1 | 0 | 0 | `build` → `game` |
 | [Persona 5 Royal](#persona-5-royal) | 0 | 0 | 0 | 0 | 1 | `build` → `game` |
@@ -669,6 +669,9 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **1.0.0 `main`** `f18acda7…` ([patches.py:14](../../dm/games/0100DE70085E8000/patches.py#L14))
   - cut `+0xf66368`: UE3 allocator: str x8, [x0] (guest vtable into the GMalloc object) → nop; the host installs its own at the gate
+  - cut `+0xf3a5bc`: null chunk buffer: ldr x8, [x21, #0x1c0] → mov x8, xzr (workaround, open)
+  - cut `+0xf3a5c0`: null chunk buffer: ldr x8, [x8, #8] → mov x8, xzr (workaround, open)
+  - cut `+0xf3a5c4`: null chunk buffer: ldr x1, [x8, #0x18] → mov x1, xzr (workaround, open)
   - gate 21 at `+0xf66374`: GMalloc setup: str x0, [x8] stores the 8-byte allocator object; x0 is the object (hle_uemalloc.c obj_made)
   - host [hle_uemalloc.c:51](../../dm/host/hle_uemalloc.c#L51): Unreal's allocator on a host malloc zone
 
