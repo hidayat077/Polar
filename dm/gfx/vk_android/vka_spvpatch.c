@@ -2059,6 +2059,99 @@ uint32_t *vka_spv_remap_sets(const uint32_t *w, size_t nw, const uint32_t map[4]
     return o;
 }
 
+// Turnip's nir_assign_io_var_locations keeps unsigned assigned_locations[VARYING_SLOT_TESS_MAX][2] (96 entries)
+// on the stack and indexes it by var->data.location with no bounds check; spirv_to_nir adds
+// VARYING_SLOT_VAR0 (32) to a vertex output's / fragment input's Vulkan location, so location 64 already
+// writes past the array (into the function's saved registers: Devil May Cry 5's vs fc31b4357ee82395 and
+// 2566f165591ee751 crash vkCreateGraphicsPipelines in tu_lower_nir reading the shader key the overflow
+// overwrote with the driver-location counter). Locations 32..63 stay in the array but gather_info then
+// treats them as patch slots (it subtracts VARYING_SLOT_PATCH0), so the remap goes below 32: the
+// translator's per-vertex inputs (dm_pv, at 64 + 3*attribute + vertex) and the vertex pads matching them
+// (dm_pad) are the only locations >= 64 a module here carries, and loc - 44 sends attributes 0..3
+// (locations 64..75) to 20..31, still injective, still strictly < 32. The map is a pure function of the
+// location, so paired stages stay matched at every pipeline without pair-aware variants. Refused (used as
+// built) when a location is >= 76 (outside the translated per-vertex range) or a target is already used by
+// a variable that is not remapped, in the same storage class (Input and Output locations are independent
+// namespaces: a vertex attribute Input at 23 does not block an Output pad remapped to 23).
+uint32_t *vka_spv_remap_high_locations(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn) {
+    if (changed) *changed = 0;
+    if (err) err[0] = 0;
+    if (nw < 5 || w[0] != 0x07230203 || w[3] > 0x3fffffff) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    uint32_t bound = w[3];
+    uint8_t *dstor = calloc(bound, 1), *pstor = calloc(bound, 1);          // variable / pointer type -> storage class (0: none seen)
+    uint32_t *vtype = calloc(bound, 4), *ptype = calloc(bound, 4);          // variable / pointer type -> pointee type id
+    size_t *dec_at = NULL, *dec_id = NULL; uint32_t *dec_loc = NULL; size_t ndec = 0, capdec = 0;
+    uint32_t *result = NULL;
+    if (!dstor || !pstor || !vtype || !ptype) { snprintf(err, errn, "out of memory"); goto done; }
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || len > nw - i) { snprintf(err, errn, "bad instruction at word %zu", i); goto done; }
+        if (op == OpTypePointer && len >= 4 && w[i + 1] < bound) { pstor[w[i + 1]] = (uint8_t)w[i + 2]; ptype[w[i + 1]] = w[i + 3]; }
+        else if (op == OpVariable && len >= 4 && w[i + 2] < bound) {
+            dstor[w[i + 2]] = (uint8_t)w[i + 3];
+            if (w[i + 1] < bound) vtype[w[i + 2]] = ptype[w[i + 1]];
+        } else if ((op == OpDecorate && len >= 4 && w[i + 2] == DecLocation) ||
+                   (op == OpMemberDecorate && len >= 5 && w[i + 3] == DecLocation)) {
+            size_t at = op == OpDecorate ? i + 3 : i + 4;
+            uint32_t loc = w[at];
+            if (loc >= 76) { snprintf(err, errn, "location %u outside the remappable range 64..75", loc); goto done; }
+            if (ndec == capdec) {
+                size_t nc = capdec ? 2 * capdec : 64;
+                size_t *pa = realloc(dec_at, nc * sizeof *pa), *pi = realloc(dec_id, nc * sizeof *pi);
+                uint32_t *pl = realloc(dec_loc, nc * sizeof *pl);
+                if (!pa || !pi || !pl) { free(pa ? NULL : dec_at); free(pi ? NULL : dec_id); free(pl ? NULL : dec_loc); if (pa) dec_at = pa; if (pi) dec_id = pi; if (pl) dec_loc = pl; snprintf(err, errn, "out of memory"); goto done; }
+                dec_at = pa; dec_id = pi; dec_loc = pl; capdec = nc;
+            }
+            dec_at[ndec] = at; dec_id[ndec] = w[i + 1]; dec_loc[ndec] = loc; ndec++;
+        }
+        i += len;
+    }
+    {   // namespaces: 0 = other/unresolved storage, 1 = Input, 2 = Output; a decoration's namespaces are
+        // those of the variable it decorates (a struct type's, for a member decoration: every variable of
+        // that type), so a target is only tested against non-remapped locations of the same storage class.
+        uint64_t used[3] = {0, 0, 0};
+        int any_hi = 0;
+        for (size_t d = 0; d < ndec; d++) {
+            uint32_t loc = dec_loc[d];
+            if (loc >= 64) { any_hi = 1; continue; }
+            uint32_t ns = 1;   // bitmask over the namespaces above
+            uint32_t id = (uint32_t)dec_id[d];
+            if (id < bound && dstor[id]) ns = dstor[id] == 1 ? 2 : dstor[id] == 3 ? 4 : 1;
+            else {
+                ns = 0;
+                for (uint32_t v = 0; v < bound; v++) if (dstor[v] && vtype[v] == id) ns |= dstor[v] == 1 ? 2 : dstor[v] == 3 ? 4 : 1;
+                if (!ns) ns = 1;
+            }
+            for (int k = 0; k < 3; k++) if (ns & (1u << k)) used[k] |= 1ull << loc;
+        }
+        if (!any_hi) goto done;   // nothing high: used as built, no log
+        for (size_t d = 0; d < ndec; d++) {
+            uint32_t loc = dec_loc[d];
+            if (loc < 64) continue;
+            uint32_t id = (uint32_t)dec_id[d], ns = 1;
+            if (id < bound && dstor[id]) ns = dstor[id] == 1 ? 2 : dstor[id] == 3 ? 4 : 1;
+            else {
+                ns = 0;
+                for (uint32_t v = 0; v < bound; v++) if (dstor[v] && vtype[v] == id) ns |= dstor[v] == 1 ? 2 : dstor[v] == 3 ? 4 : 1;
+                if (!ns) ns = 1;
+            }
+            for (int k = 0; k < 3; k++) if ((ns & (1u << k)) && (used[k] & (1ull << (loc - 44)))) {
+                snprintf(err, errn, "location %u already used by another variable (%s)", loc - 44, k == 1 ? "input" : k == 2 ? "output" : "other storage");
+                goto done;
+            }
+        }
+    }
+    result = malloc(nw * 4);
+    if (!result) { snprintf(err, errn, "out of memory"); goto done; }
+    memcpy(result, w, nw * 4);
+    for (size_t d = 0; d < ndec; d++) if (dec_loc[d] >= 64) result[dec_at[d]] -= 44;
+    if (out_nw) *out_nw = nw;
+    if (changed) *changed = 1;
+done:
+    free(dstor); free(pstor); free(vtype); free(ptype); free(dec_at); free(dec_id); free(dec_loc);
+    return result;
+}
+
 // Vulkan's 1/0 is Inf, and the game's next 0*Inf is NaN; Maxwell's divider gave a large finite value. Dying Light's depth linearisation
 // (and its ray/AABB math) divides 1.0 by an Fma of a decoded depth, which can be exactly zero. Guard every scalar and vector float OpFDiv: before
 // it compute abs(denominator), replace |d| below the smallest normal float by the smallest normal with the same sign, then divide by

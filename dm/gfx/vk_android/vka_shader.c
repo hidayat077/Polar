@@ -509,6 +509,22 @@ static void sanitize_outputs(uint64_t key, int stage, uint32_t **w, size_t *nb) 
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("shader %016llx: colour outputs sanitized against NaN/Inf/B10G11R11 overflow (DM_VK_SAFE_FLOAT)", (unsigned long long)key);
     free(*w); *w = o; *nb = on * sizeof **w;
 }
+// IO locations >= 64 are the translator's per-vertex inputs (dm_pv*, at 64 + 3*attribute + vertex, from
+// LDTRAM reads) and the vertex pads matching them (dm_pad*): spirv_to_nir adds VARYING_SLOT_VAR0 (32), and
+// Turnip's nir_assign_io_var_locations indexes a 96-entry stack table by that sum with no bounds check, so
+// location 64 onward writes past it into saved registers (Devil May Cry 5 vs fc31b4357ee82395 and
+// 2566f165591ee751 fault in tu_lower_nir at vkCreateGraphicsPipelines; locations 32..63 it instead
+// misclassifies as patch slots in nir_gather_info). Remapped below 32 by a pure function of the location
+// (loc - 44), so paired stages stay matched; refused modules keep their locations. DM_VK_REMAP_HIGH_LOC
+// (restart): 1 on Turnip, 0 elsewhere; 0 / 1 to choose
+static void remap_high_locations(uint64_t key, uint32_t **w, size_t *nb) {
+    if (!VKA_ENV("DM_VK_REMAP_HIGH_LOC", V.driver_id == VK_DRIVER_ID_MESA_TURNIP)) return;
+    size_t on = 0; int ch = 0; char e[256] = "";
+    uint32_t *o = vka_spv_remap_high_locations(*w, *nb / sizeof **w, &on, &ch, e, sizeof e);
+    if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: high IO locations not remapped below 32: %s", (unsigned long long)key, e); } return; }
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("shader %016llx: IO locations >= 64 remapped below 32 (Turnip nir_assign_io_var_locations overflows its location table there)", (unsigned long long)key);
+    free(*w); *w = o; *nb = on * sizeof **w;
+}
 // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), a geometry shader's empty runs filled (gs_fill)
 static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
     if (e->stage == DMSH_VK_STAGE_FS) {
@@ -531,6 +547,7 @@ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_
     safe_fdiv(key, w, nb);
     safe_fminmax(key, w, nb);
     sanitize_outputs(key, e->stage, w, nb);
+    remap_high_locations(key, w, nb);
 }
 // 512-entry reflection capture table). An entry's records of kind TEX_UBO with a count (a combined image sampler array whose element k is the handle at byte off + 8 k of
 // uniform slot reg, all elements with one sampler: skind SAMP, SAMP_TEX or SAMP_ID) are planned once: every module of the entry is rewritten on trial, and when all take it

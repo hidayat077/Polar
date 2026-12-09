@@ -89,3 +89,12 @@ uint32_t *vka_spv_precise_depth(const uint32_t *words, size_t count, size_t *out
 uint32_t *vka_spv_quad_shfl(const uint32_t *w, size_t nw, int use_deriv, size_t *out_nw, int *sites, char *err, size_t errn);
 // Remaps OpDecorate DescriptorSet indices s < 4 to map[s] (used for 4-set independent-sets GPL layouts). Returns a malloc'd copy (nw words), or NULL on invalid SPIR-V.
 uint32_t *vka_spv_remap_sets(const uint32_t *w, size_t nw, const uint32_t map[4], int *changed);
+// IO locations 64..75 (the translator's per-vertex dm_pv inputs at 64 + 3*attribute + vertex and the matching
+// dm_pad vertex outputs) mapped to 20..31 (loc - 44), a pure function of the location so every stage of a
+// pipeline stays matched: Turnip's nir_assign_io_var_locations indexes a 96-entry stack table by
+// location + VARYING_SLOT_VAR0 and overflows it at Vulkan location 64 (Devil May Cry 5 vertex shaders
+// fc31b4357ee82395, 2566f165591ee751 crash vkCreateGraphicsPipelines at the title transition), and locations
+// 32..63 it misclassifies through its patch-slot handling in nir_gather_info. A malloc'd copy (*out_nw words;
+// *changed), NULL with err empty when no location is high, NULL with the reason in err when it cannot be
+// remapped safely (a location >= 76, or a target another variable already uses: used as built)
+uint32_t *vka_spv_remap_high_locations(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);

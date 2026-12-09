@@ -45,6 +45,7 @@ static inline int vka_auto_rules(const vka_auto_in *in, vka_auto_rule *o, int ma
     VKA_AUTO_ADD(t, "DM_VK_UBWC", 2, NULL);                                                                  // vka_tex.c
     VKA_AUTO_ADD(t, "DM_VK_OCCLUSION_PRECISE", 0, NULL);                                                     // vka_exec.c
     VKA_AUTO_ADD(t, "DM_VK_QUAD_SHFL", 1, NULL);                                                             // vka_shader.c quad_shfl
+    VKA_AUTO_ADD(t, "DM_VK_REMAP_HIGH_LOC", 1, NULL);                                                        // vka_shader.c remap_high_locations
     VKA_AUTO_ADD(t && in->eds3_ext, "DM_VK_EDS3", 1, NULL);                                                  // vka_dev.c
     VKA_AUTO_ADD(t && in->gpl_ext, "DM_VK_GPL_PRECOMPILE", 1, NULL);                                         // vka_dev.c
     VKA_AUTO_ADD(t && in->gpl_ext, "DM_VK_BOOT_PRECOMPILE", 1, NULL);                                        // vka_dev.c

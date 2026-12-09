@@ -347,7 +347,7 @@ static _Atomic int g_mono_dirty;
 // SPIR-V runtime patcher salt mixed into pipeline-cache keys (GPL, delta retype, monolithic) so that
 // a patcher change (e.g. DM_VK_SAFE_FLOAT / DM_VK_SAFE_FDIV) invalidates old unpatched binaries
 // without requiring DM_VK_PCACHE=0. Bump SPV_PATCHER_VERSION when the patcher's rewrite rules change.
-#define SPV_PATCHER_VERSION 6u
+#define SPV_PATCHER_VERSION 7u
 static uint64_t g_spv_cache_salt;
 static uint64_t spv_cache_salt(void) {
     if (!g_spv_cache_salt) {
@@ -359,6 +359,7 @@ static uint64_t spv_cache_salt(void) {
         { double mx = VKA_ENVF("DM_VK_SANITIZE_MAX", 64512.0); float f = 64512.0f;
           if (mx > 0.0 && isfinite(mx)) { f = (float)mx; if (!(f > 0.0f) || !isfinite(f)) f = 64512.0f; }
           uint32_t bits; memcpy(&bits, &f, 4); s ^= (uint64_t)bits << 5; }   // DM_VK_SANITIZE_MAX mixed in
+        s ^= (uint64_t)(!!VKA_ENV("DM_VK_REMAP_HIGH_LOC", V.driver_id == VK_DRIVER_ID_MESA_TURNIP)) << 6;   // DM_VK_REMAP_HIGH_LOC mixed in
         g_spv_cache_salt = s;
     }
     return g_spv_cache_salt;
