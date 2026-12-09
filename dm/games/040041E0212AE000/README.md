@@ -46,6 +46,7 @@ Regression level: moderate, because shared shader extraction and translation cha
 
 ## Found on this game
 
+- [Vertex attribute states past 16](../../../docs/reference/nvn-objects.md#vertex-attribute-states-past-16): on the first Android test (Turnip, 2026-12-09) the game presented at about 59 fps with sound but a black screen, logging `[RED] BindVertexAttribState n=32` 15,900 times; the host held NVN's 16 attributes where NVN2 binds 32. Fixed across the frontend and both backends; the Android retest is open.
 - SHN resources and embedded shader objects.
 - Subword task and mesh payload accesses.
 - Indexed texture handles in NVN2 compute c0.
@@ -53,6 +54,7 @@ Regression level: moderate, because shared shader extraction and translation cha
 
 ## Open
 
+- Android: the first test (2026-12-09, Turnip Adreno 650) was a black screen with sound (see Found on this game); no Android picture yet. Mesh/task draws are also skipped on that device (`DM_VK_MESH_EMU=0`, no mesh shaders), so the retest after the vertex-attribute fix has to show what remains.
 - Later courses, a complete race, multiplayer, online modes and frame generation have not been tested.
 - The log still reports an unbound vertex uniform slot in the startup effect (`eb5ec3e356bf7ad1`, slot 1), two unimplemented DLSS overlay setters called with zero, and a cube view of a one-face texture. Their effects outside the tested route are not established; none was hidden with a profile switch or stub.
 - No on-device iOS validation. The app's icon is absent because the supplied NUP carries none.
