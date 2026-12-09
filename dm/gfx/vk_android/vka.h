@@ -113,6 +113,7 @@ typedef struct {
     int cal_ts;                                     // VK_KHR / EXT_calibrated_timestamps: GPU timestamps can be put on the host clock (vka_exec.c DM_VK_TSCAL)
     int has_store_op_none;                          // VK_KHR_load_store_op_none or VK_EXT_load_store_op_none: VK_ATTACHMENT_STORE_OP_NONE for read-only depth/stencil
     int has_format_list;                            // Vulkan 1.2+ core or VK_KHR_image_format_list: VkImageFormatListCreateInfo supported
+    int has_fragment_barycentric;                   // VK_KHR_fragment_shader_barycentric enabled with its feature: BaryCoordKHR loads reach the driver as built (else vka_spvpatch.c falls them back to centroid weights)
     int cond_render;                                // VK_EXT_conditional_rendering: GPU-side conditional rendering
     void *perf_hint;                                // vkQueueSetPerfHintQCOM (VK_QCOM_queue_perf_hint), NULL without it: vka_gpu_floor
     // The draw path's device facts: push descriptors (and how many a set may hold), vertex input dynamic state, robustness2's null descriptors, 8-bit indices,

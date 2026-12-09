@@ -2152,6 +2152,212 @@ done:
     return result;
 }
 
+// A driver without VK_KHR_fragment_shader_barycentric has no load_barycentric_coord_* case in its compiler
+// (Turnip's ir3 handles only load_barycentric_{pixel,centroid,sample}): the translator's BaryCoordKHR /
+// BaryCoordNoPerspKHR inputs (vec3, read per component through access chains for manual interpolation with
+// the per-vertex dm_pv inputs) lower to load_barycentric_coord_pixel there and take the Unhandled-intrinsic
+// error path, which itself faults (Devil May Cry 5 a2773b3d0a9cfb60, e2d0fdcf8f6b936f). Fallback: every
+// load of a barycentric variable becomes the centroid weights (1/3 per component, constant or dynamic index
+// alike), the variables, their decorations and names, the capability and the SPIR-V extension go, and the
+// attributes they interpolate shade flat per triangle. Refused (used as built) on a PerVertexKHR
+// capability/decoration, or any use of a barycentric variable other than a load of it (directly or through
+// one access chain that only that load reads).
+uint32_t *vka_spv_lower_barycentric_fallback(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn) {
+    enum { OpCapability = 17, OpExtension = 10, OpConstant = 43, OpConstantComposite = 44, OpCopyObject = 83,
+           CapBarycentric = 5284, CapPerVertex = 5285, DecPerVertex = 5285, PIBaryCoord = 5286, PIBaryCoordNoP = 5287 };
+    *changed = 0; if (err) err[0] = 0;
+    if (nw < 5 || w[0] != 0x07230203 || w[3] > 0x3fffffff) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    uint32_t bound = w[3];
+    uint8_t *bary = calloc(bound, 1), *chain = calloc(bound, 1), *isf32 = calloc(bound, 1), *tcomp = calloc(bound, 1);
+    uint32_t *velem = calloc(bound, 4);
+    size_t *ld_at = NULL; uint32_t *ld_ty = NULL, *ld_id = NULL; size_t nld = 0, capld = 0;
+    vec_t o = {0};
+    int has_cap = 0, has_ext = 0, refuse = 0; const char *why = NULL;
+    size_t first_fn = nw;
+    if (!bary || !chain || !isf32 || !tcomp || !velem) { why = "out of memory"; goto done; }
+    for (size_t i = 5; i < nw && !refuse;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || len > nw - i) { why = "bad instruction"; goto done; }
+        if (op == OpCapability && len == 2) {
+            if (w[i + 1] == CapBarycentric) has_cap = 1;
+            else if (w[i + 1] == CapPerVertex) { why = "PerVertexKHR capability"; refuse = 1; }
+        } else if (op == OpExtension && len >= 2) {
+            char s[48]; size_t sn = 0;
+            for (uint32_t k = i + 1; k < i + len && sn < sizeof s - 4; k++)
+                for (int b = 0; b < 4 && sn < sizeof s - 4; b++) { char c = (char)(w[k] >> (8 * b)); s[sn++] = c; if (!c) goto ext_done; }
+ext_done:;
+            s[sn] = 0;
+            if (!strcmp(s, "SPV_KHR_fragment_shader_barycentric")) has_ext = 1;
+        } else if (op == OpTypeFloat && len >= 3 && w[i + 2] == 32 && w[i + 1] < bound) isf32[w[i + 1]] = 1;
+        else if (op == OpTypeVector && len >= 4 && w[i + 1] < bound) { velem[w[i + 1]] = w[i + 2]; tcomp[w[i + 1]] = (uint8_t)(w[i + 3] >= 1 && w[i + 3] <= 4 ? w[i + 3] : 0); }
+        else if (op == OpFunction && first_fn == nw) first_fn = i;
+        else if (op == OpDecorate && len >= 3) {
+            if (w[i + 2] == DecPerVertex) { why = "PerVertexKHR decoration"; refuse = 1; }
+            else if (len >= 4 && w[i + 2] == DecBuiltIn && (w[i + 3] == PIBaryCoord || w[i + 3] == PIBaryCoordNoP) && w[i + 1] < bound) bary[w[i + 1]] = 1;
+        } else if (op == OpMemberDecorate && len >= 4 && w[i + 3] == DecPerVertex) { why = "PerVertexKHR decoration"; refuse = 1; }
+        i += len;
+    }
+    if (refuse) goto done;   // why set
+    {   // is any barycentric variable present at all (capability alone, with no variable, only strips the cap/ext below)
+        int any_bary = 0;
+        for (uint32_t v = 0; v < bound; v++) if (bary[v]) { any_bary = 1; break; }
+        if (!any_bary && !has_cap && !has_ext) goto done;   // nothing to do (err stays empty)
+    }
+    // resolve component counts now every float type is known (a vector's element type may be declared after it in a hand-made module)
+    for (uint32_t t = 0; t < bound; t++) {
+        if (isf32[t]) tcomp[t] = 1;
+        else if (tcomp[t] > 1 && !(velem[t] < bound && isf32[velem[t]])) tcomp[t] = 0;
+    }
+    // use scan: a barycentric variable may be loaded directly or through one access chain that only that load
+    // reads; anything else (a store, a call argument, a phi, a chain read twice...) refuses the module
+    for (size_t i = 5; i < nw && !refuse;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || len > nw - i) { why = "bad instruction"; goto done; }
+        if (op == OpAccessChain || op == OpInBoundsAccessChain) {
+            if (len >= 5 && w[i + 3] < bound && bary[w[i + 3]] && w[i + 2] < bound) chain[w[i + 2]] = 1;
+        } else if (op == OpLoad && len >= 4) {
+            uint32_t ptr = w[i + 3];
+            if (ptr < bound && (bary[ptr] || chain[ptr])) {
+                if (nld == capld) {
+                    size_t nc = capld ? 2 * capld : 16;
+                    size_t *pa = realloc(ld_at, nc * sizeof *pa); uint32_t *pt = realloc(ld_ty, nc * sizeof *pt), *pi = realloc(ld_id, nc * sizeof *pi);
+                    if (!pa || !pt || !pi) { if (pa) ld_at = pa; if (pt) ld_ty = pt; if (pi) ld_id = pi; why = "out of memory"; goto done; }
+                    ld_at = pa; ld_ty = pt; ld_id = pi; capld = nc;
+                }
+                ld_at[nld] = i; ld_ty[nld] = w[i + 1]; ld_id[nld] = w[i + 2]; nld++;
+            }
+        }
+        // Position-aware use scan: only operand slots that hold ids are tested (result-ful instructions
+        // from their first operand word, result-less pointer instructions from word 1), so a literal operand
+        // that merely equals an id value (an OpConstant's value, a decoration's) cannot false-refuse.
+        // Allowed mentions: a load's pointer, an access chain's base/result, a variable's declaration, an
+        // annotation's target and the entry interface list (all removed or replaced in the emit below).
+        {
+            uint32_t j0 = i + 3, j1 = i + len;
+            int scan = 1;
+            if (op == OpConstant || op == 245 || op == OpExtension || op == 3 || op == 4 || op == 7 || op == 8 || op == 16 || op >= 5000) scan = 0;   // OpConstant, OpSwitch, strings/lines/execution modes, debug-info extensions: literal or string operands
+            else if (op == 81) j1 = i + 4 < j1 ? i + 4 : j1;          // OpCompositeExtract: only its composite operand is an id
+            else if (op == 79) j1 = i + 5 < j1 ? i + 5 : j1;          // OpVectorShuffle: two vector operands, then literal components
+            else if (op == OpStore || op == 63 || op == 64 || op == 254) j0 = i + 1;   // OpStore, OpCopyMemory(Sized), OpReturnValue: no result words
+            if (op == OpVariable) { j0 = i + 4; }                     // only a possible initializer operand
+            if (op == OpLoad) { j0 = i + 3; j1 = i + 4; }             // only the pointer operand (memory operands are literals)
+            if (op == OpEntryPoint && len >= 3) {                     // interface ids follow the name string: scan only that tail
+                j0 = i + 3;
+                while (j0 < i + len) { uint32_t wd = w[j0++]; if (!(wd & 0xff) || !(wd & 0xff00) || !(wd & 0xff0000) || !(wd & 0xff000000)) break; }
+            }
+            if ((op == OpName || op == OpDecorate || op == 5632) && len >= 2) scan = 0;   // annotation target: allowed below by the emit skip
+            for (uint32_t j = j0; scan && j < j1 && !refuse; j++) {
+                uint32_t id = w[j];
+                if (id >= bound || (!bary[id] && !chain[id])) continue;
+                int allowed = 0;
+                if (op == OpLoad && j == i + 3) allowed = 1;                                              // the load itself (recorded above)
+                else if ((op == OpAccessChain || op == OpInBoundsAccessChain) && j == i + 3) allowed = bary[id];   // the chain's base
+                else if (op == OpEntryPoint) allowed = bary[id];                                          // interface list (removed below)
+                if (!allowed) { why = "a barycentric variable is used other than by a load"; refuse = 1; }
+            }
+        }
+        i += len;
+    }
+    if (refuse) goto done;
+    {   // constants for the loads: per distinct result type, the 1/3 scalar (reused when the module has one)
+        uint32_t nb = bound;
+        struct { uint32_t ty, id; } sc[4]; int nsc = 0;       // scalar 1/3 constants by element type
+        struct { uint32_t ty, id; } vc[4]; int nvc = 0;       // vector constants by result type
+        vec_t ins = {0};
+        for (size_t li = 0; li < nld; li++) {
+            uint32_t ty = ld_ty[li];
+            if (ty >= bound || !tcomp[ty]) { why = "a barycentric load of an unexpected type"; free(ins.w); goto done; }
+            int dup = 0; for (int q = 0; q < nvc; q++) if (vc[q].ty == ty) dup = 1;
+            if (dup) continue;
+            if (nvc >= 4) { why = "too many barycentric load types"; free(ins.w); goto done; }
+            uint32_t ety = tcomp[ty] == 1 ? ty : velem[ty], sid = 0;
+            for (int q = 0; q < nsc; q++) if (sc[q].ty == ety) sid = sc[q].id;
+            if (!sid) {
+                for (size_t k = 5; k < nw && !sid;) { uint32_t op = w[k] & 0xffff, len = w[k] >> 16; if (!len || len > nw - k) break;
+                    if (op == OpConstant && len == 4 && w[k + 1] == ety && w[k + 2] < bound && w[k + 3] == 0x3eaaaaabu) sid = w[k + 2];
+                    k += len; }
+                if (!sid) {
+                    sid = nb++;
+                    uint32_t x[] = {4u << 16 | OpConstant, ety, sid, 0x3eaaaaabu};
+                    if (!put_n(&ins, x, 4)) { why = "out of memory"; free(ins.w); goto done; }
+                }
+                if (nsc >= 4) { why = "too many barycentric load types"; free(ins.w); goto done; }
+                sc[nsc].ty = ety; sc[nsc].id = sid; nsc++;
+            }
+            uint32_t cid = sid;
+            if (tcomp[ty] > 1) {
+                cid = 0;
+                for (size_t k = 5; k < nw && !cid;) { uint32_t op = w[k] & 0xffff, len = w[k] >> 16; if (!len || len > nw - k) break;
+                    if (op == OpConstantComposite && len == 3 + tcomp[ty] && w[k + 1] == ty) { int all = 1; for (uint32_t c = 0; c < tcomp[ty]; c++) if (w[k + 3 + c] != sid) all = 0; if (all) cid = w[k + 2]; }
+                    k += len; }
+                if (!cid) {
+                    cid = nb++;
+                    uint32_t x[8] = {0}; x[0] = (3 + tcomp[ty]) << 16 | OpConstantComposite; x[1] = ty; x[2] = cid;
+                    for (uint32_t c = 0; c < tcomp[ty]; c++) x[3 + c] = sid;
+                    if (!put_n(&ins, x, 3 + tcomp[ty])) { why = "out of memory"; free(ins.w); goto done; }
+                }
+            }
+            vc[nvc].ty = ty; vc[nvc].id = cid; nvc++;
+            // remember which constant replaces this load (by its result type, matched again in the emit below)
+            (void)0;
+        }
+        // emit: copy the module, dropping the capability/extension/variables/chains and turning each recorded
+        // load into a copy of its centroid constant; new constants go just before the first function
+        if (!put_n(&o, w, 5)) { why = "out of memory"; free(ins.w); goto done; }
+        for (size_t i = 5; i < nw;) {
+            uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+            if (!len || len > nw - i) { why = "bad instruction"; free(ins.w); goto done; }
+            if (i == first_fn) { for (size_t k = 0; k < ins.n; k++) if (!put(&o, ins.w[k])) { why = "out of memory"; free(ins.w); goto done; } }
+            int is_ld = 0; uint32_t ld_ty_i = 0;
+            for (size_t li = 0; li < nld; li++) if (ld_at[li] == i) { is_ld = 1; ld_ty_i = ld_ty[li]; break; }
+            if (op == OpCapability && len == 2 && w[i + 1] == CapBarycentric) { i += len; continue; }
+            if (op == OpExtension) {
+                char s[48]; size_t sn = 0;
+                for (uint32_t k = i + 1; k < i + len && sn < sizeof s - 4; k++) for (int b = 0; b < 4 && sn < sizeof s - 4; b++) { char c = (char)(w[k] >> (8 * b)); s[sn++] = c; if (!c) goto ext2; }
+ext2:;
+                s[sn] = 0;
+                if (!strcmp(s, "SPV_KHR_fragment_shader_barycentric")) { i += len; continue; }
+            }
+            if ((op == OpVariable && len >= 4 && w[i + 2] < bound && bary[w[i + 2]]) ||
+                ((op == OpName || op == OpDecorate || op == 5632) && len >= 2 && w[i + 1] < bound && (bary[w[i + 1]] || chain[w[i + 1]])) ||
+                ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 3 && w[i + 2] < bound && chain[w[i + 2]])) { i += len; continue; }
+            if (is_ld) {
+                uint32_t cid = 0;
+                for (int q = 0; q < nvc; q++) if (vc[q].ty == ld_ty_i) cid = vc[q].id;
+                uint32_t x[4] = {4u << 16 | OpCopyObject, ld_ty_i, w[i + 2], cid};
+                if (!put_n(&o, x, 4)) { why = "out of memory"; free(ins.w); goto done; }
+                i += len; continue;
+            }
+            if (op == OpEntryPoint && len >= 3) {
+                size_t k = i + 3;   // past model, entry id, into the name string
+                while (k < i + len) { uint32_t wd = w[k++]; if (!(wd & 0xff) || !(wd & 0xff00) || !(wd & 0xff0000) || !(wd & 0xff000000)) break; }
+                size_t ep_at = o.n;
+                if (!put(&o, 0)) { why = "out of memory"; free(ins.w); goto done; }
+                for (size_t j = i + 1; j < i + len; j++) {
+                    if (j >= k && w[j] < bound && bary[w[j]]) continue;
+                    if (!put(&o, w[j])) { why = "out of memory"; free(ins.w); goto done; }
+                }
+                o.w[ep_at] = (uint32_t)(o.n - ep_at) << 16 | OpEntryPoint;
+                i += len; continue;
+            }
+            if (!put_n(&o, w + i, len)) { why = "out of memory"; free(ins.w); goto done; }
+            i += len;
+        }
+        if (first_fn == nw) { for (size_t k = 0; k < ins.n; k++) if (!put(&o, ins.w[k])) { why = "out of memory"; free(ins.w); goto done; } }
+        free(ins.w);
+        if (!o.n) goto done;
+        o.w[3] = nb;
+        if (out_nw) *out_nw = o.n;
+        if (changed) *changed = 1;
+        free(bary); free(chain); free(isf32); free(tcomp); free(velem); free(ld_at); free(ld_ty); free(ld_id);
+        return o.w;
+    }
+done:
+    if (why && err) snprintf(err, errn, "%s", why);
+    free(bary); free(chain); free(isf32); free(tcomp); free(velem); free(ld_at); free(ld_ty); free(ld_id); free(o.w);
+    return NULL;
+}
+
 // Vulkan's 1/0 is Inf, and the game's next 0*Inf is NaN; Maxwell's divider gave a large finite value. Dying Light's depth linearisation
 // (and its ray/AABB math) divides 1.0 by an Fma of a decoded depth, which can be exactly zero. Guard every scalar and vector float OpFDiv: before
 // it compute abs(denominator), replace |d| below the smallest normal float by the smallest normal with the same sign, then divide by

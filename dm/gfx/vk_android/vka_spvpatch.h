@@ -98,3 +98,13 @@ uint32_t *vka_spv_remap_sets(const uint32_t *w, size_t nw, const uint32_t map[4]
 // *changed), NULL with err empty when no location is high, NULL with the reason in err when it cannot be
 // remapped safely (a location >= 76, or a target another variable already uses: used as built)
 uint32_t *vka_spv_remap_high_locations(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
+// BaryCoordKHR / BaryCoordNoPerspKHR loads (the translator's vec3 barycentric inputs, read per component
+// through access chains for manual interpolation with the per-vertex dm_pv inputs) replaced by the centroid
+// weights (1/3, 1/3, 1/3), and the FragmentBarycentricKHR capability, its SPIR-V extension and the barycentric
+// variables removed: for a driver without VK_KHR_fragment_shader_barycentric, whose compiler has no
+// load_barycentric_coord_* case and crashes forming the error (Turnip's ir3, Devil May Cry 5's a2773b3d0a9cfb60
+// and e2d0fdcf8f6b936f). The affected attributes shade flat per triangle instead of interpolating. A malloc'd
+// copy (*out_nw words; *changed), NULL with err empty when the module uses no barycentric inputs, NULL with
+// the reason in err when it cannot be rewritten safely (a PerVertexKHR decoration/capability, or a barycentric
+// variable used other than by those loads: used as built)
+uint32_t *vka_spv_lower_barycentric_fallback(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);

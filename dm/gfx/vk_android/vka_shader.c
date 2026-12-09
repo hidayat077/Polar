@@ -525,6 +525,20 @@ static void remap_high_locations(uint64_t key, uint32_t **w, size_t *nb) {
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("shader %016llx: IO locations >= 64 remapped below 32 (Turnip nir_assign_io_var_locations overflows its location table there)", (unsigned long long)key);
     free(*w); *w = o; *nb = on * sizeof **w;
 }
+// BaryCoordKHR loads lowered to centroid weights where the device has no VK_KHR_fragment_shader_barycentric:
+// Turnip's ir3 has no load_barycentric_coord_* case and faults in its error path on them (Devil May Cry 5's
+// a2773b3d0a9cfb60, e2d0fdcf8f6b936f, used as built by the guard above). The attributes those loads
+// interpolate shade flat per triangle instead. Runs last in prep_words, after the barycentric subgroup
+// guard has decided, so subgroup behavior on barycentric shaders is unchanged. DM_VK_BARY_FALLBACK
+// (restart): 0 = never, 1 = always, unset = only where the device lacks the extension
+static void bary_fallback(uint64_t key, uint32_t **w, size_t *nb) {
+    if (!VKA_ENV("DM_VK_BARY_FALLBACK", !V.has_fragment_barycentric)) return;
+    size_t on = 0; int ch = 0; char e[256] = "";
+    uint32_t *o = vka_spv_lower_barycentric_fallback(*w, *nb / sizeof **w, &on, &ch, e, sizeof e);
+    if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: barycentric loads not lowered to centroid weights: %s", (unsigned long long)key, e); } return; }
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("shader %016llx: BaryCoordKHR loads lowered to centroid weights (no VK_KHR_fragment_shader_barycentric on this device)", (unsigned long long)key);
+    free(*w); *w = o; *nb = on * sizeof **w;
+}
 // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), a geometry shader's empty runs filled (gs_fill)
 static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
     if (e->stage == DMSH_VK_STAGE_FS) {
@@ -548,6 +562,7 @@ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_
     safe_fminmax(key, w, nb);
     sanitize_outputs(key, e->stage, w, nb);
     remap_high_locations(key, w, nb);
+    bary_fallback(key, w, nb);
 }
 // 512-entry reflection capture table). An entry's records of kind TEX_UBO with a count (a combined image sampler array whose element k is the handle at byte off + 8 k of
 // uniform slot reg, all elements with one sampler: skind SAMP, SAMP_TEX or SAMP_ID) are planned once: every module of the entry is rewritten on trial, and when all take it
