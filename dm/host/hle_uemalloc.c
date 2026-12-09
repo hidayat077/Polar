@@ -45,6 +45,10 @@ static const struct { const char *build, *what; int layout; uint64_t obj, vtable
     // Outlast 1.0.1: GMalloc's 8-byte object is allocated at run time, so the host vtable goes in at the OBS on the GMalloc store (x0 = the object).
     // Its real FMallocAnsi vtable is main+0x2bd9f40 (25 slots; main+0xb6f934 loads [0x2ce1f10]+0x10); the cut removes the guest's vtable store at main+0xb6f93c.
     { "c3d46bb3c7059db1b2127371f6603ddd", "Outlast: Bundle of Terror 1.0.1", UE3_ANSI, 0, 0x2bd9f40, 0xb6f93c, 0xd503201f, true },
+    // Outlast 2 1.0.0: same setup in GCreateMalloc (main+0xf6634c): 8-byte object at main+0xf66358, guest vtable
+    // (main+0x34cbda0, FMallocAnsi: slot 0 Exec mov w0, wzr; ret at main+0xf6b150) stored at main+0xf66368,
+    // GMalloc store at main+0xf66374, where the gate puts the host vtable in the object (x0).
+    { "f18acda7a11cb2875beda73d69d915a1", "Outlast 2 1.0.0", UE3_ANSI, 0, 0x34cbda0, 0xf66368, 0xd503201f, true },
 };
 enum { NSLOT = 32 };
 
