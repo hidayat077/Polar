@@ -61,6 +61,10 @@ The [games table](../dm/games/README.md#games) lists every title the app knows a
 | [DRAGON QUEST MONSTERS: The Withered World](../dm/games/01000F1021FB0000/README.md) | 1.0.1 | `01000F1021FB0000` |
 | [Donkey Kong Bananza](../dm/games/040074A01BF12000/README.md) | v458752 (Switch 2) | `040074A01BF12000` |
 | [Pokémon Pokopia](../dm/games/0400A3A01EE4C000/README.md) | v655360 (Switch 2) | `0400A3A01EE4C000` |
+| [Persona 4 Golden](../dm/games/010062B01525C000/README.md) | 1.0.2 | `010062B01525C000` |
+| [Outlast: Bundle of Terror](../dm/games/01008D4007A1E000/README.md) | 1.0.1 | `01008D4007A1E000` |
+| [Unravel Two](../dm/games/0100E5D00CC0C000/README.md) | 1.0.1 | `0100E5D00CC0C000` |
+| [Mewgenics](../dm/games/04009B802881A000/README.md) | 1.1.21220 | `04009B802881A000` |
 
 ## Licence and credits
 
