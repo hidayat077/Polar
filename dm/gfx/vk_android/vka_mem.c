@@ -564,7 +564,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
     if (V.fd_alias) {
         fd_alias_gpu_probe();
         r = vka_fd_create(&vk, V.pd, V.dev, &V.memp, n, V.bda, &exported);
-        if (r) { VRED("pool memory %#lx+%#llx: exported allocation %d", (unsigned long)lo, (unsigned long long)n, r); return 0; }
+        if (r) { VRED("pool memory %#lx+%#llx: exported allocation %d", (unsigned long)lo, (unsigned long long)n, r); if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) vka_tex_oom_need(n); return 0; }
         s.buf = exported.buf; s.mem = exported.mem; s.fd_alias = 1;
     } else {
         if (!(s.buf = seg_buffer(n))) { VRED("pool memory %#lx+%#llx: vkCreateBuffer failed", (unsigned long)lo, (unsigned long long)n); return 0; }
@@ -578,6 +578,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
         VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = V.bda ? &af : NULL, .allocationSize = mr.size, .memoryTypeIndex = V.guest_type};
         if ((r = vk.vkAllocateMemory(V.dev, &ai, NULL, &s.mem))) {
             if (n <= V.max_alloc || !V.max_alloc) VRED("pool memory %#lx+%#llx: vkAllocateMemory %d (%.2f GiB placed so far)", (unsigned long)lo, (unsigned long long)n, r, g_placed_bytes / 1073741824.0);
+            if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) vka_tex_oom_need(n);   // the next texture prune frees evictable images first; this pool is retried at its next need (its draws meanwhile read as the zeros it held)
             vk.vkDestroyBuffer(V.dev, s.buf, NULL); return 0;
         }
         vk.vkBindBufferMemory(V.dev, s.buf, s.mem, 0);

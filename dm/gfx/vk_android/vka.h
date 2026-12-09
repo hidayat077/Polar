@@ -251,6 +251,7 @@ void vka_mem_grew(uint64_t bytes);
 uint64_t vka_scratch_bytes(uint32_t *blocks);
 uint64_t vka_mem_placed_nolock(void);
 uint64_t vka_tex_mem_nolock(int *n);
+void vka_tex_oom_need(uint64_t bytes);   // a device-memory allocation outside the texture cache failed (vka_mem.c placed pools, vka_dev.c scratch): the next prune frees at least this much first (vka_tex.c, DM_VK_OOM_PURGE)
 
 // Sparse residency images (vka_sparse.c): memory only behind the 64 KB tiles a sparse pool's texture has mapped
 typedef struct vks_img vks_img;

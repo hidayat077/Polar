@@ -1102,8 +1102,9 @@ static sblk *sblk_new(VkDeviceSize n) {
     uint32_t t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
     if (t == UINT32_MAX) t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
-    void *p = NULL;
-    if (t == UINT32_MAX || vk.vkAllocateMemory(V.dev, &ai, NULL, &b->mem) || vk.vkBindBufferMemory(V.dev, b->buf, b->mem, 0) || vk.vkMapMemory(V.dev, b->mem, 0, VK_WHOLE_SIZE, 0, &p)) {
+    void *p = NULL; VkResult r = VK_SUCCESS;
+    if (t == UINT32_MAX || (r = vk.vkAllocateMemory(V.dev, &ai, NULL, &b->mem)) || (r = vk.vkBindBufferMemory(V.dev, b->buf, b->mem, 0)) || (r = vk.vkMapMemory(V.dev, b->mem, 0, VK_WHOLE_SIZE, 0, &p))) {
+        if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) vka_tex_oom_need(n);   // the next texture prune frees evictable images first; this block is asked for again at the next upload
         VRED("scratch block of %llu bytes not allocated", (unsigned long long)n); if (b->mem) vk.vkFreeMemory(V.dev, b->mem, NULL); vk.vkDestroyBuffer(V.dev, b->buf, NULL); free(b); return NULL; }
     b->ptr = p; atomic_fetch_add(&g_scratch_bytes, n); atomic_fetch_add(&g_scratch_n, 1); vka_mem_grew(n); return b;
 }

@@ -331,6 +331,7 @@ static vka_img *g_big[64]; static int g_nbig;   // large images (DM_VK_BIGIMG_MB
 static vka_img *g_lrz_prev;   // the depth image of the last pass that had one (vka_lrz_touch), under g_tmu
 static vka_img *g_linger[32]; static int g_nlinger;   // GPU-drawn images kept past their last texture object (linger_keep below), under g_tmu
 static void linger_prune_locked(void); static void linger_take(vka_img *im);
+static uint64_t vka_tex_prune_locked(uint64_t min_free, int urgent);   // (below; min_free > 0 / urgent: an allocation just failed for lack of device memory, free at least that much now)
 static int g_hot_n;          // live promoted dynamic textures polled without mprotect (under g_tmu)
 static uint64_t g_hot_poll_bytes;   // sum of active polled spans across promoted hot textures (under g_tmu)
 static void unref_locked(vka_img *im) {
@@ -788,9 +789,15 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
         else if (!im->m.z) zs = 0;   // (the table had no room: the allocation is its own)
     } else zs = 0;
     if (!im->m.dm && (r = vka_imem_bind(im->img, mt, &mr, &im->m))) {   // a run of a shared block, or a dedicated allocation (vka_imgmem.c)
-        VRED("texture serial %llu: %llu bytes of image memory not allocated (%d; %.0f MiB in %d images, %llu image allocations, at most %u allocations)", (unsigned long long)t->serial,
-             (unsigned long long)mr.size, r, vka_tex_mem_nolock(NULL) / 1048576.0, g_nlive, (unsigned long long)vka_imem_allocations(), V.props.limits.maxMemoryAllocationCount);
-        vk.vkDestroyImage(V.dev, im->img, NULL); free(im); return NULL;
+        if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY && VKA_ENV("DM_VK_OOM_PURGE", 1)) {   // the caller holds g_tmu (every img_create_ caller does): free evictable images now, past the prune budget, and try the bind once more
+            uint64_t freed = vka_tex_prune_locked(mr.size, 1);
+            if (freed) r = vka_imem_bind(im->img, mt, &mr, &im->m);
+        }
+        if (r) {
+            VRED("texture serial %llu: %llu bytes of image memory not allocated (%d; %.0f MiB in %d images, %llu image allocations, at most %u allocations)", (unsigned long long)t->serial,
+                 (unsigned long long)mr.size, r, vka_tex_mem_nolock(NULL) / 1048576.0, g_nlive, (unsigned long long)vka_imem_allocations(), V.props.limits.maxMemoryAllocationCount);
+            vk.vkDestroyImage(V.dev, im->img, NULL); free(im); return NULL;
+        }
     }
     if (zs) {   // its bytes are the shared allocation's, counted once (vka_tex_mem)
         im->bytes = 0; if (fresh) vka_mem_grew(mr.size);
@@ -2157,24 +2164,32 @@ static void img_limit_update(uint64_t cur_frame) {   // caller holds g_tmu
 }
 typedef struct { vka_img *im; uint64_t last; int gpu; } prune_ent;
 static int prune_cmp(const void *a, const void *b) { const prune_ent *x = a, *y = b; return vktl_order(x->gpu, x->last, y->gpu, y->last); }
-static void vka_tex_prune_locked(void) {
+static _Atomic uint64_t g_oom_need;   // bytes a failed device-memory allocation outside this cache (placed pools, scratch blocks) still needs freed; set by vka_tex_oom_need, spent here
+void vka_tex_oom_need(uint64_t bytes) { if (bytes) atomic_fetch_add(&g_oom_need, bytes); }
+// Evicts from the cache (caller holds g_tmu) and returns the bytes freed. Normally to the limit's target under the frame's prune budget; urgent (a device-memory allocation just failed with
+// VK_ERROR_OUT_OF_DEVICE_MEMORY: an image bind here, or a placed pool / scratch block that set g_oom_need and is retried at its next need) past the budget and the dry frame, until at least
+// min_free bytes are back or nothing evictable is left. The candidate set and the working-set guard are the normal prune's: what the scene is drawing with is never taken, so the retry that
+// follows is what buys memory, not a thrash. DM_VK_OOM_PURGE=0 restores failing at once.
+static uint64_t vka_tex_prune_locked(uint64_t min_free, int urgent) {
     uint64_t cur_frame = vka_frame();
-    if (!cur_frame) return;
+    if (!cur_frame) return 0;
     vktl_cfg cfg = img_cfg();
     img_limit_update(cur_frame);
     int pressed = g_psi.pressed;
     uint64_t limit_bytes = g_img_lim, total_bytes = g_img_bytes + vka_imem_zbytes();
+    uint64_t oom = atomic_exchange(&g_oom_need, 0);
+    if (oom && VKA_ENV("DM_VK_OOM_PURGE", 1)) { urgent = 1; if (min_free < oom) min_free = oom; }
     // DM_VK_PRUNE_MS=<ms> (0, the default: all at once): the most replay-thread time a frame gives to evictions. A prune takes the cache from its limit down a sixteenth,
     // about 900 images in Mario Kart World at a 2300 MiB limit, and that took 0.8-1.2 s in one frame on Turnip (Adreno 740; each race lap met one). With a budget the
     // evictions go on in the next frames (g_prune_more) until the target is reached; the cache is over its limit by what was made meanwhile
     static uint64_t prune_frame, prune_ns; static int g_prune_more;
-    uint64_t budget_ns = (uint64_t)VKA_ENV("DM_VK_PRUNE_MS", vktl_is_8gb(g_img_mem_total) ? 3 : 0) * 1000000ull, t_prune = 0;
+    uint64_t budget_ns = urgent ? 0 : (uint64_t)VKA_ENV("DM_VK_PRUNE_MS", vktl_is_8gb(g_img_mem_total) ? 3 : 0) * 1000000ull, t_prune = 0;
     if (!budget_ns) g_prune_more = 0;
-    if (!vktl_prune_due(total_bytes, limit_bytes, vktl_target(limit_bytes, g_img_ws, &cfg, pressed), g_prune_more)) { g_prune_more = 0; return; }
-    if (g_prune_dry == cur_frame) return;   // (dry: this frame had nothing to evict; a miss after it finds nothing new)
+    if (!urgent && !vktl_prune_due(total_bytes, limit_bytes, vktl_target(limit_bytes, g_img_ws, &cfg, pressed), g_prune_more)) { g_prune_more = 0; return 0; }
+    if (!urgent && g_prune_dry == cur_frame) return 0;   // (dry: this frame had nothing to evict; a miss after it finds nothing new)
     if (budget_ns) {
         if (prune_frame != cur_frame) { prune_frame = cur_frame; prune_ns = 0; }
-        if (prune_ns >= budget_ns) return;
+        if (prune_ns >= budget_ns) return 0;
         t_prune = now_ns();
     }
     static prune_ent *c; static int ccap; int nc = 0;
@@ -2213,7 +2228,7 @@ static void vka_tex_prune_locked(void) {
     // in the working set either (that exclusion ran above), and the working set is what this guard protects. The prerequisite is vktl_sub's: a lone image is the whole cache
     uint64_t last_age = 0;
     int cut = 0;
-    for (int k = 0; k < nc && total_bytes > target; k++) {
+    for (int k = 0; k < nc && (urgent ? bytes_freed < min_free : total_bytes > target); k++) {
         if (budget_ns && vktl_budget_spent(budget_ns, k, prune_ns + (now_ns() - t_prune))) { cut = 1; break; }
         if (vktl_guard_ws(&cfg, pinned, total_bytes, (uint64_t)c[k].im->bytes, g_img_ws)) continue;
         uint64_t before = g_img_bytes + vka_imem_zbytes();
@@ -2234,7 +2249,9 @@ static void vka_tex_prune_locked(void) {
         if (!quiet && atomic_fetch_add(&n, 1) < 128)
             VLOG("image cache pruned: evicted %d images unused for %llu+ frames (%.1f MiB freed, %d live remaining, %.1f MiB, limit %.0f MiB)%s",
                  pruned, (unsigned long long)last_age, bytes_freed / 1048576.0, g_nlive, total_bytes / 1048576.0, limit_bytes / 1048576.0,
-                 cut ? "; the frame's budget is spent, the rest in the next frames (DM_VK_PRUNE_MS)" : "");
+                 cut ? "; the frame's budget is spent, the rest in the next frames (DM_VK_PRUNE_MS)" : urgent ? "; urgent: a device-memory allocation just failed (DM_VK_OOM_PURGE)" : "");
+        if (urgent) { static _Atomic int nu; if (atomic_fetch_add(&nu, 1) < 16)
+            VLOG("image cache: OOM purge evicted %d images (%.1f MiB freed) so a failed allocation can retry", pruned, bytes_freed / 1048576.0); }
     }
     if (total_bytes > limit_bytes && !cut) {   // what is left is in use: kept over the limit (logged when the excess first appears and each time it grows by 256 MiB)
         g_prune_dry = cur_frame;
@@ -2245,6 +2262,7 @@ static void vka_tex_prune_locked(void) {
                  total_bytes / 1048576.0, limit_bytes / 1048576.0, VKTL_KEEP_FRAMES, npool, ngpu_kept, gpu_kept / 1048576.0);
         }
     }
+    return bytes_freed;
 }
 
 // ---------- Level children ----------
@@ -2509,7 +2527,7 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
         if (!im) {
             t_new = now_ns();
             linger_prune_locked();   // lingering images past their frames go
-            vka_tex_prune_locked();
+            vka_tex_prune_locked(0, 0);
             mode = first_mode(t, &f, cpuw_take(t->serial, 0));
             soft = !base && !bc_src && soft_want(t, &f, mode);
             g_zwant = !bc_src && mode == ST_ZERO && !(t->d.flags & NVN_TEXTURE_FLAGS_IMAGE);   // (size: vkz_candidate)
@@ -4624,7 +4642,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     { int kb = VKA_ENV("DM_VK_TEX_UNCHANGED_MAX_KB", 128); g_uc_max_bytes = kb > 0 ? (uint64_t)kb << 10 : 0; }
     g_reg_dedup_on = VKA_ENV("DM_VK_TEX_REG_DEDUP", 1) != 0;
     pfb_consume_locked();   // the texture IDs read through the pool in submissions done: their images stamped used, null slots written again with their images ("Texture pool reads")
-    vka_tex_prune_locked();   // (the limit measured again every 60 frames; nothing to do under it)
+    vka_tex_prune_locked(0, 0);   // (the limit measured again every 60 frames; nothing to do under it; a placed pool or scratch block that ran out of device memory set g_oom_need, spent here)
     int n_up = 0;
     for (int i = 0; i < g_nredo; i++) {   // CPU writes to textures that already have an image (WriteTexels): from now on they follow their storage
         smap_ent *e = map_get(g_redo[i]); vka_img *im = e ? e->im : NULL;
