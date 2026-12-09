@@ -37,6 +37,3 @@ sys_resource	0x1400000
 shader_groups	re_chunk=sdf
 shader_note	Devil May Cry 5 shaders
 
-# ---- Driver-crash skips ----
-# Fragment shaders whose pipeline creation crashes Turnip's ir3 compiler even with the module as built (docs/reference/shaders.md, Barycentric fragment shaders are not subgroup-rewritten); their draws are dropped (vka_draw.c skip_fs)
-skip_fs	e2d0fdcf8f6b936f
