@@ -401,6 +401,13 @@ def _profile_data(g):
         if len(r) != 1 or not re.fullmatch(r'[0-9a-f]{16}', r[0]): sys.exit(f'{g.id}: subgroup_one_lane takes one shader key of 16 lowercase hex digits: {r}')
         sol.append(f'0x{r[0]}ull')
     if len(sol) > 16: sys.exit(f'{g.id}: subgroup_one_lane: at most 16 keys')
+    # Fragment shaders whose draws are always dropped (vka_draw.c skip_fs): a pipeline creation that crashes the driver even with the
+    # module as built (Turnip's ir3 compiler on Devil May Cry 5's barycentric e2d0fdcf8f6b936f, 2026-12-09); one key per row
+    skf = []
+    for r in g.values('skip_fs'):
+        if len(r) != 1 or not re.fullmatch(r'[0-9a-f]{16}', r[0]): sys.exit(f'{g.id}: skip_fs takes one shader key of 16 lowercase hex digits: {r}')
+        skf.append(f'0x{r[0]}ull')
+    if len(skf) > 64: sys.exit(f'{g.id}: skip_fs: at most 64 keys')
     api = g.get('device_api', '55.15')   # the NVN API major.minor version nvnDeviceGetInteger reports (hle_nvn.c)
     if not re.fullmatch(r'\d+\.\d+', api): sys.exit(f'{g.id}: device_api must be major.minor: {api}')
     src = f'dm/games/{g.id}' if g.dir.parent == HERE else str(g.dir)
@@ -460,6 +467,7 @@ def _profile_data(g):
          '#define DM_GAME_WINDOW_FN {' + (', '.join(wfn) or '{"", 0, 0, 0, 0}') + '}', f'#define DM_GAME_NWINDOW_FN {len(wfn)}',
          '#define DM_GAME_SHAPE_TABLE {' + (', '.join(shp) or '{"", "", {0}}') + '}', f'#define DM_GAME_NSHAPE_TABLE {len(shp)}',
          '#define DM_GAME_SUBGROUP_ONE_LANE {' + (', '.join(sol) or '0') + '}', f'#define DM_GAME_NSUBGROUP_ONE_LANE {len(sol)}',
+        '#define DM_GAME_SKIP_FS {' + (', '.join(skf) or '0') + '}', f'#define DM_GAME_NSKIP_FS {len(skf)}',
          '#define DM_GAME_MESH_VEGETATION_CUT {' + (', '.join(f'0x{k}ull' for k in vegetation) or '0') + '}',
          f'#define DM_GAME_NMESH_VEGETATION_CUT {len(vegetation)}',
          '#define DM_GAME_MESH_PREPASS_CUT {' + (', '.join(mpc) or '{0, 0, 0, 0}') + '}', f'#define DM_GAME_NMESH_PREPASS_CUT {len(mpc)}',
@@ -480,7 +488,7 @@ def _profile_data(g):
         'rcd': rcd, 'tfu': tfu, 'tdu': tdu, 'tds': tds, 'tsf': tsf, 'rss': rss, 'oqs': oqs,
         'evw': evw, 'arn': arn, 'av1': av1, 'lpp': lpp, 'lic': lic, 'lap': lap, 'vcr': vcr, 'mml': mml,
         'gts': gts, 'rsub': rsub, 'dbr': dbr, 'om': om, 'langs': langs, 'pm': pm,
-        'wfn': wfn, 'shp': shp, 'sol': sol, 'vegetation': vegetation, 'mpc': mpc,
+        'wfn': wfn, 'shp': shp, 'sol': sol, 'skf': skf, 'vegetation': vegetation, 'mpc': mpc,
         'fst': fst, 'fhd': fhd, 'drs': drs, 'rcf': rcf, 'rq': rq, 'rtp': rtp, 'rlv': rlv,
         'api': api, 'header_text': '\n'.join(L),
     }
@@ -537,6 +545,7 @@ def bundle(games, out_dir):
         '    const dm_window_fn_t *window_fn; int nwindow_fn;',
         '    const dm_shape_row_t *shape_table; int nshape_table;',
         '    const uint64_t *subgroup_one_lane; int nsubgroup_one_lane;',
+        '    const uint64_t *skip_fs; int nskip_fs;',
         '    const uint64_t *mesh_vegetation_cut; int nmesh_vegetation_cut;',
         '    const dm_u64x4_t *mesh_prepass_cut; int nmesh_prepass_cut;',
         '    const dm_fps_steps_row_t *fps_steps; int nfps_steps;',
@@ -607,6 +616,7 @@ def bundle(games, out_dir):
         '#define DM_GAME_NWINDOW_FN (g_dm_profile->nwindow_fn)',
         '#define DM_GAME_NSHAPE_TABLE (g_dm_profile->nshape_table)',
         '#define DM_GAME_NSUBGROUP_ONE_LANE (g_dm_profile->nsubgroup_one_lane)',
+        '#define DM_GAME_NSKIP_FS (g_dm_profile->nskip_fs)',
         '#define DM_GAME_NMESH_VEGETATION_CUT (g_dm_profile->nmesh_vegetation_cut)',
         '#define DM_GAME_NMESH_PREPASS_CUT (g_dm_profile->nmesh_prepass_cut)',
         '#define DM_GAME_NFPS_STEPS (g_dm_profile->nfps_steps)',
@@ -652,6 +662,7 @@ def bundle(games, out_dir):
         c.append(f'static const dm_window_fn_t wfn_{gid}[] = {{{", ".join(d["wfn"]) or empty_wfn}}};')
         c.append(f'static const dm_shape_row_t shp_{gid}[] = {{{", ".join(d["shp"]) or empty_shp}}};')
         c.append(f'static const uint64_t sol_{gid}[] = {{{", ".join(d["sol"]) or "0"}}};')
+        c.append(f'static const uint64_t skf_{gid}[] = {{{", ".join(d["skf"]) or "0"}}};')
         c.append(f'static const uint64_t veg_{gid}[] = {{{", ".join(f"0x{k}ull" for k in d["vegetation"]) or "0"}}};')
         c.append(f'static const dm_u64x4_t mpc_{gid}[] = {{{", ".join(d["mpc"]) or "{0, 0, 0, 0}"}}};')
         c.append(f'static const dm_fps_steps_row_t fst_{gid}[] = {{{", ".join(d["fst"]) or empty_fst}}};')
@@ -685,7 +696,7 @@ def bundle(games, out_dir):
             f'        {int(d["rcd"] == "on")}, {int(d["tdu"] == "on")}, {int(d["tds"] == "on")}, {int(d["tsf"] == "on")}, {int(d["rss"] == "on")}, {int(d["oqs"] == "on")}, {int(d["evw"] == "on")}, {int(d["arn"] == "on")},',
             f'        {int(d["gts"] == "segment")}, {int(d["dbr"] == "game")}, {int(d["vcr"] == "on")}, {int(d["av1"] == "dav1d")},',
             f'        {int(d["lpp"])}, {int(d["lic"])}, {int(d["lap"])}, {q(d["rsub"])},',
-            f'        wfn_{gid}, {len(d["wfn"])}, shp_{gid}, {len(d["shp"])}, sol_{gid}, {len(d["sol"])},',
+            f'        wfn_{gid}, {len(d["wfn"])}, shp_{gid}, {len(d["shp"])}, sol_{gid}, {len(d["sol"])}, skf_{gid}, {len(d["skf"])},',
             f'        veg_{gid}, {len(d["vegetation"])}, mpc_{gid}, {len(d["mpc"])},',
             f'        fst_{gid}, {len(d["fst"])}, fhd_{gid}, {len(d["fhd"])}, drs_{gid}, {len(d["drs"])},',
             f'        rcf_{gid}, {len(d["rcf"])}, {{{", ".join(map(str, d["rq"]))}}}, {q(d["aw"] or "1920x1080")},',

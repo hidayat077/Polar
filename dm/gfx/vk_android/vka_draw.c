@@ -3119,11 +3119,22 @@ static int ss_slot(uint64_t vs, uint64_t fs, uint64_t gs) {
     return -1;
 }
 static void ss_tick(void) { if (!g_ss_t0) g_ss_t0 = ss_now(); if (!(++g_ss_tick & 4095) && ss_now() - g_ss_t0 > 2000000000ull) ss_dump(); }
+static void skip_fs_prof_log(void) {
+    if (DM_GAME_NSKIP_FS) VLOG("profile skip_fs (%d shader key%s): draws dropped (their pipeline creation crashes the driver)", DM_GAME_NSKIP_FS, DM_GAME_NSKIP_FS == 1 ? "" : "s");
+}
 static int skip_fs(uint64_t fs) {
     static uint32_t gen = ~0u; static uint64_t keys[8]; static int nk;
     uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
     if (g != gen) { gen = g; nk = 0; const char *e = getenv("DM_VK_SKIP_FS"); while (e && *e && nk < 8) { char *end; uint64_t k = strtoull(e, &end, 16); if (end == e) break; keys[nk++] = k; e = *end ? end + 1 : end; } }
     for (int i = 0; i < nk; i++) if (keys[i] == fs) return 1;
+#ifdef DM_SINGLE_HOST
+    const uint64_t *prof = g_dm_profile->skip_fs;
+#else
+    static const uint64_t prof[] = DM_GAME_SKIP_FS;
+#endif
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, skip_fs_prof_log);
+    for (int i = 0; i < DM_GAME_NSKIP_FS; i++) if (prof[i] == fs) return 1;
     return 0;
 }
 static int skip_vs(uint64_t vs) {
