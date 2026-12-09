@@ -6,8 +6,11 @@ e2d0fdcf8f6b936f) never sees a barycentric load: every load of the BaryCoordKHR 
 variables becomes 1/3 per component, and the capability, the SPIR-V extension, the variables and their
 chains go. dm_pv* inputs (plain flat Location inputs) are untouched. A module with a PerVertexKHR
 capability/decoration, or a barycentric variable used other than by those loads, is refused (used as
-built). Built with the host's C compiler; the spirv-val check is skipped without SPIRV-Tools. The real
-library modules are checked when DM_TEST_VK_LIB points at a dmsh_vk.lib.
+built). Literal operands that numerically equal a barycentric variable's id (an extended-instruction
+number, a decoration offset) are not uses and do not refuse it (Devil May Cry 5's f0825a0530fdd805:
+OpExtInst NMin's literal 79 equals the BaryCoordKHR variable's id). Built with the host's C compiler;
+the spirv-val check is skipped without SPIRV-Tools. The real library modules are checked when
+DM_TEST_VK_LIB points at a dmsh_vk.lib.
 """
 import os
 import shutil
@@ -84,15 +87,22 @@ def bary_refs(data):
     return cap, dec, b'SPV_KHR_fragment_shader_barycentric' in data
 
 
-def fs_module(bary_builtin=BaryCoordKHR, direct=False, dynamic=False, pervertex=False, store_to_bary=False, cap=True):
+def fs_module(bary_builtin=BaryCoordKHR, direct=False, dynamic=False, pervertex=False, store_to_bary=False, cap=True,
+              bary_id=20, extinst_literal=None, extinst_operand_bary=False, member_offset=None):
     """A fragment shader reading its barycentric variable (through access chains by default, one direct vec3
-    load with direct=True, a dynamic index with dynamic=True), plus a plain Location 0 output."""
+    load with direct=True, a dynamic index with dynamic=True), plus a plain Location 0 output.
+    extinst_literal: also emit a GLSL.std.450 OpExtInst whose literal extended-instruction number is this
+    (a float binary op over the first loaded component); extinst_operand_bary: that instruction's first
+    operand is the barycentric variable itself instead. member_offset: also emit an OpMemberDecorate
+    Offset with this literal parameter on a struct type."""
     void, fn, f32, i32, v3, v4, pin3, pout4, pinf, main_id, lbl, pini = 1, 2, 3, 4, 5, 6, 7, 8, 9, 90, 10, 11
-    bary, out0, in_dyn = 20, 21, 22
+    bary, out0, in_dyn = bary_id, 21, 22
+    glsl_set, struct_ty = 23, 24
     c1, c2, third = 30, 31, 32
     w = ins(OpCapability, CapShader)
     if cap: w += ins(OpCapability, CapBarycentric)
     if cap: w += ins(OpExtension, *words_of('SPV_KHR_fragment_shader_barycentric'))
+    if extinst_literal is not None: w += ins(11, glsl_set, *words_of('GLSL.std.450'))
     w += ins(OpMemoryModel, 0, 1)
     iface = [bary, out0] + ([in_dyn] if dynamic else [])
     w += ins(OpEntryPoint, FragModel, main_id, *words_of('main'), *iface)
@@ -100,6 +110,7 @@ def fs_module(bary_builtin=BaryCoordKHR, direct=False, dynamic=False, pervertex=
     w += ins(OpName, bary, *words_of('bary'))
     w += ins(OpDecorate, bary, DecBuiltIn, bary_builtin)
     w += ins(OpDecorate, out0, DecLocation, 0)
+    if member_offset is not None: w += ins(72, struct_ty, 0, 35, member_offset)   # OpMemberDecorate Offset
     if dynamic: w += ins(OpDecorate, in_dyn, DecLocation, 5) + ins(OpDecorate, in_dyn, DecFlat)
     if pervertex: w += ins(OpDecorate, out0, DecPerVertex)
     w += ins(19, void) + ins(33, fn, void) + ins(22, f32, 32) + ins(21, i32, 32, 0) \
@@ -107,6 +118,7 @@ def fs_module(bary_builtin=BaryCoordKHR, direct=False, dynamic=False, pervertex=
         + ins(32, pin3, In, v3) + ins(32, pinf, In, f32) + ins(32, pini, In, i32) + ins(32, pout4, Out, v4) \
         + ins(43, i32, c1, 1) + ins(43, i32, c2, 2) + ins(43, f32, third, THIRD) \
         + ins(44, v3, 33, third, third, third)
+    if member_offset is not None: w += ins(30, struct_ty, f32)   # OpTypeStruct
     w += ins(OpVariable, pin3, bary, In)
     w += ins(OpVariable, pout4, out0, Out)
     if dynamic: w += ins(OpVariable, pini, in_dyn, In)
@@ -123,9 +135,12 @@ def fs_module(bary_builtin=BaryCoordKHR, direct=False, dynamic=False, pervertex=
         else:
             w += ins(OpAccessChain, pinf, 44, bary, c2) + ins(OpLoad, f32, 45, 44) + ins(129, f32, 46, 41, 45)
             s = 46
+        if extinst_literal is not None:
+            w += ins(12, f32, 47, glsl_set, extinst_literal, bary if extinst_operand_bary else s, s)   # OpExtInst
+            s = 47
         w += ins(80, v4, 42, s, s, s, s) + ins(OpStore, out0, 42)
     w += ins(OpReturn) + ins(OpFunctionEnd)
-    return struct.pack('<5I', 0x07230203, 0x00010300, 0, 100, 0) + struct.pack(f'<{len(w)}I', *w)
+    return struct.pack('<5I', 0x07230203, 0x00010300, 0, max(100, bary_id + 1), 0) + struct.pack(f'<{len(w)}I', *w)
 
 
 class LowerBarycentric(unittest.TestCase):
@@ -194,6 +209,20 @@ class LowerBarycentric(unittest.TestCase):
         s, _o = self.run_mode('fallback', fs_module(store_to_bary=True), out=False)
         self.assertTrue(s.startswith('null:') and len(s) > 5, s)
 
+    def test_extinst_literal_equals_bary_id(self):
+        # f0825a0530fdd805: the OpExtInst NMin literal (79) numerically equals the BaryCoordKHR id (79);
+        # the instruction's operands are loaded values, so the module lowers and the ExtInst stays
+        self.fallen(fs_module(bary_id=79, extinst_literal=79))
+
+    def test_extinst_operand_bary_refused(self):
+        # an ExtInst operand slot that really holds the barycentric variable still refuses the module
+        s, _o = self.run_mode('fallback', fs_module(bary_id=79, extinst_literal=50, extinst_operand_bary=True), out=False)
+        self.assertTrue(s.startswith('null:') and len(s) > 5, s)
+
+    def test_memberdecorate_offset_equals_bary_id(self):
+        # an OpMemberDecorate Offset literal (144) numerically equals the BaryCoordKHR id (144)
+        self.fallen(fs_module(bary_id=144, member_offset=144))
+
     def test_stacked(self):
         self.fallen(fs_module(), mode='stacked')
 
@@ -217,7 +246,7 @@ class RealLibrary(LowerBarycentric):
         return delta.spirv(mods[0][2], mods[0][3], self.zstd)
 
     def test_named_modules(self):
-        for key in ('a2773b3d0a9cfb60', 'e2d0fdcf8f6b936f', '1a2932e4513227d0'):
+        for key in ('a2773b3d0a9cfb60', 'e2d0fdcf8f6b936f', '1a2932e4513227d0', 'f0825a0530fdd805'):
             data = self.base(key)
             self.check_valid(data)
             self.assertTrue(all(bary_refs(data)), key)

@@ -2229,15 +2229,21 @@ ext_done:;
         }
         // Position-aware use scan: only operand slots that hold ids are tested (result-ful instructions
         // from their first operand word, result-less pointer instructions from word 1), so a literal operand
-        // that merely equals an id value (an OpConstant's value, a decoration's) cannot false-refuse.
+        // that merely equals an id value cannot false-refuse: an OpConstant's value, a decoration's, an
+        // OpExtInst's extended-instruction number (79 = NMin in Devil May Cry 5's f0825a0530fdd805, where it
+        // equals the BaryCoordKHR variable's id), an OpMemberDecorate Offset. OpPhi (245) operands are id
+        // pairs and are scanned; OpSwitch (251) case values are literals and are not.
         // Allowed mentions: a load's pointer, an access chain's base/result, a variable's declaration, an
         // annotation's target and the entry interface list (all removed or replaced in the emit below).
         {
             uint32_t j0 = i + 3, j1 = i + len;
             int scan = 1;
-            if (op == OpConstant || op == 245 || op == OpExtension || op == 3 || op == 4 || op == 7 || op == 8 || op == 16 || op >= 5000) scan = 0;   // OpConstant, OpSwitch, strings/lines/execution modes, debug-info extensions: literal or string operands
+            if (op == OpConstant || op == 251 || op == OpExtension || op == 3 || op == 4 || op == 7 || op == 8 || op == 16 || op >= 5000) scan = 0;   // OpConstant, OpSwitch, strings/lines/execution modes, debug-info extensions: literal or string operands
             else if (op == 81) j1 = i + 4 < j1 ? i + 4 : j1;          // OpCompositeExtract: only its composite operand is an id
+            else if (op == 82) j1 = i + 5 < j1 ? i + 5 : j1;          // OpCompositeInsert: object and composite operands, then literal indexes
             else if (op == 79) j1 = i + 5 < j1 ? i + 5 : j1;          // OpVectorShuffle: two vector operands, then literal components
+            else if (op == 12 || op == 4433) j0 = i + 5;              // OpExtInst(WithForwardRefsKHR): set id, then the literal instruction number; operands follow
+            else if (op == OpMemberDecorate) { j0 = i + 1; j1 = i + 2; }   // only the structure type is an id; member, decoration and its parameters are literals
             else if (op == OpStore || op == 63 || op == 64 || op == 254) j0 = i + 1;   // OpStore, OpCopyMemory(Sized), OpReturnValue: no result words
             if (op == OpVariable) { j0 = i + 4; }                     // only a possible initializer operand
             if (op == OpLoad) { j0 = i + 3; j1 = i + 4; }             // only the pointer operand (memory operands are literals)
