@@ -1003,7 +1003,7 @@ Cuts of Nintendo SDK `sdk` builds ([sdk_patches.py](../../dm/tools/sdk_patches.p
 - **`sdk`**, address space, at goal, checked: 20 registered builds rewritten byte-identical with the rules alone, 2026-10-29 and 2026-10-30; the 2 MB alignment on every sdk build on the drive, 2026-10-30: node area 1 GB → 62 MB and regions of 4 MB and more aligned to 2 MB, as SDK 20: the SDK-wide rules. One rule per reviewed implementation; every sdk build without CUTS gets them
 - **`build` → `sdk`**, address space, blocked: one game ships it, judgement: VammManager node area and alignment, SDK 4.4.0 (9de92bad). An older implementation no rule covers (its large regions aligned to 32 MB, not the rules' 2 MB); a rule once a second game ships it
 
-- **sdk** `9f834fc4…` ([sdk_patches.py:7](../../dm/tools/sdk_patches.py#L7)): Outlast: Bundle of Terror 1.0.1
+- **sdk** `9f834fc4…` ([sdk_patches.py:7](../../dm/tools/sdk_patches.py#L7)): Outlast 2 1.0.0, Outlast: Bundle of Terror 1.0.1
   - cut `+0x81d14`: SDK alignment assert trap → ret (workaround, open)
 - **sdk** `9de92bad…` ([sdk_patches.py:15](../../dm/tools/sdk_patches.py#L15)): Axiom Verge 1.0.3, Mario + Rabbids Kingdom Battle 1.9.589692
   - cut `+0x93dfc`: VammManager node area limit: 1 GB to 64 MB
