@@ -1277,13 +1277,14 @@ void vka_rp_set_rt(const p_set_rt *rt) { if (R.on && rt && rt_same(rt, 1, &R.rt,
 // load of every attachment on a tiler (the next draw reopens it with LOAD). Inside a pass Vulkan already keeps the attachment writes of draws in rasterization order, so
 // what a barrier between two draws of one pass can order is: memory the earlier draws wrote with shader stores (the pass then ends at once, as nvn_mtl.m's OP_BARRIER
 // does for a pass with shader writes), and an attachment of the pass that a later draw samples (a feedback read: the pass ends before that draw, bar_hazard). Everything
-// else the draws read was written before the pass began, behind the barrier that ended what wrote it. DM_VK_BAR_KEEP=1 takes such barriers inside the pass (live;
-// default 0 until phone-checked); the counts are in the replay statistics line either way
+// else the draws read was written before the pass began, behind the barrier that ended what wrote it — as far as that can be proved: a barrier asking for indirect-data
+// order (NVN_BARRIER_ORDER_INDIRECT_DATA_BIT) is never dropped (its indirect buffers may have been written by draws of this pass), and bar_hazard also ends the pass
+// before a draw reading a storage image or raw global memory, or an indirect draw (below). DM_VK_BAR_KEEP=1 takes the remaining barriers inside the pass (live);
+// the counts are in the replay statistics line either way
 int vka_rp_game_barrier(uint32_t bits) {
-    (void)bits;
     if (!R.on) return 0;
     g_bar_in++;
-    if (R.swrite || !g_bar_keep) return 0;
+    if (R.swrite || !g_bar_keep || (bits & 0x8u)) return 0;   // 0x8: NVN_BARRIER_ORDER_INDIRECT_DATA_BIT (nvn.h): indirect argument buffers are not attachments
     R.bar_pending = 1; g_bar_kept++;
     if (R.df) g_zs.nbk++;
     if (g_zlog_pass && zlog_room()) VLOG("zlog game barrier %#x kept inside pass %llu", bits, (unsigned long long)vka_n_rp);
@@ -2709,14 +2710,20 @@ static int draw_writes(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
     return 0;
 }
 // After a game barrier taken inside the pass (vka_rp_game_barrier): this draw needs the pass ended first when it writes memory (earlier draws of the pass may read what it
-// overwrites), reads the texture pool directly (any texture, the pass's targets among them), or samples a texture whose image the pass draws into
+// overwrites), reads the texture pool directly (any texture, the pass's targets among them), samples a texture whose image the pass draws into, reads a storage image
+// or raw global memory (either may hold what an earlier draw of the pass — or the producer the barrier ordered — wrote; a storage-image read of a pass attachment is
+// a feedback read the TEX/TBUF test below cannot see), or is an indirect draw (its argument buffer may have been written in this pass; the indirect-draw test is at
+// the call site, which has the draw record)
 static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
     if (draw_writes(sh, d)) return 1;
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st] || (st == 1 && d->rast_discard)) continue;
         if ((g_wk.pool[st] & VKA_POOL_READS) || g_wk.n[st] < 0) return 1;
         const vka_res *r = g_wk.r[st];
-        for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass_rec(r[i].tid, r[i].dim)) return 1;
+        for (int i = 0; i < g_wk.n[st]; i++) {
+            if (r[i].what == VKA_R_IMG || r[i].what == VKA_R_GMEM_MAP || r[i].what == VKA_R_GMEM_LOG) return 1;
+            if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass_rec(r[i].tid, r[i].dim)) return 1;
+        }
     }
     return 0;
 }
@@ -3524,7 +3531,7 @@ static int ind_dump_hit(uint64_t fs) {
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     { uint64_t vka_frame(void); vpd_tick(vka_frame()); }
-    if (RUN.open && RUN.fast && di && !dw && g_inst_on && inst_fast(d, rt, has_rt, sc, has_sc, di)) {   // DM_VK_INSTANCE: the run's next object, no walk
+    if (RUN.open && RUN.fast && di && !dw && g_inst_on && !R.bar_pending && inst_fast(d, rt, has_rt, sc, has_sc, di)) {   // DM_VK_INSTANCE: the run's next object, no walk (not past a kept game barrier: the full path checks it at bar_hazard)
         if (g_shader_stats && g_ss_last >= 0) { ss_ent *e = &g_ss[g_ss_last]; e->draws++; e->joined++; e->inst++; e->verts += di->count > 0 ? di->count : 0; ss_tick(); }
         return;
     }
@@ -3691,7 +3698,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     }
     if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
     if (di && !expand && ind && vpool_ib_need(di->ibuf)) { vka_rp_end(); vpool_ib_sync(di->ibuf); }
-    if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
+    if (R.on && R.bar_pending && (bar_hazard(sh, d) || (dw && (dw->ind || dw->mdi_cnt)) || (di && (di->ind || di->mdi_cnt)))) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here (or this draw reads indirect arguments): the pass ends (its full barrier) first
     if (R.on && UB.n && ub_hazard(d, sh, mesh, dw, di)) vka_rp_end();
     int ds_checked = 0, ds_val = 0;
     int same_rt = (R.on && (g_pass_keep || R.df || R.sf)) ? rt_same(rt, has_rt, &R.rt, R.has_rt) : 0;

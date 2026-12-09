@@ -17,18 +17,24 @@ static vkgb G; static vkgb_stats GS, GS0;
 
 #define GB_FNS(X) X(vkCmdPipelineBarrier) X(vkCmdCopyBuffer) X(vkCmdUpdateBuffer) X(vkCmdFillBuffer) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) \
     X(vkCmdCopyImage) X(vkCmdBlitImage) X(vkCmdResolveImage) X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkCmdBeginRendering) X(vkCmdBeginRenderPass) \
-    X(vkCmdDispatch) X(vkCmdDispatchIndirect) X(vkCmdDispatchBase)
+    X(vkCmdDispatch) X(vkCmdDispatchIndirect) X(vkCmdDispatchBase) \
+    X(vkCmdEndRendering) X(vkCmdCopyQueryPoolResults) X(vkCmdDrawIndirect) X(vkCmdDrawIndexedIndirect)
 #define GB_DECL(f) PFN_##f f;
 static struct { GB_FNS(GB_DECL) } N;   // the next layer (the encoder's entries, or the driver's)
 
 static void rec(VkCommandBuffer cb, int b, int ind) {
     VkPipelineStageFlags src = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, dst;
-    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT};
+    // SHADER_WRITE alone under-covers what a dispatch can leave behind (image/buffer atomics, indirect
+    // group counts written as plain memory): MEMORY_WRITE joins it on the settle barrier, and both
+    // barriers' destinations include generic memory and indirect-command reads, so a following
+    // graphics/indirect consumer never depends on a COMPUTE->COMPUTE-only flush (DM_VK_BAR_NARROW's
+    // DMC5 opening-transition hang on Adreno 650: consumers read stale L1/L2 lines)
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
     if (b == VKGB_B_NARROW) {   // compute writes to the next dispatches' reads and writes (and their indirect group counts)
         dst = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | (ind ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT : 0);
-        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT | (ind ? VK_ACCESS_INDIRECT_COMMAND_READ_BIT : 0);
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | (ind ? VK_ACCESS_INDIRECT_COMMAND_READ_BIT : 0);
     } else if (b == VKGB_B_INDIRECT) { dst = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT; mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT; }
-    else { dst = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT; }   // VKGB_B_SETTLE
+    else { dst = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT; }   // VKGB_B_SETTLE
     N.vkCmdPipelineBarrier(cb, src, dst, 0, 1, &mb, 0, NULL, 0, NULL);
 }
 static inline void pre(VkCommandBuffer cb, int kind) {
@@ -52,6 +58,14 @@ W(vkCmdBeginRenderPass, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderPassBegi
 W(vkCmdDispatch, VKGB_C_DISPATCH, (VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z), x, y, z)
 W(vkCmdDispatchIndirect, VKGB_C_DISPATCH_IND, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o), b, o)
 W(vkCmdDispatchBase, VKGB_C_DISPATCH, (VkCommandBuffer cb, uint32_t bx, uint32_t by, uint32_t bz, uint32_t x, uint32_t y, uint32_t z), bx, by, bz, x, y, z)
+// Work the pending/settle derivation must see (previously unwrapped, so a pending game barrier survived
+// them unordered): a pass's end, a query-results copy (the conditional-rendering buffer's), and plain
+// indirect draws. Inside a pass these are no-ops (the pass's begin already settled); outside one they
+// settle before running, as every other work command does
+static void VKAPI_CALL g_vkCmdEndRendering(VkCommandBuffer cb) { pre(cb, VKGB_C_WORK); N.vkCmdEndRendering(cb); }
+W(vkCmdCopyQueryPoolResults, VKGB_C_WORK, (VkCommandBuffer cb, VkQueryPool p, uint32_t f, uint32_t n, VkBuffer d, VkDeviceSize o, VkDeviceSize s, VkQueryResultFlags fl), p, f, n, d, o, s, fl)
+W(vkCmdDrawIndirect, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t st), b, o, n, st)
+W(vkCmdDrawIndexedIndirect, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t st), b, o, n, st)
 // A full barrier (vka_barrier_at: every stage, every write to every read) covers anything pending; any other barrier (an image's layout change, the submission's end
 // toward the host) is work of its own: what is pending is recorded before it
 static void VKAPI_CALL g_vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags s, VkPipelineStageFlags d, VkDependencyFlags f, uint32_t nm, const VkMemoryBarrier *m,
