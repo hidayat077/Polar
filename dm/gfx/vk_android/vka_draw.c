@@ -195,11 +195,15 @@ static void vpd_tick(uint64_t fr) {
 
 // ---------- Compact mirror VkBuffer for sparse virtual-pool Index Buffers (DM_VK_VPOOL_IB) ----------
 // Hardware vkCmdBindIndexBuffer requires one contiguous VkBuffer; on sparse: binding 0 devices, a virtual-pool IB spanning multiple
-// 4 MiB physical chunks is mirrored lazily up to max_mapped_end - base (capped safely), strictly outside any active render pass.
+// 4 MiB physical chunks is mirrored lazily, strictly outside any active render pass. A direct draw's mirror covers exactly its
+// index range (growing only when a later draw extends it); an indirect draw's count is GPU-read, so its mirror keeps the capped
+// window (DM_VK_VPOOL_IB_CAP_MB). Slots evict least-recently-used (a full table otherwise thrashes slot 0's 64 MiB every cycle),
+// and writes dirty a mirror only inside the span it actually holds, not the whole cap window.
 enum { NIBM = 16 };
-typedef struct { uint64_t base, span, cap; VkBuffer buf; VkDeviceMemory mem; int dirty, active, logged; } ibm_ent;
+typedef struct { uint64_t base, span, cap, last; VkBuffer buf; VkDeviceMemory mem; int dirty, active, logged; } ibm_ent;
 static ibm_ent g_ibm[NIBM];
 static int g_nibm;
+static uint64_t g_ibm_tick;
 static pthread_mutex_t g_ibm_mu = PTHREAD_MUTEX_INITIALIZER;
 static int vpool_ib_on(void) { static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_VPOOL_IB", 1) != 0; return on; }
 static uint64_t vpool_ib_cap(void) {
@@ -224,54 +228,75 @@ void vka_ib_vmap(uint64_t addr, uint64_t n) {
     pthread_mutex_lock(&g_ibm_mu);
     uint64_t cap = vpool_ib_cap();
     for (int i = 0; i < g_nibm; i++) {
-        uint64_t lo = g_ibm[i].base, hi = lo + cap;
+        uint64_t lo = g_ibm[i].base, hi = lo + (g_ibm[i].span ? g_ibm[i].span : cap);   // the held span, not the whole cap window
         if (addr < hi && lo < addr + n) g_ibm[i].dirty = 1;
     }
     pthread_mutex_unlock(&g_ibm_mu);
 }
-static int vpool_ib_need(uint64_t addr) {
+static int vpool_ib_need_range(uint64_t addr, uint64_t need) {
     if (!vpool_ib_on() || !addr || vka_canon(addr) == addr) return 0;
     pthread_mutex_lock(&g_ibm_mu);
     for (int i = 0; i < g_nibm; i++) if (g_ibm[i].base == addr) {
-        int need = g_ibm[i].dirty;
+        int r = g_ibm[i].dirty || (need && g_ibm[i].active && g_ibm[i].span < need);
         pthread_mutex_unlock(&g_ibm_mu);
-        return need;
+        return r;   // an inactive (single-chunk) entry serves a direct range through the physical buffer
     }
     pthread_mutex_unlock(&g_ibm_mu);
     return 1;
 }
-static void vpool_ib_sync(uint64_t addr) {
+static void vpool_ib_sync(uint64_t addr, uint64_t need) {
     if (!g_cb || !vpool_ib_on() || !addr) return;
-    uint64_t cap = vpool_ib_cap(), max_end = addr, mapped = 0; uint32_t nruns = 0;
-    if (!vka_vmap_range_info(addr, cap, &max_end, &mapped, &nruns) || max_end <= addr) return;
+    uint64_t cap = vpool_ib_cap();   // need: a direct draw's index bytes (0: indirect, count GPU-read: the capped window)
+    if (need > cap) {   // cannot mirror safely: leave the mirror inactive, the draw takes the single-range path (and skips)
+        pthread_mutex_lock(&g_ibm_mu);
+        for (int i = 0; i < g_nibm; i++) if (g_ibm[i].base == addr) g_ibm[i].active = 0;
+        pthread_mutex_unlock(&g_ibm_mu);
+        return;
+    }
+    uint64_t window = need ? need : cap, max_end = addr, mapped = 0; uint32_t nruns = 0;
+    if (!vka_vmap_range_info(addr, window, &max_end, &mapped, &nruns) || max_end <= addr) return;
     uint64_t span = (max_end - addr + 3ull) & ~3ull;
-    if (span > cap) span = cap;
+    if (span > window) span = window & ~3ull ? (window + 3ull) & ~3ull : window;
     pthread_mutex_lock(&g_ibm_mu);
     int idx = -1;
     for (int i = 0; i < g_nibm; i++) if (g_ibm[i].base == addr) { idx = i; break; }
     if (idx < 0) {
         if (g_nibm < NIBM) idx = g_nibm++;
-        else { idx = 0; if (g_ibm[0].buf) ibm_retire(g_ibm[0].buf, g_ibm[0].mem); memset(&g_ibm[0], 0, sizeof g_ibm[0]); }
+        else {   // least recently used slot (slot 0 unconditionally thrashed one mirror every cycle)
+            idx = 0; for (int i = 1; i < NIBM; i++) if (g_ibm[i].last < g_ibm[idx].last) idx = i;
+            if (g_ibm[idx].buf) ibm_retire(g_ibm[idx].buf, g_ibm[idx].mem); memset(&g_ibm[idx], 0, sizeof g_ibm[idx]);
+        }
         g_ibm[idx].base = addr;
         atomic_store_explicit(&g_nibm_any, 1, memory_order_release);
     }
     ibm_ent *e = &g_ibm[idx];
-    if (nruns <= 1) {   // single contiguous chunk: zero-copy physical VkBuffer is sufficient
-        e->dirty = 0; e->active = 0; e->span = span;
+    e->last = ++g_ibm_tick;
+    if (nruns <= 1 || (need && span < need)) {   // single contiguous chunk: zero-copy physical VkBuffer is sufficient;
+        e->dirty = 0; e->active = 0; e->span = span;   // (a direct range the mapped runs do not cover also stays inactive: the draw skips)
         pthread_mutex_unlock(&g_ibm_mu);
         return;
     }
     if (!e->buf || span > e->cap) {
-        VkBuffer nb = VK_NULL_HANDLE; VkDeviceMemory nm = VK_NULL_HANDLE;
-        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = span, .usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-        VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, &nb);
-        if (!r) {
-            VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, nb, &mr);
-            uint32_t ty = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-            if (ty == UINT32_MAX) ty = vka_mem_type(mr.memoryTypeBits, 0, 0);
-            VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = ty};
-            r = ty == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, &nm);
-            if (!r) r = vk.vkBindBufferMemory(V.dev, nb, nm, 0);
+        VkBuffer nb = VK_NULL_HANDLE; VkDeviceMemory nm = VK_NULL_HANDLE; VkResult r = VK_ERROR_UNKNOWN;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = span, .usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+            r = vk.vkCreateBuffer(V.dev, &bi, NULL, &nb);
+            if (!r) {
+                VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, nb, &mr);
+                uint32_t ty = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+                if (ty == UINT32_MAX) ty = vka_mem_type(mr.memoryTypeBits, 0, 0);
+                VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = ty};
+                r = ty == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, &nm);
+                if (!r) r = vk.vkBindBufferMemory(V.dev, nb, nm, 0);
+            }
+            if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY && attempt == 0) {
+                vka_tex_oom_need(span);   // the next texture prune frees evictable images first, then one retry (as scratch blocks do)
+                if (nb) vk.vkDestroyBuffer(V.dev, nb, NULL); nb = VK_NULL_HANDLE;
+                if (nm) vk.vkFreeMemory(V.dev, nm, NULL); nm = VK_NULL_HANDLE;
+                r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                continue;
+            }
+            break;
         }
         if (r) {
             if (nb) vk.vkDestroyBuffer(V.dev, nb, NULL);
@@ -306,11 +331,12 @@ static void vpool_ib_sync(uint64_t addr) {
     if (first_log) VLOG("vpool IB mirror: base=%#llx span=%.1f MiB mapped=%.1f MiB (%u runs; cap %.0f MiB)",
                         (unsigned long long)addr, span / 1048576.0, copied_bytes / 1048576.0, copied_runs, cap / 1048576.0);
 }
-static int vpool_ib_get(uint64_t addr, VkBuffer *buf, VkDeviceSize *off) {
+static int vpool_ib_get(uint64_t addr, uint64_t need, VkBuffer *buf, VkDeviceSize *off) {
     if (!vpool_ib_on() || !addr) return 0;
     pthread_mutex_lock(&g_ibm_mu);
-    for (int i = 0; i < g_nibm; i++) if (g_ibm[i].base == addr && g_ibm[i].active && g_ibm[i].buf) {
+    for (int i = 0; i < g_nibm; i++) if (g_ibm[i].base == addr && g_ibm[i].active && g_ibm[i].buf && (!need || need <= g_ibm[i].span)) {
         *buf = g_ibm[i].buf; *off = 0;
+        g_ibm[i].last = ++g_ibm_tick;
         pthread_mutex_unlock(&g_ibm_mu);
         return 1;
     }
@@ -3697,7 +3723,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                      x->binding, x->elem, x->what, x->desc, x->dim, x->flags, x->tid, x->sid, (unsigned long long)x->addr, (unsigned long long)x->size, why); }
     }
     if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
-    if (di && !expand && ind && vpool_ib_need(di->ibuf)) { vka_rp_end(); vpool_ib_sync(di->ibuf); }
+    if (di && !expand && vpool_ib_on()) { size_t isz0 = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4; uint64_t ibneed = di->ind ? 0 : isz0 * (uint64_t)(di->count > 0 ? di->count : 1);
+        if (vpool_ib_need_range(di->ibuf, ibneed)) { vka_rp_end(); vpool_ib_sync(di->ibuf, ibneed); } }
     if (R.on && R.bar_pending && (bar_hazard(sh, d) || (dw && (dw->ind || dw->mdi_cnt)) || (di && (di->ind || di->mdi_cnt)))) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here (or this draw reads indirect arguments): the pass ends (its full barrier) first
     if (R.on && UB.n && ub_hazard(d, sh, mesh, dw, di)) vka_rp_end();
     int ds_checked = 0, ds_val = 0;
@@ -4129,8 +4156,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             vin_bind(d); VBC.valid = 0;
             if (!sets_push(&lay, VK_PIPELINE_BIND_POINT_GRAPHICS, 0)) { g_skipped++; return; }
             ijoin = 0; ib = i_ib; io = i_io; it = i_it;
-        } else if (ind && vpool_ib_get(di->ibuf, &ib, &io)) {
-            // Mirrored virtual-pool IB (synced outside render pass above)
+        } else if (vpool_ib_get(di->ibuf, ind ? 0 : isz * (uint64_t)(di->count > 0 ? di->count : 1), &ib, &io)) {
+            // Mirrored virtual-pool IB (synced outside render pass above; a direct draw's range must fit the held span)
         } else if (!vka_addr(di->ibuf, ind ? isz : isz * (uint64_t)(di->count > 0 ? di->count : 1), &ib, &io, NULL) || io % isz) { g_vpd.sk_ib_addr++; SKIPD(VKS_GUESTMEM, "index buffer at %#llx is not in placed guest RAM: skipped", (unsigned long long)di->ibuf); }
         else if (vka_canon(di->ibuf) != di->ibuf) {
             VkBuffer tb; VkDeviceSize to; uint64_t irun = vka_addr_run(di->ibuf, 1ull << 30, &tb, &to);
