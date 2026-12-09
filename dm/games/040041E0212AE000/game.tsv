@@ -30,6 +30,21 @@ mem_stack	0x10000000
 app_pool	0x240000000
 # the NPDM declares no system resource: IsVirtualAddressMemoryEnabled is false, as on Horizon
 sys_resource	0x0
+# Android, devices of 12 GB or less only (vka_lowram.h): this game's pools are 128 MiB segments, so placed by parts from 128 MiB, and the texture cache at most
+# 1024 MiB on top of the limit it measures. On an 8 GB phone (Adreno 650, Turnip) the race otherwise runs out of device memory: placed pools and the image working
+# set together pass the driver's ceiling (~3.4 GiB of GPU allocations), the last 128 MiB pools never allocate, and their draws read zeros or are skipped
+# (README, Android; memory.md "Draws skipped when a placed pool cannot be allocated"). DM_VK_LOW_RAM=0 turns both off
+low_ram_place_part_mb	128
+low_ram_img_cache_max_mb	1024
+# Android, the same devices: GetInfo TotalMemorySize reports 5632 MiB instead of app_pool's 9216; the pool, the map limit and SetHeapSize stay app_pool (hle_svc.c
+# reported_total), and a run that maps up to the reported total lifts it back for the session. A smaller reported total keeps the SDK's cache of freed pages smaller
+low_ram_app_pool_mb	5632
+
+# ---- Graphics ----
+# Large block-compressed textures from the game's files kept without their finest level (Android): on an 8 GB phone the race's images alone are ~1.4 GiB on top of
+# ~1.9 GiB of placed pools, over the same ceiling; one level out quarters those images, and textures the game copies from are made whole again (vka_tex.c soft_harden).
+# DM_VK_TEX_SOFT=0 turns it off
+tex_soft	on
 
 # ---- Shader split ----
 depth_mode	zero

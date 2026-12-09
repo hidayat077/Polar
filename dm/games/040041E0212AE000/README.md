@@ -11,6 +11,8 @@ A Switch 2 game: v262144, SDK 20.5.13 (`Ounce`), NVN2, Shin'en's engine. Modules
 | `sys_resource 0x0` | `game.tsv` | the NPDM declares no system resource, so virtual address memory is off |
 | `depth_mode zero` | `game.tsv` | the game sets near = 0; the offline pipeline archive must use the same depth entry |
 | `shader_groups`, `shader_note` | `game.tsv` | name the packages of loose shaders, scene resources and the NDSR pack |
+| `tex_soft on` | `game.tsv` (Android) | large block-compressed textures from the game's files are kept without their finest level: on an 8 GB phone the race's images (~1.4 GiB) on top of its placed pools (~1.9 GiB) pass the device-memory ceiling and the last pools and textures never allocate |
+| `low_ram_place_part_mb 128`, `low_ram_img_cache_max_mb 1024`, `low_ram_app_pool_mb 5632` | `game.tsv` (Android, 12 GB or less) | pools of 128 MiB or more placed by parts, the texture cache capped at 1024 MiB on top of its measured limit, and a smaller reported total memory (the pool itself stays 9 GB) |
 
 There is no game-specific rewriter patch, host branch or shader override. The shared resource reader has `engine` binding through the `SHN!` / `SHDROUNC` signatures; the instruction and texture-table fixes have `host` binding through NVN2 semantics. Both are at their loosest correct binding. The build row registers this main build only (`e76e60ef4fe21decb40223b5de5e6396`); other versions have not been tested.
 
@@ -55,7 +57,7 @@ Regression level: moderate, because shared shader extraction and translation cha
 
 ## Open
 
-- Android (Turnip Adreno 650, 2026-12-09): the picture renders after the vertex-attribute fix, with objects and textures missing in the race from the device-memory failures above; the purge-and-retry retest is open. Mesh/task draws are also skipped on that device (`DM_VK_MESH_EMU=0`, no mesh shaders), unquantified in these runs (the skipped draws are all counted under guest memory).
+- Android (Turnip Adreno 650, 2026-12-09): the picture renders after the vertex-attribute fix, and option text appears after the pool retry, but in the race some objects are still missing or drawn wrong: one 128 MiB pool (`0x51749ec000`) and one 21 MiB texture never allocate because placed pools (~1.9 GiB) plus the image working set (~1.4 GiB) pass the device-memory ceiling, and the purge then frees almost nothing. The profile now carries the low-RAM keys and `tex_soft` above (targeting 30 fps on an 8 GB phone); the retest is open. Mesh/task draws are also skipped on that device (`DM_VK_MESH_EMU=0`, no mesh shaders), unquantified in these runs (the skipped draws are all counted under guest memory).
 - Later courses, a complete race, multiplayer, online modes and frame generation have not been tested.
 - The log still reports an unbound vertex uniform slot in the startup effect (`eb5ec3e356bf7ad1`, slot 1), two unimplemented DLSS overlay setters called with zero, and a cube view of a one-face texture. Their effects outside the tested route are not established; none was hidden with a profile switch or stub.
 - No on-device iOS validation. The app's icon is absent because the supplied NUP carries none.
