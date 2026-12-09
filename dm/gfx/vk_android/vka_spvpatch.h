@@ -10,6 +10,10 @@ uint32_t *vka_spv_vin_retype(const uint32_t *w, size_t nw, uint32_t umask, uint3
 uint32_t *vka_spv_subgroup_single(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
 // 1 when module w (nw words) decorates BuiltIn SubgroupId or NumSubgroups: it addresses whole subgroups, which vka_spv_subgroup_single leaves as the device has them
 int vka_spv_subgroup_rows(const uint32_t *w, size_t nw);
+// 1 when module w (nw words) declares the FragmentBarycentricKHR capability (5284, SPIR-V): a fragment shader whose subgroup rewrites
+// (vka_spv_subgroup_single, vka_spv_quad_shfl) crash Turnip's ir3 compiler (Devil May Cry 5, 2026-12-09: the rewritten modules are
+// spirv-val clean, the driver dereferences a null shader variant in ir3_get_addr0); the rewrites leave such a module as built
+int vka_spv_has_barycentric(const uint32_t *w, size_t nw);
 // A geometry shader's memory writes, counted (the return; -1 with err on failure) and, with out and a count above 0, the module with each of them made only by the run of
 // the shader that first claims its primitive in the storage buffer at set 0 binding (zeroed for each draw, a word per primitive), malloc'd (*out_nw words): vka_spvpatch.c
 int vka_spv_gs_claim(const uint32_t *w, size_t nw, uint32_t binding, uint32_t **out, size_t *out_nw, char *err, size_t errn);

@@ -155,10 +155,23 @@ int vka_spv_subgroup_rows(const uint32_t *w, size_t nw) {
     }
     return 0;
 }
+int vka_spv_has_barycentric(const uint32_t *w, size_t nw) {
+    enum { OpCapability = 17, OpFunction = 54, CapFragmentBarycentricKHR = 5284 };
+    if (nw < 5 || w[0] != 0x07230203) return 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) return 0;
+        if (op == OpCapability && len == 2 && w[i + 1] == CapFragmentBarycentricKHR) return 1;
+        if (op == OpFunction) return 0;   // capabilities come before the functions
+        i += len;
+    }
+    return 0;
+}
 uint32_t *vka_spv_subgroup_single(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn) {
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
     uint8_t *bi = NULL, *chain = NULL; int32_t *cval = NULL; vec_t o = {0}; *changed = 0;
     if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    if (vka_spv_has_barycentric(w, nw)) { if (err && errn) err[0] = 0; return NULL; }   // rewritten barycentric fragment shaders crash Turnip's ir3 compiler (Devil May Cry 5); nothing to do, used as built
     uint32_t bound = w[3], nb = bound;
     bi = calloc(bound, 1); chain = calloc(bound, 1); cval = malloc((size_t)bound * 4);
     if (!bi || !chain || !cval) FAIL("out of memory");
@@ -1844,6 +1857,7 @@ uint32_t *vka_spv_quad_shfl(const uint32_t *w, size_t nw, int use_deriv, size_t 
     if (err && errn) err[0] = 0;
     *sites = 0;
     if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x3fffff) return NULL;
+    if (vka_spv_has_barycentric(w, nw)) return NULL;   // as in vka_spv_subgroup_single: rewritten barycentric fragment shaders crash Turnip's ir3 compiler (Devil May Cry 5)
     uint32_t bound = w[3], t_u32 = 0, t_f32 = 0, t_bool = 0, t_v4f = 0, p_in_v4f = 0, p_in_f32 = 0, fc_dec = 0, fc_var = 0;
     uint32_t *cval = calloc(bound, 4), *ctype = calloc(bound, 4), *ptee = calloc(bound, 4), *helper = calloc(bound, 4);
     uint8_t *isconst = calloc(bound, 1), *hkind = calloc(bound, 1), *is_f32 = calloc(bound, 1), *val_is_f32 = calloc(bound, 1), *var_fn = calloc(bound, 1);

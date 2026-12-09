@@ -44,4 +44,4 @@ Not set yet (bring-up's to find, as on the other RE Engine titles): `depth_mode`
 
 ## Found on this game
 
-No recorded findings yet.
+- [Barycentric fragment shaders are not subgroup-rewritten (Android)](../../../docs/reference/shaders.md#barycentric-fragment-shaders-are-not-subgroup-rewritten-android): the first phone runs (2026‑12‑09, Turnip v27.0.0‑R3, realme RMX3371) reach the frame loop and crash in the driver at the title transition (fs `1a2932e4513227d0` with vs `796886dee8e6f06b`) and again ~110 s later (the family paired with vs `5de2552e0e4abacb`); `DM_VK_SKIP_FS=1a2932e4513227d0` passes the first point only. Bring‑up past the title is otherwise open as above.

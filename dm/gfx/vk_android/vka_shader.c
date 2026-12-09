@@ -516,8 +516,15 @@ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_
         uint32_t *precise = vka_spv_precise_depth(*w, *nb / sizeof **w, &count);
         if (precise) { free(*w); *w = precise; *nb = count * sizeof **w; }
     }
-    if (e->flags & DMSH_VK_F_SUBGROUP) quad_shfl(key, e->stage, w, nb);
-    if (e->flags & DMSH_VK_F_SUBGROUP) single_lane(key, e->stage, w, nb);
+    // A fragment shader with the barycentric capability: its subgroup rewrites (quad_shfl, single_lane) produce modules Turnip's ir3
+    // compiler crashes on (a null shader variant in ir3_get_addr0; Devil May Cry 5 fs 1a2932e4513227d0 and the family paired with vs
+    // 5de2552e0e4abacb, 2026-12-09; the rewritten modules pass spirv-val, so the fault is the driver's, the rewrites are the trigger).
+    // Used as built: its subgroup operations run at the device's size instead of one lane. The patchers also refuse barycentric modules
+    // themselves, so no other caller rewrites one either
+    int bary = e->stage == DMSH_VK_STAGE_FS && vka_spv_has_barycentric(*w, *nb / sizeof **w);
+    if (bary) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: subgroup operations not rewritten (barycentric fragment shader; the rewrites crash Turnip's ir3 compiler); used as built", (unsigned long long)key); }
+    if (!bary && (e->flags & DMSH_VK_F_SUBGROUP)) quad_shfl(key, e->stage, w, nb);
+    if (!bary && (e->flags & DMSH_VK_F_SUBGROUP)) single_lane(key, e->stage, w, nb);
     gs_fill(key, e->stage, w, nb);
     safe_rsqrt(key, w, nb);
     safe_fdiv(key, w, nb);
