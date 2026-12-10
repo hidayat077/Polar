@@ -647,6 +647,7 @@ def finish(key, w, job, c1):
     spv.scale_identity(m)
     if not hmma: spv.loop_pool_search(m)   # the raw helpers' pool table search one loop of one step (vk_android_spv.py loop_pool_search)
     spv.buffer_textures_split(m)
+    spv.query_image_loads(m)   # a texture query's sampled-image load from an image pointer (the translator's TXQ on a separate declaration), its OpImage a copy
     spv.nonuniform_arrays(m)   # a descriptor array read at a computed index marked NonUniform (vk_android_spv.py nonuniform_arrays)
     binds = [classify(stage, r, res, m) for r in m.resources()]
     storage_slots(stage, binds, res)

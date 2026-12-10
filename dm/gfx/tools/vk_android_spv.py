@@ -836,6 +836,30 @@ def buffer_textures_split(m):
     return len(si)
 
 
+def query_image_loads(m):
+    """A texture query's load of a separate-sampler array element, repaired: the translator emits the load at the sampled-image type from a pointer to the image
+    type (a TXQ carries no sampler binding, so GenerateSampledImageLoad takes its combined path on a declaration whose element is the image type:
+    `OpLoad %33[sampled] %490[ptr to %32]`, which spirv-val refuses; Persona 3 Reload's global compute shaders query texture sizes this way, 21 of them). The
+    load becomes the image type and its OpImage uses (the query's conversion to the image) OpCopyObject, as buffer_textures_split does for buffer dim. A load
+    with any other use is left as it is. → the loads repaired"""
+    si = {i: x[2] for i, x in m.types.items() if x[0] & 0xffff == OP_TYPE_SAMPLED_IMAGE}
+    if not si: return 0
+    chains = {x[2]: x for x in m.ins if x[0] & 0xffff in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and len(x) > 3}
+    n = 0
+    for x in m.ins:
+        if x[0] & 0xffff != OP_LOAD or len(x) != 4 or x[1] not in si: continue
+        ac = chains.get(x[3])
+        if ac is None: continue
+        pt = m.types.get(ac[1])
+        if pt is None or pt[0] & 0xffff != OP_TYPE_POINTER or pt[2] != SC_UNIFORM_CONSTANT or pt[3] != si[x[1]]: continue
+        uses = [y for y in m.ins if y is not x and (x[2] in y[3:] or y[0] & 0xffff == OP_STORE and y[2] == x[2])]
+        if not uses or any(y[0] & 0xffff != OP_IMAGE or len(y) != 4 or y[1] != si[x[1]] for y in uses): continue
+        for y in uses: y[0] = 4 << 16 | OP_COPY_OBJECT
+        x[1] = si[x[1]]
+        n += 1
+    return n
+
+
 DEC_NON_UNIFORM, CAP_SHADER_NON_UNIFORM, CAP_SAMPLED_IMAGE_ARRAY_NU, CAP_STORAGE_IMAGE_ARRAY_NU = 5300, 5301, 5307, 5309
 
 

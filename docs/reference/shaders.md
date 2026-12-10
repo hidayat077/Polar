@@ -2002,6 +2002,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Check:** `dm/tools/tests/test_android_shader_delta.py` (`RequireAll`).
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#android): 3,384 of 8,157 failed ([A translator call that needs reflection fails only on the phone](#a-translator-call-that-needs-reflection-fails-only-on-the-phone-android)) and the card said Ready (GitHub issue #35).
 
+### A texture query loads a sampled image from an image pointer (Android)
+
+- **Symptom:** the Vulkan library build fails compute shaders with `spirv-val failed`: `OpLoad Result Type <id> '…' does not match Pointer <id>'s type` on a texture-size query's load (`OpLoad %33[sampled] %490[ptr to %32]`, then `OpImage %32`); those shaders stay out of the library and their dispatches are skipped ([A library with failed shaders passed as finished (Android)](#a-library-with-failed-shaders-passed-as-finished-android)). The translator's own module already has it; the Mac chain never validates it.
+- **Cause:** a TXQ carries no sampler binding, so the SPIR-V codegen's combined path loads the sampled-image type, but on a separate-sampler declaration the array element is the image type (the pointer is to it). Sampling ops are unaffected: they carry the sampler binding and load the element type in the separate path. A sampled query in the same module (load the image, `OpSampledImage` with the sampler) is emitted correctly.
+- **Fix:** `vk_android_spv.query_image_loads` repairs a load at the sampled-image type from a pointer to its image type when every use is an `OpImage`: the load takes the image type and the `OpImage` becomes `OpCopyObject` (the query then reads the image directly), as `buffer_textures_split` does for buffer dim. Other uses are left. **Open:** the translator codegen still emits it; a fix there is a chain change of its own.
+- **Check:** `dm/gfx/tests/test_vk_query_image_loads.py` (the repaired module validates; other uses untouched) and a probe build of the game below (its three dispatched keys build, `--check` clean).
+- **Found on:** [Persona 3 Reload](../../dm/games/040091C0232EE000/README.md): 21 compute shaders (3 of them dispatched in its first Android run, from frame 4).
+
 ### An older library of another ABI plays while the update runs (Android)
 
 - **Symptom:** (Android) after an APK whose `DMSH_VK_ABI` moved, a pack that holds only an older library of the game (`shaders/v-d64f157175fd/` and older) cannot be played until the shader update has finished: the card waits for the update instead of "Ready · updating shaders", and a run logs `[RED] no shader library at … and none of another version with this host's ABI 228b73bd10f6: nothing is drawn`.
