@@ -2190,6 +2190,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     else { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VRED("shader %016llx binding %u: buffer texture ID %d bound as a storage image: not done, it reads and writes nothing", (unsigned long long)sh->key, r[i].binding, tid); }
                     if (!v && !V.null_desc) v = placeholder(r[i].dim, storage);
                     if (!v && !V.null_desc) { VRED_ONCE("an unbound image of shape %#x and no null descriptors: the draw is skipped", r[i].dim); g_skip_dev[VKS_FEATURE]++; return 0; }
+                    if (g_tex_peek_on) tex_peek(sh->key, st, &r[i], v, storage);   // (diagnostic: buffer textures kept out of the peek below by tid=0 — log them here, with their copy view)
                     tid = 0;
                 } else if (tid) {
                     v = vka_tex_id_view_samp_rec(tid, r[i].sid, g_cb, r[i].dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &lay);   // (a shader image only read: not a GPU write)
