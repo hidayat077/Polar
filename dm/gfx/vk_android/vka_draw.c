@@ -1700,7 +1700,12 @@ static void rw_done(void *arg) {   // a submission whose bytes no step changed, 
     char h[64 * 9 + 8], h2[64 * 9 + 8], fl[160]; uint8_t now[64];
     int any = 0; for (int i = 1; i < w->n && !any; i++) any = memcmp(w->s.ptr + (size_t)i * 64, w->s.ptr + (size_t)(i - 1) * 64, (size_t)w->len) != 0;
     int rd = cpu_read(addr, now, (size_t)w->len), last = w->n - 1;
-    if (!any && rd && !memcmp(now, w->s.ptr + (size_t)last * 64, (size_t)w->len) && !memcmp(now, w->rec, (size_t)w->len)) { __atomic_store_n(&w->busy, 0, __ATOMIC_RELEASE); return; }
+    if (!any && rd && !memcmp(now, w->s.ptr + (size_t)last * 64, (size_t)w->len) && !memcmp(now, w->rec, (size_t)w->len)) {
+        static _Atomic int once;
+        if (!atomic_exchange(&once, 1) && atomic_fetch_add(&g_rw_lines, 1) < VKA_ENV("DM_VK_RANGE_WATCH_LINES", 400)) { rw_hex(w->rec, w->len, h);   // (the unchanged path's one dump: steady-state bytes, zero vs valid is otherwise indistinguishable from silence)
+            VLOG("range watch: frame %llu fence %llu: %d steps, bytes unchanged at %#llx; the CPU read %s", (unsigned long long)w->frame, (unsigned long long)w->fence, w->n - 1, (unsigned long long)addr, h); }
+        __atomic_store_n(&w->busy, 0, __ATOMIC_RELEASE); return;
+    }
     if (atomic_fetch_add(&g_rw_lines, 1) < VKA_ENV("DM_VK_RANGE_WATCH_LINES", 400)) { rw_hex(w->rec, w->len, h); rw_hex(w->s.ptr, w->len, h2);
         VLOG("range watch: frame %llu fence %llu: %d steps; at recording the CPU read %s, the GPU before the first step %s", (unsigned long long)w->frame, (unsigned long long)w->fence, w->n - 1, h, h2); }
     for (int i = 1; i < w->n; i++) {
