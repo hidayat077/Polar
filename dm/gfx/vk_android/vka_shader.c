@@ -580,6 +580,19 @@ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_
     safe_fdiv(key, w, nb);
     safe_fminmax(key, w, nb);
     sanitize_outputs(key, e->stage, w, nb);
+    {   // DM_VK_DBG_AFD5 (diagnostic, inert at 0): afd5f7755056f439's Location 0 stores (%3785/%3789/%3793) are redirected to live intermediates, same word count
+        int mode = VKA_ENV("DM_VK_DBG_AFD5", 0);
+        if (mode >= 1 && mode <= 4 && key == 0xafd5f7755056f439ULL && e->stage == DMSH_VK_STAGE_FS) {
+            static const uint32_t src[4][3] = {{3544, 3598, 3612}, {1598, 1589, 1683}, {1677, 1679, 1681}, {3729, 3719, 3711}};
+            static const uint32_t objs[3] = {3785, 3789, 3793};
+            size_t nw = *nb / 4, sites[3] = {0, 0, 0}; int found = 0;
+            for (size_t i = 5; i < nw;) { uint32_t wc = (*w)[i] >> 16, op = (*w)[i] & 0xffff; if (!wc) break;
+                if (op == 62 && wc >= 3) for (int k = 0; k < 3; k++) if ((*w)[i + 2] == objs[k]) { sites[k] = i; found++; }
+                i += wc; }
+            if (found == 3) { for (int k = 0; k < 3; k++) (*w)[sites[k] + 2] = src[mode - 1][k];
+                VLOG("dbg afd5: mode %d applied (%d/3 stores rewritten)", mode, found); }
+        }
+    }
     remap_high_locations(key, w, nb);
     bary_fallback(key, w, nb);
 }
