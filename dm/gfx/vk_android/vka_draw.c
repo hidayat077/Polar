@@ -1655,14 +1655,14 @@ static int sb_read_words(uint64_t addr, uint32_t *w, int n, int deep) {   // wor
         n /= 2;
     }
 }
-static void sb_deep_summary(const sb_peek *p) {   // DM_VK_SB_PEEK_WORDS>1024, at done: total non-zero words, run-length ranges of non-zero vs all-zero records, and the lightmap fields of up to 4 representative records
+static float sb_word_f(const sb_peek *p, int i) { float f; uint32_t v = i >= 0 && i < p->n ? p->w[i] : 0; memcpy(&f, &v, 4); return f; }
+static void sb_deep_summary(const sb_peek *p) {   // DM_VK_SB_PEEK_WORDS>1024, at done: total non-zero words and run-length record ranges over the whole read, then a histogram over the first 1024 records (the in-bounds record array; its end is the first record whose +8..+11 are not sane floats)
     int stride = (p->binding == 4 || p->binding == 259) ? 148 : 60;   // fp_s0 592 B records (VS binding 4, FS 259) / fp_s1 240 B records (VS 5, FS 260, and anything else)
-    int nrec = (p->n + stride - 1) / stride, total = 0, nzrec = 0, first17 = -1, lastnz = -1;
+    int nrec = (p->n + stride - 1) / stride, total = 0;
     char ranges[640]; ranges[0] = 0; int segs = 0, run_lo = 0, run_nz = -1;
     for (int r = 0; r < nrec; r++) {
         int lo = r * stride, hi = lo + stride < p->n ? lo + stride : p->n, nz = 0;
         for (int i = lo; i < hi; i++) { total += p->w[i] != 0; nz |= p->w[i] != 0; }
-        if (nz) { nzrec++; lastnz = r; if (first17 < 0 && r >= 17) first17 = r; }
         if (run_nz < 0) { run_lo = r; run_nz = nz; }
         else if (nz != run_nz) {
             if (segs < 20) { char seg[48]; snprintf(seg, sizeof seg, "%s%d-%d %s", segs ? ", " : "", run_lo, r - 1, run_nz ? "nz" : "zero"); strncat(ranges, seg, sizeof ranges - 1 - strlen(ranges)); }
@@ -1671,25 +1671,44 @@ static void sb_deep_summary(const sb_peek *p) {   // DM_VK_SB_PEEK_WORDS>1024, a
     }
     if (run_nz >= 0 && segs < 20) { char seg[48]; snprintf(seg, sizeof seg, "%s%d-%d %s", segs ? ", " : "", run_lo, nrec - 1, run_nz ? "nz" : "zero"); strncat(ranges, seg, sizeof ranges - 1 - strlen(ranges)); }
     if (segs >= 20) strncat(ranges, ", …", sizeof ranges - 1 - strlen(ranges));
-    uint64_t vka_frame(void);
     VLOG("sb peek deep: frame %llu shader %016llx stage %d binding %d addr %#llx: %d of %d words non-zero; rec%u ranges: %s", (unsigned long long)p->frame, (unsigned long long)p->key, p->st, p->binding, (unsigned long long)p->addr, total, p->n, (unsigned)stride, ranges);
-    int midnz = -1;
-    if (nzrec) { int want = nzrec / 2, seen_nz = 0;   // the middle non-zero record
-        for (int r = 0; r < nrec && midnz < 0; r++) { int lo = r * stride, hi = lo + stride < p->n ? lo + stride : p->n, nz = 0; for (int i = lo; i < hi; i++) nz |= p->w[i] != 0;
-            if (nz && seen_nz++ == want) midnz = r; } }
-    int samples[4] = {0, first17, midnz, lastnz};
-    for (int s = 0; s < 4; s++) {
-        int r = samples[s]; if (r < 0 || r >= nrec) continue;
-        int dup = 0; for (int q = 0; q < s; q++) dup |= samples[q] == r; if (dup) continue;
-        const uint32_t *rw = p->w + r * stride; int left = p->n - r * stride;
-#define DW(i) ((i) < left ? rw[i] : 0u)
-        if (stride == 148) { float f; uint32_t v = DW(99); memcpy(&f, &v, 4);
-            VLOG("sb peek deep rec %d: word+99 (byte+396, the fp_s1 record index) %08x (%g)", r, v, (double)f); }
-        else { float f[4]; uint32_t a = DW(8), b = DW(9), c = DW(10), d = DW(11); memcpy(f, (uint32_t[]){a, b, c, d}, sizeof f);
-            VLOG("sb peek deep rec %d: +8..11 %08x %08x %08x %08x (%g %g %g %g); +20..35 %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x",
-                 r, a, b, c, d, (double)f[0], (double)f[1], (double)f[2], (double)f[3], DW(20), DW(21), DW(22), DW(23), DW(24), DW(25), DW(26), DW(27),
-                 DW(28), DW(29), DW(30), DW(31), DW(32), DW(33), DW(34), DW(35)); }
-#undef DW
+    int scan = nrec < 1024 ? nrec : 1024;
+    if (stride == 148) {   // fp_s0: word+99 (byte+396) is the fp_s1 record index the VS forwards (record 0 is the -1 dummy)
+        int cm1 = 0, c0 = 0, c1 = 0, cbig = 0, mn = 0, mx = 0, done_rec = 0;
+        for (int r = 0; r < scan; r++) {
+            int at = r * stride + 99; if (at >= p->n) break;
+            int32_t v = (int32_t)p->w[at]; done_rec = r + 1;
+            if (v < 0) cm1++; else if (!v) c0++; else { if (v < 1024) c1++; else cbig++; if (!mn || v < mn) mn = v; if (v > mx) mx = v; }
+        }
+        VLOG("sb peek deep hist148: frame %llu shader %016llx binding %d addr %#llx: scanned %d records: word+99 -1:%d 0:%d 1..1023:%d >=1024:%d pos[min %d max %d]",
+             (unsigned long long)p->frame, (unsigned long long)p->key, p->binding, (unsigned long long)p->addr, done_rec, cm1, c0, c1, cbig, mn, mx);
+        return;
+    }
+    // fp_s1: the record array ends at the first record whose VS scale/bias (+8..+11) are not sane floats (the rest of the pool is other arrays)
+    int end_rec = scan, zm575 = 0, wpos = 0, wother = 0, spos[4], szero[4], npos = 0, nzero = 0;
+    float mn23 = 0, mx23 = 0, mn27 = 0, mx27 = 0; int havemm = 0;
+    for (int r = 0; r < scan; r++) {
+        int base = r * stride, left = p->n - base;
+        if (left < 12) { end_rec = r; break; }
+        int sane = 1; for (int i = 8; i < 12; i++) { float f = sb_word_f(p, base + i); if (!isfinite(f) || fabsf(f) > 1e6f) sane = 0; }
+        if (!sane) { end_rec = r; break; }
+        if (left < 28) { end_rec = r; break; }
+        if (!r) continue;   // record 0 is the identity/dummy record: bounds-checked above, not histogrammed
+        float w23 = sb_word_f(p, base + 23), w27 = sb_word_f(p, base + 27);
+        if (isfinite(w23) && isfinite(w27)) { if (!havemm) { mn23 = mx23 = w23; mn27 = mx27 = w27; havemm = 1; } else { if (w23 < mn23) mn23 = w23; if (w23 > mx23) mx23 = w23; if (w27 < mn27) mn27 = w27; if (w27 > mx27) mx27 = w27; } }
+        if (w23 == 0.0f && fabsf(w27 + 5.75f) < 1e-3f) { zm575++; if (nzero < 4) szero[nzero++] = r; }
+        else if (w23 > 0.0f) { wpos++; if (npos < 4) spos[npos++] = r; }
+        else wother++;
+        if (w23 == 0.0f && !(w27 == w27 && fabsf(w27 + 5.75f) < 1e-3f) && nzero < 4) szero[nzero++] = r;   // zero-W23 samples beyond the m575 class too (if room)
+    }
+    VLOG("sb peek deep hist: frame %llu shader %016llx binding %d addr %#llx: end_rec %d (scanned %d); valid 1..%d: w23_zero_m575 %d w23_pos %d w23_other %d; w23[min %g max %g] w27[min %g max %g]",
+         (unsigned long long)p->frame, (unsigned long long)p->key, p->binding, (unsigned long long)p->addr, end_rec, scan, end_rec - 1, zm575, wpos, wother,
+         (double)mn23, (double)mx23, (double)mn27, (double)mx27);
+    for (int s = 0; s < npos + nzero; s++) {
+        int r = s < npos ? spos[s] : szero[s - npos], base = r * stride;
+        float a = sb_word_f(p, base + 8), b = sb_word_f(p, base + 9), c = sb_word_f(p, base + 10), d = sb_word_f(p, base + 11);
+        VLOG("sb peek deep rec %d: +8..11 (%g %g %g %g) W23 %g W27 %g +20..22 (%g %g %g)", r, (double)a, (double)b, (double)c, (double)d,
+             (double)sb_word_f(p, base + 23), (double)sb_word_f(p, base + 27), (double)sb_word_f(p, base + 20), (double)sb_word_f(p, base + 21), (double)sb_word_f(p, base + 22));
     }
 }
 static void peek_done(void *arg) {
