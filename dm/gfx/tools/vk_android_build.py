@@ -412,12 +412,12 @@ MESH_PRIM = collections.defaultdict(set, {p: s for p, s in MESH_PRIM.items() if 
 for _p in [p for p in MESH_PRIM if VS_OF.get(p)]:
     print(f'[RED] pixel shader {_p} is drawn with mesh programs (per-primitive inputs {sorted(MESH_PRIM[_p])}) and with vertex shaders {sorted(VS_OF[_p])[:3]}: its inputs are left per vertex', flush=True)
     del MESH_PRIM[_p]
-KIND_TEX_DYN, KIND_SAMP_DYN = 'tex_dyn', 'samp_dyn'   # Vulkan-only kinds (dmsh_abi_vk.h): Ryujinx's fallback arrays of 32 buffer textures / samplers (profile key tex_dyn_slots)
+KIND_TEX_DYN, KIND_SAMP_DYN, KIND_IMG_POOL = 'tex_dyn', 'samp_dyn', 'img_pool'   # Vulkan-only kinds (dmsh_abi_vk.h): Ryujinx's fallback arrays of 32 buffer textures / samplers (profile key tex_dyn_slots), and the pool-length storage image array for bindless atomics
 KIND = {abi.KIND_CBUF: 'CBUF', abi.KIND_C1: 'C1', abi.KIND_DRVCB: 'DRVCB', abi.KIND_SUPPORT: 'SUPPORT', abi.KIND_SBUF: 'SBUF', abi.KIND_SBUF_UBO: 'SBUF_UBO', abi.KIND_UBO_PTR: 'UBO_PTR',
         abi.KIND_TEX: 'TEX', abi.KIND_TBUF: 'TBUF', abi.KIND_IMG: 'IMG', abi.KIND_SAMP: 'SAMP', abi.KIND_SAMP_TEX: 'SAMP_TEX', abi.KIND_SAMP_ID: 'SAMP_ID', abi.KIND_TEX_UBO: 'TEX_UBO',
         abi.KIND_SAMP_UBO: 'SAMP_UBO', abi.KIND_TEX_C2A: 'TEX_C2A', abi.KIND_SAMP_C2A: 'SAMP_C2A', abi.KIND_TEX_POOL: 'TEX_POOL', abi.KIND_SAMP_POOL: 'SAMP_POOL',
         abi.KIND_GMEM_MAP: 'GMEM_MAP', abi.KIND_GMEM_LOG: 'GMEM_LOG', abi.KIND_SHARED_SPILL: 'SHARED_SPILL', abi.KIND_IMG_UBO: 'IMG_UBO', abi.KIND_UNKNOWN: 'UNKNOWN',
-        KIND_TEX_DYN: 'TEX_DYN', KIND_SAMP_DYN: 'SAMP_DYN'}
+        KIND_TEX_DYN: 'TEX_DYN', KIND_SAMP_DYN: 'SAMP_DYN', KIND_IMG_POOL: 'IMG_POOL'}
 KIND_NUM = {k: VK['KIND_' + v] for k, v in KIND.items()}
 SLOT_KINDS = {abi.KIND_CBUF, abi.KIND_SAMP, abi.KIND_SAMP_TEX, abi.KIND_TEX, abi.KIND_IMG, abi.KIND_TBUF, abi.KIND_SBUF, abi.KIND_UBO_PTR, abi.KIND_SBUF_UBO, abi.KIND_TEX_UBO, abi.KIND_SAMP_UBO, abi.KIND_SAMP_ID,
               abi.KIND_IMG_UBO}
@@ -472,9 +472,11 @@ def classify(stage, r, res, m):
         e.update(kind=abi.KIND_SBUF, index=int(re.fullmatch(r'[a-z]+_s(\d+)', nm).group(1)))
     elif texlike and nm.endswith(POOL_SUFFIX) and r['count'] == 32 and re.fullmatch(r'[a-z]+_(tb|s)_cb0_40000000', nm) and desc in (spv.VK_UNIFORM_TEXEL, spv.VK_SAMPLER):
         e['kind'] = KIND_SAMP_DYN if desc == spv.VK_SAMPLER else KIND_TEX_DYN   # a handle traced to no slot, here from c2's tables (tex_dyn_slots): the replay binds slot k at element k
-    elif texlike and nm.endswith(POOL_SUFFIX) and r['count'] >= 33:
-        e.update(kind=abi.KIND_SAMP_POOL if desc == spv.VK_SAMPLER else abi.KIND_TEX_POOL)
-        if desc not in (spv.VK_SAMPLER, spv.VK_SAMPLED_IMAGE): e['kind'] = abi.KIND_UNKNOWN   # a pool of combined or storage images: not in the ABI
+    elif texlike and re.search(re.escape(POOL_SUFFIX) + r'(_[a-z0-9]+)?$', nm) and r['count'] >= 33:
+        if desc == spv.VK_SAMPLER: e.update(kind=abi.KIND_SAMP_POOL)
+        elif desc == spv.VK_SAMPLED_IMAGE: e.update(kind=abi.KIND_TEX_POOL)
+        elif desc in (spv.VK_STORAGE_IMAGE, spv.VK_STORAGE_TEXEL): e.update(kind=KIND_IMG_POOL)   # a pool-length storage image array (bindless atomics): the pool set's image table by texture ID
+        else: e['kind'] = abi.KIND_UNKNOWN   # a pool of combined images: not in the ABI
     elif texlike and NS['decode_ubo_tex'](nm):
         ut, us = NS['decode_ubo_tex'](nm)
         if desc == spv.VK_SAMPLER: e.update(kind=abi.KIND_SAMP_ID, reg=us[1]) if us[0] == 'id' else e.update(kind=abi.KIND_SAMP_UBO, reg=us[0], off=us[1])
@@ -541,17 +543,18 @@ def place(stage, binds, m):
     """Set and binding of each record in the Vulkan ABI, written into the module"""
     base = BIND_RANGE[stage] * VK['STAGE_BINDINGS']; n = 0
     for e in sorted(binds, key=lambda e: e['tbind']):
-        if e['kind'] in (abi.KIND_TEX_POOL, abi.KIND_SAMP_POOL):
+        if e['kind'] in (abi.KIND_TEX_POOL, abi.KIND_SAMP_POOL, KIND_IMG_POOL):
             e['set'] = VK['SET_POOL']
-            e['binding'] = VK['POOL_TEX_BINDING'] if e['kind'] == abi.KIND_TEX_POOL else VK['POOL_SAMP_BINDING']
-            e['count'] = VK['POOL_TEX_COUNT'] if e['kind'] == abi.KIND_TEX_POOL else VK['POOL_SAMP_COUNT']
+            e['binding'] = VK['POOL_TEX_BINDING'] if e['kind'] == abi.KIND_TEX_POOL else VK['POOL_SAMP_BINDING'] if e['kind'] == abi.KIND_SAMP_POOL else \
+                VK['POOL_IMG_BINDING'] if e['desc'] == spv.VK_STORAGE_IMAGE else VK['POOL_TEXEL_BINDING']
+            e['count'] = VK['POOL_TEX_COUNT'] if e['kind'] == abi.KIND_TEX_POOL else VK['POOL_SAMP_COUNT'] if e['kind'] == abi.KIND_SAMP_POOL else VK['POOL_IMG_COUNT']
         else:
             if n >= VK['STAGE_BINDINGS']: raise ValueError(f'more than {VK["STAGE_BINDINGS"]} bindings in one stage')
             e['set'], e['binding'] = VK['SET_DRAW'], base + n; n += 1
         m.set_binding(e['id'], e['set'], e['binding'])
         if e['kind'] in SLOT_KINDS and e.get('reg') is None: e['flags'] |= VK['BF_NOSLOT']
-        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO) and m_atomic(m, e['id']): e['flags'] |= VK['BF_ATOMIC']
-        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO) and m_writes(m, e['id']): e['flags'] |= VK['BF_RW']
+        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO, KIND_IMG_POOL) and m_atomic(m, e['id']): e['flags'] |= VK['BF_ATOMIC']
+        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO, KIND_IMG_POOL) and m_writes(m, e['id']): e['flags'] |= VK['BF_RW']
 
 
 def m_atomic(m, vid):   # an image texel pointer on this image: its atomics

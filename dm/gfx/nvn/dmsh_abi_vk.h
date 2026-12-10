@@ -56,6 +56,9 @@
 #define DMSH_VK_POOL_TEX_COUNT 0x100000
 #define DMSH_VK_POOL_SAMP_BINDING 1
 #define DMSH_VK_POOL_SAMP_COUNT 0x1000
+#define DMSH_VK_POOL_IMG_BINDING 2
+#define DMSH_VK_POOL_TEXEL_BINDING 3
+#define DMSH_VK_POOL_IMG_COUNT 0x100000
 
 // Binding kinds as numbers: the same kinds as dmsh_abi.h's DMSH_KIND_* strings (the comment names each); what fills them is the same as on Metal
 #define DMSH_VK_KIND_CBUF 1              // cbuf: uniform slot reg (c[3 + reg]), UNIFORM_BUFFER at the bound address and size
@@ -85,6 +88,7 @@
 #define DMSH_VK_KIND_TEX_DYN 24          // tex_dyn: Ryujinx's fallback array of 32 buffer textures (<stage>_tb_cb0_40000000, UNIFORM_TEXEL_BUFFER, profile key tex_dyn_slots): element k = the texture in
                                          // slot k (combined, else separate slot DMSH_SEPTEX_SLOT0 + k). The shader's own c2 words are then slot indices (vka_walk sets VKA_POOL_DYN, vka_drv_fill reads it)
 #define DMSH_VK_KIND_SAMP_DYN 25         // samp_dyn: the same array of 32 samplers (<stage>_s_cb0_40000000, SAMPLER): element k = the separate sampler in slot k, else the sampler of the combined handle in texture slot k
+#define DMSH_VK_KIND_IMG_POOL 26         // img_pool: set 1 (the pool set's image table, binding 2 for a storage image, DMSH_VK_POOL_TEXEL_BINDING for a buffer image): a pool-length storage image array indexed by texture ID, for image atomics whose handle the shader loads from memory (BindlessElimination); flags ATOMIC, RW
 #define DMSH_VK_KIND_UNKNOWN 255         // ?: not placed; the replay refuses the shader
 
 // Binding record flags
