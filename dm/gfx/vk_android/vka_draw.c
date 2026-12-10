@@ -1620,7 +1620,7 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
 }
 // DM_VK_SB_PEEK=<hex key>[,…] (diagnostic): the storage buffers those shaders may write, as the CPU sees them when the draw or dispatch is recorded and again once its
 // submission has completed (vka_draw_peek_commit), to follow sums a shader leaves for the CPU (agl's scene analysis). The first DM_VK_SB_PEEK_LINES (default 200) lines from frame DM_VK_SB_PEEK_FROM (default 0) are logged
-typedef struct sb_peek { struct sb_peek *next; uint64_t key, addr, size, frame, fence; int st, binding, flags, n; uint32_t w[64]; } sb_peek;
+typedef struct sb_peek { struct sb_peek *next; uint64_t key, addr, size, frame, fence; int st, binding, flags, n; uint32_t w[1024]; } sb_peek;   // (1024 words: DM_VK_SB_PEEK_AT windows past word 64 reach per-primitive records in GPUScene buffers, whose first 64 words are a shared header)
 static sb_peek *g_peek;   // this submission's, handed to the completion at its commit
 static _Atomic int g_peek_lines;
 static int peek_room(void) {   // counts a line only while below the limit, so a larger DM_VK_SB_PEEK_LINES set later gives room again
@@ -1788,7 +1788,7 @@ static void sb_peek_note(uint64_t key, int st, const vka_res *r) {
     if (vka_frame() < (uint64_t)VKA_ENV("DM_VK_SB_PEEK_FROM", 0)) return;   // not yet: the lines are kept for the frames asked for
     sb_peek *p = calloc(1, sizeof *p); if (!p) return;
     p->key = key; p->addr = r->addr; p->size = r->size; p->frame = vka_frame(); p->st = st; p->binding = (int)r->binding; p->flags = (int)r->flags;
-    p->n = r->size && r->size < 256 ? (int)(r->size / 4) : 64;
+    p->n = r->size && r->size < sizeof(p->w) ? (int)(r->size / 4) : (int)(sizeof(p->w) / 4);
     if (!cpu_read(p->addr, p->w, (size_t)p->n * 4)) { free(p); return; }
     if (peek_room()) { peek_line(p, "recorded", 0); gmem_reach(key, p); }
     p->next = g_peek; g_peek = p;
