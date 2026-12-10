@@ -1372,6 +1372,55 @@ uint32_t *vka_spv_pool_fb(const uint32_t *w, size_t nw, uint32_t set, uint32_t t
     return o.w;
 }
 
+// vka_spv_snap_clamp: the translator's vertex texture-coordinate snap (Instructions.cs SnapTextureCoords) queries the image
+// size at the sample's lod: ConvertFToS(lod) -> OpImageQuerySizeLod. UE vertex shaders pass Lod=-1 explicitly to force the
+// base level — defined on NVN, where the query clamps, but undefined behaviour for OpImageQuerySizeLod in Vulkan: a driver
+// answering size 0 makes the snap scale 0 (0/0 = NaN coordinates, sampled at NaN). Persona 3 Reload's VAT crowd NPCs froze
+// at bind pose this way (74e27d00b01bfc51: four OpConvertFToS %float_n1 -> OpImageQuerySizeLod feeding 1744x9/1919x9 VAT
+// samples in the vertex shader). Clamp those lods to the int constant 0 the module already has (the sampling Lod=-1 itself
+// is a float operand the texture unit clamps, and stays). Only constant negative float lods are seen; a dynamic lod goes
+// unclamped (the translator fix in Instructions.cs covers it at the source).
+enum { OpConvertFToS = 110 };
+uint32_t *vka_spv_snap_clamp(const uint32_t *w, size_t nw, size_t *out_nw, int *changed) {
+    if (changed) *changed = 0;
+    if (nw < 5 || w[0] != 0x07230203) return NULL;
+    uint32_t bound = w[3];
+    if (!bound) return NULL;
+    uint8_t *negf = calloc(bound, 1), *ft = calloc(bound, 1), *it = calloc(bound, 1);   // negf[id]: a negative finite 32-bit float constant; ft/it[id]: a float/int type
+    uint32_t *zeroof = calloc(bound, 4), *cltype = calloc(bound, 4);   // zeroof[type]: its int constant 0; cltype[conversion result]: its int result type
+    uint32_t *o = NULL;
+    if (!negf || !ft || !it || !zeroof || !cltype) goto out;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) goto out;
+        if (op == OpTypeFloat && len >= 3 && w[i + 2] == 32 && w[i + 1] < bound) ft[w[i + 1]] = 1;
+        else if (op == OpTypeInt && len >= 3 && w[i + 1] < bound) it[w[i + 1]] = 1;
+        else if (op == OpConstant && len == 4 && w[i + 2] < bound) {
+            if (w[i + 1] < bound && ft[w[i + 1]] && (w[i + 3] & 0x80000000u) && ((w[i + 3] >> 23 & 0xff) != 0xff)) negf[w[i + 2]] = 1;
+            if (w[i + 1] < bound && it[w[i + 1]] && !w[i + 3] && !zeroof[w[i + 1]]) zeroof[w[i + 1]] = w[i + 2];
+        }
+        else if (op == OpConvertFToS && len >= 4 && w[i + 2] < bound && w[i + 3] < bound && negf[w[i + 3]]) cltype[w[i + 2]] = w[i + 1];
+        i += len;
+    }
+    o = malloc(nw * 4);
+    if (!o) goto out;
+    memcpy(o, w, nw * 4);
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = o[i] & 0xffff, len = o[i] >> 16;
+        if (!len || i + len > nw) { free(o); o = NULL; break; }
+        if (op == OpImageQuerySizeLod && len >= 5 && o[i + 4] < bound && cltype[o[i + 4]] && zeroof[cltype[o[i + 4]]]) {
+            o[i + 4] = zeroof[cltype[o[i + 4]]];
+            if (changed) (*changed)++;
+        }
+        i += len;
+    }
+    if (o && changed && !*changed) { free(o); o = NULL; }
+    if (o && out_nw) *out_nw = nw;
+out:
+    free(negf); free(ft); free(it); free(zeroof); free(cltype);
+    return o;
+}
+
 // vka_spv_input_remap: a pixel shader drawn behind another stage than the one it was made for. A depth-only prepass whose own mesh modules Qualcomm's driver draws wrong
 // is drawn with its colour pass's mesh module instead (vka_draw.c mesh_cut, profile mesh_prepass_cut): that module writes the values the prepass's pixel shader reads at
 // other locations, and some not at all. So each user Input variable at location L (L < 16) moves to location (map >> 4L) & 0xf, or, where that nibble is 0xf, becomes a

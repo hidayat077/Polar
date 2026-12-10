@@ -285,7 +285,7 @@ static VkResult create_stage_module(int stage, const VkShaderModuleCreateInfo *c
     g_remap_stage = prev;
     return r;
 }
-static VkResult VKAPI_CALL csm_pfb(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
+static VkResult VKAPI_CALL csm_pfb_inner(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
     unsigned fl = vka_tex_pfb_flags();
     if (!fl || !ci || !ci->pCode || ci->codeSize < 20) return csm_emit(d, ci, a, m);
     size_t on = 0; int sites = 0, kind = 0; char err[200] = "";
@@ -321,6 +321,24 @@ static VkResult VKAPI_CALL csm_pfb(VkDevice d, const VkShaderModuleCreateInfo *c
         VLOG("texture pool reads: %llu modules report the pool IDs they read (%llu reads given the code, %llu pixel modules with early depth tests and a twin without, %llu refused; DM_VK_POOL_FB=0 off)",
              (unsigned long long)nm, (unsigned long long)atomic_load(&g_pfb_sites), (unsigned long long)atomic_load(&g_pfb_early), (unsigned long long)atomic_load(&g_pfb_blind));
     return r;
+}
+static VkResult VKAPI_CALL csm_pfb(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
+    // Snap-lod clamp first (vka_spv_snap_clamp): a constant negative Lod reaching OpImageQuerySizeLod (the translator's
+    // vertex coordinate snap; UE's Lod=-1-for-base-level) is undefined behaviour in Vulkan and answered size 0 by some
+    // drivers, NaN-ing the snapped coordinates (Persona 3 Reload's VAT crowd). DM_VK_SNAP_CLAMP=0 restores the module as built.
+    if (ci && ci->pCode && ci->codeSize >= 20 && VKA_ENV("DM_VK_SNAP_CLAMP", 1)) {
+        size_t cnw = 0; int nclamp = 0;
+        uint32_t *clamped = vka_spv_snap_clamp(ci->pCode, ci->codeSize / 4, &cnw, &nclamp);
+        if (clamped) {
+            static _Atomic int nlog;
+            if (atomic_fetch_add(&nlog, 1) < 8) VLOG("snap clamp: %d OpImageQuerySizeLod negative-lod operand(s) clamped to 0 (DM_VK_SNAP_CLAMP=0 leaves modules as built)", nclamp);
+            VkShaderModuleCreateInfo c2 = *ci; c2.pCode = clamped; c2.codeSize = (uint32_t)(cnw * 4);
+            VkResult r = csm_pfb_inner(d, &c2, a, m);
+            free(clamped);
+            return r;
+        }
+    }
+    return csm_pfb_inner(d, ci, a, m);
 }
 static void VKAPI_CALL dsm_pfb(VkDevice d, VkShaderModule m, const VkAllocationCallbacks *a) {
     VkShaderModule late = VK_NULL_HANDLE;

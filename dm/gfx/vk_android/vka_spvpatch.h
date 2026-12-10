@@ -70,6 +70,12 @@ uint32_t *vka_spv_sanitize_outputs(const uint32_t *w, size_t nw, size_t *out_nw,
 // NULL with the reason in err when it cannot take the code (the module is then used as it is: its pool reads report nothing)
 enum { VKA_PFB_VTX_STORES = 1, VKA_PFB_EARLY = 2, VKA_PFB_ELECT = 4 };
 uint32_t *vka_spv_pool_fb(const uint32_t *w, size_t nw, uint32_t set, uint32_t tex_binding, uint32_t fb_set, uint32_t fb_binding, unsigned flags, uint32_t alpha_spec, size_t *out_nw, int *sites, int *early, char *err, size_t errn);
+// SnapTextureCoords lod clamp: a constant negative float lod converted to int for OpImageQuerySizeLod (the translator's vertex
+// texture-coordinate snap; UE passes Lod=-1 for base level, legal on NVN, undefined behaviour for the query in Vulkan —
+// a driver may answer size 0, making the snap divide 0/0 and sample at NaN: Persona 3 Reload's VAT crowd NPCs froze at bind
+// pose). The lod operand of each such query becomes the module's int constant 0 of the same type. A malloc'd copy (*out_nw
+// words, *changed queries clamped), NULL when there is nothing to clamp (vka_spvpatch.c)
+uint32_t *vka_spv_snap_clamp(const uint32_t *w, size_t nw, size_t *out_nw, int *changed);
 // A pixel shader's user inputs moved to other locations, or made constant, for another earlier stage than its own (vka_spvpatch.c vka_spv_input_remap): the input at location
 // L < 16 moves to nibble L of map, or with nibble 0xf becomes a Private (0, 0, 0, 1). A malloc'd copy (*out_nw words; *moved / *consts the original locations of each kind);
 // NULL with err empty when nothing changes, NULL with the reason in err when it cannot be made
