@@ -619,7 +619,7 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
     pthread_mutex_lock(&g_pl_mu);   // (a pool initialized again without a Finalize: readers see its new fields only with its new serial)
     o->magic = MAGIC('P', 'O', 'O', 'L'); o->flags = s->flags; o->mem = s->mem; o->size = s->size; o->vp = NULL; o->vmode = 0;
     pl_put(o, ++g_plgen); uint64_t gen = g_plgen; pthread_mutex_unlock(&g_pl_mu);
-    if (o->mem && !(o->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && (o->flags & NVN_MEMORY_POOL_FLAGS_SHADER_CODE) && !(o->flags & NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE) && shp_on()) shp_add(o, gen);   // (Shader-code pools; a unified SHADER_CODE|COMPRESSIBLE pool is not a dedicated one: it stays out of the table, so its address places it like any other pool's, and raw gmem_map writes into its sub-allocations land — Persona 3 Reload's GPUScene upload, see nvnMemoryPoolGetBufferAddress)
+    if (o->mem && !(o->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && (o->flags & NVN_MEMORY_POOL_FLAGS_SHADER_CODE) && shp_on()) shp_add(o, gen);   // (Shader-code pools, unified SHADER_CODE|COMPRESSIBLE ones included: under DM_VK_PLACE_SHADER_POOLS=0 their address and buffer objects do not place them (shp_skip at GetBufferAddress/BufferInitialize), a command naming data in them does (shp_bind_slow) — UE 4.27's 0xe2 general pools (Persona 3 Reload) otherwise placed whole into scarce Vulkan memory at their first address take, 1.6 GiB of them, while their GPUScene sub-allocations still place through their storage-buffer binds)
     if (!o->mem && (o->flags & 0x200)) { uint8_t *vr = vpool_reserve(o); if (vr) o->mem = vr; }   // a virtual pool's own address range until its first mapping decides (see MapVirtual)
     else if (o->mem) {
         mtl_pool_add(o->mem, o->size);
@@ -646,11 +646,13 @@ NVN(nvnMemoryPoolFlushMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, 
 }
 NVN(nvnMemoryPoolGetBufferAddress, NVNbufferAddress, const NVNmemoryPool *p) {
     const pool_t *o = (const pool_t *)p; pc_use(o, 'a', 0, 0);
-    // A dedicated shader-code pool's own address (SHK_ADDR, above) does not place it under DM_VK_PLACE_SHADER_POOLS=0. A pool that also carries
-    // NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE is not a dedicated shader-code pool (shader code is not compressible): UE 4.27 on Switch 2 (Persona 3 Reload)
-    // allocates its general-purpose pools with 0xe2 (CPU_UNCACHED | GPU_CACHED | SHADER_CODE | COMPRESSIBLE) and sub-allocates GPUScene buffers through
-    // this address without nvnBufferInitialize, so such a pool is admitted here or raw gmem_map writes from its compute shaders drop (upstream nxnative,
-    // found on Persona 3 Reload).
+    // A shader-code pool's own address (SHK_ADDR, above) does not place it under DM_VK_PLACE_SHADER_POOLS=0, unified
+    // SHADER_CODE|COMPRESSIBLE ones included: UE 4.27 on Switch 2 (Persona 3 Reload) allocates its general-purpose pools with
+    // 0xe2 (CPU_UNCACHED | GPU_CACHED | SHADER_CODE | COMPRESSIBLE) and sub-allocates GPUScene buffers through this address
+    // without nvnBufferInitialize, but it binds them to the GPU by address in commands (storage-buffer binds and the like),
+    // and those data uses place the pool (shp_bind_slow) before its compute shaders' raw gmem_map writes resolve. Placing
+    // every such pool whole here (the upstream admission) held Persona 3 Reload's ~170 unified pools, 0.89 GiB of them, in
+    // Vulkan device memory from their first address take, most of them texture-only pools the GPU never addresses.
     if (o->mem && !shp_skip(SHK_ADDR, (uint64_t)(uintptr_t)o->mem, o->size)
         && ((o->flags & NVN_MEMORY_POOL_FLAGS_SHADER_CODE) == 0 || (o->flags & NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE) != 0))
         mtl_pool_need(o->mem, o->size, "the pool's address");
@@ -969,7 +971,7 @@ NVN(nvnTextureGetSamples, int, const NVNtexture *t) { return CTX(t)->d.samples; 
 NVN(nvnTextureGetMemoryPool, NVNmemoryPool *, const NVNtexture *t) { return (NVNmemoryPool *)CTX(t)->pool; }
 NVN(nvnTextureGetMemoryOffset, ptrdiff_t, const NVNtexture *t) { return (ptrdiff_t)CTX(t)->off; }
 // The GPU address of the texture's storage (DRAGON QUEST XI S, Unreal Engine 4.18, asks for it at start): pool address + offset, the same address space as nvnMemoryPoolGetBufferAddress
-NVN(nvnTextureGetTextureAddress, NVNtextureAddress, const NVNtexture *t) { const tex_t *o = CTX(t); if (o->pool && o->pool->mem) mtl_pool_need(o->pool->mem + o->off, o->L.size, "a texture's address"); return o->pool ? (NVNtextureAddress)(o->pool->mem + o->off) : 0; }
+NVN(nvnTextureGetTextureAddress, NVNtextureAddress, const NVNtexture *t) { const tex_t *o = CTX(t); if (o->pool && o->pool->mem && !shp_skip(SHK_ADDR, (uint64_t)(uintptr_t)(o->pool->mem + o->off), o->L.size)) mtl_pool_need(o->pool->mem + o->off, o->L.size, "a texture's address"); return o->pool ? (NVNtextureAddress)(o->pool->mem + o->off) : 0; }   // (a texture-address query is a program-address use, as at nvnMemoryPoolGetBufferAddress: it does not place a deferred shader-code (incl. unified) pool; the GPU reaches the texture through commands and linear/buffer placements)
 // The size of a texture's ZCull save area (SaveZCullData / RestoreZCullData). The host does no ZCull and never touches the area, but games allocate it from their own pools, and NVN
 // does not report 0. Cuphead (Unity 2017.4) allocates one per depth target (main+0x1948060) from its pool allocator, which gives a zero-size request the offset of a live block; its
 // map of allocations then loses that block (the zero-size one's size overwrites it, and freeing the zero-size one deletes it), and the block's own free later pushes a garbage-sized
