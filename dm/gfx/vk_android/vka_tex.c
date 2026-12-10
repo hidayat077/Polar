@@ -3970,6 +3970,10 @@ static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDes
     treg_ent *e = treg_ptr(id);   // write_tex is only called for ids < g_ntex_slots (vka_tex_prepare), so this is in range
     if (!e || !e->t.serial) return;
     if (e->img && VKA_ENV("DM_VK_IMG_UPGRADE", 1)) e->t.d.flags |= NVN_TEXTURE_FLAGS_IMAGE;   // an image registration is image intent (nvn_mtl.m image_prepare), with or without the texture's IMAGE flag
+    // A buffer texture in the sampled pool slot: no image is ever made of it (img_create_ refuses; vka_tbuf.c binds them), so its slot stayed the null view however
+    // often a pool read asked for it (PFB_WANT below), and a shader reading it through the pool read zeros (Persona 3 Reload's station objects). Its slot holds its
+    // tbuf copy view instead (2D rows, below), refreshed here at the submission's start as make_images refreshes a direct binding's copy
+    int isbuf = !e->img && (e->has_v && e->v.set_target ? e->v.target : e->t.d.target) == NVN_TEXTURE_TARGET_BUFFER;
     // DM_VK_EAGER_TEX=1: the slot's image is made here (and uploaded) when it is not made yet. A texture a shader reads only through the pool (a bindless handle from a
     // record in a storage buffer, as agl / gsys lit materials read their lightmaps) has no other first use, and a slot written while its image is not made stays the null
     // view (reads 0) until something rewrites it (Ocarina of Time's lightmaps: black walls in Link's house). Default 0, only an image already made is named: making one for
@@ -3984,7 +3988,7 @@ static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDes
         pthread_mutex_unlock(&g_tmu);
         nvn_pool_use(1);
         g_first_sampled = !e->img;   // (a texture ID in the sampled table: a first use here is a sample, nvn2_sampled_content)
-        im = treg_dead(id, e) ? NULL : vka_tex_get(&e->t, cb);
+        im = (isbuf || treg_dead(id, e)) ? NULL : vka_tex_get(&e->t, cb);   // a buffer texture: no image (its tbuf copy view below)
         g_first_sampled = 0;
         nvn_pool_use(0);
         if (im) { pthread_mutex_lock(&g_tmu); im->holds++; pthread_mutex_unlock(&g_tmu); }
@@ -4000,12 +4004,20 @@ static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDes
     if (im && e->img) { VkFormat need = img_view_learn(e, im); if (need) { pthread_mutex_lock(&g_tmu); img_storage_upgrade(im, cb, need); pthread_mutex_unlock(&g_tmu); } }
     if (im && !e->img && !im->fl.any) { VkFormat vfk = view_fmt(e, im).vk; if (!img_lists(im, vfk)) vka_tex_ensure_fmt(im, cb, vfk); }
     VkImageView view = (im && !treg_dead(id, e)) ? view_of(e, im, -1, 0, VK_FORMAT_UNDEFINED) : VK_NULL_HANDLE;
+    int tb_view = 0;
+    if (!view && isbuf) {   // (g_tmu is not held here, as at view_of: the tbuf calls take the locks themselves)
+        int cls = vka_tex_id_class_rec(id);
+        uint8_t dim = 1 | (cls == 2 ? DMSH_VK_DIM_SINT : cls == 1 ? DMSH_VK_DIM_UINT : 0);   // the sampled pool slot's shape: 2D rows in the registration's numeric class
+        if (cb && vka_tbuf_pending(id, dim)) vka_tbuf_refresh(id, dim, cb);
+        view = vka_tbuf_image_view(id, dim);
+        tb_view = view != VK_NULL_HANDLE;
+    }
     if (!view) view = g_null_view;
     *serial = view != g_null_view && im ? im->serial : 0;
     pthread_mutex_lock(&g_tmu);
     if (g_pfb_st && !e->img) {   // (whether the slot holds the null view: a pool read of it asks for its image, pfb_hit)
         if (view == g_null_view) g_pfb_st[id] |= PFB_NULL; else g_pfb_st[id] &= (uint8_t)~PFB_NULL;
-        if (want && im) { g_pfb_made++; g_pfb_made_b += im->bytes; if (g_pfb_st[id] & PFB_MADE) g_pfb_again++; g_pfb_st[id] |= PFB_MADE; }   // (again: an ID whose image a read made before, evicted since)
+        if (want && (im || tb_view)) { g_pfb_made++; g_pfb_made_b += im ? im->bytes : 0; if (g_pfb_st[id] & PFB_MADE) g_pfb_again++; g_pfb_st[id] |= PFB_MADE; }   // (again: an ID whose image a read made before, evicted since; a buffer texture's tbuf copy counts as made)
     }
     im_unhold_locked(im);
     if (im && e->img) { pthread_mutex_unlock(&g_tmu); vka_img_written(im); pthread_mutex_lock(&g_tmu); }   // an image registration: shaders write it (vka_tex_id_view)
