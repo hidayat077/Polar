@@ -898,6 +898,59 @@ def nonuniform_arrays(m):
     return len(marked)
 
 
+def promote_pool_storage(m, vids):
+    """A storage image / texel buffer variable the translator left as a 32-element fallback array
+    (its handle traced to no slot, the access index clamped by UMin to 31) becomes the pool-length
+    array its index already names: the array type takes the pool length (1048576) and the clamp bound
+    becomes 1048575, the form the pooled sampler and atomic variables already have. Only the given
+    variables change; other length-32 arrays are untouched. → the number of variables promoted"""
+    glsl = None
+    for x in m.ins:
+        if x[0] & 0xffff == OP_EXT_INST_IMPORT and string_at(x, 2)[0] == 'GLSL.std.450':
+            glsl = x[1]; break
+    uint32 = next((i for i, x in m.types.items() if x[0] & 0xffff == OP_TYPE_INT and x[2:] == [32, 0]), None)
+    if glsl is None or uint32 is None: return 0
+    defs = {x[2]: x for x in m.ins if len(x) > 2 and x[0] & 0xffff in (OP_EXT_INST, OP_BITCAST, OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN)}
+    max_const = m.add_const(uint32, 1048575)
+    n = 0
+    for vid in vids:
+        if vid not in m.vars: continue
+        ptr, sc = m.vars[vid]
+        if m.op(ptr) != OP_TYPE_POINTER: continue
+        arr = m.types[ptr][3]
+        if m.op(arr) != OP_TYPE_ARRAY: continue
+        if m.consts.get(m.types[arr][3], (0, [0]))[1] != [32]: continue   # already pooled (or another length)
+        elem = m.types[arr][2]
+        pool_const = next((i for i, (t, v) in m.consts.items() if t == uint32 and v == [1048576]), None)
+        vi = next(k for k, x in enumerate(m.ins) if x[0] & 0xffff == OP_VARIABLE and x[2] == vid)
+        if pool_const is not None and next(k for k, x in enumerate(m.ins) if len(x) > 2 and x[0] & 0xffff == OP_CONSTANT and x[2] == pool_const) > vi:
+            pool_const = None   # declared after this variable (not the usual layout): declare a fresh one before it below
+        decls = []
+        if pool_const is None:
+            pool_const = m.new_id(); decls.append([4 << 16 | OP_CONSTANT, uint32, pool_const, 1048576])
+        new_arr = m.find_type(OP_TYPE_ARRAY, elem, pool_const)
+        if new_arr is None or next(k for k, x in enumerate(m.ins) if len(x) > 1 and x[1] == new_arr) > vi:
+            new_arr = m.new_id(); decls.append([4 << 16 | OP_TYPE_ARRAY, new_arr, elem, pool_const])
+        new_ptr = m.find_type(OP_TYPE_POINTER, sc, new_arr)
+        if new_ptr is None or next(k for k, x in enumerate(m.ins) if len(x) > 1 and x[1] == new_ptr) > vi:
+            new_ptr = m.new_id(); decls.append([4 << 16 | OP_TYPE_POINTER, new_ptr, sc, new_arr])
+        m.ins[vi:vi] = decls   # the new types must be declared before the variable that takes them
+        m.ins[vi + len(decls)][1] = new_ptr
+        m.vars[vid] = (new_ptr, sc)
+        for x in m.ins:   # every access chain on this variable: unwrap its UMin(_,31) clamp (through bitcasts)
+            if x[0] & 0xffff not in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) or x[3] != vid: continue
+            idx, seen = x[4], set()
+            while idx in defs and idx not in seen:
+                seen.add(idx); d = defs[idx]
+                if d[0] & 0xffff == OP_BITCAST: idx = d[3]; continue
+                if d[0] & 0xffff == OP_EXT_INST and d[3] == glsl and d[4] == 38 and m.consts.get(d[6], (0, [0]))[1] == [31]:
+                    d[6] = max_const
+                break
+        n += 1
+    if n: m.index()
+    return n
+
+
 OP_FUNCTION_PARAMETER, OP_FUNCTION_CALL = 55, 57
 OP_IADD, OP_ISUB, OP_IMUL, OP_SHR_LOGICAL, OP_SHR_ARITH, OP_SHL_LOGICAL, OP_BITWISE_OR, OP_BITWISE_XOR, OP_BITWISE_AND = 128, 130, 132, 194, 195, 196, 197, 198, 199
 OP_CONTROL_BARRIER, OP_GROUP_NON_UNIFORM_SHUFFLE = 224, 345

@@ -3985,7 +3985,7 @@ static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDes
     // Ocarina of Time 6,000 images and 3.1-3.6 GiB of them in Link's house instead of 1,400 and 1.6 GiB, up to 4.5 GiB on a roam, and Android's low-memory killer closed it
     // (docs/reference/rendering.md "Textures read only through the pool were never made", issue #97). Open: make such a texture at its first read through the pool
     // A slot the GPU read through the pool while it held the null view (PFB_WANT, "Texture pool reads") is made here as a first use: the image the read asked for
-    int want = g_pfb_st && (g_pfb_st[id] & PFB_WANT), eager = want || VKA_ENV("DM_VK_EAGER_TEX", 0);
+    int want = g_pfb_st && (g_pfb_st[id] & PFB_WANT), eager = want || VKA_ENV("DM_VK_EAGER_TEX", 0) || (e->img && !buf_tgt);   // an image registration is written by shaders (a pooled storage image included): make its image now, or its pool slot holds the null view for the first dispatch that writes it and the write is lost; bounded by the registrations themselves, unlike DM_VK_EAGER_TEX's every texture
     if (want) g_pfb_st[id] &= (uint8_t)~PFB_WANT;
     vka_img *im = NULL;
     if (eager) {

@@ -472,10 +472,10 @@ def classify(stage, r, res, m):
         e.update(kind=abi.KIND_SBUF, index=int(re.fullmatch(r'[a-z]+_s(\d+)', nm).group(1)))
     elif texlike and nm.endswith(POOL_SUFFIX) and r['count'] == 32 and re.fullmatch(r'[a-z]+_(tb|s)_cb0_40000000', nm) and desc in (spv.VK_UNIFORM_TEXEL, spv.VK_SAMPLER):
         e['kind'] = KIND_SAMP_DYN if desc == spv.VK_SAMPLER else KIND_TEX_DYN   # a handle traced to no slot, here from c2's tables (tex_dyn_slots): the replay binds slot k at element k
-    elif texlike and re.search(re.escape(POOL_SUFFIX) + r'(_[a-z0-9]+)?$', nm) and r['count'] >= 33:
+    elif texlike and re.search(re.escape(POOL_SUFFIX) + r'(_[a-z0-9]+)?_?$', nm) and (r['count'] >= 33 or (r['count'] == 32 and desc in (spv.VK_STORAGE_IMAGE, spv.VK_STORAGE_TEXEL) and (d := NS['decode_tex'](nm)) and d[0] is None)):
         if desc == spv.VK_SAMPLER: e.update(kind=abi.KIND_SAMP_POOL)
         elif desc == spv.VK_SAMPLED_IMAGE: e.update(kind=abi.KIND_TEX_POOL)
-        elif desc in (spv.VK_STORAGE_IMAGE, spv.VK_STORAGE_TEXEL): e.update(kind=KIND_IMG_POOL)   # a pool-length storage image array (bindless atomics): the pool set's image table by texture ID
+        elif desc in (spv.VK_STORAGE_IMAGE, spv.VK_STORAGE_TEXEL): e.update(kind=KIND_IMG_POOL)   # a pool-length storage image array (bindless atomics, and plain writes whose handle traced to no slot: finish() promotes those from the 32 fallback, vk_android_spv.promote_pool_storage)
         else: e['kind'] = abi.KIND_UNKNOWN   # a pool of combined images: not in the ABI
     elif texlike and NS['decode_ubo_tex'](nm):
         ut, us = NS['decode_ubo_tex'](nm)
@@ -563,7 +563,8 @@ def m_atomic(m, vid):   # an image texel pointer on this image: its atomics
 
 
 def m_writes(m, vid):   # an OpImageWrite (99) of an image loaded from this variable, or an atomic on it
-    loads = {x[2] for x in m.ins if x[0] & 0xffff == spv.OP_LOAD and x[3] == vid}
+    chains = {x[2] for x in m.ins if x[0] & 0xffff in (spv.OP_ACCESS_CHAIN, spv.OP_IN_BOUNDS_ACCESS_CHAIN) and x[3] == vid}   # an array element: loaded through its access chain, never from the variable itself
+    loads = {x[2] for x in m.ins if x[0] & 0xffff == spv.OP_LOAD and (x[3] == vid or x[3] in chains)}
     return any(x[0] & 0xffff == 99 and x[1] in loads for x in m.ins) or m_atomic(m, vid)
 
 
@@ -654,8 +655,10 @@ def finish(key, w, job, c1):
     spv.nonuniform_arrays(m)   # a descriptor array read at a computed index marked NonUniform (vk_android_spv.py nonuniform_arrays)
     binds = [classify(stage, r, res, m) for r in m.resources()]
     storage_slots(stage, binds, res)
+    pool32 = {e['id'] for e in binds if e['kind'] == KIND_IMG_POOL and e['count'] == 32}   # fallback arrays promoted below (place rewrites their count)
     try: place(stage, binds, m)
     except ValueError as e: return 'reflection failed', str(e)[:160], None
+    if pool32: spv.promote_pool_storage(m, pool32)   # a count-32 fallback storage array -> pool length, its UMin(_,31) clamp -> 1048575 (vk_android_spv.promote_pool_storage)
     if not hmma: spv.cache_raw_loads(m, {e['id'] for e in binds if e['kind'] == abi.KIND_GMEM_MAP})   # the raw load helpers' runs read at once from the pool entry kept last (vk_android_spv.py cache_raw_loads)
     pad = []
     if stage == 'vs':
