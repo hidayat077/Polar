@@ -479,12 +479,14 @@ int vka_tex_id_in_pass(int id);   // texture ID id's image is an attachment of t
 int vka_tex_id_in_pass_rec(int id, uint8_t dim);
 int vka_tex_id_target(int id);                      // the NVN target texture ID id stands for (its view's), -1 = not registered
 int vka_tex_id_buffer(int id, uint64_t *addr, uint32_t *elems, int *format);   // a buffer texture: its storage's guest address, elements and NVN format; 0 = not one
+int vka_tex_id_storage_info(int id, uint64_t *serial, uint64_t *addr, int *format, uint32_t *w, uint32_t *h, uint32_t *d);   // any registered texture: its serial, storage guest address, NVN format (view's if set) and storage dims; 0 = not registered
 int vka_tex_id_is_buffer(int id);                   // texture ID id was registered as a buffer texture (no lock)
 // ---------- Buffer textures (vka_tbuf.c) ----------
 VkBufferView vka_tbuf_view(int id, int storage, uint8_t dim);     // a texel buffer view over buffer texture id's guest memory; VK_NULL_HANDLE = none (logged)
 int vka_tbuf_pending(int id, uint8_t dim);           // buffer texture id read as an image of shape dim needs its copy refreshed (outside a render pass: vka_tbuf_refresh)
 void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb);   // copies buffer texture id's guest memory into its image (outside a render pass)
 VkImageView vka_tbuf_image_view(int id, uint8_t dim);   // that image's view (after vka_tbuf_refresh); VK_NULL_HANDLE = none
+void vka_tbuf_peek_info(int id, uint8_t dim, char *buf, size_t n);   // DM_VK_TEX_PEEK: the cached timg state of buffer texture id read as shape dim, one line (vka_tbuf.c)
 void vka_tbuf_wrote(uint64_t addr, uint64_t n);     // GPU work that writes guest memory [addr, addr+n) was recorded (vka_tex.c gw_add): images of buffer textures over it are copied again at their next use
 void vka_tbuf_sub_begin(void);                      // submission start: resets per-submission unaligned texel buffer scratch copy cache
 uint64_t vka_tbuf_wrote_gen(void);                  // monotonic generation bumped when a GPU write overlaps a cached buffer texture

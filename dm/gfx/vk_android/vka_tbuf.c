@@ -557,3 +557,22 @@ VkImageView vka_tbuf_image_view(int id, uint8_t dim) {
     pthread_mutex_unlock(&g_mu);
     return v;
 }
+// DM_VK_TEX_PEEK (vka_draw.c): the cached sampled-image state of buffer texture id read as shape dim, so a peek line can say
+// whether its image was ever refreshed, by which path (sparse marks the multi-run copy; the contiguous copy leaves
+// last_nruns/last_copied at 0), and whether the whole range is one run in its segment now.
+void vka_tbuf_peek_info(int id, uint8_t dim, char *buf, size_t n) {
+    tb_t t; int is2d;
+    if (!tb_of(id, &t)) { snprintf(buf, n, "timg: not a buffer texture"); return; }
+    if (!shape(dim, &is2d)) { snprintf(buf, n, "timg: shape %#x is not 1D/2D", dim); return; }
+    VkFormat vfmt = tbuf_view_fmt(t.f.view, dim);
+    VkBuffer rb = VK_NULL_HANDLE; VkDeviceSize roff = 0;
+    int run_eq = vka_addr_run(t.addr, t.bytes, &rb, &roff) == t.bytes;
+    pthread_mutex_lock(&g_mu);
+    timg *x = img_find(&t, is2d, vfmt);
+    if (!x) snprintf(buf, n, "timg none (addr %#llx elems %u fmt %#x bytes %llu vfmt %d 2d %d run_eq_bytes %d)", (unsigned long long)t.addr, t.elems, t.format,
+                      (unsigned long long)t.bytes, (int)vfmt, is2d, run_eq);
+    else snprintf(buf, n, "timg sparse %d copied_frame %llu dirty %d laid %d hash_ok %d %ux%u vfmt %d last_nruns %u last_copied %llu/bytes %llu run_eq_bytes %d",
+                  x->sparse, (unsigned long long)x->copied_frame, x->dirty, x->laid, x->hash_ok, x->w, x->h, (int)x->vfmt, x->last_nruns,
+                  (unsigned long long)x->last_copied, (unsigned long long)t.bytes, run_eq);
+    pthread_mutex_unlock(&g_mu);
+}

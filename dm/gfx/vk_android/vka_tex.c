@@ -4658,6 +4658,21 @@ int vka_tex_id_buffer(int id, uint64_t *addr, uint32_t *elems, int *format) {
     pthread_mutex_unlock(&g_tmu);
     return r;
 }
+int vka_tex_id_storage_info(int id, uint64_t *serial, uint64_t *addr, int *format, uint32_t *w, uint32_t *h, uint32_t *d) {
+    pthread_mutex_lock(&g_tmu);
+    int r = 0;
+    if (id > 0 && id < (int)TREG_ID_LIMIT) { treg_ent *ep = treg_ptr(id); if (ep && ep->t.serial) {
+        if (serial) *serial = ep->t.serial;
+        if (addr) *addr = (uint64_t)(uintptr_t)ep->t.mem;
+        if (format) *format = ep->has_v && ep->v.set_format ? ep->v.format : ep->t.d.format;
+        if (w) *w = ep->t.d.width;
+        if (h) *h = ep->t.d.height;
+        if (d) *d = ep->t.d.depth;
+        r = 1;
+    }}
+    pthread_mutex_unlock(&g_tmu);
+    return r;
+}
 int vka_tex_id_storage_pending(int id) {
     pthread_mutex_lock(&g_tmu);
     smap_ent *e = NULL;

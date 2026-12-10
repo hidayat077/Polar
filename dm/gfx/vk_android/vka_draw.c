@@ -1850,6 +1850,61 @@ static void tex_peek(uint64_t key, int st, const vka_res *r, VkImageView v, int 
     VLOG("tex peek: frame %llu shader %016llx stage %d binding %u shape %#x%s texture ID %d sampler ID %d view %s: %s", (unsigned long long)vka_frame(), (unsigned long long)key, st, r->binding, r->dim,
          storage ? " (storage)" : "", r->tid, r->sid, v ? "made" : "none", why);
 }
+// DM_VK_TEX_PEEK guests (diagnostic): a buffer texture's own guest bytes and cached timg state, logged once per (texture ID,
+// guest address) beside its tex peek line. The bytes are the storage as the CPU sees it; for a texture the GPU also writes,
+// they lag its image until the submission's writeback, so zeros here with a made view mean "not in guest memory", not
+// "the shader reads zeros". With DM_VK_TEX_PEEK off this is never called (no cost beyond the branch).
+static void tex_peek_buf_guest(uint64_t key, int st, const vka_res *r, int tid) {
+    if (!tex_peek_on(key)) return;
+    uint64_t addr = 0; uint32_t elems = 0; int fmt = 0;
+    if (!vka_tex_id_buffer(tid, &addr, &elems, &fmt)) return;
+    vka_fmt vf; if (!vka_fmt_of(fmt, &vf) || !vf.bpb) return;
+    uint64_t bytes = (uint64_t)elems * vf.bpb;
+    if (!tex_peek_new(((uint64_t)(uint32_t)tid * 0x9E3779B97F4A7C15ull) ^ addr ^ 0x54554631ull) || !tex_peek_room()) return;
+    uint64_t scan = bytes < 4096 ? bytes : 4096;
+    uint8_t chunk[4096]; memset(chunk, 0, sizeof chunk);
+    int rd = scan && cpu_read(addr, chunk, (size_t)scan);
+    uint64_t nz = 0; if (rd) for (uint64_t i = 0; i < scan; i++) nz += chunk[i] != 0;
+    char hex[176]; hex[0] = 0; rw_hex(chunk, 64, hex);
+    char mid[80]; mid[0] = 0;
+    if (!nz && bytes > 4096) {   // a leading all-zero window in a large shared buffer must not read as an empty texture: sample its midpoint too
+        uint64_t moff = (bytes / 2) & ~3ull, mlen = bytes - moff < 4096 ? bytes - moff : 4096, mnz = 0;
+        memset(chunk, 0, sizeof chunk);
+        int mrd = cpu_read(addr + moff, chunk, (size_t)mlen);
+        if (mrd) for (uint64_t i = 0; i < mlen; i++) mnz += chunk[i] != 0;
+        snprintf(mid, sizeof mid, " nz_mid %llu/%llu%s", (unsigned long long)mnz, (unsigned long long)mlen, mrd ? "" : "(unreadable)");
+    }
+    char ti[384]; vka_tbuf_peek_info(tid, r->dim, ti, sizeof ti);
+    uint64_t vka_frame(void);
+    VLOG("tex peek buf: frame %llu shader %016llx stage %d binding %u shape %#x texture ID %d addr %#llx elems %u fmt %#x bytes %llu nz4096 %llu/%llu%s head64 %s%s: %s",
+         (unsigned long long)vka_frame(), (unsigned long long)key, st, r->binding, r->dim, tid, (unsigned long long)addr, elems, fmt,
+         (unsigned long long)bytes, (unsigned long long)nz, (unsigned long long)scan, mid, rd ? "" : "(unreadable, zeros) ", hex, ti);
+}
+// The volume behind a deferred-lighting index fetch (a 3D RGBA8_UINT texture, the one shape the float nz/TEX_STATS scans
+// skip): its storage guest bytes, once per (serial, address). Same lag caveat as above for a GPU-written volume.
+static void tex_peek_vol_guest(uint64_t key, int st, const vka_res *r) {
+    if (!tex_peek_on(key) || (r->dim & DMSH_VK_DIM_MASK) != 2) return;
+    uint64_t serial = 0, addr = 0; int fmt = 0; uint32_t w = 0, h = 0, d = 0;
+    if (!vka_tex_id_storage_info(r->tid, &serial, &addr, &fmt, &w, &h, &d) || fmt != 0x27 || !w || !h || !d) return;
+    vka_fmt vf; if (!vka_fmt_of(fmt, &vf) || !vf.bpb) return;
+    uint64_t bytes = (uint64_t)w * h * d * vf.bpb;
+    if (!tex_peek_new((serial * 0xC2B2AE3D27D4EB4Full) ^ addr ^ 0x564F4C31ull) || !tex_peek_room()) return;
+    uint8_t head[64]; memset(head, 0, sizeof head);
+    uint64_t nz = 0; int rd_any = 0;
+    for (uint64_t off = 0; off < bytes; off += 4096) {
+        uint8_t chunk[4096]; uint64_t n = bytes - off < 4096 ? bytes - off : 4096;
+        if (!cpu_read(addr + off, chunk, (size_t)n)) break;
+        rd_any = 1;
+        if (!off) memcpy(head, chunk, n < 64 ? (size_t)n : 64);
+        for (uint64_t i = 0; i < n; i++) nz += chunk[i] != 0;
+    }
+    char hex[176]; hex[0] = 0; rw_hex(head, 64, hex);
+    uint64_t vka_frame(void);
+    VLOG("tex peek vol: frame %llu shader %016llx stage %d binding %u shape %#x texture ID %d serial %llu addr %#llx fmt %#x %ux%ux%u mip0_bytes %llu nz %llu/%llu head64 %s%s",
+         (unsigned long long)vka_frame(), (unsigned long long)key, st, r->binding, r->dim, r->tid, (unsigned long long)serial,
+         (unsigned long long)addr, fmt, w, h, d, (unsigned long long)bytes, (unsigned long long)nz, (unsigned long long)bytes,
+         rd_any ? "" : "(unreadable, zeros) ", hex);
+}
 static void rt_peek(const char *what, int i, const tex_t *t, const vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl) {
     if (!tex_peek_on(0) || !tex_peek_new((t->serial * 0xC2B2AE3D27D4EB4Full) ^ ((uint64_t)lv << 56) ^ ((uint64_t)l0 << 40) ^ ((uint64_t)nl << 24) ^ (uint64_t)(uint8_t)what[0]) || !tex_peek_room()) return;
     uint64_t vka_frame(void);
@@ -2196,6 +2251,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     if (!v && !V.null_desc) v = placeholder(r[i].dim, storage);
                     if (!v && !V.null_desc) { VRED_ONCE("an unbound image of shape %#x and no null descriptors: the draw is skipped", r[i].dim); g_skip_dev[VKS_FEATURE]++; return 0; }
                     if (g_tex_peek_on) tex_peek(sh->key, st, &r[i], v, storage);   // (diagnostic: buffer textures kept out of the peek below by tid=0 — log them here, with their copy view)
+                    if (g_tex_peek_on) tex_peek_buf_guest(sh->key, st, &r[i], tid);   // (diagnostic: the buffer's guest bytes + timg state, once per (tid, addr))
                     tid = 0;
                 } else if (tid) {
                     v = vka_tex_id_view_samp_rec(tid, r[i].sid, g_cb, r[i].dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &lay);   // (a shader image only read: not a GPU write)
@@ -2203,6 +2259,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 }
                 if (g_class_log && tid && v) class_note(sh, st, &r[i], tid, storage);
                 if (tid && g_tex_peek_on) tex_peek(sh->key, st, &r[i], v, storage);
+                if (tid && g_tex_peek_on) tex_peek_vol_guest(sh->key, st, &r[i]);   // (diagnostic: a 3D RGBA8_UINT volume's storage bytes, once per (serial, addr))
                 // A 2D texture in a 3D or cube slot, or a 3D texture sitting in an unrelated c2 slot scanned by a TEX_C2A cube array:
                 // it reads as unbound, zeros, as nvn_mtl.m's zero 3D / zero cube fallback does; noted once. Other mismatches are reported
                 int dd = r[i].dim & DMSH_VK_DIM_MASK, tt = tid && !v ? vka_tex_id_target(tid) : -1;
