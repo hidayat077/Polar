@@ -1202,6 +1202,9 @@ int main(void) {
             EXPECT("shader pools: a unified SHADER_CODE|COMPRESSIBLE pool is in the table", 1, atomic_load(&g_shp_n));
             EXPECT("shader pools: its address is a program-address use, not placed for", 1, shp_skip(SHK_ADDR, (uint64_t)(uintptr_t)shm2, sizeof shm2));
             EXPECT("shader pools: its address still answers", (long long)(uintptr_t)shm2, P(nvnMemoryPoolGetBufferAddress)(&sp3));
+            EXPECT("shader pools: the taken address leaves it pending for the next submit", 1, atomic_load(&g_shp_pend_n));
+            shp_place_pending();
+            EXPECT("shader pools: the submit drains the pending placement", 0, atomic_load(&g_shp_pend_n));
             P(nvnMemoryPoolFinalize)(&sp3);
         }
         g_shp_place = 1;
