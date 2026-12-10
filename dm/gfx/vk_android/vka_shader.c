@@ -75,6 +75,7 @@ static void sg_plan(unsigned sg) {
     if (one_new) VLOG("subgroup shaders: stages whose subgroup size is wrong for the library or varies unpinned run them as one-invocation subgroups");
 }
 uint32_t vka_shader_sg_pin(int stage) { return stage >= 0 && stage < 8 ? g_sg_pin[stage] : 0; }
+int vka_shader_sg_one(int stage) { return stage >= 0 && stage < 8 ? g_sg_one[stage] : 0; }   // sg_plan has run by the time modules are made (vka_shlib_open)
 
 // Compute shaders' subgroup shuffles through workgroup memory (the library's DMSH_VK_MOD_SHUFFLE_LDS modules, vk_android_spv.py shuffle_lds). Turnip has no
 // arbitrary-index shuffle instruction: ir3 makes each OpGroupNonUniformShuffle a loop of rotates, one pass per distinct (index - lane) in the subgroup, and the translator's

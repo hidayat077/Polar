@@ -3469,12 +3469,12 @@ static VkImageView g_null_view;
 // lightmaps from handles in material records in a storage buffer. A pool slot names only an image already made (write_tex), and no draw binds those textures, so they were
 // never made (Ocarina of Time's black walls in Link's house); making an image for every registered texture instead (DM_VK_EAGER_TEX=1) made 6,000 images, 3-4.5 GiB, and
 // Android's low-memory killer closed the game (issue #97). Here the GPU reports the IDs it reads: every module made carries vka_spv_pool_fb's code (vka_shader.c hook), which
-// sets bit id of a 2^20-bit bitmap (set VKA_POOL_FB_SET binding VKA_POOL_FB_BINDING, a set of its own) before each pool read. Each submission with a draw or dispatch that reads the pool ends with the
-// bitmap's first ceil(registered IDs / 8) bytes copied into a host-visible ring slot and then, behind a barrier, the bitmap cleared (vka_tex_pfb_commit); the next vka_tex_prepare after that
-// submission's fence takes the slot (pfb_consume_locked). An ID read whose slot holds the null view is written again at this submission with its image made (PFB_WANT:
+// sets bit id of a 2^20-bit bitmap (set VKA_POOL_FB_SET binding VKA_POOL_FB_BINDING, a set of its own) before each pool read: bit-per-ID, word id>>5, bit 1<<(id&31) (vka_spv_pool_fb). Each submission with a draw or dispatch that reads the pool ends with the
+// bitmap's first ceil(min(registered IDs,2^20)/32)*4 bytes copied into a host-visible ring slot (vka_tex_pfb_commit); the bitmap itself is cleared (behind barriers) only every DM_VK_POOL_FB_CLEARth such copy, so set bits short-circuit the atomic OR on later submissions. The next vka_tex_prepare after that
+// submission's fence takes the slot and decodes its set bits back to IDs (pfb_consume_locked). An ID read whose slot holds the null view is written again at this submission with its image made (PFB_WANT:
 // write_tex makes it, as a draw's first use would); an ID read whose slot names its image stamps that image used (last_frame, last_fence), so the image cache's LRU prune
 // treats pool reads as uses. An image no longer read goes as any other; its slot gets the null view, and a later read makes it again (one frame of the null view). A
-// texture first read through the pool reads 0 for the frame that reports it. Memory: the bitmap 128 KiB and the ring 8 x 128 KiB of host-visible memory, a byte per ID.
+// texture first read through the pool reads 0 for the frame that reports it. Memory: the bitmap 128 KiB (PFB_BYTES) and the ring 8 x 128 KiB of host-visible memory; the host's per-ID state (g_pfb_st) is a byte per ID, IDs below 2^20 only (the shader masks the index to 20 bits).
 // The bitmap has a set of its own, bound with the pool's set in one call: in the pool's set (as binding 3 after its 2^20 sampled images, 2^12 samplers and 2^16 storage
 // images) Qualcomm's driver never wrote it (0x8034a02c: no bit in 3,602 readbacks; the probe pfbbisect: not written beside 2^20 sampled images, written beside 2^19 or
 // fewer, and written in another set), while Turnip did.
@@ -3482,7 +3482,7 @@ static VkImageView g_null_view;
 // depth tests (each one that reads the pool then runs its tests after shading). Needs fragmentStoresAndAtomics and update-after-bind storage buffers beyond set 0's
 // (a vertex-pipeline module also vertexPipelineStoresAndAtomics, else it reports nothing). Idea and bitmap layout after Anka Native's texture-use feedback (MIT, copyright 2026
 // seedds and 2026 EddizEge), which needs a library built with it; here no library change
-enum { PFB_BYTES = (int)TREG_ID_LIMIT, PFB_RING = 8, PFB_WANT = 1, PFB_NULL = 2, PFB_MADE = 4 };   // one byte per host texture ID, 0..TREG_ID_LIMIT-1 (pool #1..#N IDs)
+enum { PFB_BYTES = (1 << 20) / 8, PFB_RING = 8, PFB_WANT = 1, PFB_NULL = 2, PFB_MADE = 4 };   // the bit-per-ID bitmap the shaders write: 2^20 bits = 128 KiB (32768 uint32 words); host ID state (g_pfb_st) is a byte per ID below 2^20
 static _Atomic int g_pfb = -1;   // -1 not decided; 0 off; 1 on (the bitmap and the ring made)
 static vka_span g_pfb_map, g_pfb_ring;
 static VkDescriptorSetLayout g_pfb_dsl; static VkDescriptorPool g_pfb_dpool; static VkDescriptorSet g_pfb_set;   // the bitmap's set (made in bindless_init)
@@ -3537,7 +3537,13 @@ static int pfb_avail(void) {
 }
 unsigned vka_tex_pfb_flags(void) {
     if (!pfb_avail()) return 0;
-    return (V.vstores ? VKA_PFB_VTX_STORES : 0u) | (VKA_ENV("DM_VK_POOL_FB_EARLY", 1) ? VKA_PFB_EARLY : 0u);
+    unsigned fl = (V.vstores ? VKA_PFB_VTX_STORES : 0u) | (VKA_ENV("DM_VK_POOL_FB_EARLY", 1) ? VKA_PFB_EARLY : 0u);
+    // Subgroup-elected feedback for compute shaders (vka_spv_pool_fb): one lane per subgroup reports a uniform pool index instead of every lane loading and maybe atomically OR-ing the bitmap (DM_VK_POOL_FB_ELECT, live, default 1)
+    if (VKA_ENV("DM_VK_POOL_FB_ELECT", 1) != 0 && (V.subgroup_stages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+        (V.subgroup_ops & VK_SUBGROUP_FEATURE_BASIC_BIT) && (V.subgroup_ops & VK_SUBGROUP_FEATURE_VOTE_BIT) &&
+        !vka_shader_sg_one(DMSH_VK_STAGE_CS))
+        fl |= VKA_PFB_ELECT;
+    return fl;
 }
 void vka_tex_pfb_draw(void) { if (atomic_load_explicit(&g_pfb, memory_order_relaxed) > 0) atomic_store_explicit(&g_pfb_any, 1, memory_order_relaxed); }
 void vka_tex_pfb_commit(VkCommandBuffer cb, uint64_t fence) {
@@ -3548,7 +3554,8 @@ void vka_tex_pfb_commit(VkCommandBuffer cb, uint64_t fence) {
         pthread_mutex_unlock(&g_tmu);
         return;
     }
-    uint32_t n = (uint32_t)g_ntreg, k = PFB_RING; if (n > PFB_BYTES) n = PFB_BYTES;   // g_pfb_st is one byte per texture ID now
+    uint32_t nreg = (uint32_t)g_ntreg; if (nreg > (1u << 20)) nreg = 1u << 20;   // the shader masks pool indexes to 20 bits, so only IDs below 2^20 can be reported
+    uint32_t n = ((nreg + 31u) >> 5) * 4u, k = PFB_RING;   // whole bitmap words covering the registered IDs, never past PFB_BYTES (nreg <= 2^20 above)
     for (uint32_t i = 0; i < PFB_RING && k == PFB_RING; i++) if (!g_pfb_r[i].busy) k = i;
     if (!n || k == PFB_RING) { g_pfb_skip++; atomic_store(&g_pfb_any, 1); pthread_mutex_unlock(&g_tmu); return; }   // (every slot waiting: the bits stay for the next submission's copy)
     g_pfb_r[k].fence = fence; g_pfb_r[k].n = n; g_pfb_r[k].busy = 1;
@@ -3601,9 +3608,9 @@ static void pfb_consume_locked(void) {
     uint64_t done = vka_done(), frame = vka_frame(), fence = vka_fence_last();
     for (int k = 0; k < PFB_RING; k++) {
         if (!g_pfb_r[k].busy || g_pfb_r[k].fence > done) continue;
-        const uint8_t *bd = (const uint8_t *)(g_pfb_ring.ptr + (size_t)k * PFB_BYTES);
+        const uint32_t *wd = (const uint32_t *)(g_pfb_ring.ptr + (size_t)k * PFB_BYTES);
         uint64_t h0 = g_pfb_hits;
-        for (uint32_t i = 0; i < g_pfb_r[k].n; i++) if (bd[i]) pfb_hit((int)i, frame, fence);
+        for (uint32_t i = 0, nw = g_pfb_r[k].n / 4; i < nw; i++) { uint32_t w = wd[i]; while (w) { pfb_hit((int)(i * 32u + (uint32_t)__builtin_ctz(w)), frame, fence); w &= w - 1; } }   // the bit-per-ID bitmap the shaders wrote (word i, bit b: ID i*32+b)
         if (g_pfb_hits > h0) pfb_backoff_reset_locked();
         else if (++g_pfb_empty_streak >= 8 && g_pfb_stride < 60) {
             uint32_t ns = g_pfb_stride * 2;
