@@ -105,7 +105,7 @@ def sph_stage(code):
     if len(code) < 0x34: return None   # shorter than the header and SPH word 0
     w = struct.unpack_from('<I', code, 0x30)[0]
     return 'vs' if (w >> 10) & 0xf == 0 and w & 0x1f == 1 else SPH_STAGE.get((w >> 10) & 0xf)
-STAGE_NAME = {'vs': 'vertex', 'hs': 'hull', 'ds': 'domain', 'gs': 'geometry', 'ps': 'pixel', 'cs': 'compute', 'ts': 'task', 'ms': 'mesh'}   # shader_map.tsv column 3 (task / mesh: NVN2 only)
+STAGE_NAME = {'vs': 'vertex', 'hs': 'hull', 'ds': 'domain', 'gs': 'geometry', 'ps': 'pixel', 'cs': 'compute', 'ts': 'task', 'ms': 'mesh', 'rt': 'raytracing'}   # shader_map.tsv column 3 (task / mesh: NVN2 only)
 
 def red(msg) -> NoReturn: sys.exit('[RED] ' + msg)
 
@@ -3149,14 +3149,44 @@ def ue_inline_shaders(d, label, out):
     first literals, which are the record's LSLG: the token (and its literal length bytes) right in front, the length before them, and a block that decodes to exactly the raw size after it.
     The engine combines vertex and pixel shaders per draw (separable_pairs)"""
     import zlib, lz4.block
-    def take(s, at):
+    def take(s, at, *, probe=False):
+        if s.startswith(b'LSLG') and s[4:6] in UE_RT_TAG:
+            modules = uepak.lslg_rt_records(s)
+            if modules is None:
+                if probe: return False
+                red(f'{label}: the shader record at {at:#x} has invalid LSLG ray module ranges')
+            items = []
+            for j, (ctl, code) in enumerate(modules):
+                where = f'{label}#UE{at:x}#RT{j}'
+                why = check(where, 'rt', ctl, code) if code else 'empty code area'
+                if why:
+                    if probe: return False
+                    red(f'{where}: {why}')
+                items.append((where, 'rt', bytes(ctl), bytes(code)))
+            out.extend(items)
+            return True
         rec = uepak.lslg(s)
-        if not rec: red(f'{label}: the shader record at {at:#x} is not an LSLG record of the known layout')
-        tag, ctl, code = rec; st = UE_TAG.get(tag)
-        if not st: red(f'{label}: the shader record at {at:#x} has stage tag {tag}')
-        why = check(label, st, ctl, code)
-        if why: red(f'{label}: shader at {at:#x} ({st}): {why}')
-        out.append((f'{label}#UE{at:x}', st, ctl, code))
+        if rec:
+            tag, ctl, code = rec; st = UE_TAG.get(tag)
+            if not st:
+                if probe: return False
+                red(f'{label}: the shader record at {at:#x} has stage tag {tag}')
+        else:
+            sage = uepak.sage_record(s) if s.startswith(b'LSLG') else None
+            if not sage:
+                if probe: return False
+                red(f'{label}: the shader record at {at:#x} is not an LSLG record of the known layout')
+            _, ctl, code = sage; st = nvn2_stage(ctl, code)
+            tag = s[4:6].decode('latin1')
+            if not st or UE_TAG.get(tag) != st:
+                if probe: return False
+                red(f'{label}: the shader record at {at:#x} has stage tag {tag} (control says {st})')
+        why = check(label, st, ctl, code) if code else 'empty code area'
+        if why:
+            if probe: return False
+            red(f'{label}: shader at {at:#x} ({st}): {why}')
+        out.append((f'{label}#UE{at:x}', st, bytes(ctl), bytes(code)))
+        return True
     for m in ZLIB_HEAD.finditer(d):
         i = m.start(); n = int.from_bytes(d[i - 4:i], 'little') if i >= 4 else 0
         if not 2 <= n <= len(d) - i: continue
@@ -3166,7 +3196,8 @@ def ue_inline_shaders(d, label, out):
         if z.eof and not z.unused_data and s[:4] == b'LSLG': take(s, i)
     for m in re.finditer(b'LSLG', d):
         i = m.start(); n = int.from_bytes(d[i - 4:i], 'little') if i >= 4 else 0
-        if 2 <= n <= len(d) - i and uepak.lslg(d[i:i + n]): take(d[i:i + n], i); continue
+        # A literal LSLG can be part of a compressed stream. Require a valid shader before taking it as stored data.
+        if 2 <= n <= len(d) - i and take(d[i:i + n], i, probe=True): continue
         for j in range(i - 1, max(i - 6, 4) - 1, -1):   # an LZ4 block whose first literals start here: token at j, then (literal length 15 and up) its length bytes
             t, ext = d[j] >> 4, d[j + 1:i]
             if (t < 15 and ext) or (t == 15 and not (ext and ext[-1] < 0xff and all(x == 0xff for x in ext[:-1]))): continue
@@ -3988,6 +4019,7 @@ def iga_shaders(path, rel, found):
             if b'\x91\x68\x86\x19' in d: found += glslc_shaders(d, f'/{rel}/{name}', need=False)
 
 UE_TAG ={'SV': 'vs', 'SH': 'hs', 'SD': 'ds', 'SG': 'gs', 'SP': 'ps', 'SC': 'cs'}
+UE_RT_TAG = {b'S3': 6, b'S2': 7, b'S1': 8}   # ray generation, miss, and hit group
 def main_imports(img):   # the names main imports (its dynamic symbols)
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../tools')); import nso_syms
     return {s for s, defined, _ in nso_syms.dynsyms(img) if not defined}

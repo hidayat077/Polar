@@ -550,6 +550,22 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Reader:** `uepak.py` `inline_shaders` tells such a pak from one with archives by its directory index (cooked packages and no `.ushaderbytecode`; an encrypted index is taken for one with archives), and `shader_split.py` `ue_legacy_jobs` reads it file by file, Zlib and LZ4 blocks decoded in Python (`Pak.read`), so no host runs. `ue_inline_shaders` finds each LZ4 block by its first literals, the record's `LSLG`, with the token and literal length bytes in front of it, and takes it when it decodes to exactly the raw size after the block.
 - **Found on:** [OCTOPATH TRAVELER II](../../dm/games/0100A3501946E000/README.md): 13,980 unique shaders (1,910 vertex, 11,346 pixel, 694 compute, 30 geometry) from the 3.3 GB pak in 13 s.
 
+### A shaderless Unreal pak counted as one with shader code archives
+
+- **Symptom:** `the RomFS has Unreal shader archives, but there are no decoded shader code archives in …/ue_shaders` from the shader split on a game whose shaders are inline (Persona 3 Reload: the GlobalShaderCache in `pakchunk0-Sage.pak`, the cooked packages in the IoStore containers beside it).
+- **Cause:** `uepak.py inline_shaders` returned `False` ("has shader code archives") for every version 11 pak whose index names no `.ushaderbytecode` and no inline marker. Persona 3 Reload's `pakchunk1/2/4-Sage.pak` hold neither kind of shader (CRI `.awb` sound banks, `.usm` movies and `.ufont` fonts only), so the split demanded decoded archives that do not exist. Only `pakchunk0-Sage.pak` is inline.
+- **Fix:** `inline_shaders` returns `None` ("holds neither") when the index names no `.ushaderbytecode` and no cooked package or global shader cache with inline containers, as it already did for a pak that names no file; `unreal_paks(inline=False)` then lists only paks that name an archive. The split's inline path reads the cooked packages in every container of the inline pak's folder (`ue_legacy_jobs` builds its chunk view from that folder, newest chunk ID first).
+- **Check:** `dm/tools/tests/test_uepak_legacy.py` `test_a_pak_without_shaders_is_neither`.
+- **Found on:** [Persona 3 Reload](../../dm/games/040091C0232EE000/README.md).
+
+### Inline Switch 2 LSLG shaders keep their Sage records
+
+- **Symptom:** the shader split stops at `[RED] …/GlobalShaderCache-SF_GLSL_SAGE.bin: the shader record at 0x281c is not an LSLG record of the known layout`.
+- **Cause:** `ue_inline_shaders`' `take` only parsed Maxwell `LSLG` records (`uepak.lslg`). Switch 2 UE 4.27 records keep the `LSLG` prefix and stage tag but hold an NVN2 Sage record (`uepak.sage_record`: no Maxwell control section), and its ray shaders (`S1`/`S2`/`S3`) pack one or two RTCore modules in one record.
+- **Fix:** `take` falls back from `lslg` to `sage_record` (stage from the NVN2 control section, checked against the tag) and routes `S1`/`S2`/`S3` records through `uepak.lslg_rt_records` (each module keyed and checked as `rt`). A literal `LSLG` inside compressed data is probed first.
+- **Check:** `dm/tools/tests/test_uepak_legacy.py` `InlineSageRt` (synthetic Sage and RT records, and a mismatched tag).
+- **Found on:** [Persona 3 Reload](../../dm/games/040091C0232EE000/README.md) (GlobalShaderCache alone: 2,401 records including 8 ray-tracing modules; the full split's 32,293 shaders were measured in nxnative's bring-up of the same update). The SDK 19 RTCore outer-metadata layout (no `region_selectors` word) still has no reader here: the 8 modules split but are not translated yet.
+
 ### Unreal Engine 3 shader caches (Oodle packages)
 
 - **Symptom:** `the shader split found no shaders in main or the RomFS`; the survey lists the RomFS as cooked packages (`.xxx`) and `.usm` movies only.

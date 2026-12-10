@@ -716,7 +716,9 @@ def inline_shaders(path, key=None):
     (inline_in_containers; Mario & Luigi: Brothership and Yoshi and the Mysterious Book: the same setting with IoStore on). FINAL FANTASY RESONANCE's pak names the global shader cache too, but its
     shaders are in its container's shader libraries (neither counts). An encrypted index is read with key, main's (Keys; Octopath Traveler 0's holds the archives, DRAGON BALL Sparking! ZERO's
     pakchunk0-Switch.pak the global shader cache, its cooked packages in the encrypted containers beside it); without a key it counts as one with archives, as before keys were tried here.
-    None: the pak names no file, so it holds neither (the empty pakchunk1-17-Switch.pak beside Sparking! ZERO's containers, mount point "/")"""
+    None: the pak holds neither kind of shader — it names no file (the empty pakchunk1-17-Switch.pak beside Sparking! ZERO's containers, mount point "/"), or its files are neither shader code
+    archives nor cooked packages nor the global shader cache (Persona 3 Reload's pakchunk1/2/4-Sage.pak: CRI sound banks, movies and fonts beside the IoStore containers that hold the cooked
+    packages)"""
     with open(path, 'rb') as f:
         enc, ioff, isz, _, ver = footer(f)
         if ver in LEGACY:
@@ -734,11 +736,13 @@ def inline_shaders(path, key=None):
         if r.take('<i'): r.take('<QQ'); r.raw(20)
         if not r.take('<i'): return False
         doff, dsz = r.take('<QQ'); d = at(doff, dsz)
-    return b'.ushaderbytecode\0' not in d and (b'.uexp\0' in d or (b'GlobalShaderCache-' in d and inline_in_containers(path)))
+    if b'.ushaderbytecode\0' in d: return False
+    if b'.uexp\0' in d or (b'GlobalShaderCache-' in d and inline_in_containers(path)): return True
+    return None
 
 def unreal_paks(romfs, inline=None, mains=()):
     """The paks under the RomFS that Unreal wrote (its magic in the footer; inline None = any, True = those whose shaders are inline in the cooked packages, False = those with shader code
-    archives, inline_shaders; a pak that names no file is neither): the NSP script decodes the shader code archives (decode_ue_shaders); shader_split.py reads the inline ones file by file
+    archives, inline_shaders; a pak that holds neither kind of shader is neither): the NSP script decodes the shader code archives (decode_ue_shaders); shader_split.py reads the inline ones file by file
     (ue_legacy_jobs). mains: the ExeFS mains whose key opens an encrypted index (Keys); a pak no key opens is read as inline_shaders reads one without a key"""
     out, keys = [], Keys(mains)
     for p in paks(romfs):
@@ -833,6 +837,32 @@ def lslg(s):
     return s[4:6].decode('latin1'), s[k:k + nctl], s[c:c + ncode]
 
 CTL_NVN2 = b'\x34\x12\x76\x98\xc9\0\0\0'
+def lslg_rt_records(s):
+    """Read the sequential code areas and control sections in an Unreal LSLG ray shader.
+
+    A hit group can contain two modules. Each RT control section ends with 16 bytes after its metadata.
+    """
+    first = s.find(CTL_NVN2)
+    if first < 8: return None
+    end = first + struct.unpack_from('<I', s, first - 4)[0]
+    if end > len(s): return None
+    controls, pos = [], first
+    while pos < end:
+        if end - pos < 0x68 or s[pos:pos + 8] != CTL_NVN2 or s[pos + 0x56] != 8: return None
+        nmeta, pmeta, ncode = struct.unpack_from('<III', s, pos + 0x5c)
+        limit = pos + pmeta + nmeta + 16
+        if pmeta < 0x68 or not nmeta or not ncode or limit > end: return None
+        controls.append((s[pos:limit], ncode))
+        pos = limit
+    total = sum(n for _, n in controls)
+    pos = first - 4 - total
+    if not controls or pos < 4 or struct.unpack_from('<I', s, pos - 4)[0] != total: return None
+    records = []
+    for ctl, ncode in controls:
+        records.append((ctl, s[pos:pos + ncode]))
+        pos += ncode
+    return records
+
 def sage_record(s):
     """A decoded Switch 2 shader (Unreal Engine 5.4's SP_GLSL_SAGE, Yoshi and the Mysterious Book): a 0x3e-byte header with no magic, u32 name length, the name ("Global/<type>/0:/Engine/Private/<file>.usf|<entry>"),
     u32 code length, the code area (Ampere), u32 control length, the control section (an NVN2 one, version 0xc9) and a tail of 12 bytes. → (name, control section, code area), or None if the layout differs"""

@@ -1190,6 +1190,18 @@ int main(void) {
         EXPECT("shader pools: Finalize takes it out of the table", 1, atomic_load(&g_shp_n) == 1 && !nvn_shader_code_readable(a0 + 0x100, 0x10) && nvn_shader_code_readable(a1 + 0x100, 0x10));
         P(nvnMemoryPoolFinalize)(&sp[1]); P(nvnMemoryPoolFinalize)(&sp[2]);
         EXPECT("shader pools: none left", 0, atomic_load(&g_shp_n));
+        // A unified pool (SHADER_CODE | COMPRESSIBLE, UE 4.27 on Switch 2's 0xe2 pools: Persona 3 Reload) is not a dedicated shader-code pool: it stays out of
+        // the table, and its address still places it (GetBufferAddress), so GPUScene sub-allocations through it reach the placement (upstream nxnative)
+        {
+            static uint8_t shm2[64 * 1024] __attribute__((aligned(4096)));
+            NVNmemoryPoolBuilder sb3; NVNmemoryPool sp3;
+            P(nvnMemoryPoolBuilderSetDevice)(&sb3, &dev); P(nvnMemoryPoolBuilderSetDefaults)(&sb3);
+            P(nvnMemoryPoolBuilderSetStorage)(&sb3, shm2, sizeof shm2); P(nvnMemoryPoolBuilderSetFlags)(&sb3, 0xe2);
+            P(nvnMemoryPoolInitialize)(&sp3, &sb3);
+            EXPECT("shader pools: a unified SHADER_CODE|COMPRESSIBLE pool is not in the table", 0, atomic_load(&g_shp_n));
+            EXPECT("shader pools: its address answers and is not a program-address use", (long long)(uintptr_t)shm2, P(nvnMemoryPoolGetBufferAddress)(&sp3));
+            P(nvnMemoryPoolFinalize)(&sp3);
+        }
         g_shp_place = 1;
     }
 

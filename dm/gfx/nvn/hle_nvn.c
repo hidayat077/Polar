@@ -646,7 +646,14 @@ NVN(nvnMemoryPoolFlushMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, 
 }
 NVN(nvnMemoryPoolGetBufferAddress, NVNbufferAddress, const NVNmemoryPool *p) {
     const pool_t *o = (const pool_t *)p; pc_use(o, 'a', 0, 0);
-    if (o->mem && !shp_skip(SHK_ADDR, (uint64_t)(uintptr_t)o->mem, o->size)) mtl_pool_need(o->mem, o->size, "the pool's address");   // (a shader-code pool under DM_VK_PLACE_SHADER_POOLS=0: not)
+    // A dedicated shader-code pool's own address (SHK_ADDR, above) does not place it under DM_VK_PLACE_SHADER_POOLS=0. A pool that also carries
+    // NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE is not a dedicated shader-code pool (shader code is not compressible): UE 4.27 on Switch 2 (Persona 3 Reload)
+    // allocates its general-purpose pools with 0xe2 (CPU_UNCACHED | GPU_CACHED | SHADER_CODE | COMPRESSIBLE) and sub-allocates GPUScene buffers through
+    // this address without nvnBufferInitialize, so such a pool is admitted here or raw gmem_map writes from its compute shaders drop (upstream nxnative,
+    // found on Persona 3 Reload).
+    if (o->mem && !shp_skip(SHK_ADDR, (uint64_t)(uintptr_t)o->mem, o->size)
+        && ((o->flags & NVN_MEMORY_POOL_FLAGS_SHADER_CODE) == 0 || (o->flags & NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE) != 0))
+        mtl_pool_need(o->mem, o->size, "the pool's address");
     return (NVNbufferAddress)o->mem;
 }
 
