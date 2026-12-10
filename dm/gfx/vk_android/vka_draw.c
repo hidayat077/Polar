@@ -1620,7 +1620,7 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
 }
 // DM_VK_SB_PEEK=<hex key>[,…] (diagnostic): the storage buffers those shaders may write, as the CPU sees them when the draw or dispatch is recorded and again once its
 // submission has completed (vka_draw_peek_commit), to follow sums a shader leaves for the CPU (agl's scene analysis). The first DM_VK_SB_PEEK_LINES (default 200) lines from frame DM_VK_SB_PEEK_FROM (default 0) are logged
-typedef struct sb_peek { struct sb_peek *next; uint64_t key, addr, size, frame, fence; int st, binding, flags, n; uint32_t w[1024]; } sb_peek;   // (1024 words: DM_VK_SB_PEEK_AT windows past word 64 reach per-primitive records in GPUScene buffers, whose first 64 words are a shared header)
+typedef struct sb_peek { struct sb_peek *next; uint64_t key, addr, size, frame, fence; int st, binding, flags, n, deep; uint32_t *w; uint32_t w0[1024]; } sb_peek;   // (1024 words inline; DM_VK_SB_PEEK_WORDS>1024 allocates w instead and dedups by (key, binding, addr): SB_PEEK_AT windows past word 64 reach per-primitive records in GPUScene buffers, whose first 64 words are a shared header)
 static sb_peek *g_peek;   // this submission's, handed to the completion at its commit
 static _Atomic int g_peek_lines;
 static int peek_room(void) {   // counts a line only while below the limit, so a larger DM_VK_SB_PEEK_LINES set later gives room again
@@ -1648,10 +1648,57 @@ static void peek_line(const sb_peek *p, const char *when, uint64_t fence) {   //
     int at[8], n = peek_ats("DM_VK_SB_PEEK_AT", at);
     for (int i = 0; i < n; i++) if (i == 0 || peek_room()) peek_line1(p, when, fence, at[i]); else break;
 }
+static int sb_read_words(uint64_t addr, uint32_t *w, int n, int deep) {   // words actually read; a deep read that overruns the placed span halves (to 16 words) instead of dropping the peek
+    for (;;) {
+        if (cpu_read(addr, w, (size_t)n * 4)) return n;
+        if (!deep || n <= 16) return 0;
+        n /= 2;
+    }
+}
+static void sb_deep_summary(const sb_peek *p) {   // DM_VK_SB_PEEK_WORDS>1024, at done: total non-zero words, run-length ranges of non-zero vs all-zero records, and the lightmap fields of up to 4 representative records
+    int stride = (p->binding == 4 || p->binding == 259) ? 148 : 60;   // fp_s0 592 B records (VS binding 4, FS 259) / fp_s1 240 B records (VS 5, FS 260, and anything else)
+    int nrec = (p->n + stride - 1) / stride, total = 0, nzrec = 0, first17 = -1, lastnz = -1;
+    char ranges[640]; ranges[0] = 0; int segs = 0, run_lo = 0, run_nz = -1;
+    for (int r = 0; r < nrec; r++) {
+        int lo = r * stride, hi = lo + stride < p->n ? lo + stride : p->n, nz = 0;
+        for (int i = lo; i < hi; i++) { total += p->w[i] != 0; nz |= p->w[i] != 0; }
+        if (nz) { nzrec++; lastnz = r; if (first17 < 0 && r >= 17) first17 = r; }
+        if (run_nz < 0) { run_lo = r; run_nz = nz; }
+        else if (nz != run_nz) {
+            if (segs < 20) { char seg[48]; snprintf(seg, sizeof seg, "%s%d-%d %s", segs ? ", " : "", run_lo, r - 1, run_nz ? "nz" : "zero"); strncat(ranges, seg, sizeof ranges - 1 - strlen(ranges)); }
+            segs++; run_lo = r; run_nz = nz;
+        }
+    }
+    if (run_nz >= 0 && segs < 20) { char seg[48]; snprintf(seg, sizeof seg, "%s%d-%d %s", segs ? ", " : "", run_lo, nrec - 1, run_nz ? "nz" : "zero"); strncat(ranges, seg, sizeof ranges - 1 - strlen(ranges)); }
+    if (segs >= 20) strncat(ranges, ", …", sizeof ranges - 1 - strlen(ranges));
+    uint64_t vka_frame(void);
+    VLOG("sb peek deep: frame %llu shader %016llx stage %d binding %d addr %#llx: %d of %d words non-zero; rec%u ranges: %s", (unsigned long long)p->frame, (unsigned long long)p->key, p->st, p->binding, (unsigned long long)p->addr, total, p->n, (unsigned)stride, ranges);
+    int midnz = -1;
+    if (nzrec) { int want = nzrec / 2, seen_nz = 0;   // the middle non-zero record
+        for (int r = 0; r < nrec && midnz < 0; r++) { int lo = r * stride, hi = lo + stride < p->n ? lo + stride : p->n, nz = 0; for (int i = lo; i < hi; i++) nz |= p->w[i] != 0;
+            if (nz && seen_nz++ == want) midnz = r; } }
+    int samples[4] = {0, first17, midnz, lastnz};
+    for (int s = 0; s < 4; s++) {
+        int r = samples[s]; if (r < 0 || r >= nrec) continue;
+        int dup = 0; for (int q = 0; q < s; q++) dup |= samples[q] == r; if (dup) continue;
+        const uint32_t *rw = p->w + r * stride; int left = p->n - r * stride;
+#define DW(i) ((i) < left ? rw[i] : 0u)
+        if (stride == 148) { float f; uint32_t v = DW(99); memcpy(&f, &v, 4);
+            VLOG("sb peek deep rec %d: word+99 (byte+396, the fp_s1 record index) %08x (%g)", r, v, (double)f); }
+        else { float f[4]; uint32_t a = DW(8), b = DW(9), c = DW(10), d = DW(11); memcpy(f, (uint32_t[]){a, b, c, d}, sizeof f);
+            VLOG("sb peek deep rec %d: +8..11 %08x %08x %08x %08x (%g %g %g %g); +20..35 %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x",
+                 r, a, b, c, d, (double)f[0], (double)f[1], (double)f[2], (double)f[3], DW(20), DW(21), DW(22), DW(23), DW(24), DW(25), DW(26), DW(27),
+                 DW(28), DW(29), DW(30), DW(31), DW(32), DW(33), DW(34), DW(35)); }
+#undef DW
+    }
+}
 static void peek_done(void *arg) {
     for (sb_peek *p = arg, *nx; p; p = nx) {
         nx = p->next;
-        if (cpu_read(p->addr, p->w, (size_t)p->n * 4) && peek_room()) peek_line(p, "done", p->fence);
+        int got = sb_read_words(p->addr, p->w, p->n, p->deep);
+        if (got) { p->n = got; if (peek_room()) peek_line(p, "done", p->fence); }
+        if (p->deep && p->n > 1024 && peek_room()) sb_deep_summary(p);
+        if (p->w != p->w0) free(p->w);
         free(p);
     }
 }
@@ -1791,10 +1838,24 @@ static void sb_peek_note(uint64_t key, int st, const vka_res *r) {
     if (!hit || atomic_load(&g_peek_lines) >= VKA_ENV("DM_VK_SB_PEEK_LINES", 200)) return;
     uint64_t vka_frame(void);
     if (vka_frame() < (uint64_t)VKA_ENV("DM_VK_SB_PEEK_FROM", 0)) return;   // not yet: the lines are kept for the frames asked for
+    int want = VKA_ENV("DM_VK_SB_PEEK_WORDS", 1024);   // deep peeks past the inline 1024 words (records past 16 in a 60-word GPUScene buffer): clamped, dynamically allocated, deduped below so the cost is once per buffer, not per draw
+    if (want <= 0) want = 1024;
+    if (want > 262144) want = 262144;
+    int deep = want > 1024;
+    if (deep) {
+        static struct { uint64_t key, addr; int binding; } seen[64]; static int nseen;
+        int dup = 0; for (int i = 0; i < nseen; i++) dup |= seen[i].key == key && seen[i].binding == (int)r->binding && seen[i].addr == r->addr;
+        if (dup || nseen >= 64) return;   // (seen-table full: stop deep peeks rather than allocating per draw)
+        seen[nseen++] = (typeof(seen[0])){key, r->addr, (int)r->binding};
+    }
     sb_peek *p = calloc(1, sizeof *p); if (!p) return;
-    p->key = key; p->addr = r->addr; p->size = r->size; p->frame = vka_frame(); p->st = st; p->binding = (int)r->binding; p->flags = (int)r->flags;
-    p->n = r->size && r->size < sizeof(p->w) ? (int)(r->size / 4) : (int)(sizeof(p->w) / 4);
-    if (!cpu_read(p->addr, p->w, (size_t)p->n * 4)) { free(p); return; }
+    p->key = key; p->addr = r->addr; p->size = r->size; p->frame = vka_frame(); p->st = st; p->binding = (int)r->binding; p->flags = (int)r->flags; p->deep = deep;
+    int cap = deep ? want : 1024;
+    if (r->size && r->size < (uint64_t)cap * 4) cap = (int)(r->size / 4);
+    if (cap > 1024) { p->w = calloc((size_t)cap, sizeof(uint32_t)); if (!p->w) { free(p); return; } } else p->w = p->w0;
+    int got = sb_read_words(p->addr, p->w, cap, deep);
+    if (!got) { if (p->w != p->w0) free(p->w); free(p); return; }
+    p->n = got;
     if (peek_room()) { peek_line(p, "recorded", 0); gmem_reach(key, p); }
     p->next = g_peek; g_peek = p;
 }
