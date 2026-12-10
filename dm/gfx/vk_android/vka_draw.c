@@ -1684,9 +1684,10 @@ static void sb_deep_summary(const sb_peek *p) {   // DM_VK_SB_PEEK_WORDS>1024, a
              (unsigned long long)p->frame, (unsigned long long)p->key, p->binding, (unsigned long long)p->addr, done_rec, cm1, c0, c1, cbig, mn, mx);
         return;
     }
-    // fp_s1: the record array ends at the first record whose VS scale/bias (+8..+11) are not sane floats (the rest of the pool is other arrays)
-    int end_rec = scan, zm575 = 0, wpos = 0, wother = 0, spos[4], szero[4], npos = 0, nzero = 0;
-    float mn23 = 0, mx23 = 0, mn27 = 0, mx27 = 0; int havemm = 0;
+    // fp_s1: the record array ends at the first record whose VS scale/bias (+8..+11) are not sane floats (the rest of the pool is other arrays).
+    // Histogram the Exp2 operands: W+19 (LightMapScale[0].w, byte+76, the fma coefficient) paired with W+27 (LightMapAdd[0].w, byte+108, the fma bias).
+    int end_rec = scan, zm575 = 0, wpos = 0, wother = 0, empty = 0, spos[4], szero[4], npos = 0, nzero = 0;
+    float mn19 = 0, mx19 = 0, mn27 = 0, mx27 = 0; int havemm = 0;
     for (int r = 0; r < scan; r++) {
         int base = r * stride, left = p->n - base;
         if (left < 12) { end_rec = r; break; }
@@ -1694,21 +1695,24 @@ static void sb_deep_summary(const sb_peek *p) {   // DM_VK_SB_PEEK_WORDS>1024, a
         if (!sane) { end_rec = r; break; }
         if (left < 28) { end_rec = r; break; }
         if (!r) continue;   // record 0 is the identity/dummy record: bounds-checked above, not histogrammed
-        float w23 = sb_word_f(p, base + 23), w27 = sb_word_f(p, base + 27);
-        if (isfinite(w23) && isfinite(w27)) { if (!havemm) { mn23 = mx23 = w23; mn27 = mx27 = w27; havemm = 1; } else { if (w23 < mn23) mn23 = w23; if (w23 > mx23) mx23 = w23; if (w27 < mn27) mn27 = w27; if (w27 > mx27) mx27 = w27; } }
-        if (w23 == 0.0f && fabsf(w27 + 5.75f) < 1e-3f) { zm575++; if (nzero < 4) szero[nzero++] = r; }
-        else if (w23 > 0.0f) { wpos++; if (npos < 4) spos[npos++] = r; }
-        else wother++;
-        if (w23 == 0.0f && !(w27 == w27 && fabsf(w27 + 5.75f) < 1e-3f) && nzero < 4) szero[nzero++] = r;   // zero-W23 samples beyond the m575 class too (if room)
+        int any = 0; for (int i = 8; i < 32; i++) any |= p->w[base + i] != 0;
+        if (!any) { empty++; continue; }   // trailing empty slots past the real record array: neither healthy nor broken, just unused
+        float w19 = sb_word_f(p, base + 19), w27 = sb_word_f(p, base + 27);
+        if (isfinite(w19) && isfinite(w27)) { if (!havemm) { mn19 = mx19 = w19; mn27 = mx27 = w27; havemm = 1; } else { if (w19 < mn19) mn19 = w19; if (w19 > mx19) mx19 = w19; if (w27 < mn27) mn27 = w27; if (w27 > mx27) mx27 = w27; } }
+        int identity = p->w[base + 8] == 0x3f800000u && p->w[base + 9] == 0x3f800000u && !p->w[base + 10] && !p->w[base + 11];
+        if (w19 == 0.0f && fabsf(w27 + 5.75f) < 1e-3f) { zm575++; if (!identity && nzero < 4) szero[nzero++] = r; }
+        else if (w19 > 0.0f) { wpos++; if (!identity && npos < 4) spos[npos++] = r; }
+        else { wother++; if (!identity && w19 == 0.0f && nzero < 4) szero[nzero++] = r; }
     }
-    VLOG("sb peek deep hist: frame %llu shader %016llx binding %d addr %#llx: end_rec %d (scanned %d); valid 1..%d: w23_zero_m575 %d w23_pos %d w23_other %d; w23[min %g max %g] w27[min %g max %g]",
-         (unsigned long long)p->frame, (unsigned long long)p->key, p->binding, (unsigned long long)p->addr, end_rec, scan, end_rec - 1, zm575, wpos, wother,
-         (double)mn23, (double)mx23, (double)mn27, (double)mx27);
+    VLOG("sb peek deep hist: frame %llu shader %016llx binding %d addr %#llx: end_rec %d (scanned %d); valid 1..%d: w19_zero_m575 %d w19_pos %d w19_other %d empty %d; w19[min %g max %g] w27[min %g max %g]",
+         (unsigned long long)p->frame, (unsigned long long)p->key, p->binding, (unsigned long long)p->addr, end_rec, scan, end_rec - 1, zm575, wpos, wother, empty,
+         (double)mn19, (double)mx19, (double)mn27, (double)mx27);
     for (int s = 0; s < npos + nzero; s++) {
         int r = s < npos ? spos[s] : szero[s - npos], base = r * stride;
-        float a = sb_word_f(p, base + 8), b = sb_word_f(p, base + 9), c = sb_word_f(p, base + 10), d = sb_word_f(p, base + 11);
-        VLOG("sb peek deep rec %d: +8..11 (%g %g %g %g) W23 %g W27 %g +20..22 (%g %g %g)", r, (double)a, (double)b, (double)c, (double)d,
-             (double)sb_word_f(p, base + 23), (double)sb_word_f(p, base + 27), (double)sb_word_f(p, base + 20), (double)sb_word_f(p, base + 21), (double)sb_word_f(p, base + 22));
+        VLOG("sb peek deep rec %d: +8..11 (%g %g %g %g) +16..19 (%g %g %g %g) +24..27 (%g %g %g %g)", r,
+             (double)sb_word_f(p, base + 8), (double)sb_word_f(p, base + 9), (double)sb_word_f(p, base + 10), (double)sb_word_f(p, base + 11),
+             (double)sb_word_f(p, base + 16), (double)sb_word_f(p, base + 17), (double)sb_word_f(p, base + 18), (double)sb_word_f(p, base + 19),
+             (double)sb_word_f(p, base + 24), (double)sb_word_f(p, base + 25), (double)sb_word_f(p, base + 26), (double)sb_word_f(p, base + 27));
     }
 }
 static void peek_done(void *arg) {
