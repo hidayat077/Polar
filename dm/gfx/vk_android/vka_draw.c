@@ -1856,6 +1856,16 @@ static int ssbo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     VkBuffer b; VkDeviceSize o;
     uint64_t req = size ? size : V.sb_range;
     int is_vmap = 0; uint64_t run = vka_addr_run_ex(addr, req, &b, &o, &is_vmap);
+    if (!run && addr) {
+        // On-demand placement backstop: a storage buffer whose address the host learned only now (a raw pointer in a uniform
+        // buffer, KIND_SBUF_UBO — no record-time bind ever named its pool, and a partly block-linear-textured unified pool
+        // kept it unplaced) places its pool here and retries. Length 1, never req: for a size-0 binding req is the whole
+        // storage range, and placing that would place every neighbouring pool too; a 1-byte ask places the containing pool
+        // whole (one granule for a pool placed by parts). No memory lock is held here (stage_writes/bind_sets take none;
+        // pool_need_phys is thread-safe against the game thread's placements and waits out a placement in progress).
+        mtl_pool_need((const void *)(uintptr_t)addr, 1, "a storage buffer (on demand)");
+        run = vka_addr_run_ex(addr, req, &b, &o, &is_vmap);
+    }
     if (!run) {
         g_vpd.ssbo_null++;
         static _Atomic int logged;

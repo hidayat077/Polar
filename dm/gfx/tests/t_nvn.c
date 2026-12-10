@@ -1203,6 +1203,10 @@ int main(void) {
             EXPECT("shader pools: its address is a program-address use, not placed for", 1, shp_skip(SHK_ADDR, (uint64_t)(uintptr_t)shm2, sizeof shm2));
             EXPECT("shader pools: its address still answers", (long long)(uintptr_t)shm2, P(nvnMemoryPoolGetBufferAddress)(&sp3));
             EXPECT("shader pools: the taken address leaves it pending for the next submit", 1, atomic_load(&g_shp_pend_n));
+            shp_mark_bltex((uint64_t)(uintptr_t)shm2, sizeof shm2 / 2);
+            EXPECT("shader pools: partial block-linear coverage keeps it pending", 1, atomic_load(&g_shp_pend_n));
+            shp_mark_bltex((uint64_t)(uintptr_t)shm2, sizeof shm2 / 2);
+            EXPECT("shader pools: full block-linear coverage clears the pending placement", 0, atomic_load(&g_shp_pend_n));
             shp_place_pending();
             EXPECT("shader pools: the submit drains the pending placement", 0, atomic_load(&g_shp_pend_n));
             P(nvnMemoryPoolFinalize)(&sp3);

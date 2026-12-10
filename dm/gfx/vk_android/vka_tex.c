@@ -3589,6 +3589,10 @@ static void pfb_hit(int id, uint64_t frame, uint64_t fence) {
     smap_ent *se = map_get(e->t.serial); vka_img *im = se ? se->im : NULL;
     if (im) { if (im->last_frame < frame) im->last_frame = frame; if (im->last_fence < fence) im->last_fence = fence; }
     if (im && !(g_pfb_st[id] & PFB_NULL)) return;   // (its slot names its image)
+    if (!im && g_pfb_st && vka_tex_id_is_buffer(id) && !(g_pfb_st[id] & PFB_NULL)) {   // (a buffer texture's slot already names its tbuf copy view: dirty it so write_tex still runs the tbuf refresh check (vka_tbuf_pending) for pool-only buffers written since — but no PFB_WANT, or every readback re-arms it (im stays NULL for buffer textures) and made/again inflate without bound)
+        dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, TREG_ID_LIMIT, id);
+        return;
+    }
     if (!(g_pfb_st[id] & PFB_WANT)) { g_pfb_st[id] |= PFB_WANT; g_pfb_wants++; }
     dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, TREG_ID_LIMIT, id);
 }

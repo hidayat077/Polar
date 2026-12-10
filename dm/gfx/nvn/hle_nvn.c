@@ -466,7 +466,7 @@ enum { SHP_MAX = 1024 };
 enum { SHK_ADDR, SHK_BUFOBJ, SHK_TEX, SHK_MAP, SHK_VBUF, SHK_IBUF, SHK_UBO, SHK_SSBO, SHK_IND, SHK_COPY, SHK_UPDATE, SHK_CLEAR, SHK_REPORT, SHK_XFB, SHK_COND, SHK_N };
 static const char *const g_shk_name[SHK_N] = {"the pool's address", "a buffer object", "a texture", "a virtual pool mapping", "a vertex buffer", "an index buffer", "a uniform buffer",
                                               "a storage buffer", "indirect arguments", "a copy", "a uniform update", "a buffer clear", "a report", "transform feedback", "conditional render"};
-typedef struct { const pool_t *p; uint64_t gen, size, nuse, buse; uint32_t flags, kinds, data; uint8_t pend, bltex; } shp_info;   // kinds: the kinds of use seen (bits); data: a data use placed it (gate 0); pend: a unified pool's address was taken while deferred, place it at the next submit (shp_place_pending); bltex: a block-linear texture was initialized over it (read on the CPU: it needs no placed memory, so pend is cleared)
+typedef struct { const pool_t *p; uint64_t gen, size, nuse, buse; uint32_t flags, kinds, data; uint8_t pend, bltex; uint64_t blcov; } shp_info;   // kinds: the kinds of use seen (bits); data: a data use placed it (gate 0); pend: a unified pool's address was taken while deferred, place it at the next submit (shp_place_pending); bltex/blcov: bytes of block-linear textures initialized over it (read on the CPU: they need no placed memory — bltex set, and pend cleared, only once they cover the whole pool)
 static _Atomic uint64_t g_shp_lo[SHP_MAX], g_shp_hi[SHP_MAX];   // sorted by lo
 static shp_info g_shp[SHP_MAX];                                  // (under g_shp_mu)
 static _Atomic int g_shp_n; static _Atomic uint32_t g_shp_seq; static pthread_mutex_t g_shp_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -569,7 +569,7 @@ static int shp_use(int k, uint64_t a, uint64_t n, uint64_t *plo, uint64_t *pn) {
 static int shp_skip(int k, uint64_t a, uint64_t n) { return shp_use(k, a, n, NULL, NULL) == 1 && !g_shp_place; }   // a program-address use not placed for (gate 0)
 // Deferred placement of unified pools: pend is set when an 0xe2 pool's address is taken while deferred
 // (nvnMemoryPoolGetBufferAddress) and cleared by whatever places it instead — a whole-pool data use
-// (shp_bind_slow), a block-linear texture over it (shp_mark_bltex: CPU-read, never needs placed memory)
+// (shp_bind_slow), block-linear textures covering it whole (shp_mark_bltex: CPU-read, never need placed memory)
 // or the submit-time drain below. The drain is what reaches pools only raw pointers in shaders touch:
 // UE binds no storage buffers into them (no SHK_SSBO in Persona 3 Reload's log), so no command ever
 // names them, until the submission that executes those shaders.
@@ -588,9 +588,12 @@ static void shp_pend_clear(uint64_t a) {
     if (e && e->pend) { e->pend = 0; atomic_fetch_sub(&g_shp_pend_n, 1); }
     pthread_mutex_unlock(&g_shp_mu);
 }
-static void shp_mark_bltex(uint64_t a) {
+static void shp_mark_bltex(uint64_t a, uint64_t len) {
     pthread_mutex_lock(&g_shp_mu); shp_info *e = shp_ent(a);
-    if (e) { e->bltex = 1; if (e->pend) { e->pend = 0; atomic_fetch_sub(&g_shp_pend_n, 1); } }
+    if (e) {
+        e->blcov = (len >= e->size || e->blcov >= e->size - len) ? e->size : e->blcov + len;   // (capped sum of block-linear texture bytes; a sum, not a union: reused ranges count again — exact-full is v1, on-demand placement in ssbo_desc is the backstop)
+        if (e->blcov >= e->size) { e->bltex = 1; if (e->pend) { e->pend = 0; atomic_fetch_sub(&g_shp_pend_n, 1); } }   // (only a fully textured pool is CPU-only: a partly textured one keeps pend and places whole at the submit — its uncovered part may hold raw-pointer buffers no command names)
+    }
     pthread_mutex_unlock(&g_shp_mu);
 }
 static void shp_place_pending(void) {   // nvnQueueSubmitCommands, before the commands replay
@@ -983,7 +986,7 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
     }
     o->serial = nvn_new_serial(); mtl_tex_init(o);
     if (o->mem) pc_use(o->pool, 't', o->off, o->L.size);
-    if (o->mem && o->d.target != NVN_TEXTURE_TARGET_BUFFER && !(o->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) shp_mark_bltex((uint64_t)(uintptr_t)o->mem);   // (a block-linear texture claims its pool for the CPU: a deferred unified pool it covers is never submitted for placement)
+    if (o->mem && o->d.target != NVN_TEXTURE_TARGET_BUFFER && !(o->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) shp_mark_bltex((uint64_t)(uintptr_t)o->mem, o->L.size);   // (block-linear coverage: only a pool they cover whole is CPU-only; a partly textured pool keeps its pend and places at the next submit)
     if (o->mem && g_shp_log) shp_use(SHK_TEX, (uint64_t)(uintptr_t)o->mem, o->L.size, NULL, NULL);   // (plain block-linear textures are read on the CPU; linear/buffer/address lines below place GPU-used ones)
     if (o->mem && o->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) mtl_pool_need(o->mem, o->L.size, "a linear texture");   // its GPU content is copied back into the storage (vka_tex_writeback)
     static int tbuf_place = -1; if (tbuf_place < 0) { const char *e = getenv("DM_VK_TBUF"); tbuf_place = !(e && e[0] == '0'); }   // (DM_VK_TBUF=0: buffer textures unbound, as before)
