@@ -90,6 +90,24 @@ STUBS = {
     'f04d4fe8bf580369c4a44a810645ece7': fix_particle_readback,  # 1.0.1 (v65536) main
 }
 
+# Unravel Two 1.0.1 main: the cameras follow a picture wider than 16:9 (Game settings > Aspect ratio / Screen
+# shape; dm/host/android/unravel_wide.c, GPL-3.0-or-later). Five observation gates, the kind in the parameter's
+# bits from 5 up (0 the builder's entry and the persistent camera's aspect store, s0 in the register of bits
+# 0-4; 1 a stack camera's aspect store, s8). The callback does nothing unless DM_VK_PICTURE_ASPECT is wider
+# than 16:9, and then only on a frame aspect (16:9 or the getter's snapped 1.6). PhyreEngine's aspect getter
+# (main+0x209c40) and the screen-size fitter on it (main+0x391cd0) are deliberately not gated, so the frame
+# stays 16:9 and only the projections widen (Hor+). Every original word is position independent and checked.
+_UNR_WIDE = 41   # OBS_UNR_WIDE in dm/host/dm.h
+OBS = {
+    'f04d4fe8bf580369c4a44a810645ece7': [
+        (0x2ac2c0, _UNR_WIDE, 'fc190fe8', 'projection builder entry (str d8,[sp,#-0x70]!); the aspect in s0 widened before the prologue saves it'),
+        (0x2abe9c, _UNR_WIDE, 'bd013260', 'persistent camera apply: aspect store (str s0,[x19,#0x130], m_aspect from the getter at +0x2abe94); s0 widened before the store'),
+        (0x2ad168, _UNR_WIDE | 8 << 8 | 1 << 13, 'bd01f3e8', 'stack camera: aspect store (str s8,[sp,#0x1f0], struct+0x130); s8 widened before the store'),
+        (0x2e19d8, _UNR_WIDE | 8 << 8 | 1 << 13, 'bd0203e8', 'stack camera: aspect store (str s8,[sp,#0x200], struct+0x130); s8 widened before the store'),
+        (0x2d9a74, _UNR_WIDE | 8 << 8 | 1 << 13, 'bd01f3e8', 'stack camera: aspect store (str s8,[sp,#0x1f0], struct+0x130); s8 widened before the store'),
+    ],
+}
+
 BINDING = [
     {'what': 'guard particle GPU readback count (+0x41a90) and zero uninitialized particle state (+0xec40, +0x37760)',
      'now': 'build', 'goal': 'game', 'purpose': 'rendering',
@@ -99,4 +117,9 @@ BINDING = [
      'now': 'build', 'goal': 'game', 'purpose': 'frame rate',
      'why': "PhyreEngine's hardcoded present interval: PRendering's window creation asks for 2 through the builder and the setter (main+0x71e160) and its operation-mode handler (main+0x6ed30) repeats 2 for handheld and a cinc value for docked through the setter wrapper (main+0x720b80, sole caller +0x6edf8); the recreate path (main+0x720ba0) preserves the current interval, so these three sites are every place the ask is set. 60 fps is the profile's present_interval display + fps_limit 60 in game.tsv",
      'checked': 'disassembled the NVN fetch loader (main+0x178060, nvn_slots_got.py: builder and setter slots with 2 use sites each), window creation at +0x71e160, the operation-mode handler at +0x6ed30 and the recreate path at +0x720ba0 in 1.0.1 (v65536); FPSLocker Warehouse marks build f04d4fe8bf580369 as needing no patch (no internal-lock or speed flag). On device 2026-12-11 (Adreno 650): runs smoothly at 60 and at a 30 cap, no graphical bugs observed'},
+    {'what': 'camera aspect: the cameras follow a picture wider than 16:9 (Game settings > Aspect ratio / Screen shape)',
+     'now': 'build', 'goal': 'game', 'purpose': 'rendering',
+     'why': 'PhyreEngine\'s projection builder (main+0x2ac2c0, aspect in s0) and the camera aspect stores (the persistent camera apply at main+0x2abe9c, m_aspect at +0x130; three stack cameras storing s8 to struct+0x130 at main+0x2ad168/+0x2e19d8/+0x2d9a74) are this build\'s code; the aspect getter (main+0x209c40) and the screen-size fitter on it (main+0x391cd0) stay ungated, so the frame remains 16:9 and only the projections widen (Hor+, the vertical field kept). A UI camera built at 16:9 through the same builder widens with the world; the non-projection aspect uses (framing arithmetic, the editor stream writer) keep the frame aspect',
+     'blocked': 'one build on hand; the builder entry and the aspect stores could be found by function fingerprint (the getter call feeding the store/builder)',
+     'checked': 'disassembled in 1.0.1 (v65536) main f04d4fe8bf580369c4a44a810645ece7, read in place from the user .nup: the aspect getter (main+0x209c40: window ints at +0xbd94/+0xbd98, snapped to 1.6/16:9 unless -no_letterbox) and all 14 of its callers, the projection builder (main+0x2ac2c0, its five call/tail sites), the persistent camera apply (main+0x2abe20: m_aspect +0x130, doubled tan +0x134, vtable +0x10 updates) and the three stack-camera builders (aspect stores at main+0x2ad168/+0x2e19d8/+0x2d9a74). On-device check pending'},
 ]

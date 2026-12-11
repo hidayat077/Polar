@@ -40,6 +40,12 @@ sys_resource	0x0
 present_interval	display
 fps_limit	60
 
+# ---- Aspect ratio ----
+# Game settings > Aspect ratio (dm/games/README.md "Aspect ratio without a variant"): a picture shape wider
+# than 16:9 that the cameras follow (dm/host/android/unravel_wide.c, patches.py OBS rows). Screen shape (the
+# phone window's own 19.5:9..21:9) works the same way; 16:9 and narrower stay as shipped.
+aspect	21:9
+
 # ---- Shader split ----
 shader_groups	/NVNKits/=kit
 shader_note	Unravel Two shaders
