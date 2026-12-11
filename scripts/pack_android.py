@@ -998,7 +998,7 @@ def main():
                 rewrite(sys.executable, srcs | nros, out, max(1, a.j), g, a.in_process)
                 rewrite_variants(sys.executable, srcs, out, g, a.in_process)   # game.tsv variant rows (a native 4:3 mod) into <pack>/<variant>/
             finally: shutil.rmtree(out / '.nup-src', ignore_errors=True)   # the module copies a NUP game's rewrite read (rewriter_src)
-            place_nros(work / 'android-nro' if nros else None, out)
+            place_nros(collected_nros(work), out)   # the collection's folder even when it holds only refused NROs (an online SDK: nros is {} then, but the pack still needs their refused rows, hle_ro.c)
         if a.code_only: print(f'done: the modules in {out} (--code-only: pack.tsv and the shaders unchanged)'); return
         if a.keep_code:
             coll = collected_nros(folder.parent / f'{app:016X}-work')   # the collected NROs the keys were made from, when this machine collected them

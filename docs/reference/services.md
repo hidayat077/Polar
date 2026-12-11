@@ -114,6 +114,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** `make -C dm/host/tests GAME=<id> run` runs `t_friends`.
 - **Found on:** [Sid Meier's Civilization VII](../../dm/games/0100C3601518C000/README.md) (1.5.1, SDK 19.3.11).
 
+### SDK 14's `friends::CheckBlockedUserListAvailability` and two more overloads
+
+- **Symptom:** an `nn::diag` abort with Result 0xe15 after `[RED] sf: the game connects to service friend:u itself` ([Guilty Gear Strive](../../dm/games/0100AB401F136000/README.md), SDK 14.3.0: main+0xc37610 calls `CheckBlockedUserListAvailability`, the SDK's own `friends::detail::ipc::Initialize` opens friend:u and aborts when the host refuses it).
+- **Cause:** three `nn::friends` overloads the game imports had no takeover: `CheckBlockedUserListAvailability(bool*, Uid)`, `GetFriendList(Friend*, Uid, ...)` (the plain-Uid form; the non-Uid and NetworkServiceAccountId forms were hooked) and `AddPlayHistory(Uid, ...)` (the Uid-first form; the key-first form was hooked). Each runs the SDK's own friends client, which connects to friend:u itself.
+- **Fix:** all three are cut in `hle_friends.c` like their siblings: `RES_FAIL`, with `GetFriendList` also zeroing the count and `CheckBlockedUserListAvailability` leaving the output untouched (its caller reads the bool only on success and returns cleanly on the failure).
+- **Check:** `t_friends` resolves all three by their registered names and checks the failure results.
+- **Found on:** [Guilty Gear Strive](../../dm/games/0100AB401F136000/README.md) (device run, 2026-12-12).
+
 ## File system and save data
 
 ### Directory handle allocation failure

@@ -97,6 +97,19 @@ class Manifest(unittest.TestCase):
             pack_android.place_nros(None, out)
             self.assertFalse((out / 'nro.tsv').exists(), 'a game without NROs leaves no manifest behind')
 
+    def test_refused_only_collection_placed(self):
+        """A game whose only registered NRO is a refused online SDK (Guilty Gear Strive's EOS): collect_nros
+        returns {} (pack_nros lists files, a refused row has none), but the pack still needs the collection's
+        nro.tsv so the host refuses the hash (hle_ro.c nro_refused) instead of not finding it in the manifest"""
+        with tempfile.TemporaryDirectory() as d:
+            work, out = Path(d) / 'work', Path(d) / 'pack'
+            (work / 'android-nro').mkdir(parents=True); out.mkdir()
+            (work / 'android-nro' / 'nro.tsv').write_text('# name\tsha256\tsize\tnrr\twhere\nrefused\t' + 'cd' * 32 + '\t9\tModuleInfo.nrr\tloose eos.nro (Epic Online Services SDK)\n')
+            (work / 'android-nro.key').write_text('k\n')
+            self.assertEqual(pack_android.pack_nros(work / 'android-nro'), [], 'a refused row has no files: collect_nros returns {}')
+            pack_android.place_nros(pack_android.collected_nros(work), out)
+            self.assertEqual((out / 'nro.tsv').read_text(), (work / 'android-nro' / 'nro.tsv').read_text())
+
     def test_nro_text_size(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / 'nro0.nro'; f.write_bytes(nro(text=0x4321000))

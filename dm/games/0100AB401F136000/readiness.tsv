@@ -1,4 +1,5 @@
 # Guilty Gear Strive (0100AB401F136000): profile made from the game's own .nup (read in place, no extraction of the RomFS); bring-up on Android is still open.
+# Measured on device (2026-12-12, RMX3371, Turnip v27 SD870-Opt): boots to gameplay; Unreal heap peak 1.00 GB in use, alias region mapped +0.76 GB, application pool 3.21 GB (as profiled in game.tsv).
 # A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
 status	bring-up
 

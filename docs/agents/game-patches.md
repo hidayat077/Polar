@@ -85,6 +85,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | MOUSE P.I. For Hire camera aspect callback in main 1.2.2 | rendering | blocked: one build on hand; the division could be found by function fingerprint (the pi/360 tan arm whose result is divided by twice the passed aspect) | judgement | 1 | [MOUSE P.I. For Hire](../../dm/games/040094B02455C000/README.md) | Unity's per-camera projection builder (main+0x1a62c00, called per camera from main+0x1a182d8) computes tan(fov*pi/360) and divides the reciprocal tan by the camera aspect (twice the aspect formed in s1 at main+0x1a62c9c, divided by the info field at +0x1c4 at main+0x1a62ca8) into the horizontal scale at output+0x5c; the gate scales that dividend on a frame aspect, so fov and the other derived values keep their shipped form (Hor+) |
 | `build` → `game` | movie player: the plain player instead of the NDVE-enhanced one | frame rate | blocked: one build on hand; the faster tensor path is translator work (docs/reference/shaders.md, Ampere HMMA through simdgroup_matrix, Open) | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | a workaround: the tensor network costs 47.5 ms of GPU a movie frame; a function fingerprint could carry it over updates, and once the translator keeps LDSM / MOVM / HMMA chains in matrices the cut can go |
 | `build` → `game` | Ocarina of Time camera and 2D layer aspect callback, and foliage distance and fog callbacks, in main v131072 | rendering | blocked: one build on hand; the projection reads are plain sead code a function fingerprint could find | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | the aspect callback reads sead's PerspectiveProjection fields, the same in every title of this engine, but its eight gates (five cameras, the HUD canvas, the movie viewport and the save picture) are fixed addresses of this build; the foliage callback's six gates are loads of the foliage update of this build, the fog callback's two gates the scene manager's loads of its sky in this build |
+| `build` → `game` | offline recv packet construction: skip the online-subsystem calls on a null argument | runtime | blocked: one build on hand; the constructors lie in a stretch of text with no unwind entries (no FDE covers main+0x7efc48..0x21d0f2c), so no function fingerprint can locate them in another build | checked: v524288 main 2167621035d65f3ef051134f64a9fec5 disassembled 2026-12-12: both constructors, the singleton getter (main+0xc0e960, virtual at +0x58), the pair store (main+0xc0dc24) and the three call sites with their insertions; device runs of 2026-12-11 23:58 and 2026-12-12 00:04 fault at main+0xc337f0, the 00:27 run with the inner guard faults at the next site, main+0xc0df94, the 00:46 run with the three site guards faults at the first registration (main+0x802e38 from main+0xc0e368, container at +0x188), the 05:51 run with the registration guards faults at the tail's lobby fetch (main+0xc0e898, EOS_Platform_GetLobbyInterface on the null platform), and the 05:58 runs with the dummy handle pass the whole constructor chain to the friends blocked-list check (main+0xc37614, cut in the host since by the nn::friends hooks); the 06:02 run reached gameplay (107 s, frame 3740, stopped by the user) | 1 | [Guilty Gear Strive](../../dm/games/0100AB401F136000/README.md) | the recv packet thread constructors call virtuals on the online-subsystem object their getter returned (and the outer constructor on the pair it stores); with EOS refused that object is null (the platform was never created) and each call faults on its first load; the platform create returns a dummy opaque handle so the wrapper builds its objects, and the guards skip the calls that still see null |
 | `build` → `game` | Outlast 2 view aspect callback in main 1.0.0 | rendering | blocked: one build on hand; the divisions could be found by function fingerprint (CalcSceneView's rect aspect fdiv feeding the two tanf projection arms) | judgement | 1 | [Outlast 2](../../dm/games/0100DE70085E8000/README.md) | ULocalPlayer::CalcSceneView (main+0x760b1c) builds the projection matrix each frame: the default arm divides the view rect width/height at main+0x761100 (sx = (1.6/aspect)/tan, sy = 1.6/tan), the constrained arm (PlayerCamera flag at camera+0x26c bit 1) scales x by 1.0/tan at main+0x7611b4 and y by the custom aspect at camera+0x274; the gates adjust only the aspect divisor and the sx dividend on a frame ratio, so fov and the clip planes keep their shipped form (Hor+) |
 | `build` → `game` | Persona 5 Royal's present interval at the end of a fixed pointer chain | frame rate | blocked: one build on hand, and the function that builds the chain is not located yet | checked: main d4b150b29a931cd3 (1.0.2): the chain is that of a community cheat for this build, its first pointer lies in bss; the code that makes the chain was not found | 1 | [Persona 5 Royal](../../dm/games/01005CA01580E000/README.md) | the game's own display object behind a global of main, at offsets of this build |
 | `build` → `game` | Pokopia camera aspect hooks in main v2.0.1 | rendering | blocked: future game builds require exact offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | camera layout/offsets are specific to this exact game build |
@@ -121,6 +122,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Fire Emblem Engage](#fire-emblem-engage) | 1 | 0 | 0 | 0 | 0 | `build` → `engine` |
 | [Fire Emblem Fortune's Weave](#fire-emblem-fortunes-weave) | 0 | 0 | 0 | 0 | 0 | `build` → unreviewed |
 | [Fire Emblem: Three Houses](#fire-emblem-three-houses) | 7 | 0 | 0 | 0 | 0 | `build` → `game` |
+| [Guilty Gear Strive](#guilty-gear-strive) | 52 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Hades II](#hades-ii) | 0 | 0 | 1 | 0 | 0 | `game` |
 | [Hyrule Warriors: Age of Calamity](#hyrule-warriors-age-of-calamity) | 0 | 0 | 10 | 0 | 0 | `game`, `build` → `game` |
 | [Kirby and the Forgotten Land - Nintendo Switch 2 Edition](#kirby-and-the-forgotten-land---nintendo-switch-2-edition) | 5 | 0 | 0 | 0 | 0 | `build` → `game` |
@@ -440,6 +442,66 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0x50f8ec`: render thread wait timeout: fdiv s0,s1,s0 → ldr s8,[x8,#0xb50] (1000.0)
   - cut `+0x50f8f0`: render thread wait timeout: adrp x8,#0xcb7000 → fdiv s0,s8,s0 (1000/fps; the fmul by s8 that follows makes it µs)
   - cut `+0x50f8f4`: render thread wait timeout: ldr s8,[x8,#0xb50] → nop (moved up)
+
+### Guilty Gear Strive
+
+[Guilty Gear Strive](../../dm/games/0100AB401F136000/README.md), `0100AB401F136000`, [patches.py](../../dm/games/0100AB401F136000/patches.py).
+
+- **`build` → `game`**, runtime, blocked: one build on hand; the constructors lie in a stretch of text with no unwind entries (no FDE covers main+0x7efc48..0x21d0f2c), so no function fingerprint can locate them in another build, checked: v524288 main 2167621035d65f3ef051134f64a9fec5 disassembled 2026-12-12: both constructors, the singleton getter (main+0xc0e960, virtual at +0x58), the pair store (main+0xc0dc24) and the three call sites with their insertions; device runs of 2026-12-11 23:58 and 2026-12-12 00:04 fault at main+0xc337f0, the 00:27 run with the inner guard faults at the next site, main+0xc0df94, the 00:46 run with the three site guards faults at the first registration (main+0x802e38 from main+0xc0e368, container at +0x188), the 05:51 run with the registration guards faults at the tail's lobby fetch (main+0xc0e898, EOS_Platform_GetLobbyInterface on the null platform), and the 05:58 runs with the dummy handle pass the whole constructor chain to the friends blocked-list check (main+0xc37614, cut in the host since by the nn::friends hooks); the 06:02 run reached gameplay (107 s, frame 3740, stopped by the user): offline recv packet construction: skip the online-subsystem calls on a null argument. The recv packet thread constructors call virtuals on the online-subsystem object their getter returned (and the outer constructor on the pair it stores); with EOS refused that object is null (the platform was never created) and each call faults on its first load; the platform create returns a dummy opaque handle so the wrapper builds its objects, and the guards skip the calls that still see null
+
+- **1.08 `main`** `21676210…` ([patches.py:51](../../dm/games/0100AB401F136000/patches.py#L51))
+  - cut `+0xc337c8`: recv packet guard: cmp w9, w8 (the append check) → mov x0, xzr (the null result; the flags keep b.le taken, as the check did)
+  - cut `+0xc337e0`: recv packet guard: mov x9, #0x55 → adrp x9, main+0x5d8d000 (the "UE4" string in rodata)
+  - cut `+0xc337e4`: recv packet guard: movk x9, #0x45, lsl #16 → ldr x9, [x9, #0x280] (the "UE4" string)
+  - cut `+0xc337e8`: recv packet guard: movk x9, #0x34, lsl #32 → str x9, [x8] (the "UE4" store, one instruction earlier)
+  - cut `+0xc337ec`: recv packet guard: the "UE4" store → cbz x20, main+0xc3380c (skip the call on a null online-subsystem argument, to its cleanup)
+  - cut `+0xc0df84`: recv packet guard: str wzr, [x23, #0x74] → stp xzr, xzr, [x29, #-0x10] (zero the returned-pair temp the skipped call would have written; the field keeps the fresh allocation's zero)
+  - cut `+0xc0df88`: recv packet guard: str wzr, [x19, #0x898] → mov x8, x20 (preset the call's return buffer, the temp at fp-0x10; the field keeps the fresh allocation's zero)
+  - cut `+0xc0df94`: recv packet guard: ldr x8, [x0] → cbz x0, main+0xc0dfa4 (skip the +0x28 call on the null pair object, to its insertion)
+  - cut `+0xc0df98`: recv packet guard: ldr x9, [x8, #0x28] → ldr x9, [x0] (the vtable, one instruction later)
+  - cut `+0xc0df9c`: recv packet guard: sub x8, x29, #0x10 → ldr x9, [x9, #0x28] (the +0x28 virtual; the buffer is preset in x8)
+  - cut `+0xc0e078`: recv packet guard: the release tail's blr x8 → sub x8, x29, #0x10 (preset the next call's return buffer; the tail is a refcount release the offline path never reaches)
+  - cut `+0xc0e080`: recv packet guard: ldr x8, [x0] → cbz x0, main+0xc0e090 (skip the +0x88 call on the null pair object, to its insertion; the temp is already zero)
+  - cut `+0xc0e084`: recv packet guard: ldr x9, [x8, #0x88] → ldr x9, [x0] (the vtable, one instruction later)
+  - cut `+0xc0e088`: recv packet guard: sub x8, x29, #0x10 → ldr x9, [x9, #0x88] (the +0x88 virtual; the buffer is preset in x8)
+  - cut `+0xc0e1cc`: recv packet guard: sub x20, x29, #0x10 → sub x8, x29, #0x10 (preset the call's return buffer in x8; the end-pointer compare then sees the stale x20, never the node end)
+  - cut `+0xc0e1d0`: recv packet guard: ldr x8, [x0] → cbz x0, main+0xc0e1e0 (skip the +0xc8 call on the null pair object, to its insertion; the temp is already zero)
+  - cut `+0xc0e1d4`: recv packet guard: ldr x9, [x8, #0xc8] → ldr x9, [x0] (the vtable, one instruction later)
+  - cut `+0xc0e1d8`: recv packet guard: sub x8, x29, #0x10 → ldr x9, [x9, #0xc8] (the +0xc8 virtual; the buffer is preset in x8)
+  - cut `+0xc0e354`: recv packet guard: ldur x9, [x29, #-0x10] → add x0, x20, #0x188 (the first registration's container, one instruction earlier; the temp's null check it carried only fires on allocation failure)
+  - cut `+0xc0e358`: recv packet guard: cbz x9, main+0xc0e36c → cbz x20, main+0xc0e36c (skip the registration when the stored pair's object is null, to the prototype's cleanup)
+  - cut `+0xc0e35c`: recv packet guard: add x0, x20, #0x188 → sub x1, x29, #0x10 (the registration's temp argument)
+  - cut `+0xc0e360`: recv packet guard: sub x1, x29, #0x10 → bl main+0x802e28 (the registration add, one instruction earlier)
+  - cut `+0xc0e364`: recv packet guard: bl main+0x802e28 → ldur w8, [x29, #-8] (the count reload the original holds after the call)
+  - cut `+0xc0e480`: recv packet guard: ldur x9, [x29, #-0x10] → add x0, x20, #0x128 (the second registration's container, one instruction earlier)
+  - cut `+0xc0e484`: recv packet guard: cbz x9, main+0xc0e498 → cbz x20, main+0xc0e498 (skip the registration when the stored pair's object is null)
+  - cut `+0xc0e488`: recv packet guard: add x0, x20, #0x128 → sub x1, x29, #0x10 (the registration's temp argument)
+  - cut `+0xc0e48c`: recv packet guard: sub x1, x29, #0x10 → bl main+0x802e28 (the registration add, one instruction earlier)
+  - cut `+0xc0e490`: recv packet guard: bl main+0x802e28 → ldur w8, [x29, #-8] (the count reload the original holds after the call)
+  - cut `+0xc0e5ac`: recv packet guard: ldur x9, [x29, #-0x10] → add x0, x20, #0x170 (the third registration's container, one instruction earlier)
+  - cut `+0xc0e5b0`: recv packet guard: cbz x9, main+0xc0e5c4 → cbz x20, main+0xc0e5c4 (skip the registration when the stored pair's object is null)
+  - cut `+0xc0e5b4`: recv packet guard: add x0, x20, #0x170 → sub x1, x29, #0x10 (the registration's temp argument)
+  - cut `+0xc0e5b8`: recv packet guard: sub x1, x29, #0x10 → bl main+0x802e28 (the registration add, one instruction earlier)
+  - cut `+0xc0e5bc`: recv packet guard: bl main+0x802e28 → ldur w8, [x29, #-8] (the count reload the original holds after the call)
+  - cut `+0xc0e6d8`: recv packet guard: ldur x9, [x29, #-0x10] → add x0, x20, #0x80 (the fourth registration's container, one instruction earlier)
+  - cut `+0xc0e6dc`: recv packet guard: cbz x9, main+0xc0e6f0 → cbz x20, main+0xc0e6f0 (skip the registration when the stored pair's object is null)
+  - cut `+0xc0e6e0`: recv packet guard: add x0, x20, #0x80 → sub x1, x29, #0x10 (the registration's temp argument)
+  - cut `+0xc0e6e4`: recv packet guard: sub x1, x29, #0x10 → bl main+0x802e28 (the registration add, one instruction earlier)
+  - cut `+0xc0e6e8`: recv packet guard: bl main+0x802e28 → ldur w8, [x29, #-8] (the count reload the original holds after the call)
+  - cut `+0xc0e7f8`: recv packet guard: ldur x9, [x29, #-0x10] → add x0, x20, #0x68 (the fifth registration's container, one instruction earlier)
+  - cut `+0xc0e7fc`: recv packet guard: cbz x9, main+0xc0e810 → cbz x20, main+0xc0e810 (skip the registration when the stored pair's object is null)
+  - cut `+0xc0e800`: recv packet guard: add x0, x20, #0x68 → sub x1, x29, #0x10 (the registration's temp argument)
+  - cut `+0xc0e804`: recv packet guard: sub x1, x29, #0x10 → bl main+0x802e28 (the registration add, one instruction earlier)
+  - cut `+0xc0e808`: recv packet guard: bl main+0x802e28 → ldur w8, [x29, #-8] (the count reload the original holds after the call)
+  - cut `+0xc0e890`: recv packet guard: the cleanup's blr x8 → mov w22, #0x4ea8 (preset the low half of the tail's field offset in the callee-saved x22, dead here; the cleanup is the prototype free the offline path never reaches)
+  - cut `+0xc0e898`: recv packet guard: ldr x8, [x8, #0x140] → cbz x8, main+0xc0e8b0 (skip the lobby interface fetch on a null pair object, to the epilogue)
+  - cut `+0xc0e89c`: recv packet guard: ldr x0, [x8, #8] → ldr x8, [x8, #0x140] (the platform handle field, one instruction later)
+  - cut `+0xc0e8a0`: recv packet guard: bl EOS_Platform_GetLobbyInterface → ldr x0, [x8, #8] (the platform handle, one instruction later)
+  - cut `+0xc0e8a4`: recv packet guard: mov w8, #0x4ea8 → bl EOS_Platform_GetLobbyInterface (one instruction earlier)
+  - cut `+0xc0e8a8`: recv packet guard: movk w8, #2, lsl #16 → movk w22, #2, lsl #16 (complete the preset field offset 0x24ea8)
+  - cut `+0xc0e8ac`: recv packet guard: str x0, [x19, x8] → str x0, [x19, x22] (store the lobby interface through the preset offset)
+  - cut `+0x9e42f4`: recv packet guard: bl EOS_Platform_Create → adrp x0, main+0x77b2000 (return a dummy platform handle: the singleton object, opaque to every EOS call the wrapper makes)
+  - cut `+0x9e42f8`: recv packet guard: cbz x0, main+0x9e467c → add x0, x0, #0x140 (complete the dummy handle; the null check it carried cannot fire)
 
 ### Hades II
 

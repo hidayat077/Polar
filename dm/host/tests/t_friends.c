@@ -52,6 +52,21 @@ int main(void) {
             CHECK(!memcmp(key, before, sizeof key), "failed key query without Uid leaves output untouched");
         }
     }
+    Result (*blocked_check)(uint8_t *, const void *) = hook("_ZN2nn7friends32CheckBlockedUserListAvailabilityEPbRKNS_7account3UidE");
+    if (blocked_check) {
+        uint8_t avail = 1;
+        CHECK(blocked_check(&avail, uid) == RES_FAIL && avail == 1, "CheckBlockedUserListAvailability fails and leaves the output untouched");
+    }
+    Result (*friend_list_uid)(int *, void *, const void *, int, int, const void *) =
+        hook("_ZN2nn7friends13GetFriendListEPiPNS0_6FriendERKNS_7account3UidEiiRKNS0_12FriendFilterE");
+    if (friend_list_uid) {
+        int count = 42;
+        CHECK(friend_list_uid(&count, NULL, uid, 0, 10, NULL) == RES_FAIL && count == 0,
+              "GetFriendList(Uid) zeroes count and fails");
+    }
+    Result (*history_uid)(const void *, const void *, const void *, const void *) =
+        hook("_ZN2nn7friends14AddPlayHistoryERKNS_7account3UidERKNS0_26PlayHistoryRegistrationKeyERKNS0_15InAppScreenNameESA_");
+    if (history_uid) CHECK(history_uid(uid, NULL, NULL, NULL) == RES_FAIL, "AddPlayHistory(Uid) is not registered");
     printf("t_friends: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
