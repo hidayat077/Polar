@@ -1,7 +1,8 @@
 // Mewgenics logical aspect callbacks (android/mew_wide.c): opt-in and build gates, the height/width
 // arm (kind 0, dividend d1 scaled) and the width/height arm (kind 1, divisor d1 adjusted) widened in
-// proportion on a frame ratio, the SDL_CreateWindow width argument (kind 2) and the packed window-size
-// store (kind 3) widened to height * picture on a frame shape, for a wider picture; other ratios and
+// proportion on a frame ratio, the selected window width before SDL_CreateWindow (kind 2) and the
+// packed window-size store (kind 3) widened to height * picture on a frame shape, and the constructor's
+// logical width default (kind 4) widened on the exact default, for a wider picture; other ratios and
 // narrower pictures untouched. Every case runs in its own process (the shape is read once).
 #include "../android/mew_wide.c"
 #include <assert.h>
@@ -109,13 +110,29 @@ static void store_case(int which) {
     }
 }
 
+static void lwidth_case(int which) {
+    double A; int on;
+    setup(which, &A, &on);
+    double vals[] = {1280.0, 1920.0, 720.0, 0.0, NAN};   // the shipped default, another width, the height's value, unset, nonsense
+    for (int v = 0; v < 5; v++) {
+        uint64_t r[100];
+        memset(r, 0, sizeof r);
+        *(double *)&r[8] = vals[v];   // x8: the logical width default as a double (GP register bits)
+        callbacks[OBS_MEW_WIDE](r, 4 << 5 | 8);   // kind 4, register 8 in bits 0-4
+        double out = *(double *)&r[8];
+        int widened = on && v == 0;
+        if (!widened) { assert(out == vals[v] || (v == 4 && isnan(out))); continue; }
+        assert(fabs(out - 1280.0 * (A / (16.0 / 9))) < 1e-9);
+    }
+}
+
 int main(void) {
     for (int i = 0; i < 7; i++) {
         pid_t c = fork(); assert(c >= 0);
-        if (!c) { inv_case(i); fwd_case(i); win_case(i); store_case(i); _exit(0); }
+        if (!c) { inv_case(i); fwd_case(i); win_case(i); store_case(i); lwidth_case(i); _exit(0); }
         int st; assert(waitpid(c, &st, 0) == c);
         if (!WIFEXITED(st) || WEXITSTATUS(st)) { fprintf(stderr, "mew wide case %d failed\n", i); return 1; }
     }
-    puts("mew wide: 7 shape cases (opt-in, build, 21:9, 13:6, narrower) of all four sites passed");
+    puts("mew wide: 7 shape cases (opt-in, build, 21:9, 13:6, narrower) of all five sites passed");
     return 0;
 }

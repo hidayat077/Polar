@@ -26,7 +26,10 @@
 // already selected in w1, the height candidates in w8 (field) and w9 (global)) -- to selected height *
 // picture when the requested shape is the frame's, and kind 3 rewrites the packed 1920x1080 the init
 // stores into the window fields at the end (main+0xa42358, `str x8,[x19,#0xc10]`) the same way, so the
-// fields the fit reads carry the picture's shape as well.
+// fields the fit reads carry the picture's shape as well. Kind 4 rewrites the logical width default
+// the app constructor stores (1280.0 into +0xbd0 at main+0x7b2e4c, beside the 720.0 height at +0xbd8):
+// the rendering viewport is laid out at that logical size, so widening the window alone left the
+// 16:9 logical rect anchored at the left of the wider framebuffer (seen on device 2026-12-11).
 #include "wide_shape.h"
 
 #define MEW_MAIN_BUILD "2b5b50dd34e74ff21c7488a7507523bd"
@@ -128,6 +131,22 @@ static void win_store(uint64_t *r, int reg) {
     r[reg] = (uint64_t)out_w | ((uint64_t)h << 32);
 }
 
+// Kind 4: the constructor's logical-width store about to execute (`str x8,[x19,#0xbd0]`): x<reg> holds
+// the shipped logical width default as a double (1280.0, beside the 720.0 height at +0xbd8). On that
+// exact default the width becomes the picture's (1280 * picture / 16:9), so the logical rect the
+// rendering viewport is laid out at widens with the window; anything else keeps its own.
+static void log_width(uint64_t *r, int reg) {
+    double A = aspect();
+    if (!A || reg < 0 || reg > 31) return;
+    double *v = (double *)(void *)&r[reg];
+    if (!ws_close_to(*v, 1280.0, 0.01)) return;
+    double out = *v * (A / K169);
+    unsigned lg = atomic_load_explicit(&g_logs, memory_order_relaxed);
+    if (lg < 8 && atomic_fetch_add_explicit(&g_logs, 1, memory_order_relaxed) < 8)
+        LOG("mew wide: logical width %.0f -> %.0f (Hor+)", *v, out);
+    *v = out;
+}
+
 static void mew_wide_gate(uint64_t *r, int param) {
     if (param < 0) return;
     switch (param >> 5) {
@@ -135,6 +154,7 @@ static void mew_wide_gate(uint64_t *r, int param) {
     case 1: log_fwd(r, param & 31); break;   // logical width/height fdiv: divisor register in bits 0-4 (d1), dividend in d0
     case 2: win_create(r, param & 31); break; // before SDL_CreateWindow: width register in bits 0-4 (w1), height candidates in w8/w9
     case 3: win_store(r, param & 31); break;  // packed window-size store: packed register in bits 0-4 (x8)
+    case 4: log_width(r, param & 31); break;  // logical width default store: double register in bits 0-4 (x8)
     }
 }
 
