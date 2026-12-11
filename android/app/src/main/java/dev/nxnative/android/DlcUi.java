@@ -206,14 +206,23 @@ final class DlcUi {
         }
         long app;
         int matched = 0;
+        Nsp.Refused refused = null;
         try {
             app = Long.parseUnsignedLong(g.titleId, 16);
             for (Nup.Pkg p : Nup.open(tmp).of(Nup.ADDON)) {
                 long idx = p.titleId - app - 0x1000;
                 if (idx > 0 && idx <= 2000 && p.romfsDir != Nup.NONE) matched++;
             }
+        } catch (Nsp.Refused e) {   // an NSP this app does not read (e.g. an encrypted retail one): show why, as Add game does
+            refused = e;
         } catch (IOException | RuntimeException e) {
             matched = 0;
+        }
+        if (refused != null) {
+            tmp.delete();
+            Ui.explain(a, Tx.s(R.string.home_cannot_use_this_nsp), refused.plain, refused.getMessage())
+                    .setPositiveButton(android.R.string.ok, null).show();
+            return true;
         }
         if (matched == 0) {
             tmp.delete();
