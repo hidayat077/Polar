@@ -2,7 +2,7 @@
 
 Base version 1.0.1 (`v65536`), Nintendo SDK 6.4.0, NVN and FMOD. Coldwood's PhyreEngine (`Phyre::PRendering` throughout `main`). The host loads `main`, `subsdk0` (NintendoSDK_movie 6.4.0) and `sdk`; `subsdk1` (GLSLC) is not loaded, as `main` imports nothing from it that the host does not supply.
 
-Profile made from a survey of the user's own `.nup`, read in place (no unpacking/extraction); its shader tables come from the kit reader added for it (see [Files and shaders](#files-and-shaders)). **Android bring-up reaches gameplay** (boot, title, and `shore` at 30.0 fps on Turnip / Adreno 650); retest with the 398 newly extracted compute shaders is pending a rebuilt APK matching the updated `inputs` digest. Mac and iPhone are untested.
+Profile made from a survey of the user's own `.nup`, read in place (no unpacking/extraction); its shader tables come from the kit reader added for it (see [Files and shaders](#files-and-shaders)). **Android bring-up reaches gameplay** (boot, title, and `shore` at 60 fps by default and at a 30 fps cap on Adreno 650, with no graphical bugs observed in either; see [Frame rate](#frame-rate)). Mac and iPhone are untested.
 
 ## Identity
 
@@ -27,11 +27,10 @@ Profile made from a survey of the user's own `.nup`, read in place (no unpacking
 
 ## Frame rate
 
-**60 fps** (30 on the Switch; the shore measurement at 30.0 fps above predates this). PhyreEngine's PRendering asks for present interval 2 at window creation (builder and setter in the window-init function at `main+0x71e160`) and again in its operation-mode handler (`main+0x6ed30`, through the setter wrapper at `main+0x720b80`); the window-recreate path (`main+0x720ba0`) only preserves the current interval. [`patches.py`](patches.py) (`CUTS` for build `f04d4fe8bf580369c4a44a810645ece7`) asks for interval 1 at those three sites, and the profile follows the display ticks with the host's frame limit at 60 by default (`present_interval display`, `fps_limit 60` in [`game.tsv`](game.tsv); lower caps keep the game's speed, as it steps by the time that passed — its present is followed by `nn::os::GetSystemTick`). FPSLocker Warehouse likewise marks this build as needing no patch above the interval change, with no internal-lock or gameplay-speed flag. On-device confirmation pending: the frame rate at 60 and a same-distance walk at caps of 30 and 60 are still to be measured on the phone.
+**60 fps** (30 on the Switch; the shore measurement at 30.0 fps above predates this). PhyreEngine's PRendering asks for present interval 2 at window creation (builder and setter in the window-init function at `main+0x71e160`) and again in its operation-mode handler (`main+0x6ed30`, through the setter wrapper at `main+0x720b80`); the window-recreate path (`main+0x720ba0`) only preserves the current interval. [`patches.py`](patches.py) (`CUTS` for build `f04d4fe8bf580369c4a44a810645ece7`) asks for interval 1 at those three sites, and the profile follows the display ticks with the host's frame limit at 60 by default (`present_interval display`, `fps_limit 60` in [`game.tsv`](game.tsv); lower caps keep the game's speed, as it steps by the time that passed — its present is followed by `nn::os::GetSystemTick`). FPSLocker Warehouse likewise marks this build as needing no patch above the interval change, with no internal-lock or gameplay-speed flag. On device (2026-12-11, Adreno 650): runs smoothly at the 60 fps default and at a 30 fps cap, with no graphical bugs observed at either rate.
 
 ## Open
 
-- Retest on Android (Turnip and system driver where supported) with a rebuilt APK matching the 2,629-shader library (including the 398 compute shaders) to verify that the in-game graphical bugs caused by skipped compute dispatches are resolved.
 - Memory keys above are `profile_guess`'s (held on Android: heap 2.98 GB of the 3.00 GB region); `mem_used` and `readiness.tsv` feature/memory rows (`dm/tools/library_caps.py`) still need to be recorded from a measured Prepare.
 - Mac and iPhone: untested; no IPA has been built.
 
