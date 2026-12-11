@@ -1,7 +1,8 @@
 // Mewgenics logical aspect callbacks (android/mew_wide.c): opt-in and build gates, the height/width
 // arm (kind 0, dividend d1 scaled) and the width/height arm (kind 1, divisor d1 adjusted) widened in
-// proportion on a frame ratio, for a wider picture; other ratios and narrower pictures untouched.
-// Every case runs in its own process (the shape is read once).
+// proportion on a frame ratio, the SDL_CreateWindow width argument (kind 2) and the packed window-size
+// store (kind 3) widened to height * picture on a frame shape, for a wider picture; other ratios and
+// narrower pictures untouched. Every case runs in its own process (the shape is read once).
 #include "../android/mew_wide.c"
 #include <assert.h>
 #include <sys/wait.h>
@@ -66,13 +67,55 @@ static void fwd_case(int which) {
     }
 }
 
+static void win_case(int which) {
+    double A; int on;
+    setup(which, &A, &on);
+    // {selected width, field height (w8), global height (w9)}: frame, neighbour, global-selected
+    // frame, already wider, other, unset field height with no global, nonsense width
+    int32_t cases[][3] = {{1920, 1080, 9999}, {1600, 1000, 9999}, {1920, -1, 1080}, {2520, 1080, 1080},
+                          {1024, 768, 768}, {1920, -1, 0}, {-1, 1080, 1080}};
+    for (int v = 0; v < 7; v++) {
+        uint64_t r[100];
+        memset(r, 0, sizeof r);
+        r[1] = (uint32_t)cases[v][0];   // w1: the already-selected width
+        r[8] = (uint32_t)cases[v][1];   // w8: the field height candidate
+        r[9] = (uint32_t)cases[v][2];   // w9: the global height candidate
+        callbacks[OBS_MEW_WIDE](r, 2 << 5 | 1);   // kind 2, width register 1 in bits 0-4
+        uint32_t out_w = (uint32_t)r[1];
+        uint32_t h = cases[v][1] < 0 ? (uint32_t)cases[v][2] : (uint32_t)cases[v][1];
+        int widened = on && v < 3;
+        if (!widened) { assert(out_w == (uint32_t)cases[v][0]); continue; }
+        double ratio = (double)(uint32_t)cases[v][0] / (double)h;
+        uint32_t want = (uint32_t)((double)h * ratio * (A / (16.0 / 9)) + 0.5);
+        assert(out_w == want);
+    }
+}
+
+static void store_case(int which) {
+    double A; int on;
+    setup(which, &A, &on);
+    uint32_t sizes[][2] = {{1920, 1080}, {1600, 1000}, {2520, 1080}, {1024, 768}, {0, 1080}, {1920, 0}};
+    for (int v = 0; v < 6; v++) {
+        uint64_t r[100];
+        memset(r, 0, sizeof r);
+        r[8] = (uint64_t)sizes[v][0] | ((uint64_t)sizes[v][1] << 32);   // x8: the packed window size
+        callbacks[OBS_MEW_WIDE](r, 3 << 5 | 8);   // kind 3, packed register 8 in bits 0-4
+        uint64_t out = r[8];
+        int widened = on && v < 2;
+        if (!widened) { assert(out == ((uint64_t)sizes[v][0] | ((uint64_t)sizes[v][1] << 32))); continue; }
+        double ratio = (double)sizes[v][0] / (double)sizes[v][1];
+        uint32_t want = (uint32_t)((double)sizes[v][1] * ratio * (A / (16.0 / 9)) + 0.5);
+        assert((uint32_t)out == want && (uint32_t)(out >> 32) == sizes[v][1]);
+    }
+}
+
 int main(void) {
     for (int i = 0; i < 7; i++) {
         pid_t c = fork(); assert(c >= 0);
-        if (!c) { inv_case(i); fwd_case(i); _exit(0); }
+        if (!c) { inv_case(i); fwd_case(i); win_case(i); store_case(i); _exit(0); }
         int st; assert(waitpid(c, &st, 0) == c);
         if (!WIFEXITED(st) || WEXITSTATUS(st)) { fprintf(stderr, "mew wide case %d failed\n", i); return 1; }
     }
-    puts("mew wide: 7 shape cases (opt-in, build, 21:9, 13:6, narrower) of both logical aspect arms passed");
+    puts("mew wide: 7 shape cases (opt-in, build, 21:9, 13:6, narrower) of all four sites passed");
     return 0;
 }

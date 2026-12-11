@@ -19,6 +19,14 @@
 // (window/logical) and every other computed size keep their shipped form. Wider keeps the vertical
 // logical extent (Hor+): only the horizontal reach changes. The guest-Vulkan present then aspect-fits
 // the widened framebuffer into the phone window (vka_guest.c) with no stretch.
+//
+// The framebuffer itself follows the SDL window the game creates (1920x1080 from its fields), so the
+// window size is widened too: kind 2 rewrites the width the window creation is about to use -- at the
+// height selection just before the SDL_CreateWindow call (main+0xa42454, `csel w2,w9,w8,lt`: the width
+// already selected in w1, the height candidates in w8 (field) and w9 (global)) -- to selected height *
+// picture when the requested shape is the frame's, and kind 3 rewrites the packed 1920x1080 the init
+// stores into the window fields at the end (main+0xa42358, `str x8,[x19,#0xc10]`) the same way, so the
+// fields the fit reads carry the picture's shape as well.
 #include "wide_shape.h"
 
 #define MEW_MAIN_BUILD "2b5b50dd34e74ff21c7488a7507523bd"
@@ -44,10 +52,10 @@ static double aspect(void) {
     return g_cfg.aspect;
 }
 
-static void note(double in, double out) {
+static void note(const char *what, double in, double out) {
     unsigned lg = atomic_load_explicit(&g_logs, memory_order_relaxed);
     if (lg < 8 && atomic_fetch_add_explicit(&g_logs, 1, memory_order_relaxed) < 8)
-        LOG("mew wide: logical aspect %.4f -> %.4f (Hor+)", in, out);
+        LOG("mew wide: %s aspect %.4f -> %.4f (Hor+)", what, in, out);
 }
 
 // Kind 0: a logical height/width division about to execute (`fdiv d4,d1,d0`): d<reg> (d1) the logical
@@ -63,7 +71,7 @@ static void log_inv(uint64_t *r, int reg) {
     double ratio = n / d;   // logical height / width
     if (!ws_close_to(ratio, 1.0 / K169, 0.01) && !ws_close_to(ratio, 1.0 / 1.6, 0.01)) return;
     double out_ratio = ratio * (K169 / A);
-    note(1.0 / ratio, 1.0 / out_ratio);
+    note("logical", 1.0 / ratio, 1.0 / out_ratio);
     *num = n * (K169 / A);
 }
 
@@ -80,8 +88,44 @@ static void log_fwd(uint64_t *r, int reg) {
     double ratio = n / d;   // logical width / height
     if (!ws_close_to(ratio, K169, 0.01) && !ws_close_to(ratio, 1.6, 0.01)) return;
     double out_ratio = ratio * (A / K169);
-    note(ratio, out_ratio);
+    note("logical", ratio, out_ratio);
     *den = n / out_ratio;
+}
+
+// Kind 2: the height selection just before the window creation about to execute (`csel w2,w9,w8,lt`
+// before `bl` SDL_CreateWindow): w<reg> (w1) already holds the selected width, w8 the field height and
+// w9 the global height the csel picks between (field when it is not negative, global otherwise). A
+// frame shape there becomes the picture's by widening the width to selected height * picture (the
+// height is the frame's own); any other requested shape keeps its own.
+static void win_create(uint64_t *r, int reg) {
+    double A = aspect();
+    if (!A || reg < 0 || reg > 31) return;
+    uint32_t *wp = (uint32_t *)(void *)&r[reg];
+    int32_t fh = (int32_t)(uint32_t)r[8];   // w8: the field height (csel's second candidate)
+    uint32_t gh = (uint32_t)r[9];           // w9: the global height (csel's first candidate)
+    uint32_t w = *wp, h = fh < 0 ? gh : (uint32_t)fh;
+    if (!w || !h) return;
+    double ratio = (double)w / (double)h;
+    if (!ws_close_to(ratio, K169, 0.01) && !ws_close_to(ratio, 1.6, 0.01)) return;
+    uint32_t out_w = (uint32_t)((double)h * ratio * (A / K169) + 0.5);
+    note("window", ratio, (double)out_w / (double)h);
+    r[reg] = out_w;
+}
+
+// Kind 3: the init's packed window-size store about to execute (`str x8,[x19,#0xc10]`): x<reg> holds
+// width in its low half and height in its high half (1920x1080 as shipped). A frame shape there is
+// widened the same way (the width becomes height * picture); anything else keeps its own.
+static void win_store(uint64_t *r, int reg) {
+    double A = aspect();
+    if (!A || reg < 0 || reg > 31) return;
+    uint64_t v = r[reg];
+    uint32_t w = (uint32_t)v, h = (uint32_t)(v >> 32);
+    if (!w || !h) return;
+    double ratio = (double)w / (double)h;
+    if (!ws_close_to(ratio, K169, 0.01) && !ws_close_to(ratio, 1.6, 0.01)) return;
+    uint32_t out_w = (uint32_t)((double)h * ratio * (A / K169) + 0.5);
+    note("window", ratio, (double)out_w / (double)h);
+    r[reg] = (uint64_t)out_w | ((uint64_t)h << 32);
 }
 
 static void mew_wide_gate(uint64_t *r, int param) {
@@ -89,6 +133,8 @@ static void mew_wide_gate(uint64_t *r, int param) {
     switch (param >> 5) {
     case 0: log_inv(r, param & 31); break;   // logical height/width fdiv: dividend register in bits 0-4 (d1), divisor in d0
     case 1: log_fwd(r, param & 31); break;   // logical width/height fdiv: divisor register in bits 0-4 (d1), dividend in d0
+    case 2: win_create(r, param & 31); break; // before SDL_CreateWindow: width register in bits 0-4 (w1), height candidates in w8/w9
+    case 3: win_store(r, param & 31); break;  // packed window-size store: packed register in bits 0-4 (x8)
     }
 }
 
