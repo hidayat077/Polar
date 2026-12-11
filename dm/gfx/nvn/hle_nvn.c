@@ -2083,14 +2083,14 @@ NVN(nvnWindowInitialize, NVNboolean, NVNwindow *w, const NVNwindowBuilder *b) {
     for (int i = 0; i < o->ntex; i++) if (o->tex[i]) mtl_xv_window_tex(CTX(o->tex[i])->serial);
     LOG("[nvn] WindowInitialize swap chain %d textures, interval %d, first %dx%d format %#x", o->ntex, o->interval,
         o->ntex && o->tex[0] ? (int)CTX(o->tex[0])->d.width : 0, o->ntex && o->tex[0] ? (int)CTX(o->tex[0])->d.height : 0, o->ntex && o->tex[0] ? CTX(o->tex[0])->d.format : 0);
-    { module_t *m = module_of(__builtin_return_address(0));   // whose window size this is (a game's second WindowInitialize at another size needs its caller found, e.g. Guilty Gear Strive)
-      LOG("[nvn] WindowInitialize from %s+%#llx", m ? m->name : "?", m ? (unsigned long long)((uint64_t)__builtin_return_address(0) - (uint64_t)m->base) : 0ULL); }
+    { uint64_t ra = (uint64_t)dm_bigstack_caller(__builtin_return_address(0)); module_t *m = ra ? module_of((const void *)(uintptr_t)ra) : NULL;   // whose window size this is (a game's second WindowInitialize at another size needs its caller found, e.g. Guilty Gear Strive)
+      LOG("[nvn] WindowInitialize from %s+%#llx", m ? m->name : "?", m ? (unsigned long long)(ra - (uint64_t)m->base) : 0ULL); }
     return 1;
 }
 NVN(nvnWindowGetPresentInterval, int, const NVNwindow *w) { return ((const win_t *)w)->interval; }   // Link's Awakening reads it back every frame
 NVN(nvnWindowSetPresentInterval, void, NVNwindow *w, int v) {
-    if (((win_t *)w)->interval != v) { module_t *m = module_of(__builtin_return_address(0));
-        LOG("[nvn] the game sets present interval %d → %d (from %s+%#llx)", ((win_t *)w)->interval, v, m ? m->name : "?", m ? (unsigned long long)((uint64_t)__builtin_return_address(0) - (uint64_t)m->base) : 0ULL); }
+    if (((win_t *)w)->interval != v) { uint64_t ra = (uint64_t)dm_bigstack_caller(__builtin_return_address(0)); module_t *m = ra ? module_of((const void *)(uintptr_t)ra) : NULL;
+        LOG("[nvn] the game sets present interval %d → %d (from %s+%#llx)", ((win_t *)w)->interval, v, m ? m->name : "?", m ? (unsigned long long)(ra - (uint64_t)m->base) : 0ULL); }
     ((win_t *)w)->interval = v;
 }
 NVN(nvnWindowSetCrop, void, NVNwindow *w, int x, int y, int ww, int hh) {
