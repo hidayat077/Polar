@@ -65,6 +65,27 @@ def fix_particle_readback(ctx):
     ctx.put(s2, [B(s2, st2)], 'particle GPU readback: zero bogus live count >= 65536 when compute dispatch is skipped')
 
 
+CUTS = {
+    # Unravel Two 1.0.1 (v65536) main: 60 fps (30 on the Switch). PhyreEngine's PRendering asks for
+    # present interval 2 at window creation -- nvnWindowBuilderSetPresentInterval(builder, 2) in the
+    # window-init function at main+0x71e160 (arg at +0x71ed08), then nvnWindowSetPresentInterval(window, 2)
+    # at +0x71f100 -- and its operation-mode handler (main+0x6ed30, nn::oe::GetOperationMode) repeats 2 for
+    # handheld (csel at +0x6edf4 picks 2 there, or the cinc result for docked) through the setter wrapper at
+    # main+0x720b80. All three hardcode the interval, so each becomes 1. The window-recreate path
+    # (main+0x720ba0) instead preserves the current interval (nvnWindowGetPresentInterval into the builder
+    # call at +0x720ffc), so it follows these cuts with no cut of its own. The mov w1, #2 at +0x71ed24 and
+    # +0x721024 is nvnWindowBuilderSetTextures's texture count, not the interval, and stays. The game steps
+    # by the time that passed (its present at +0x71f908 is followed by nn::os::GetSystemTick), so 60 fps
+    # keeps the game's speed; FPSLocker Warehouse marks this build as needing no patch above its own
+    # interval change (no internal lock or gameplay-speed/physics flag). The profile's present_interval
+    # display and fps_limit 60 (game.tsv) keep the host presenting every display tick at up to 60.
+    'f04d4fe8bf580369c4a44a810645ece7': [
+        (0x71ed08, 'e1031f32', 'e1030032', 'window builder present interval: mov w1, #2 → mov w1, #1 (nvnWindowBuilderSetPresentInterval at window creation)'),
+        (0x71f100, 'e1031f32', 'e1030032', 'window present interval: mov w1, #2 → mov w1, #1 (nvnWindowSetPresentInterval after window creation)'),
+        (0x6edf4, 'e102941a', 'e1030032', 'operation-mode present interval: csel w1, w23, w20, eq → mov w1, #1 (PhyreEngine handler asks interval 1 in handheld and docked alike)'),
+    ],
+}
+
 STUBS = {
     'f04d4fe8bf580369c4a44a810645ece7': fix_particle_readback,  # 1.0.1 (v65536) main
 }
@@ -74,4 +95,8 @@ BINDING = [
      'now': 'build', 'goal': 'game', 'purpose': 'rendering',
      'why': "Unravel Two's particle compute shaders are missing from the Data.kit.0 shader library, so the GPU->CPU particle count readback buffer (+0x41a8c) holds unwritten pool floats (e.g. 0x3f424000); that overflows BuildSortArgs's k <<= 8 loop (+0x45f44) to 0 and corrupts the heap in 0x58-byte strides. +0xec40 and +0x37760 also fix uninitialized stack/bucket fields",
      'checked': 'disassembled +0xec40..+0xf000, +0x37468..+0x37764, +0x3f8e0..+0x3f964, +0x419d0..+0x41a90, +0x45ae4..+0x461c0 in 1.0.1 (v65536)'},
+    {'what': 'present interval 2 → 1 at window creation (+0x71ed08, +0x71f100) and in the operation-mode handler (+0x6edf4)',
+     'now': 'build', 'goal': 'game', 'purpose': 'frame rate',
+     'why': "PhyreEngine's hardcoded present interval: PRendering's window creation asks for 2 through the builder and the setter (main+0x71e160) and its operation-mode handler (main+0x6ed30) repeats 2 for handheld and a cinc value for docked through the setter wrapper (main+0x720b80, sole caller +0x6edf8); the recreate path (main+0x720ba0) preserves the current interval, so these three sites are every place the ask is set. 60 fps is the profile's present_interval display + fps_limit 60 in game.tsv",
+     'checked': 'disassembled the NVN fetch loader (main+0x178060, nvn_slots_got.py: builder and setter slots with 2 use sites each), window creation at +0x71e160, the operation-mode handler at +0x6ed30 and the recreate path at +0x720ba0 in 1.0.1 (v65536); FPSLocker Warehouse marks build f04d4fe8bf580369 as needing no patch (no internal-lock or speed flag). On-device speed check pending'},
 ]

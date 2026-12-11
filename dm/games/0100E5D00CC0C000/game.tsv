@@ -33,6 +33,13 @@ mem_stack	0x10000000
 app_pool	0xCD500000
 sys_resource	0x0
 
+# ---- Frame rate ----
+# The game asks for present interval 2 (30 fps) at window creation and in its operation-mode handler;
+# patches.py asks for 1 (60 fps) at those sites. The game steps by the time that passed, so follow the
+# display ticks and leave the rate to the host's frame limit, 60 by default (lower caps keep the speed).
+present_interval	display
+fps_limit	60
+
 # ---- Shader split ----
 shader_groups	/NVNKits/=kit
 shader_note	Unravel Two shaders
