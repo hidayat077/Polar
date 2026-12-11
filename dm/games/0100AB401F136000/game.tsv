@@ -1,0 +1,38 @@
+# Guilty Gear Strive (ARC SYSTEM WORKS), base package v524288, display version 1.08, SDK 14.3.0, NVN, Unreal Engine 4 (project RED, one version 9 pak with the shaders inline in its cooked packages and in Engine/GlobalShaderCache-GLSL_SWITCH.bin), Epic Online Services in an NRO the game loads through nn::ro (nro/EOSSDK-Switch-Shipping.nro; main imports 211 EOS_* symbols from it).
+# Profile made from a survey of the user's own .nup (read in place, no extraction of the RomFS); Android bring-up is still open. See README.md.
+# Format: see dm/games/README.md.
+
+# ---- Identity ----
+title_id	0100AB401F136000
+program_id	0100AB401F136000
+
+# ---- App ----
+name	Guilty Gear Strive
+ipa	GuiltyGearStrive.ipa
+app_category	public.app-category.games
+# a 3D fighter: the stick moves in the lobby and fights, the D-pad drives the menus
+pad_layout	full
+
+# ---- Versions ----
+build	v524288	1.08	main=2167621035d65f3ef051134f64a9fec5	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+package	v524288
+shader_versions	v524288
+
+# ---- Files ----
+# every module main imports from; rtld is replaced by the host. EOSSDK-Switch-Shipping.nro is not a module: the game loads it through nn::ro at run time (the host's registration fails, so it stays offline, as in Hades)
+modules	main subsdk0 sdk
+romfs_marker	RED/Content/Paks/pakchunk0-Switch.pak
+zip_store	.nro:.pak:.ttf:.metallib
+
+# ---- Memory ----
+# The NPDM declares 80 MB of system resource (virtual address memory), and main imports nn::os::SetMemoryHeapSize. Survey values (dm/games/profile_guess.py's Unreal rule), not measured on this game: nninitStartup reserves a 62 GB address region and its FMallocBinned3 takes large pools out of it, so a 64 GB alias region; the rewriter cuts FMallocBinned3 in any Unreal 4 / 5 main (dm/tools/ue_malloc.py) and gives the region what the alias region has room for (dm/tools/ue_region.py). Confirm the heap request and alias split at bring-up (a heap-check run's [mem] heap line gives the request).
+mem_reserve	0x1028000000
+mem_alias	0x1000000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x5000000
+
+# ---- Shader split ----
+# No shader code archives (.ushaderbytecode): the pak's 408,330 files hold each material's shaders inline in its cooked package (.uexp) and the engine's global shaders in Engine/GlobalShaderCache-GLSL_SWITCH.bin, read by shader_split.py's UE legacy pak jobs (uepak.py Pak version 9, zstd blocks decoded here)
+shader_groups	GlobalShaderCache=global #Engine/=engine #RED/=game
+shader_note	Guilty Gear Strive shaders (Unreal Engine 4, inline in cooked packages)

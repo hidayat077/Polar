@@ -1,4 +1,5 @@
 """Early Unreal paks: version 5's legacy footer and archive version 1's Zlib shaders; no game files or keys."""
+import hashlib
 import io
 from pathlib import Path
 import struct
@@ -25,6 +26,32 @@ def v1_archive(raws):
 def v5_pak(index, version=5):
     """A legacy footer whose index names the files; the blob is the index itself."""
     return index + bytes((0,)) + struct.pack('<IIQQ', uepak.PAK_MAGIC, version, 0, len(index)) + bytes(20)
+
+
+def fstr(s):
+    b = s.encode() + b'\0'
+    return struct.pack('<i', len(b)) + b
+
+
+def v9_pak(entries, enc=0, methods=('zstd', 'Zlib', '', '', '')):
+    """A version 9 pak (Guilty Gear Strive): data blobs with their repeated FPakEntry heads, a legacy
+    per-file index (mount, count, then name + FPakEntry with the compression method as a 1-based index
+    into the footer's names and block offsets from the entry), and a 222-byte footer whose five method
+    names follow one extra byte after the index SHA-1 (magic 0xcd from the end). entries: (name, raw,
+    method index, compressed block)."""
+    blob, index_entries, off = bytearray(), bytearray(), 0
+    for name, raw, meth, comp in entries:
+        head = 53 + 4 + 16
+        blob += bytes(head) + comp
+        index_entries += fstr(name) + struct.pack('<qqqi', off, head + len(comp), len(raw), meth) + bytes(20)
+        index_entries += struct.pack('<i', 1) + struct.pack('<qq', head, head + len(comp)) + struct.pack('<BI', 0, len(raw))
+        off += head + len(comp)
+    index = fstr('../../../') + struct.pack('<i', len(entries)) + bytes(index_entries)
+    names = b''.join(m.encode().ljust(32, b'\0') for m in methods)
+    footer = bytes(16) + bytes((enc,)) + struct.pack('<IIQQ', uepak.PAK_MAGIC, 9, len(blob), len(index)) \
+        + hashlib.sha1(index).digest() + b'\0' + names
+    assert len(footer) == 222
+    return bytes(blob) + index + footer
 
 
 class Legacy(unittest.TestCase):
@@ -54,6 +81,35 @@ class Legacy(unittest.TestCase):
                     enc, ioff, isz, _, ver = uepak.footer(f)
                 self.assertEqual((enc, ioff, isz, ver), (0, 0, len(index), 5))
                 self.assertEqual(uepak.inline_shaders(str(p)), want)
+
+    def test_v9_footer_index_and_lowercase_zstd(self):
+        # Guilty Gear Strive's pak version 9: legacy per-file index, footer magic 0xcd from the end with
+        # the method names after one extra byte, and a 'zstd' (lower case) method whose blocks are
+        # zstd frames decoded here, beside a Zlib entry (method 2 of the same footer).
+        import nup
+        zstd = nup.zstd()
+        uexp = b'cooked package bytes ' * 10
+        cache = b'global shader cache ' * 20
+        blob = v9_pak((('RED/Content/Test.uexp', uexp, 1, zstd.compress(uexp)),
+                       ('Engine/GlobalShaderCache-GLSL_SWITCH.bin', cache, 2, zlib.compress(cache))))
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / 'pakchunk0-Switch.pak'; p.write_bytes(blob)
+            with open(p, 'rb') as f:
+                self.assertEqual(uepak.pak_version(f), 9)
+                f.seek(0); enc, ioff, isz, methods, ver = uepak.footer(f)
+            self.assertEqual((enc, ver), (0, 9))
+            self.assertEqual(methods, ['zstd', 'Zlib', '', '', ''])
+            self.assertEqual(ioff + isz + 222, len(blob))
+            self.assertTrue(uepak.inline_shaders(str(p)))
+            pk = uepak.Pak(str(p))
+            self.assertEqual(pk.version, 9)
+            self.assertEqual(pk.read('RED/Content/Test.uexp'), uexp)
+            self.assertEqual(pk.read('Engine/GlobalShaderCache-GLSL_SWITCH.bin'), cache)
+            pk.f.close()
+            # the encrypted-index flag is the byte right before the magic, as in version 8's footer
+            p.write_bytes(v9_pak((('RED/Content/Test.uexp', uexp, 1, zstd.compress(uexp)),), enc=1))
+            with open(p, 'rb') as f:
+                self.assertEqual(uepak.footer(f)[0], 1)
 
     def test_a_pak_without_shaders_is_neither(self):
         # Persona 3 Reload's pakchunk1/2/4-Sage.pak: CRI sound banks, movies and fonts only — no

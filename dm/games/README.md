@@ -156,6 +156,7 @@ One row per profile; the notes are each profile's `README.md`.
 | [Ghost Trick: Phantom Detective](010029B018432000/README.md) | `010029B018432000` | 1.0.0 (base) | 13.3.0 | Capcom's RE Engine, Wwise | NVN |
 | [GOD EATER 3](01001C700873E000/README.md) | `01001C700873E000` | 2.5.1 (base) | 6.4.2 | not verified; NVN + CRIWARE | NVN |
 | [Guacamelee! 2](01007E100456C000/README.md) | `01007E100456C000` | 1.0.4 (provisional Mac profile) | 5.3.0 | DrinkBox Studios' engine, FMOD | NVN |
+| [Guilty Gear Strive](0100AB401F136000/README.md) | `0100AB401F136000` | 1.08 | 14.3.0 | Unreal Engine 4 | NVN |
 | [Hades](0100535012974000/README.md) | `0100535012974000` | 1.0.38233 | 9.3.0 | Supergiant Games' engine (The Forge) | Vulkan |
 | [Hades II](0100A00019DE0000/README.md) | `0100A00019DE0000` | base game | 19.3.9 | Supergiant Games' engine | NVN |
 | [Hellblade: Senua's Sacrifice](010044500CF8E000/README.md) | `010044500CF8E000` | 1.1.0 (base) | 7.3.0 | Unreal Engine 4 (version 4 pak, shaders inline), NintendoSDK_movie | NVN |

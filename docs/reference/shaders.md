@@ -465,6 +465,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Check:** `dm/tools/tests/test_uepak*.py`; on this game `uepak.py job` writes 19,097 + 1,399 decoded shaders and the split's tables are non-empty.
 - **Found on:** [What Remains of Edith Finch](../../dm/games/010038900DFE0000/README.md): base 1.0.0, 20,496 archive shaders.
 
+### Unreal Engine 4 pak version 9, zstd blocks spelled lower case
+
+- **Symptom:** `uepak.py` stops with `pak version 9, only 4, 5, 8, 9 and 11 are read` (before the fix: `only 4, 5, 8 and 11`), and a `zstd` entry fails with `… is zstd-compressed in the pak`, so a game whose pak plainly holds cooked packages yields no shaders.
+- **Cause:** Guilty Gear Strive's `pakchunk0-Switch.pak` (15.5 GB, 408,330 files) is pak version 9: the legacy per-file index of version 8 (an entry's compression method is an index into the footer's names), but the footer's five 32-byte method names are its last 160 bytes — one extra byte sits between the index SHA-1 and the names, the magic 0xcd from the end — and the first method is spelled `zstd`, lower case, its blocks each one zstd frame. The index is AES-encrypted (the key is in `main`, stored from two 16-byte literals), and its SHA-1 in the footer is over the decrypted index.
+- **Fix:** `uepak.py` reads version 9 with the legacy reader (`LEGACY` gains 9; `magic_back` tries 0xcd; for version 9 the method names start at `magic + back - 160`, the footer's last 160 bytes), and `Pak.read` accepts `zstd`/`Zstandard` case-insensitively, so the zstd blocks decode locally with no Mac host. General to the format, not to a title ID.
+- **Check:** `dm/tools/tests/test_uepak_legacy.py` (`test_v9_footer_index_and_lowercase_zstd`: a synthetic version 9 pak with a zstd and a Zlib entry); on the game the split finds the shaders below with four `.uasset` files unreadable in a decoder-less Linux split, which the `dm/third_party/ooz` worker confirms hold no `LSLG` records.
+- **Found on:** [Guilty Gear Strive](../../dm/games/0100AB401F136000/README.md): base v524288, display 1.08, 60,378 shaders (37,419 pixel, 22,428 vertex, 528 compute, 3 geometry), all inline in cooked packages and `Engine/GlobalShaderCache-GLSL_SWITCH.bin`.
+
 ### Unreal Engine 5.6 IoStore shader libraries
 
 - **How it is stored:** the desktop renderer (`SF_GLSL_SWITCH`) with the same `LSLG` records, but no archive in the pak: the two libraries are IoStore shader libraries in `FFRS-Switch.ucas`, whose shader groups are Oodle-compressed as a whole ([01](../agents/01-extract.md)). Each shader entry packs its frequency (bits 0–3), group (4–33) and offset in the group's decoded bytes (from bit 34), and a shader runs to the next one's offset.

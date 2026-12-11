@@ -22,6 +22,10 @@
 #   the FPakEntry the pak repeats in front of it (53 bytes, + 4 + 16 per block when compressed); blocks follow each other, 16-aligned when encrypted.
 # Version 8 paks (UE 4.22 to 4.25: DRAGON BALL Z: KAKAROT, pakchunk0-Switch.pak 4.5 GB / 126,978 files and pakchunk1-Switch.pak 1.9 GB / 41,080 files, index not encrypted,
 #   Zlib blocks) read like version 4 below, except that the footer is version 11's and an FPakEntry's compression method is an index (from 1) into its names.
+# Version 9 paks (Guilty Gear Strive: RED/Content/Paks/pakchunk0-Switch.pak 15.5 GB / 408,330 files, index AES-encrypted, its cooked packages zstd blocks and its
+#   configs Zlib) read like version 8, except that the footer's five compression method names are its last 160 bytes (Guilty Gear Strive's writer puts one extra
+#   byte between the index SHA-1 and the names, magic 0xcd from the end, and spells the first method 'zstd', lower case) and that the index's own SHA-1 in the
+#   footer is over the decrypted index, as Pak reads it.
 # Older paks (version 4, UE 4.18: DRAGON QUEST XI S, pakchunk0-Switch.pak 6.6 GB / 264,844 files and pakchunk1-Switch.pak 7.2 GB / 147,824 files, the update's *_0_P.pak beside them;
 #   version 5, UE 4.2x: What Remains of Edith Finch's FinchGame-Switch.pak) keep the legacy layout. Footer (the last 0x2d bytes): encrypted index flag (u8), magic, version, index offset, index size, SHA-1. Index: mount point, entry count, then per file its name (relative to the
 #   mount point) and its FPakEntry: offset, stored size, raw size (i64 each), compression flags (i32), SHA-1 (20), for a compressed file the block count (i32) and each block's start and end
@@ -230,16 +234,18 @@ class R:
         if n < 0: return self.raw(-2 * n).decode('utf-16-le')[:-1]
         return self.raw(n)[:-1].decode('utf-8', 'replace') if n else ''
 
-LEGACY = (4, 5, 8)   # legacy pak versions read (the per-file index); 11 has the encoded one. Version 5 (What Remains of Edith Finch) keeps version 4's layout but its block offsets start at the
-#   entry; version 8 (DRAGON BALL Z: KAKAROT, UE 4.2x) keeps version 4's index with the FPakEntry
-#   compression method as an index (from 1) into the footer's method names, and version 11's footer: key GUID, encrypted flag, magic 0xcc from the end, five 32-byte names after the SHA-1
+LEGACY = (4, 5, 8, 9)   # legacy pak versions read (the per-file index); 11 has the encoded one. Version 5 (What Remains of Edith Finch) keeps version 4's layout but its block offsets start at the
+#   entry; versions 8 (DRAGON BALL Z: KAKAROT, UE 4.2x) and 9 (Guilty Gear Strive) keep version 4's index with the FPakEntry
+#   compression method as an index (from 1) into the footer's method names, and version 11's footer: key GUID, encrypted flag, magic 0xcc from the end (0xcd in
+#   version 9, whose names are the footer's last 160 bytes), five 32-byte names after the SHA-1
 LEGACY_METHODS = {1: 'Zlib', 2: 'Gzip', 3: 'LZ5', 4: 'Custom'}   # compression flags of a legacy pak (3: DRAGON QUEST XI S's engine, see the header)
 
 def magic_back(f):
     """(how far from the end the footer's magic is, the pak version): a legacy footer is the last 0x2d bytes (magic 0x2c from the end); version 11's magic is 0xc8 from the end in
-    Octopath Traveler 0 (UE5) and 0xcc in Unreal Engine 4.27 (DRAGON QUEST VII Reimagined: five whole 32-byte compression method names after the SHA-1)"""
+    Octopath Traveler 0 (UE5) and 0xcc in Unreal Engine 4.27 (DRAGON QUEST VII Reimagined: five whole 32-byte compression method names after the SHA-1); version 9's is
+    0xcd in Guilty Gear Strive (one extra byte after the SHA-1, before those names)"""
     size = f.seek(0, 2)
-    for back, foot in ((0x2c, 0x2d), (0xc8, 0xc8 + 21), (0xcc, 0xcc + 21)):
+    for back, foot in ((0x2c, 0x2d), (0xc8, 0xc8 + 21), (0xcc, 0xcc + 21), (0xcd, 0xcd + 21)):
         if size < foot: continue   # shorter than this footer
         f.seek(-back, 2); m, ver = struct.unpack('<II', f.read(8))
         if m == PAK_MAGIC: return back, ver
@@ -251,15 +257,17 @@ def pak_version(f):
 def footer(f):
     """(encrypted index, index offset, index size, compression method names by number from 1, version); ValueError when the index does not lie inside the file"""
     back, ver = magic_back(f)
-    if ver in (4, 5, 11) and (ver in (4, 5)) != (back == 0x2c) or ver == 8 and back == 0x2c: raise ValueError(f'a version {ver} pak footer with its magic {back:#x} bytes from the end, where that version has none')
+    if ver in (4, 5, 11) and (ver in (4, 5)) != (back == 0x2c) or ver in (8, 9) and back == 0x2c: raise ValueError(f'a version {ver} pak footer with its magic {back:#x} bytes from the end, where that version has none')
     if ver in (4, 5):
         f.seek(-0x2d, 2); ft = f.read(0x2d); ioff, isz = struct.unpack_from('<QQ', ft, 9)
         enc, methods = ft[0], [LEGACY_METHODS.get(i, f'flags {i}') for i in range(1, 8)]
-    elif ver not in (8, 11): raise ValueError(f'pak version {ver}, only {", ".join(map(str, LEGACY))} and 11 are read')
+    elif ver not in (8, 9, 11): raise ValueError(f'pak version {ver}, only {", ".join(map(str, LEGACY))} and 11 are read')
     else:
         f.seek(-(back + 21), 2); ft = f.read(back + 21); k = 21
         ioff, isz = struct.unpack_from('<QQ', ft, k + 8)
-        enc, methods = ft[k - 1], [ft[k + 44 + 32 * i:k + 76 + 32 * i].rstrip(b'\0').decode('latin1') for i in range(5)]
+        # the five method names are the footer's last 160 bytes: at magic+44 in versions 8 and 11, at magic+45 in Guilty Gear Strive's version 9 (0xcd from the end)
+        moff = k + back - 160 if ver == 9 else k + 44
+        enc, methods = ft[k - 1], [ft[moff + 32 * i:moff + 32 + 32 * i].rstrip(b'\0').decode('latin1') for i in range(5)]
     if ioff + isz > f.seek(0, 2): raise ValueError(f'the index ({isz:#x} bytes at {ioff:#x}) runs past the end of the pak')
     return enc, ioff, isz, methods, ver
 
@@ -382,7 +390,7 @@ class Pak:
         bad = (zlib.error,)   # a block its decoder refuses
         if e['method'] == 'Zlib': decode = zlib_block
         elif e['method'] == 'LZ4': import lz4.block; decode = lambda b, k: lz4.block.decompress(b, uncompressed_size=lz4_raw(b, k, path)); bad = (lz4.block.LZ4BlockError,)
-        elif e['method'] in ('Zstd', 'Zstandard'):
+        elif e['method'].lower() in ('zstd', 'zstandard'):   # Guilty Gear Strive's footer spells it 'zstd'
             import nup
             zstd = nup.zstd()
             try: zerr = (zstd.ZstdError,)
