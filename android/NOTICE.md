@@ -131,6 +131,10 @@ disassembly of the game's own `main` here. It lives under `dm/host/android/` so 
 builds on the shared `dm/host/android/wide_shape.h`. Its game site (the per-view derived data assembly's aspect division) was found by
 disassembly of the game's own `main` here. It lives under `dm/host/android/` so the Mac and iPhone builds do not include it.
 
+**The optional Outlast 2 view aspect (`dm/host/android/ol2_wide.c`, with its gates in `dm/games/0100DE70085E8000/patches.py`) is GPL-3.0-or-later**, as it
+builds on the shared `dm/host/android/wide_shape.h`. Its game sites (ULocalPlayer::CalcSceneView's rect aspect division and constrained-camera horizontal scale division) were found by
+disassembly of the game's own `main` here. It lives under `dm/host/android/` so the Mac and iPhone builds do not include it.
+
 **The optional Pokopia world-camera correction is GPL-3.0-or-later.**
 [`dm/host/android/pkp_aspect.c`](../dm/host/android/pkp_aspect.c) adapts the camera/FOV handling in
 [`runtime/games/pkp/render/pkp_aspect.cpp`](https://github.com/Dittobyte/Recompia/blob/75dae2f2ccdada74e6b8ba12ea7de30560a84221/runtime/games/pkp/render/pkp_aspect.cpp)

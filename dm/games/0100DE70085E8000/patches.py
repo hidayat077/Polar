@@ -1,6 +1,7 @@
 # Outlast 2 (0100DE70085E8000): the rewriter's patches of this game's own builds. dm/tools/patch_nso.py loads every profile's patches.py and applies those of a module's NSO build ID;
 # CUTS, OBS and FRAME_STEP as described there ("Registered patches"). Patches of Nintendo SDK module builds are in dm/tools/sdk_patches.py
 _OBS_UE_MALLOC = 21   # OBS_UE_MALLOC in dm/host/dm.h
+_OL2_WIDE = 44        # OBS_OL2_WIDE in dm/host/dm.h
 
 CUTS = {
   # Outlast 2 1.0.0 (v0) main: the engine's UE3 allocator vtable is main+0x34cbda0 (25 slots, 32-bit sizes, FMallocAnsi layout:
@@ -59,6 +60,19 @@ CUTS = {
 OBS = {
   'f18acda7a11cb2875beda73d69d915a1': [
     (0xf66374, _OBS_UE_MALLOC | 0 << 8, 'f9000100', 'GMalloc setup: str x0, [x8] stores the 8-byte allocator object; x0 is the object (hle_uemalloc.c obj_made)'),
+    # Outlast 2 1.0.0 main: the view follows a picture wider than 16:9 (Game settings > Aspect ratio /
+    # Screen shape; dm/host/android/ol2_wide.c, GPL-3.0-or-later). Two observation gates in
+    # ULocalPlayer::CalcSceneView (main+0x760b1c), which builds the view and projection matrices each
+    # frame: kind 0 on the default arm's rect aspect division at main+0x761100 (`fdiv s0,s0,s1`, rect
+    # width/height from the view rect fractions times the viewport size; the divisor register in bits
+    # 0-4 is adjusted so the ratio becomes the picture's when it is the frame's), and kind 1 on the
+    # constrained arm's horizontal scale division at main+0x7611b4 (`fdiv s12,s1,s0`, 1.0/tan; the
+    # dividend in bits 0-4 is scaled by 16:9 over the picture's when the custom aspect still in s10 --
+    # the field at camera+0x274 -- is the frame's). Both words are position independent and checked by
+    # the rewriter. Only when DM_VK_PICTURE_ASPECT is wider than 16:9; fov and every other derived
+    # value keep their shipped form (Hor+).
+    (0x761100, _OL2_WIDE | 1 << 8, '1e211800', 'view rect aspect division (fdiv s0,s0,s1, rect width/height); divisor s1 adjusted so the ratio becomes the picture shape'),
+    (0x7611b4, _OL2_WIDE | 1 << 8 | 1 << 13, '1e20182c', 'constrained camera horizontal scale division (fdiv s12,s1,s0, 1.0/tan); dividend s1 scaled when the custom aspect in s10 is the frame shape'),
   ],
 }
 
@@ -71,4 +85,9 @@ BINDING = [
      'now': 'build', 'goal': 'game', 'purpose': 'frame rate',
      'why': "UE3's own limiter and the Switch RHI's present paths in this build: appUpdateTimeAndHandleMaxTickRate sleeps out 1/GetMaxTickRate, UGameEngine::GetMaxTickRate returns the MaxTickRate config float at +0x814 while GSystemSettings+0x468 enables limiting (else 0), and both present paths ask nvnWindowSetPresentInterval for 2 on the normal path (1 only on the fullscreen-movie branch); the tick delta is real elapsed time, so 60 keeps the game speed, with no fixed 1/30 step to halve. 60 fps is also the profile's present_interval display + fps_limit 60 in game.tsv",
      'checked': 'disassembled UGameEngine::GetMaxTickRate (main+0x6203fc), appUpdateTimeAndHandleMaxTickRate (+0xf683b4, the GetMaxTickRate virtual at vtable +0x278 and its sleep path), FEngineLoop::Tick (+0xf6aa50: the delta comes from real time and the 0.75/0.25 block only maintains GAverageMS/GAverageFPS), FSwitchNVNViewport::PresentBackBuffer (+0xf465a8) and FSwitchNVNRHI::EndDrawingViewport (+0xf46844), and the NVN CPP slot uses (nvn_slots_got.py on nvnLoadCPPProcs: the builder present-interval setter has no use sites, get/set are used only in those two present blocks) in 1.0.0 main f18acda7a11cb2875beda73d69d915a1. On-device check pending'},
+    {'what': 'view aspect: the view follows a picture wider than 16:9 (Game settings > Aspect ratio / Screen shape)',
+     'now': 'build', 'goal': 'game', 'purpose': 'rendering',
+     'why': 'ULocalPlayer::CalcSceneView (main+0x760b1c) builds the projection matrix each frame in two arms: the default arm divides the view rect width/height at main+0x761100 and scales x by (1.6/aspect)/tan (divisions at main+0x761110/+0x76111c), the constrained arm (PlayerCamera flag at camera+0x26c bit 1) scales x by 1.0/tan at main+0x7611b4 and y by the custom aspect at camera+0x274; the gates adjust only the aspect division divisor and the sx dividend on a frame ratio, so fov and the clip planes keep their shipped form (Hor+, the vertical field kept)',
+     'blocked': 'one build on hand; the divisions could be found by function fingerprint (ULocalPlayer::CalcSceneView\'s rect aspect fdiv feeding the two tanf projection arms)',
+     'checked': 'disassembled in 1.0.0 main f18acda7a11cb2875beda73d69d915a1, read in place from the user .nup (the module\'s own dynsyms name ULocalPlayer::CalcSceneView at main+0x760b1c and the tanf calls at main+0x76110c/+0x761118/+0x7611ac/+0x7611bc): the view rect fractions (this+0xb0..0xbc times the GetSizeX/GetSizeY virtuals), the default arm (aspect fdiv at main+0x761100, sx/sy divisions at main+0x761110/+0x76111c, the 1.6 literal at 0x2cf42c4) and the constrained arm (PlayerCamera at [[this+0x70]+0x460], flag byte +0x26c bit 1, sx division at main+0x7611b4, custom aspect field +0x274 in s10, sy division at main+0x7611c0); AOLHero::UpdateFOV\'s own aspect compensation (Utils::GetAspectRatio through its narrower-than-16:9 branch) read and left ungated, as it does nothing wider than 16:9. On-device check pending'},
 ]
