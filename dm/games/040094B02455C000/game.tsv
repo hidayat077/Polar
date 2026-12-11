@@ -1,0 +1,36 @@
+# MOUSE P.I. For Hire (Fumi Games, Switch 2 update v458752): Unity 6000.3.13f1 IL2CPP, NVN, Wwise. See README.md.
+# Profile made from a survey of the user's own .nup (read in place, no extraction of the RomFS); Android bring-up is still open.
+
+# ---- Identity ----
+title_id	040094B02455C000
+program_id	040094B02455C000
+
+# ---- App ----
+name	MOUSE P.I. For Hire
+ipa	MOUSEPIForHire.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+# The .nup holds one standalone update package (v458752) and no control data or base package, so the display version is not in it (the player's build string reads NintendoSwitch2Production-1.2.2...-Cert-Submission-1.2.2-patch); the version stands in, as Persona 3 Reload's profile writes it.
+build	v458752	v458752	main=bf453c0d862d3629012d027e04c0957c	subsdk0=7d98817943ff2266943b42d169ddf576	sdk=a7c2bf20edbf09bfbb4deee8913d7935
+package	v458752
+shader_versions	v458752
+
+# ---- Files ----
+# every module main imports from; rtld is replaced by the host
+modules	main subsdk0 sdk
+romfs_marker	Data/boot.config
+zip_store	.assets:.bnk:.bundle:.dat:.json:.resource:.ress:.wem:.metallib
+
+# ---- Memory ----
+# The NPDM declares 16 MB of system resource (virtual address memory) and main sets no heap (it does not import nn::os::SetMemoryHeapSize), so the survey guess's layout: a 5 GB block with a 4.375 GB alias region, where the game maps its memory itself; the sdk is built for the Switch 2 (Ounce, SDK 21.4.7), its 9 GB pool. Survey values, not measured on this game: confirm at bring-up (a heap-check run's [mem] heap line gives the request).
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0x240000000
+sys_resource	0x1000000
+
+# ---- Shader split ----
+# Unity 6000.3.13f1: the player's serialized files and bundles under Data/ hold the Switch subprograms of each Shader object, read by shader_split.py's Unity readers
+shader_groups	/Data/=data
+shader_note	MOUSE P.I. For Hire shaders (Unity 6000.3.13f1, NVN)

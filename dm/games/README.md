@@ -199,6 +199,7 @@ One row per profile; the notes are each profile's `README.md`.
 | [Monster Hunter Rise](0100B04011742000/README.md) | `0100B04011742000` | 16.0.2 | 11.4.3 | Capcom's RE Engine | NVN |
 | [Monster Sanctuary](0100A0F00DA68000/README.md) | `0100A0F00DA68000` | 2.1.0 (provisional) | 9.4.1 | Unity 2018.4.23f1 IL2CPP, FMOD | NVN |
 | [Monster Train 2](010051701FB46000/README.md) | `010051701FB46000` | 1.1.1 | 18.3.5 | Unity 2022.3.54f1 IL2CPP | NVN |
+| [MOUSE P.I. For Hire](040094B02455C000/README.md) | `040094B02455C000` | v458752 (Switch 2) | 21.4.7 (Ounce) | Unity 6000.3.13f1 IL2CPP, Wwise | NVN2 |
 | [Mortal Kombat 11](0100F2200C984000/README.md) | `0100F2200C984000` | 1.0.26 | 9.3.1 | NetherRealm's Unreal Engine 3, Wwise, Havok | NVN |
 | [My Time at Sandrock](0100B63016916000/README.md) | `0100B63016916000` | 1.4.2.0 (provisional) | 16.2.0 | Unity 2021.3.26f1 IL2CPP, Wwise | NVN |
 | [NARUTO SHIPPUDEN: Ultimate Ninja STORM 3 Full Burst](01006BB00800A000/README.md) | `01006BB00800A000` | 1.0.1 | 4.4.0 | CyberConnect2, CRIWARE | NVN |
