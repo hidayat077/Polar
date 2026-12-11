@@ -41,6 +41,12 @@ sys_resource	0x1000000
 present_interval	display
 fps_limit	60
 
+# ---- Aspect ratio ----
+# Game settings > Aspect ratio (dm/games/README.md "Aspect ratio without a variant"): a picture shape wider
+# than 16:9 that the perspective cameras follow (dm/host/android/ysx_wide.c, patches.py OBS row). Screen
+# shape (the phone window's own 19.5:9..21:9) works the same way; 16:9 and narrower stay as shipped.
+aspect	21:9
+
 # ---- Shader split ----
 # GLSLC outputs are embedded in main; the RomFS lists them in shader_list.txt and ui_shader_list.txt
 shader_groups	/vfx/=effect /ui_=layout /=other

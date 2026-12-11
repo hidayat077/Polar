@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Shared parts of the wide-picture callbacks (oot_wide.c, dkb_wide.c, mkw_wide.c, mtf_wide.c, unravel_wide.c): the picture's shape, a table of the projections already converted, and the 2D layer's squeeze.
+// Shared parts of the wide-picture callbacks (oot_wide.c, dkb_wide.c, mkw_wide.c, mtf_wide.c, unravel_wide.c, ysx_wide.c): the picture's shape, a table of the projections already converted, and the 2D layer's squeeze.
 //
 // The game draws a 16:9 frame whatever the screen; the present fits that frame into DM_VK_PICTURE_ASPECT=<w>:<h> (vka_present.c). A game's callback makes its 3D cameras use that
 // aspect (wider: Hor+, the vertical field of view stays; narrower: Vert+, the tangent of the half angle grows by (16/9) / aspect, so the horizontal reach stays) and keeps its 2D layer

@@ -123,6 +123,10 @@ adriadam10's [mkw-recomp](https://github.com/adriadam10/mkw-recomp) (MIT). It li
 builds on the shared `dm/host/android/wide_shape.h`. Its game sites (the PhyreEngine projection builder's entry and the camera aspect stores) were found by
 disassembly of the game's own `main` here. It lives under `dm/host/android/` so the Mac and iPhone builds do not include it.
 
+**The optional Ys X: Nordics camera aspect (`dm/host/android/ysx_wide.c`, with its gate in `dm/games/0100BAC01E57E000/patches.py`) is GPL-3.0-or-later**, as it
+builds on the shared `dm/host/android/wide_shape.h`. Its game site (the perspective camera's aspect store) was found by
+disassembly of the game's own `main` here. It lives under `dm/host/android/` so the Mac and iPhone builds do not include it.
+
 **The optional Pokopia world-camera correction is GPL-3.0-or-later.**
 [`dm/host/android/pkp_aspect.c`](../dm/host/android/pkp_aspect.c) adapts the camera/FOV handling in
 [`runtime/games/pkp/render/pkp_aspect.cpp`](https://github.com/Dittobyte/Recompia/blob/75dae2f2ccdada74e6b8ba12ea7de30560a84221/runtime/games/pkp/render/pkp_aspect.cpp)
