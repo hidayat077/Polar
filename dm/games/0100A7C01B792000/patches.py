@@ -425,20 +425,30 @@ def _stub_verify_offline_skins(ctx):
 
 
 # Minecraft Dungeons II 1.1.3.0 main: the views follow a picture wider than 16:9 (Game settings >
-# Aspect ratio / Screen shape; dm/host/android/mcd2_wide.c, GPL-3.0-or-later). One observation gate
-# (kind 0, the divisor register in bits 0-4): Unreal's per-view derived data is assembled by one function
-# (main+0x1a5ada0; callers at main+0x1a54ea8, main+0x1a638d4 and main+0x1d8b8ac), which computes the view
-# aspect from the view rect -- (float)(maxX-minX) / (float)(maxY-minY) of the FIntRect at source+0x380 --
-# at main+0x1a5ae84 (`fdiv s0,s0,s1`), multiplies it by the source factor at +0x1984 into output+8 and
-# builds the tan-based derived values from it (tan at main+0x1a5aed4). The gate sits on that fdiv and
-# adjusts the divisor so the ratio becomes the picture's when it is the frame's (16:9 or its 1.6
-# neighbour, in proportion), only when DM_VK_PICTURE_ASPECT is wider than 16:9; the factor and every
-# other derived value keep their shipped form (Hor+). The original word is position independent and
-# checked by the rewriter.
+# Aspect ratio / Screen shape; dm/host/android/mcd2_wide.c, GPL-3.0-or-later). Four observation gates in
+# the per-view projection setup (main+0x2963a0c, called from main+0x2964260), which builds the
+# projection matrix from the view info (fov field +0x40, aspect fields +0x58/+0x5c, constrain flag byte
+# +0x68 bit 0, mode byte +0x69) and the view (rect at view+0x120):
+#   unconstrained (the shipped cameras): the rect aspect is divided from its ints -- width/height at
+#     main+0x2963aac (`fdiv s1,s0,s1`, kind 0, divisor adjusted) and height/width at main+0x2963b28
+#     (`fdiv s8,s0,s1`, kind 1, dividend scaled) for the two axis arms -- then turned into the matrix's
+#     x/y scales at main+0x2963b58/main+0x2963b60.
+#   constrained (flag bit set): the shared projection helper (main+0x2963800) reads the aspect from the
+#     view info field at +0x5c -- 1.0/aspect at main+0x2963840 (`fdiv s0,s5,s0`, kind 2, divisor scaled)
+#     and aspect/tan at main+0x296396c (`fdiv d0,d9,d0`, kind 3, dividend scaled).
+# Each gate adjusts its register so the ratio becomes the picture's when it is the frame's (16:9 or its
+# 1.6 neighbour, in proportion), only when DM_VK_PICTURE_ASPECT is wider than 16:9; fov, the tan
+# divisions and every other derived value keep their shipped form (Hor+). The original words are
+# position independent and checked by the rewriter. (An earlier gate on this build sat on a derived-data
+# assembly at main+0x1a5ada0; the 2026-12-11 device run showed it never executed in menu or gameplay --
+# 25,500 frames with no callback log and a stretched picture -- so the gates moved here.)
 _MCD2_WIDE = 43   # OBS_MCD2_WIDE in dm/host/dm.h
 OBS = {
     'c6b32f4d3d4243ff190b082b4f6aea18': [
-        (0x1a5ae84, _MCD2_WIDE | 1 << 8, '1e211800', 'view aspect division (fdiv s0,s0,s1, view rect width/height at source+0x380); divisor s1 adjusted so the ratio becomes the picture shape'),
+        (0x2963aac, _MCD2_WIDE | 1 << 8, '1e211801', 'view rect aspect division (fdiv s1,s0,s1, width/height from the view rect at view+0x120, perspective arm); divisor s1 adjusted so the ratio becomes the picture shape'),
+        (0x2963b28, _MCD2_WIDE | 0 << 8 | 1 << 13, '1e211808', 'view rect inverse aspect division (fdiv s8,s0,s1, height/width, other axis arm); dividend s0 scaled by 16:9 over the picture shape'),
+        (0x2963840, _MCD2_WIDE | 0 << 8 | 2 << 13, '1e2018a0', 'constrained camera aspect reciprocal division (fdiv s0,s5,s0, 1.0 over the aspect field at info+0x5c); divisor s0 scaled to the picture shape'),
+        (0x296396c, _MCD2_WIDE | 9 << 8 | 3 << 13, '1e601920', 'constrained camera aspect over tan division (fdiv d0,d9,d0, aspect field in d9 over tan); dividend d9 scaled to the picture shape'),
     ],
 }
 
@@ -461,7 +471,7 @@ BINDING = [
      'why': "a bug in the game's own offline login state (UVerifyOfflineLoadoutsAreEntitledState::OnEnter omits the empty-set fallback GetAvailableCosmeticOfType uses when no PlayFab JWT is cached); located across updates via Unreal class registration"},
     {'what': 'camera aspect: the views follow a picture wider than 16:9 (Game settings > Aspect ratio / Screen shape)',
      'now': 'build', 'goal': 'game', 'purpose': 'rendering',
-     'why': 'Unreal\'s per-view derived data assembly (main+0x1a5ada0, called from the view setups at main+0x1a54ea8/+0x1a638d4/+0x1d8b8ac) computes the view aspect from the view rect FIntRect at source+0x380 (fdiv at main+0x1a5ae84), multiplies it by the source factor at +0x1984 into output+8 and builds the tan-based derived values from it; the gate adjusts only the divisor on a frame ratio, so the factor and the other derived values keep their shipped form (Hor+, the vertical field kept)',
-     'blocked': 'one build on hand; the division could be found by function fingerprint (the view rect pair and fdiv feeding the tan derived block in the view setup)',
-     'checked': 'disassembled in 1.1.3.0 main c6b32f4d3d4243ff190b082b4f6aea18, read in place from the user .nup: the per-view derived data function (main+0x1a5ada0: view rect at source+0x380, aspect fdiv at main+0x1a5ae84, factor at source+0x1984 into output+8, tan at main+0x1a5aed4) and its three callers (main+0x1a54ea8, main+0x1a638d4, main+0x1d8b8ac); the pi/180+tanf sites surveyed for other projection builders (sin/cos helpers, FOV constraint helpers, cine focal length) with no other view aspect division found. On-device check pending'},
+     'why': 'the per-view projection setup (main+0x2963a0c, called from main+0x2964260) builds the projection matrix from the view info and the view: unconstrained cameras divide the view rect (at view+0x120) width/height at main+0x2963aac (height/width at main+0x2963b28 in the other axis arm) and turn them into the x/y scales at main+0x2963b58/main+0x2963b60, constrained cameras read the aspect field at info+0x5c in the shared helper (main+0x2963800: 1.0/aspect at main+0x2963840, aspect/tan at main+0x296396c); the gates adjust only those aspect registers on a frame ratio, so fov, the tan divisions and the clip planes keep their shipped form (Hor+, the vertical field kept)',
+     'blocked': 'one build on hand; the divisions could be found by function fingerprint (the projection setup\'s rect aspect fdivs feeding the x/y scale divisions, and the helper\'s aspect field divisions)',
+     'checked': 'disassembled in 1.1.3.0 main c6b32f4d3d4243ff190b082b4f6aea18, read in place from the user .nup: the projection setup (main+0x2963a0c: mode byte at info+0x69, constrain flag at info+0x68 bit 0, rect ints at view+0x120/+0x124/+0x128/+0x12c, aspect fdivs at main+0x2963aac and main+0x2963b28, scale divisions at main+0x2963b58/main+0x2963b60) and the constrained helper (main+0x2963800: aspect field at info+0x5c, reciprocal division at main+0x2963840, aspect/tan double division at main+0x296396c). The first attempt gated a derived-data assembly at main+0x1a5ada0 (aspect fdiv at main+0x1a5ae84 from the rect at source+0x380); the 2026-12-11 device run at Screen shape 20:9 (25,500 frames in menu and gameplay) never executed it -- no callback log line and a horizontally stretched picture -- so the gates moved to the sites above. On-device check pending'},
 ]

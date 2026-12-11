@@ -137,7 +137,8 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_YSX_WIDE = 42,                                               // Ys X: Nordics (main 1.0.3): the perspective camera's aspect store to its stack parameter block (aspect in the parameter bits 0-4 register; android/ysx_wide.c)
        OBS_MCD2_WIDE = 43,                                              // Minecraft Dungeons II (main 1.1.3.0): the view aspect division (dividend in s0, divisor in the parameter bits 0-4 register; android/mcd2_wide.c)
        OBS_OL2_WIDE = 44,                                               // Outlast 2 (main 1.0.0): the view aspect division and the constrained camera's horizontal scale division (registers in the parameter bits 0-4; android/ol2_wide.c)
-       OBS_MAX = 45 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_MEW_WIDE = 45,                                               // Mewgenics (main 1.1.21220): the logical aspect divisions in the render-size fit (registers in the parameter bits 0-4; android/mew_wide.c)
+       OBS_MAX = 46 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));

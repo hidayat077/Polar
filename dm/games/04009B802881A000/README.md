@@ -36,6 +36,13 @@ Profile made from a survey of the user's own `.nup`, read in place through `dm/t
 
 Not set yet (bring-up's to find): `pad_layout` (a 2D tactics game played with a cursor; the files alone do not decide the layout).
 
+## Aspect ratio
+
+**Wider than 16:9** (not yet checked on a phone). Game settings > Aspect ratio lists 21:9 ([`game.tsv`](game.tsv) `aspect` row; Screen shape comes with it, so a 19.5:9 phone window works the same way) and sets `DM_VK_PICTURE_ASPECT`: the present fits the game's 16:9 frame into that shape, and six observation gates on main `2b5b50dd34e74ff21c7488a7507523bd` ([`patches.py`](patches.py) `OBS`, host [`dm/host/android/mew_wide.c`](../../../dm/host/android/mew_wide.c), shared parts in `wide_shape.h`) widen the logical aspect the render size is fitted at; 16:9 and any other main build run no callback, and a narrower picture is left as shipped. Wider keeps the vertical logical extent (Hor+): more of the field shows at the sides, nothing is stretched (the guest-Vulkan present aspect-fits the widened framebuffer into the phone window). Players re-Prepare once (the rewritten `main` gains the gates).
+
+- **Sites:** Nicalis' video setup fits the render size to the window (app `+0xc10`/`+0xc14`, 1920×1080) times its render scale (`+0xc18`) at the logical aspect — the window's own when the size flag at `+0xbc7` is clear, the logical size fields (`+0xbd0`/`+0xbd8`) when it is set. The fit is computed in the render-size getter (`main+0xa45920`: logical height/width at `main+0xa45978`, width/height at `main+0xa459a8`) and in the resize handler (`main+0xa43ab0`: the same pair at `main+0xa43b28`/`main+0xa43b58` for the render size, and again at `main+0xa43ba0`/`main+0xa43bdc` for the logical rect it publishes). The gates sit on those six divisions and adjust the aspect register (`d1`) so the logical aspect becomes the picture's when it is the frame's; the window size, the render scale and the scale factors keep their shipped form. The perf patch above (render scale 0.75, MSAA) is independent and unchanged.
+- **Open:** on-device look at title and gameplay (the view widening undistorted, and the fitted framebuffer aspect-fitting into the phone window without bars dominating).
+
 ## Open
 
 - Bring-up: the guest-Vulkan pass-through runs the game cleanly on device (2026-12-08, Turnip v27.0.0-R3, Snapdragon 870): `[mem] heap 6.94 GB`, SDL_GPU's probe/instance/device/swapchain all succeed, ~60 fps into gameplay (intro, title, save-data select, character select) with graphics clean. The system driver has no Vulkan 1.3 on this device (black screen), so Turnip is the only Android Vulkan path here. Touch coordinate scaling for Switch 2 (`1920×1080`) is device-verified (2026-12-08).

@@ -135,6 +135,10 @@ disassembly of the game's own `main` here. It lives under `dm/host/android/` so 
 builds on the shared `dm/host/android/wide_shape.h`. Its game sites (ULocalPlayer::CalcSceneView's rect aspect division and constrained-camera horizontal scale division) were found by
 disassembly of the game's own `main` here. It lives under `dm/host/android/` so the Mac and iPhone builds do not include it.
 
+**The optional Mewgenics logical aspect (`dm/host/android/mew_wide.c`, with its gates in `dm/games/04009B802881A000/patches.py`) is GPL-3.0-or-later**, as it
+builds on the shared `dm/host/android/wide_shape.h`. Its game sites (the render-size fit's logical aspect divisions in the getter and the resize handler) were found by
+disassembly of the game's own `main` here. It lives under `dm/host/android/` so the Mac and iPhone builds do not include it.
+
 **The optional Pokopia world-camera correction is GPL-3.0-or-later.**
 [`dm/host/android/pkp_aspect.c`](../dm/host/android/pkp_aspect.c) adapts the camera/FOV handling in
 [`runtime/games/pkp/render/pkp_aspect.cpp`](https://github.com/Dittobyte/Recompia/blob/75dae2f2ccdada74e6b8ba12ea7de30560a84221/runtime/games/pkp/render/pkp_aspect.cpp)

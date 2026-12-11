@@ -22,6 +22,12 @@ guest_vulkan	2b5b50dd34e74ff21c7488a7507523bd
 # pace at 60 fps in guest vkQueuePresentKHR (dm_fps_lock_tick) so 120 Hz panels sleep cleanly between frames
 fps_limit	60
 
+# ---- Aspect ratio ----
+# Game settings > Aspect ratio (dm/games/README.md "Aspect ratio without a variant"): a picture shape wider
+# than 16:9 that the view follows (dm/host/android/mew_wide.c, patches.py OBS rows). Screen shape (the phone
+# window's own 19.5:9..21:9) works the same way; 16:9 and narrower stay as shipped.
+aspect	21:9
+
 # ---- Files ----
 # not loaded: subsdk0 (NintendoSDK_Vulkan) and subsdk1 (NintendoSDK_OpenGL) are NVIDIA GPU drivers, never loaded (dm/games/profile_guess.py's rule); subsdk2 (NintendoSDK_movie) is not loaded, main imports nothing from it
 modules	main sdk
