@@ -30,6 +30,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `engine` | Unity QualitySettings.vSyncCount held at 1 | frame rate | gap | judgement | 1 | [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md) | an IL2CPP player registers the setter by its icall name, so the place can be found in any Unity game; holding it at 1 stays this profile's choice (its logic steps by the count) |
 | `build` → `game` | dress-up slots: an empty slot skips the call that reads its handle | race | gap | judgement | 1 | [Pokémon Shield](../../dm/games/01008DB008C2C000/README.md) | the game's own dress-up function: its four call sites can be found by the function's fingerprint in another build |
 | `build` → `game` | frame buffer scale: the scene at the window's full size instead of 80 % | rendering | gap | judgement | 1 | [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) | the game's own per-mode table entry, multiplied in at two fixed offsets; a function fingerprint of the scene setup (the two fmul after the table load) could carry it over the game's updates |
+| `build` → `game` | frame config and presenter target 30 → 60 at the four Falcom frame-config blocks (+0x2227d0/+0x2227d8, +0x22a88c, +0x22b6a8/+0x22b6ac, +0x22bc74/+0x22bc7c) | frame rate | gap | checked: disassembled all four blocks in 1.0.3 main c55f6b8aefa54324 (store to [[main+0xb402e0]+0x34] and presenter +0xd8 call in each; the per-scene block skips title/logo scenes by name); the menu block and logo arg are the sites of StevensND's hardware-tested 60 fps mod for this build, and FPSLocker Warehouse marks this build's dynamic-resolution, gameplay-speed and UI-speed issues solved. On-device check pending | 1 | [Ys X: Nordics](../../dm/games/0100BAC01E57E000/README.md) | the game's own boilerplate frame-config blocks in its engine-init, logo, menu/gameplay and per-scene setup functions: each stores 30 to the frame config's +0x34 field (minimum delta and dynamic-resolution target) and passes 30 to the presenter; 60 fps is the profile's present_interval display + fps_limit 60 in game.tsv |
 | `build` → `game` | frame limiter 30 → 60 fps and the 1/60 update step | frame rate | gap | judgement | 1 | [DARK SOULS: REMASTERED](../../dm/games/01004AB00A260000/README.md) | the game's own limiter constant and fixed step |
 | `build` → `game` | frame limiter spin: its branch back cut | frame rate | gap | judgement | 1 | [Need For Speed™ Hot Pursuit Remastered](../../dm/games/010029B0118E8000/README.md) | the engine's own spin limiter; a function-matched rule could carry it over the game's updates |
 | `build` → `game` | frame step floor 2 → 1 vsync, and its frame step | frame rate | gap | judgement | 1 | [Paper Mario: The Thousand-Year Door](../../dm/games/0100ECD018EBE000/README.md) | the game's own clock floor and step; MATCH_CUTS and MATCH_FRAME_STEP could carry the cut and the stub, both near the step's function (main+0x2e7750; one function not checked yet) |
@@ -156,6 +157,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Unravel Two](#unravel-two) | 3 | 0 | 3 | 0 | 0 | `build` → `game` ×2 |
 | [Xenoblade Chronicles 3](#xenoblade-chronicles-3) | 6 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Xenoblade Chronicles X: Definitive Edition](#xenoblade-chronicles-x-definitive-edition) | 6 | 0 | 1 | 1 | 0 | `game` ×2 |
+| [Ys X: Nordics](#ys-x-nordics) | 7 | 0 | 0 | 0 | 0 | `build` → `game` |
 
 ## Games
 
@@ -1017,6 +1019,21 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0xbabf1c`: first arena stored capacity: 512 MB + 128 KB
 - **function-matched** (`main` of builds without CUTS): Monolith malloc region and first arena: 2 functions, 6 cuts
 - **function-matched stub** (`main` of builds without STUBS): camera angular integration uses elapsed time: a function of 0xadc bytes, `+0x1ec` in it; native frame targets require the complete correction
+
+### Ys X: Nordics
+
+[Ys X: Nordics](../../dm/games/0100BAC01E57E000/README.md), `0100BAC01E57E000`, [patches.py](../../dm/games/0100BAC01E57E000/patches.py).
+
+- **`build` → `game`**, frame rate, gap, checked: disassembled all four blocks in 1.0.3 main c55f6b8aefa54324 (store to [[main+0xb402e0]+0x34] and presenter +0xd8 call in each; the per-scene block skips title/logo scenes by name); the menu block and logo arg are the sites of StevensND's hardware-tested 60 fps mod for this build, and FPSLocker Warehouse marks this build's dynamic-resolution, gameplay-speed and UI-speed issues solved. On-device check pending: frame config and presenter target 30 → 60 at the four Falcom frame-config blocks (+0x2227d0/+0x2227d8, +0x22a88c, +0x22b6a8/+0x22b6ac, +0x22bc74/+0x22bc7c). The game's own boilerplate frame-config blocks in its engine-init, logo, menu/gameplay and per-scene setup functions: each stores 30 to the frame config's +0x34 field (minimum delta and dynamic-resolution target) and passes 30 to the presenter; 60 fps is the profile's present_interval display + fps_limit 60 in game.tsv
+
+- **1.0.3 `main`** `c55f6b8a…` ([patches.py:17](../../dm/games/0100BAC01E57E000/patches.py#L17))
+  - cut `+0x2227d0`: engine init frame config: mov w9, #30 → mov w9, #60 (stored to config+0x34, the minimum-delta/dynamic-resolution target)
+  - cut `+0x2227d8`: engine init presenter: mov w1, #30 → mov w1, #60 (argued to the presenter +0xd8 call)
+  - cut `+0x22a88c`: Falcom logo presenter: mov w1, #30 → mov w1, #60 (argued to the presenter +0xd8 call; its w9 store stays as in StevensND's mod)
+  - cut `+0x22b6a8`: menu/gameplay frame config: mov w9, #30 → mov w9, #60 (stored to config+0x34; the speedup fix)
+  - cut `+0x22b6ac`: menu/gameplay presenter: mov w1, #30 → mov w1, #60 (argued to the presenter +0xd8 call)
+  - cut `+0x22bc74`: per-scene frame config: mov w9, #30 → mov w9, #60 (stored to config+0x34; the applier skips this block for title/logo scenes)
+  - cut `+0x22bc7c`: per-scene presenter: mov w1, #30 → mov w1, #60 (argued to the presenter +0xd8 call)
 
 ## SDK cuts
 

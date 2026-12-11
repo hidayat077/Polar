@@ -34,6 +34,13 @@ mem_stack	0x10000000
 app_pool	0xCD500000
 sys_resource	0x1000000
 
+# ---- Frame rate ----
+# Falcom's frame-config blocks ask for 30 fps (config field + presenter arg); patches.py asks for 60 at those sites.
+# The game steps by elapsed time with a minimum delta from that field, so follow the display ticks and leave the
+# rate to the host's frame limit, 60 by default (lower caps keep the speed).
+present_interval	display
+fps_limit	60
+
 # ---- Shader split ----
 # GLSLC outputs are embedded in main; the RomFS lists them in shader_list.txt and ui_shader_list.txt
 shader_groups	/vfx/=effect /ui_=layout /=other
