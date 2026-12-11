@@ -466,7 +466,7 @@ enum { SHP_MAX = 1024 };
 enum { SHK_ADDR, SHK_BUFOBJ, SHK_TEX, SHK_MAP, SHK_VBUF, SHK_IBUF, SHK_UBO, SHK_SSBO, SHK_IND, SHK_COPY, SHK_UPDATE, SHK_CLEAR, SHK_REPORT, SHK_XFB, SHK_COND, SHK_N };
 static const char *const g_shk_name[SHK_N] = {"the pool's address", "a buffer object", "a texture", "a virtual pool mapping", "a vertex buffer", "an index buffer", "a uniform buffer",
                                               "a storage buffer", "indirect arguments", "a copy", "a uniform update", "a buffer clear", "a report", "transform feedback", "conditional render"};
-typedef struct { const pool_t *p; uint64_t gen, size, nuse, buse; uint32_t flags, kinds, data; uint8_t pend, bltex; uint64_t blcov; } shp_info;   // kinds: the kinds of use seen (bits); data: a data use placed it (gate 0); pend: a unified pool's address was taken while deferred, place it at the next submit (shp_place_pending); bltex/blcov: bytes of block-linear textures initialized over it (read on the CPU: they need no placed memory — bltex set, and pend cleared, only once they cover the whole pool)
+typedef struct { const pool_t *p; uint64_t gen, size, nuse, buse; uint32_t flags, kinds, data; uint8_t pend, bltex; uint64_t blmask; } shp_info;   // kinds: the kinds of use seen (bits); data: a data use placed it (gate 0); pend: a unified pool's address was taken while deferred, place it at the next submit (shp_place_pending); bltex/blmask: the 64-slice union of block-linear textures initialized over it (slice s covers the pool's s-th sixty-fourth; read on the CPU: they need no placed memory — bltex set, and pend cleared, only once blmask is full)
 static _Atomic uint64_t g_shp_lo[SHP_MAX], g_shp_hi[SHP_MAX];   // sorted by lo
 static shp_info g_shp[SHP_MAX];                                  // (under g_shp_mu)
 static _Atomic int g_shp_n; static _Atomic uint32_t g_shp_seq; static pthread_mutex_t g_shp_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -589,10 +589,22 @@ static void shp_pend_clear(uint64_t a) {
     pthread_mutex_unlock(&g_shp_mu);
 }
 static void shp_mark_bltex(uint64_t a, uint64_t len) {
+    if (!len) return;
     pthread_mutex_lock(&g_shp_mu); shp_info *e = shp_ent(a);
-    if (e) {
-        e->blcov = (len >= e->size || e->blcov >= e->size - len) ? e->size : e->blcov + len;   // (capped sum of block-linear texture bytes; a sum, not a union: reused ranges count again — exact-full is v1, on-demand placement in ssbo_desc is the backstop)
-        if (e->blcov >= e->size) { e->bltex = 1; if (e->pend) { e->pend = 0; atomic_fetch_sub(&g_shp_pend_n, 1); } }   // (only a fully textured pool is CPU-only: a partly textured one keeps pend and places whole at the submit — its uncovered part may hold raw-pointer buffers no command names)
+    if (e && e->size) {
+        uint64_t base = atomic_load_explicit(&g_shp_lo[e - g_shp], memory_order_relaxed);   // the pool's base, from its table entry
+        uint64_t end = a + len; if (end < a) end = UINT64_MAX;   // (a range wrapping past the top runs to the pool's end)
+        uint64_t lo = a < base ? base : a, hi = end < base + e->size ? end : base + e->size;   // [a, a+len) clamped to [base, base + size)
+        if (lo < hi) {
+            uint64_t off0 = lo - base, off1 = hi - base;   // the covered span [off0, off1) of the pool
+            // Slices s0..s1 of the 64 equal slices over [0, size): s0 from the span's first byte, s1 from its last
+            // (off1*64-1)/size, so a pool smaller than 64 bytes still reaches its last slices (a byte there spans
+            // several slices) and a texture smaller than a slice marks the slice it touches. __uint128_t: off*64
+            // cannot overflow whatever the pool size.
+            uint64_t s0 = (uint64_t)((__uint128_t)off0 * 64 / e->size), s1 = (uint64_t)(((__uint128_t)off1 * 64 - 1) / e->size);
+            e->blmask |= s1 >= 63 ? ~0ull << s0 : ((1ull << (s1 + 1)) - 1) & (~0ull << s0);   // a union: a range initialized again over the same bytes adds nothing (a sum would reach size over repeated allocations and drop pend over a part no texture covers)
+        }
+        if (e->blmask == UINT64_MAX) { e->bltex = 1; if (e->pend) { e->pend = 0; atomic_fetch_sub(&g_shp_pend_n, 1); } }   // (only a fully textured pool is CPU-only: a partly textured one keeps pend and places whole at the submit — its uncovered part may hold raw-pointer buffers no command names, which no descriptor use reaches ssbo_desc to catch)
     }
     pthread_mutex_unlock(&g_shp_mu);
 }

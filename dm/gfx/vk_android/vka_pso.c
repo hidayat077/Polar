@@ -347,7 +347,7 @@ static _Atomic int g_mono_dirty;
 // SPIR-V runtime patcher salt mixed into pipeline-cache keys (GPL, delta retype, monolithic) so that
 // a patcher change (e.g. DM_VK_SAFE_FLOAT / DM_VK_SAFE_FDIV) invalidates old unpatched binaries
 // without requiring DM_VK_PCACHE=0. Bump SPV_PATCHER_VERSION when the patcher's rewrite rules change.
-#define SPV_PATCHER_VERSION 9u
+#define SPV_PATCHER_VERSION 10u
 static uint64_t g_spv_cache_salt;
 static uint64_t spv_cache_salt(void) {
     if (!g_spv_cache_salt) {
@@ -361,6 +361,8 @@ static uint64_t spv_cache_salt(void) {
           uint32_t bits; memcpy(&bits, &f, 4); s ^= (uint64_t)bits << 5; }   // DM_VK_SANITIZE_MAX mixed in
         s ^= (uint64_t)(!!VKA_ENV("DM_VK_REMAP_HIGH_LOC", V.driver_id == VK_DRIVER_ID_MESA_TURNIP)) << 6;   // DM_VK_REMAP_HIGH_LOC mixed in
         s ^= (uint64_t)(!!VKA_ENV("DM_VK_BARY_FALLBACK", !V.has_fragment_barycentric)) << 7;   // DM_VK_BARY_FALLBACK mixed in
+        s ^= (uint64_t)(!!VKA_ENV("DM_VK_SNAP_CLAMP", 1)) << 37;   // DM_VK_SNAP_CLAMP mixed in (bit 37: above DM_VK_SANITIZE_MAX's <<5 field, bits 5..36); vka_spv_snap_clamp runs at vkCreateShaderModule time (csm_pfb)
+        s ^= (uint64_t)(!!VKA_ENV("DM_VK_POOL_FB_ELECT", 1)) << 38;   // DM_VK_POOL_FB_ELECT mixed in (bit 38, likewise free); vka_tex_pfb_flags reads it when a module is made
         g_spv_cache_salt = s;
     }
     return g_spv_cache_salt;

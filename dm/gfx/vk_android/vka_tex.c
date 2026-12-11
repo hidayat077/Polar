@@ -3538,7 +3538,7 @@ static int pfb_avail(void) {
 unsigned vka_tex_pfb_flags(void) {
     if (!pfb_avail()) return 0;
     unsigned fl = (V.vstores ? VKA_PFB_VTX_STORES : 0u) | (VKA_ENV("DM_VK_POOL_FB_EARLY", 1) ? VKA_PFB_EARLY : 0u);
-    // Subgroup-elected feedback for compute shaders (vka_spv_pool_fb): one lane per subgroup reports a uniform pool index instead of every lane loading and maybe atomically OR-ing the bitmap (DM_VK_POOL_FB_ELECT, live, default 1)
+    // Subgroup-elected feedback for compute shaders (vka_spv_pool_fb): one lane per subgroup reports a uniform pool index instead of every lane loading and maybe atomically OR-ing the bitmap (DM_VK_POOL_FB_ELECT, restart, default 1: read here, when a module is made)
     if (VKA_ENV("DM_VK_POOL_FB_ELECT", 1) != 0 && (V.subgroup_stages & VK_SHADER_STAGE_COMPUTE_BIT) &&
         (V.subgroup_ops & VK_SUBGROUP_FEATURE_BASIC_BIT) && (V.subgroup_ops & VK_SUBGROUP_FEATURE_VOTE_BIT) &&
         !vka_shader_sg_one(DMSH_VK_STAGE_CS))

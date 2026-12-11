@@ -54,7 +54,8 @@ typedef struct {
 typedef int (*vka_read_fn)(void *ctx, uint64_t addr, void *out, size_t n);
 
 #define VKA_WALK_REFUSE (-1)
-// An array of handles in a uniform buffer (TEX_UBO / SAMP_UBO, count > 1; BindlessToArray): element k is the handle at the array's base + 8k, as nvn_mtl.m fills it.
+// An array of handles in a uniform buffer (TEX_UBO / SAMP_UBO, count > 1; BindlessToArray): element k is the handle at the array's base + 8k, as nvn_mtl.m fills it —
+// except a separate-handle TEX_UBO's sampler word, the handle OR's fixed second operand, shared by every element (vka_walk's TEX_UBO case).
 // 1 (default) = so; 0 = every element from the base (the old walk; DM_VK_TEXU_ELEM=0, live, for A/B). Set by the replay (vka_draw.c walk_all)
 extern int vka_texu_elem;
 // A separate-handle TEX_UBO (SAMP_UBO half) whose texture word reads 0 falls back to the sampler word for its texture ID (and vice versa):

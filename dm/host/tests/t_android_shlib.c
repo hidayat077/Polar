@@ -298,6 +298,29 @@ static void test_walk(void) {
         ns = vka_walk(&s, 1, &es, &sw, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
         CHECK(ns == 1 && r[0].what == VKA_R_NULL && r[0].tid == 0, "tex_ubo unbound stays unbound: %d what %d tid %d", ns, r[0].what, r[0].tid);
     }
+    // A separate-handle TEX_UBO array (count > 1, BindlessToArray type 1): element k is the texture word at off + 8k,
+    // but the sampler word is one fixed word shared by every element (the OR's constant operand, packed second), so
+    // soff must not shift with k — shifting it reads the words past the shared sampler word (the poison samplers at
+    // soff + 8 and soff + 16 here) as samplers 61/62 for elements 1/2
+    {
+        dmsh_vk_bind arr = {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 259, .count = 3, .reg = 0, .off = 0xa0, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 0, .soff = 0xc0, .dim = 1};
+        dmsh_vk_entry ea2 = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};
+        uint32_t tw[3] = {41, 42, 43}, swd = 51u << 20, poison[2] = {61u << 20 | 99, 62u << 20 | 98}, zero = 0;
+        for (int k = 0; k < 3; k++) memcpy(g_mem + 0xa0 + 8 * k, &tw[k], 4);
+        memcpy(g_mem + 0xc0, &swd, 4); memcpy(g_mem + 0xc8, &poison[0], 4); memcpy(g_mem + 0xd0, &poison[1], 4);
+        int na2 = vka_walk(&s, 1, &ea2, &arr, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(na2 == 3 && r[0].tid == 141 && r[0].sid == 251 && r[1].tid == 142 && r[1].sid == 251 && r[1].elem == 1 && r[2].tid == 143 && r[2].sid == 251 && r[2].elem == 2,
+              "tex_ubo array: one shared sampler word for every element: %d, %d/%d %d/%d %d/%d", na2, r[0].tid, r[0].sid, r[1].tid, r[1].sid, r[2].tid, r[2].sid);
+        vka_texu_swap = 0;   // the normal packing does not rely on the fallback: the same bindings with the swap off
+        na2 = vka_walk(&s, 1, &ea2, &arr, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(na2 == 3 && r[1].tid == 142 && r[1].sid == 251 && r[2].tid == 143 && r[2].sid == 251, "tex_ubo array, swap off: %d, %d/%d %d/%d", na2, r[1].tid, r[1].sid, r[2].tid, r[2].sid);
+        vka_texu_swap = 1;
+        memcpy(g_mem + 0xa8, &zero, 4);   // an empty element: no texture word at off + 8, and the shared sampler word has no texture ID to fall back to
+        na2 = vka_walk(&s, 1, &ea2, &arr, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(na2 == 3 && r[0].tid == 141 && r[0].sid == 251 && r[1].what == VKA_R_NULL && r[2].tid == 143 && r[2].sid == 251,
+              "tex_ubo array, empty element stays unbound: %d, %d/%d what %d, %d/%d", na2, r[0].tid, r[0].sid, r[1].what, r[2].tid, r[2].sid);
+        memcpy(g_mem + 0xa8, &tw[1], 4);
+    }
     // A storage buffer off the device's alignment is refused (SHADERS.md open problem 2)
     dmsh_vk_bind un = {.kind = DMSH_VK_KIND_SBUF, .desc = 7, .binding = 256, .count = 1, .reg = 4};
     dmsh_vk_entry e1 = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};

@@ -91,8 +91,17 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
                     // sampler word is in c[2]'s sampler table; for a game's own uniform buffer (e.g. UE4 deferred shaders' c16
                     // GBuffer handles, all sharing the sampler word's offset) the record arrives swapped: off names the sampler
                     // word, soff the texture word. Read both words once and fall back to each other for whichever ID is missing.
+                    // An array (count > 1) is a BindlessToArray texture array: element k is the indexed primary load at
+                    // off + 8k, while the sampler word is the other operand of the handle's OR — a constant offset the
+                    // translator packs second (BindlessToArray.cs PackOffsets(0, secondary, SeparateSamplerHandle);
+                    // decode_ubo_tex type 1), shared by every element like SAMP_C2A's sampler word in samp_of. So soff does
+                    // not shift with k (shifting it read the words past the shared sampler word as other samplers). The
+                    // swapped packing above is BindlessElimination's static path (count 1, where ubo_elem is 0 either
+                    // way), never an array's: BindlessToArray always packs the indexed load first. A combined handle
+                    // (same reg/off, the else branch) and a standalone SAMP_UBO array do shift: there the sampler sits
+                    // in the element's own word/table.
                     uint32_t w0 = (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx);
-                    uint32_t w1 = (uint32_t)ubo_word(s, st, b->sreg, b->soff + ubo_elem(b, k), 4, rd, ctx);
+                    uint32_t w1 = (uint32_t)ubo_word(s, st, b->sreg, b->soff, 4, rd, ctx);
                     tid = ubo_tex_id(s, w0); sid = ubo_samp_id(s, w1);
                     if (vka_texu_swap) { if (!tid) tid = ubo_tex_id(s, w1); if (!sid) sid = ubo_samp_id(s, w0); }
                 } else {

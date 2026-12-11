@@ -1205,7 +1205,9 @@ int main(void) {
             EXPECT("shader pools: the taken address leaves it pending for the next submit", 1, atomic_load(&g_shp_pend_n));
             shp_mark_bltex((uint64_t)(uintptr_t)shm2, sizeof shm2 / 2);
             EXPECT("shader pools: partial block-linear coverage keeps it pending", 1, atomic_load(&g_shp_pend_n));
-            shp_mark_bltex((uint64_t)(uintptr_t)shm2, sizeof shm2 / 2);
+            shp_mark_bltex((uint64_t)(uintptr_t)shm2, sizeof shm2 / 2);   // (the same half again: coverage is a union, not a sum — a range re-initialized over the same bytes must not count twice towards full)
+            EXPECT("shader pools: the same half again keeps it pending", 1, atomic_load(&g_shp_pend_n));
+            shp_mark_bltex((uint64_t)(uintptr_t)shm2 + sizeof shm2 / 2, sizeof shm2 / 2);
             EXPECT("shader pools: full block-linear coverage clears the pending placement", 0, atomic_load(&g_shp_pend_n));
             shp_place_pending();
             EXPECT("shader pools: the submit drains the pending placement", 0, atomic_load(&g_shp_pend_n));
