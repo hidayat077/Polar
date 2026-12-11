@@ -34,6 +34,13 @@ mem_stack	0x10000000
 app_pool	0xCD500000
 sys_resource	0x1000000
 
+# ---- Frame rate ----
+# 60 fps (30 on the Switch): patches.py raises UE3's MaxTickRate to 60 and asks
+# present interval 1; present_interval display + fps_limit 60 keep the host
+# presenting every display tick at up to 60.
+present_interval	display
+fps_limit	60
+
 # ---- Shader split ----
 shader_groups	/OLGame/=olgame /.nrr/=nrr
 shader_note	Outlast 2 shaders (Unreal Engine 3, SDK 4 LZ4 caches and cooked packages)
