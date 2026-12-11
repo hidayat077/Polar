@@ -51,3 +51,9 @@ tex_dyn_slots	on
 # interval the host writes (found by name, dm/tools/ue_cvar.py) is all 60 and 120 need. The same walk at 30, 60 and 120 ends at the same spot; the user judged the speed right at 120 (README.md)
 fps_target	60
 fps_max	120
+
+# ---- Aspect ratio ----
+# Game settings > Aspect ratio (dm/games/README.md "Aspect ratio without a variant"): a picture shape wider
+# than 16:9 that the views follow (dm/host/android/mcd2_wide.c, patches.py OBS row). Screen shape (the phone
+# window's own 19.5:9..21:9) works the same way; 16:9 and narrower stay as shipped.
+aspect	21:9

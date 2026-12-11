@@ -711,6 +711,10 @@ run: $(B)/t_ysx_wide
 $(B)/t_ysx_wide: t_ysx_wide.c ../android/ysx_wide.c ../android/wide_shape.h ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_ysx_wide.c -lm -pthread
 
+run: $(B)/t_mcd2_wide
+$(B)/t_mcd2_wide: t_mcd2_wide.c ../android/mcd2_wide.c ../android/wide_shape.h ../hle.h ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_mcd2_wide.c -lm -pthread
+
 run: $(B)/t_oot_wide
 $(B)/t_oot_wide: t_oot_wide.c ../android/oot_wide.c ../android/wide_shape.h ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_oot_wide.c -lm -pthread

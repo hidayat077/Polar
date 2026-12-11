@@ -424,6 +424,24 @@ def _stub_verify_offline_skins(ctx):
     ctx.put(site, [B(site, stub)], 'offline skins: skip Valorie reset when dynamic entitlements set is empty')
 
 
+# Minecraft Dungeons II 1.1.3.0 main: the views follow a picture wider than 16:9 (Game settings >
+# Aspect ratio / Screen shape; dm/host/android/mcd2_wide.c, GPL-3.0-or-later). One observation gate
+# (kind 0, the divisor register in bits 0-4): Unreal's per-view derived data is assembled by one function
+# (main+0x1a5ada0; callers at main+0x1a54ea8, main+0x1a638d4 and main+0x1d8b8ac), which computes the view
+# aspect from the view rect -- (float)(maxX-minX) / (float)(maxY-minY) of the FIntRect at source+0x380 --
+# at main+0x1a5ae84 (`fdiv s0,s0,s1`), multiplies it by the source factor at +0x1984 into output+8 and
+# builds the tan-based derived values from it (tan at main+0x1a5aed4). The gate sits on that fdiv and
+# adjusts the divisor so the ratio becomes the picture's when it is the frame's (16:9 or its 1.6
+# neighbour, in proportion), only when DM_VK_PICTURE_ASPECT is wider than 16:9; the factor and every
+# other derived value keep their shipped form (Hor+). The original word is position independent and
+# checked by the rewriter.
+_MCD2_WIDE = 43   # OBS_MCD2_WIDE in dm/host/dm.h
+OBS = {
+    'c6b32f4d3d4243ff190b082b4f6aea18': [
+        (0x1a5ae84, _MCD2_WIDE | 1 << 8, '1e211800', 'view aspect division (fdiv s0,s0,s1, view rect width/height at source+0x380); divisor s1 adjusted so the ratio becomes the picture shape'),
+    ],
+}
+
 MATCH_STUBS = {'main': [
     {
         'name': 'offline skin verification skips empty entitlement set',
@@ -441,4 +459,9 @@ BINDING = [
     {'what': 'offline skin verification skips empty entitlement set', 'now': 'game', 'goal': 'game', 'purpose': 'runtime',
      'checked': '1.1.3.0 (v131072) main: UVerifyOfflineLoadoutsAreEntitledState::OnEnter, UEntitledCosmeticsFunctionLibrary::GetAvailableCosmeticOfType, UDynamicEntitlementsHandlerSubsystem::HasEntitlement and offline login graphs verified by disassembly and NSO rewrite (2026-12-03)',
      'why': "a bug in the game's own offline login state (UVerifyOfflineLoadoutsAreEntitledState::OnEnter omits the empty-set fallback GetAvailableCosmeticOfType uses when no PlayFab JWT is cached); located across updates via Unreal class registration"},
+    {'what': 'camera aspect: the views follow a picture wider than 16:9 (Game settings > Aspect ratio / Screen shape)',
+     'now': 'build', 'goal': 'game', 'purpose': 'rendering',
+     'why': 'Unreal\'s per-view derived data assembly (main+0x1a5ada0, called from the view setups at main+0x1a54ea8/+0x1a638d4/+0x1d8b8ac) computes the view aspect from the view rect FIntRect at source+0x380 (fdiv at main+0x1a5ae84), multiplies it by the source factor at +0x1984 into output+8 and builds the tan-based derived values from it; the gate adjusts only the divisor on a frame ratio, so the factor and the other derived values keep their shipped form (Hor+, the vertical field kept)',
+     'blocked': 'one build on hand; the division could be found by function fingerprint (the view rect pair and fdiv feeding the tan derived block in the view setup)',
+     'checked': 'disassembled in 1.1.3.0 main c6b32f4d3d4243ff190b082b4f6aea18, read in place from the user .nup: the per-view derived data function (main+0x1a5ada0: view rect at source+0x380, aspect fdiv at main+0x1a5ae84, factor at source+0x1984 into output+8, tan at main+0x1a5aed4) and its three callers (main+0x1a54ea8, main+0x1a638d4, main+0x1d8b8ac); the pi/180+tanf sites surveyed for other projection builders (sin/cos helpers, FOV constraint helpers, cine focal length) with no other view aspect division found. On-device check pending'},
 ]

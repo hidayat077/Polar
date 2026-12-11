@@ -44,6 +44,13 @@ No host rule is specific to this game. The one game-specific rewriter patch in [
 - [A shader build leaves a file per shader output while it runs or after a stop](https://github.com/seedds/nxnative/blob/main/docs/reference/packing.md#a-shader-build-leaves-a-file-per-shader-output-while-it-runs-or-after-a-stop): measured here, its 61,655 library files the same under the new chain
 - [Writes beside a packaged texture in a shared host page](../../../docs/reference/nvn-objects.md#writes-beside-a-packaged-texture-in-a-shared-host-page): after GPU stores into packaged textures' storage, 17 small textures were uploaded again by writes beside them, until the stores wrote their edge bytes too
 
+## Aspect ratio
+
+**Wider than 16:9** (not yet checked on a phone). Game settings > Aspect ratio lists 21:9 ([`game.tsv`](game.tsv) `aspect` row; Screen shape comes with it, so a 19.5:9 phone window works the same way) and sets `DM_VK_PICTURE_ASPECT`: the present fits the game's 16:9 frame into that shape, and one observation gate on main `c6b32f4d3d4243ff190b082b4f6aea18` ([`patches.py`](patches.py) `OBS`, host [`dm/host/android/mcd2_wide.c`](../../../dm/host/android/mcd2_wide.c), shared parts in `wide_shape.h`) widens the views' aspect; 16:9 and any other main build run no callback, and a narrower picture is left as shipped. Wider keeps the vertical field of view (Hor+): more of the level shows at the sides, nothing is stretched. Players re-Prepare once (the rewritten `main` gains the gate).
+
+- **Site:** Unreal's per-view derived data is assembled by one function (`main+0x1a5ada0`; callers at `main+0x1a54ea8`, `main+0x1a638d4` and `main+0x1d8b8ac`): it computes the view aspect from the view rect — (float)(maxX−minX)/(float)(maxY−minY) of the `FIntRect` at source `+0x380` — at `main+0x1a5ae84`, multiplies it by the source factor at `+0x1984` into output `+8` and builds the tan-based derived values from it (tan at `main+0x1a5aed4`). The gate sits on that division and adjusts the divisor (`s1`) so the ratio becomes the picture's when it is the frame's; the factor and the other derived values keep their shipped form.
+- **Open:** on-device look at title, menus and gameplay (the views widening undistorted, and the HUD/menus through the same view path reading correctly at 21:9).
+
 ## Open
 
 - iPhone: no IPA built; the guest block needs measuring for a phone ([What it needs](#what-it-needs)).
