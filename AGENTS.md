@@ -18,13 +18,13 @@ Read the relevant guide before modifying a subsystem:
 
 | Area | Document | When to Read |
 |---|---|---|
-| Core Vulkan & cache architecture | `ARCHITECTURE_NOTES.md` | Sharded GPL cache, mini-shards, Boot #1 SPIR-V retype inference (`DM_VK_BOOT_PRECOMPILE_RETYPE`). |
-| Per-title status & profiles | `dm/games/README.md#games` | Checking supported titles, build IDs, or per-title notes. Never hardcode a count of titles here or in docs. |
-| Android shader pipeline | `android/SHADERS.md#versions` | Modifying shader tools, chains, or Android shader libraries. |
-| Launcher UI & localization | `android/GUI.md` | Editing Android UI, layouts, RTL support, or strings (`ui_strings.py --check`, `i18n_xml.py`). |
-| `.nup` inspection | `android/NUP.md` | Inspecting `.nup` archives in-place via `dm/tools/nup.py` without unpacking. |
-| Runtime game patches | `docs/agents/game-patches.md` | Adding or updating patches in `dm/host/loader.c` or `patches.py` (regenerate docs via `docs_patches.py`). |
-| External contributions | `CONTRIBUTING.md`, `docs/agents/07-pr-review.md` | Reviewing or preparing external pull requests. |
+| Core Vulkan & cache architecture | [ARCHITECTURE_NOTES.md](ARCHITECTURE_NOTES.md) | Sharded GPL cache, mini-shards, Boot #1 SPIR-V retype inference (`DM_VK_BOOT_PRECOMPILE_RETYPE`). |
+| Per-title status & profiles | [dm/games/README.md#games](dm/games/README.md#games) | Checking supported titles, build IDs, or per-title notes. Never hardcode a count of titles here or in docs. |
+| Android shader pipeline | [android/SHADERS.md#versions](android/SHADERS.md#versions) | Modifying shader tools, chains, or Android shader libraries. |
+| Launcher UI & localization | [android/GUI.md](android/GUI.md) | Editing Android UI, layouts, RTL support, or strings (`ui_strings.py --check`, `i18n_xml.py`). |
+| `.nup` inspection | [android/NUP.md](android/NUP.md) | Inspecting `.nup` archives in-place via `dm/tools/nup.py` without unpacking. |
+| Runtime game patches | [docs/agents/game-patches.md](docs/agents/game-patches.md) | Adding or updating patches in `dm/host/loader.c` or `patches.py` (regenerate docs via `docs_patches.py`). |
+| External contributions | [CONTRIBUTING.md](CONTRIBUTING.md), [docs/agents/07-pr-review.md](docs/agents/07-pr-review.md) | Reviewing or preparing external pull requests. |
 
 ## Engineering Rules
 

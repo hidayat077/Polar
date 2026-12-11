@@ -156,7 +156,7 @@ static int init_once(void) {
     if (x_dbg && vk.vkCreateDebugUtilsMessengerEXT) {
         VkDebugUtilsMessengerCreateInfoEXT mci = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
         mci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-        mci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+        mci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;   // (no PERFORMANCE: the callback prints only device-lost reasons, and drivers should not format performance messages in normal runs)
         mci.pfnUserCallback = lost_reason_cb;
         VkDebugUtilsMessengerEXT msg = VK_NULL_HANDLE;
         VkResult mr = vk.vkCreateDebugUtilsMessengerEXT(V.inst, &mci, NULL, &msg);

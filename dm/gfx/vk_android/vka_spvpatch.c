@@ -1386,6 +1386,17 @@ uint32_t *vka_spv_snap_clamp(const uint32_t *w, size_t nw, size_t *out_nw, int *
     if (nw < 5 || w[0] != 0x07230203) return NULL;
     uint32_t bound = w[3];
     if (!bound) return NULL;
+    // Zero-allocation pre-scan (runs on every vkCreateShaderModule): most modules have no OpImageQuerySizeLod at all,
+    // and none can clamp without an OpConvertFToS feeding it — return before any heap allocation then. A malformed
+    // stream (a zero or overrunning length) also stops here, as the old pass 1 stopped below.
+    int has_query = 0, has_conv = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) return NULL;
+        has_query |= op == OpImageQuerySizeLod; has_conv |= op == OpConvertFToS;
+        i += len;
+    }
+    if (!has_query || !has_conv) return NULL;
     uint8_t *negf = calloc(bound, 1), *ft = calloc(bound, 1), *it = calloc(bound, 1);   // negf[id]: a negative finite 32-bit float constant; ft/it[id]: a float/int type
     uint32_t *zeroof = calloc(bound, 4), *cltype = calloc(bound, 4);   // zeroof[type]: its int constant 0; cltype[conversion result]: its int result type
     uint32_t *o = NULL;
@@ -1402,6 +1413,16 @@ uint32_t *vka_spv_snap_clamp(const uint32_t *w, size_t nw, size_t *out_nw, int *
         else if (op == OpConvertFToS && len >= 4 && w[i + 2] < bound && w[i + 3] < bound && negf[w[i + 3]]) cltype[w[i + 2]] = w[i + 1];
         i += len;
     }
+    // Read-only decision scan over the original words: copy the module only when a query's lod operand will actually
+    // be replaced (a negative-float conversion with an int 0 of its result type available). Pass 1 already validated
+    // every instruction length, so this walk cannot run off the module.
+    int sites = 0;
+    for (size_t i = 5; i < nw && sites == 0;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpImageQuerySizeLod && len >= 5 && w[i + 4] < bound && cltype[w[i + 4]] && zeroof[cltype[w[i + 4]]]) sites = 1;
+        i += len;
+    }
+    if (!sites) goto out;
     o = malloc(nw * 4);
     if (!o) goto out;
     memcpy(o, w, nw * 4);

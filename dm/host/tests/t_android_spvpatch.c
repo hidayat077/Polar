@@ -125,6 +125,67 @@ static size_t build_vec_op(int n, int glslop, uint32_t *m) {
     return k;
 }
 
+// Minimal valid SPIR-V fragment shader for vka_spv_snap_clamp (the translator's shape, which glslangValidator folds away):
+// OpImageQuerySizeLod of a sampled image at int(-1.0), int(2.0) and int(uv.x) — each through its own OpConvertFToS —
+// the three sizes' x components converted back to float into a location-0 vec4 output. IDs are fixed (see the test).
+static size_t build_snap_query(uint32_t *m) {
+    enum { VOID = 1, FNTY = 2, FLOAT = 3, INT = 4, V2F = 5, V2I = 6, V4F = 7, PTR_IN = 8, PTR_OUT = 9, IMG = 10, SAMPIMG = 11, PTR_UC = 12,
+           TEX = 13, UV = 14, OUT = 15, F_N1 = 16, F_P2 = 17, F_1 = 18, I_0 = 19, MAIN = 20, LABEL = 21, NEG = 22, POS = 23, UVV = 24, UX = 25,
+           DYN = 26, SZ1 = 27, SZ2 = 28, SZ3 = 29, X1 = 30, X2 = 31, X3 = 32, FX1 = 33, FX2 = 34, FX3 = 35, VEC = 36, IMGLOAD = 37 };
+    size_t k = 0;
+    m[k++] = 0x07230203; m[k++] = 0x00010000; m[k++] = 0x0008000b; m[k++] = 38; m[k++] = 0;
+    m[k++] = 2u << 16 | 17; m[k++] = 1;                                                     // OpCapability Shader
+    m[k++] = 2u << 16 | 17; m[k++] = 50;                                                    // OpCapability ImageQuery
+    m[k++] = 3u << 16 | 14; m[k++] = 0; m[k++] = 1;                                         // OpMemoryModel Logical GLSL450
+    m[k++] = 7u << 16 | 15; m[k++] = 4; m[k++] = MAIN; m[k++] = 0x6e69616du; m[k++] = 0; m[k++] = UV; m[k++] = OUT;   // OpEntryPoint Fragment %MAIN "main" %UV %OUT
+    m[k++] = 3u << 16 | 16; m[k++] = MAIN; m[k++] = 7;                                      // OpExecutionMode %MAIN OriginUpperLeft
+    m[k++] = 4u << 16 | 71; m[k++] = TEX; m[k++] = 33; m[k++] = 0;                          // OpDecorate %TEX DescriptorSet 0
+    m[k++] = 4u << 16 | 71; m[k++] = TEX; m[k++] = 34; m[k++] = 0;                          // OpDecorate %TEX Binding 0
+    m[k++] = 4u << 16 | 71; m[k++] = UV; m[k++] = 30; m[k++] = 0;                           // OpDecorate %UV Location 0
+    m[k++] = 4u << 16 | 71; m[k++] = OUT; m[k++] = 30; m[k++] = 0;                          // OpDecorate %OUT Location 0
+    m[k++] = 2u << 16 | 19; m[k++] = VOID;                                                  // OpTypeVoid
+    m[k++] = 3u << 16 | 33; m[k++] = FNTY; m[k++] = VOID;                                   // OpTypeFunction %FNTY %VOID
+    m[k++] = 3u << 16 | 22; m[k++] = FLOAT; m[k++] = 32;                                    // OpTypeFloat 32
+    m[k++] = 4u << 16 | 21; m[k++] = INT; m[k++] = 32; m[k++] = 1;                          // OpTypeInt 32 signed
+    m[k++] = 4u << 16 | 23; m[k++] = V2F; m[k++] = FLOAT; m[k++] = 2;                       // OpTypeVector float 2
+    m[k++] = 4u << 16 | 23; m[k++] = V2I; m[k++] = INT; m[k++] = 2;                         // OpTypeVector int 2
+    m[k++] = 4u << 16 | 23; m[k++] = V4F; m[k++] = FLOAT; m[k++] = 4;                       // OpTypeVector float 4
+    m[k++] = 9u << 16 | 25; m[k++] = IMG; m[k++] = FLOAT; m[k++] = 1; m[k++] = 0; m[k++] = 0; m[k++] = 0; m[k++] = 1; m[k++] = 0;   // OpTypeImage float 2D 0 0 0 1 Unknown
+    m[k++] = 3u << 16 | 27; m[k++] = SAMPIMG; m[k++] = IMG;                                 // OpTypeSampledImage
+    m[k++] = 4u << 16 | 32; m[k++] = PTR_UC; m[k++] = 0; m[k++] = IMG;                      // OpTypePointer UniformConstant %IMG (a plain image: OpImageQuerySizeLod's operand)
+    m[k++] = 4u << 16 | 32; m[k++] = PTR_IN; m[k++] = 1; m[k++] = V2F;                      // OpTypePointer Input %V2F
+    m[k++] = 4u << 16 | 32; m[k++] = PTR_OUT; m[k++] = 3; m[k++] = V4F;                     // OpTypePointer Output %V4F
+    m[k++] = 4u << 16 | 43; m[k++] = FLOAT; m[k++] = F_N1; m[k++] = 0xbf800000u;            // OpConstant -1.0
+    m[k++] = 4u << 16 | 43; m[k++] = FLOAT; m[k++] = F_P2; m[k++] = 0x40000000u;            // OpConstant 2.0
+    m[k++] = 4u << 16 | 43; m[k++] = FLOAT; m[k++] = F_1; m[k++] = 0x3f800000u;             // OpConstant 1.0
+    m[k++] = 4u << 16 | 43; m[k++] = INT; m[k++] = I_0; m[k++] = 0;                         // OpConstant int 0
+    m[k++] = 4u << 16 | 59; m[k++] = PTR_UC; m[k++] = TEX; m[k++] = 0;                      // OpVariable %TEX
+    m[k++] = 4u << 16 | 59; m[k++] = PTR_IN; m[k++] = UV; m[k++] = 1;                       // OpVariable %UV Input
+    m[k++] = 4u << 16 | 59; m[k++] = PTR_OUT; m[k++] = OUT; m[k++] = 3;                     // OpVariable %OUT Output
+    m[k++] = 5u << 16 | 54; m[k++] = VOID; m[k++] = MAIN; m[k++] = 0; m[k++] = FNTY;         // OpFunction
+    m[k++] = 2u << 16 | 248; m[k++] = LABEL;                                                // OpLabel
+    m[k++] = 4u << 16 | 110; m[k++] = INT; m[k++] = NEG; m[k++] = F_N1;                     // %NEG = OpConvertFToS %INT %F_N1
+    m[k++] = 4u << 16 | 110; m[k++] = INT; m[k++] = POS; m[k++] = F_P2;                     // %POS = OpConvertFToS %INT %F_P2
+    m[k++] = 4u << 16 | 61; m[k++] = V2F; m[k++] = UVV; m[k++] = UV;                         // %UVV = OpLoad %UV
+    m[k++] = 5u << 16 | 81; m[k++] = FLOAT; m[k++] = UX; m[k++] = UVV; m[k++] = 0;           // %UX = OpCompositeExtract %UVV 0
+    m[k++] = 4u << 16 | 110; m[k++] = INT; m[k++] = DYN; m[k++] = UX;                        // %DYN = OpConvertFToS %INT %UX
+    m[k++] = 4u << 16 | 61; m[k++] = IMG; m[k++] = IMGLOAD; m[k++] = TEX;                   // %IMGLOAD = OpLoad %TEX
+    m[k++] = 5u << 16 | 103; m[k++] = V2I; m[k++] = SZ1; m[k++] = IMGLOAD; m[k++] = NEG;     // %SZ1 = OpImageQuerySizeLod %IMGLOAD %NEG
+    m[k++] = 5u << 16 | 103; m[k++] = V2I; m[k++] = SZ2; m[k++] = IMGLOAD; m[k++] = POS;     // %SZ2 = OpImageQuerySizeLod %IMGLOAD %POS
+    m[k++] = 5u << 16 | 103; m[k++] = V2I; m[k++] = SZ3; m[k++] = IMGLOAD; m[k++] = DYN;     // %SZ3 = OpImageQuerySizeLod %IMGLOAD %DYN
+    m[k++] = 5u << 16 | 81; m[k++] = INT; m[k++] = X1; m[k++] = SZ1; m[k++] = 0;             // %X1 = OpCompositeExtract %SZ1 0
+    m[k++] = 5u << 16 | 81; m[k++] = INT; m[k++] = X2; m[k++] = SZ2; m[k++] = 0;
+    m[k++] = 5u << 16 | 81; m[k++] = INT; m[k++] = X3; m[k++] = SZ3; m[k++] = 0;
+    m[k++] = 4u << 16 | 111; m[k++] = FLOAT; m[k++] = FX1; m[k++] = X1;                      // OpConvertSToF
+    m[k++] = 4u << 16 | 111; m[k++] = FLOAT; m[k++] = FX2; m[k++] = X2;
+    m[k++] = 4u << 16 | 111; m[k++] = FLOAT; m[k++] = FX3; m[k++] = X3;
+    m[k++] = 7u << 16 | 80; m[k++] = V4F; m[k++] = VEC; m[k++] = FX1; m[k++] = FX2; m[k++] = FX3; m[k++] = F_1;   // OpCompositeConstruct
+    m[k++] = 3u << 16 | 62; m[k++] = OUT; m[k++] = VEC;                                     // OpStore %OUT %VEC
+    m[k++] = 1u << 16 | 253;                                                                // OpReturn
+    m[k++] = 1u << 16 | 56;                                                                 // OpFunctionEnd
+    return k;
+}
+
 // Texture pool reads (vka_spv_pool_fb), glslangValidator -V --target-env vulkan1.1 of two pixel shaders that read the pool (set 1 binding 0) at an index from a storage buffer:
 // SPV_PFB_FRAG  int t = int(rec.h[idx] & 0xFFFFFu); a = texture(sampler2D(pool[nonuniformEXT(t)], samp[0]), ...); a += the same ID with samp[1];
 //               for (i < idx) a += texture(sampler2D(pool[nonuniformEXT(t + i)], samp[0]), ...); c = idx > 3u ? a : a * 2.0   (3 reads)
@@ -916,6 +977,33 @@ int main(void) {
         CHECK(hasmax, "sanitize invalid max_val falls back to 64512.0 (0x477c0000)");
         if (val && r) CHECK(validate(r, cn, "sanitize invalid max"), "sanitize invalid max valid");
         free(r);
+    }
+
+    {   // vka_spv_snap_clamp: no OpImageQuerySizeLod (and no clampable site) returns NULL with nothing changed and no copy made;
+        // a constant negative float lod converted for OpImageQuerySizeLod becomes the int constant 0, positive and
+        // non-constant lods are untouched, and the rest of the module is byte-identical
+        size_t on2 = 0; int ch = -1;
+        CHECK(!vka_spv_snap_clamp(SPV_TRI_VERT, sizeof SPV_TRI_VERT / 4, &on2, &ch) && !ch, "snap clamp: a module without OpImageQuerySizeLod is left alone (%d)", ch);
+        uint32_t m[256]; size_t mn = build_snap_query(m);
+        if (val) CHECK(validate(m, mn, "snap query module"), "snap query module valid before clamping");
+        uint32_t *r = vka_spv_snap_clamp(m, mn, &on2, &ch);
+        CHECK(r && ch == 1 && on2 == mn, "snap clamp: one negative constant lod clamped (%d, %zu of %zu words)", ch, on2, mn);
+        if (r) {
+            uint32_t lods[3] = {0, 0, 0}; int nl = 0;   // the queries' lod operands (%NEG=22, %POS=23, %DYN=26) and the int 0 (%I_0=19)
+            for (size_t i = 5; i < on2 && (r[i] >> 16); i += r[i] >> 16) if ((r[i] & 0xffff) == 103 && nl < 3) lods[nl++] = r[i + 4];
+            CHECK(nl == 3 && lods[0] == 19 && lods[1] == 23 && lods[2] == 26, "snap clamp: negative lod -> int 0, positive and dynamic lods untouched (%u %u %u)", lods[0], lods[1], lods[2]);
+            int ndiff = 0, only_lod = 1;   // every changed word is the lod operand (fourth operand word) of a query
+            for (size_t i = 0; i < mn; i++) if (r[i] != m[i]) { ndiff++; if (i < 4 || (m[i - 4] & 0xffff) != 103) only_lod = 0; }
+            CHECK(only_lod && ndiff == 1, "snap clamp: only the clamped lod word differs (%d words)", ndiff);
+            if (val) CHECK(validate(r, on2, "snap clamped"), "valid SPIR-V after snap clamp");
+            ch = -1;
+            CHECK(!vka_spv_snap_clamp(r, on2, &on2, &ch) && !ch, "snap clamp: already clamped (the lod operand is now the int constant, no conversion result)");
+            free(r);
+        }
+        uint32_t mp[256]; memcpy(mp, m, mn * 4);   // the same module with the -1.0 constant made +1.0: a conversion and queries exist, but no negative site
+        for (size_t i = 0; i < mn; i++) if (mp[i] == 0xbf800000u) mp[i] = 0x3f800000u;
+        ch = -1;
+        CHECK(!vka_spv_snap_clamp(mp, mn, &on2, &ch) && !ch, "snap clamp: no negative constant lod: no copy allocated (%d)", ch);
     }
 
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");

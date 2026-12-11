@@ -1656,65 +1656,25 @@ static int sb_read_words(uint64_t addr, uint32_t *w, int n, int deep) {   // wor
         n /= 2;
     }
 }
-static float sb_word_f(const sb_peek *p, int i) { float f; uint32_t v = i >= 0 && i < p->n ? p->w[i] : 0; memcpy(&f, &v, 4); return f; }
-static void sb_deep_summary(const sb_peek *p) {   // DM_VK_SB_PEEK_WORDS>1024, at done: total non-zero words and run-length record ranges over the whole read, then a histogram over the first 1024 records (the in-bounds record array; its end is the first record whose +8..+11 are not sane floats)
-    int stride = (p->binding == 4 || p->binding == 259) ? 148 : 60;   // fp_s0 592 B records (VS binding 4, FS 259) / fp_s1 240 B records (VS 5, FS 260, and anything else)
-    int nrec = (p->n + stride - 1) / stride, total = 0;
-    char ranges[640]; ranges[0] = 0; int segs = 0, run_lo = 0, run_nz = -1;
-    for (int r = 0; r < nrec; r++) {
-        int lo = r * stride, hi = lo + stride < p->n ? lo + stride : p->n, nz = 0;
-        for (int i = lo; i < hi; i++) { total += p->w[i] != 0; nz |= p->w[i] != 0; }
-        if (run_nz < 0) { run_lo = r; run_nz = nz; }
-        else if (nz != run_nz) {
-            if (segs < 20) { char seg[48]; snprintf(seg, sizeof seg, "%s%d-%d %s", segs ? ", " : "", run_lo, r - 1, run_nz ? "nz" : "zero"); strncat(ranges, seg, sizeof ranges - 1 - strlen(ranges)); }
-            segs++; run_lo = r; run_nz = nz;
+static void sb_deep_summary(const sb_peek *p) {   // DM_VK_SB_PEEK_WORDS>1024, at done: a game-agnostic summary over the whole read — total non-zero words, the run-length non-zero word ranges, and the first few non-zero words (offset, hex and float) as samples
+    int total = 0, segs = 0, run_lo = -1, nsamp = 0;
+    char ranges[640]; ranges[0] = 0;
+    char samples[192]; samples[0] = 0;
+    for (int i = 0; i <= p->n; i++) {   // (the i == n sentinel flushes a run still open at the end)
+        int nz = i < p->n && p->w[i] != 0;
+        if (nz) {
+            total++;
+            if (run_lo < 0) run_lo = i;
+            if (nsamp < 4) { float f; memcpy(&f, &p->w[i], 4); char s[48]; snprintf(s, sizeof s, "%s w%d=%08x(%g)", nsamp ? "," : "", i, p->w[i], (double)f); strncat(samples, s, sizeof samples - 1 - strlen(samples)); nsamp++; }
+        } else if (run_lo >= 0) {
+            if (segs < 20) { char seg[48]; snprintf(seg, sizeof seg, "%s%d-%d", segs ? ", " : "", run_lo, i - 1); strncat(ranges, seg, sizeof ranges - 1 - strlen(ranges)); }
+            segs++; run_lo = -1;
         }
     }
-    if (run_nz >= 0 && segs < 20) { char seg[48]; snprintf(seg, sizeof seg, "%s%d-%d %s", segs ? ", " : "", run_lo, nrec - 1, run_nz ? "nz" : "zero"); strncat(ranges, seg, sizeof ranges - 1 - strlen(ranges)); }
     if (segs >= 20) strncat(ranges, ", …", sizeof ranges - 1 - strlen(ranges));
-    VLOG("sb peek deep: frame %llu shader %016llx stage %d binding %d addr %#llx: %d of %d words non-zero; rec%u ranges: %s", (unsigned long long)p->frame, (unsigned long long)p->key, p->st, p->binding, (unsigned long long)p->addr, total, p->n, (unsigned)stride, ranges);
-    int scan = nrec < 1024 ? nrec : 1024;
-    if (stride == 148) {   // fp_s0: word+99 (byte+396) is the fp_s1 record index the VS forwards (record 0 is the -1 dummy)
-        int cm1 = 0, c0 = 0, c1 = 0, cbig = 0, mn = 0, mx = 0, done_rec = 0;
-        for (int r = 0; r < scan; r++) {
-            int at = r * stride + 99; if (at >= p->n) break;
-            int32_t v = (int32_t)p->w[at]; done_rec = r + 1;
-            if (v < 0) cm1++; else if (!v) c0++; else { if (v < 1024) c1++; else cbig++; if (!mn || v < mn) mn = v; if (v > mx) mx = v; }
-        }
-        VLOG("sb peek deep hist148: frame %llu shader %016llx binding %d addr %#llx: scanned %d records: word+99 -1:%d 0:%d 1..1023:%d >=1024:%d pos[min %d max %d]",
-             (unsigned long long)p->frame, (unsigned long long)p->key, p->binding, (unsigned long long)p->addr, done_rec, cm1, c0, c1, cbig, mn, mx);
-        return;
-    }
-    // fp_s1: the record array ends at the first record whose VS scale/bias (+8..+11) are not sane floats (the rest of the pool is other arrays).
-    // Histogram the Exp2 operands: W+19 (LightMapScale[0].w, byte+76, the fma coefficient) paired with W+27 (LightMapAdd[0].w, byte+108, the fma bias).
-    int end_rec = scan, zm575 = 0, wpos = 0, wother = 0, empty = 0, spos[4], szero[4], npos = 0, nzero = 0;
-    float mn19 = 0, mx19 = 0, mn27 = 0, mx27 = 0; int havemm = 0;
-    for (int r = 0; r < scan; r++) {
-        int base = r * stride, left = p->n - base;
-        if (left < 12) { end_rec = r; break; }
-        int sane = 1; for (int i = 8; i < 12; i++) { float f = sb_word_f(p, base + i); if (!isfinite(f) || fabsf(f) > 1e6f) sane = 0; }
-        if (!sane) { end_rec = r; break; }
-        if (left < 28) { end_rec = r; break; }
-        if (!r) continue;   // record 0 is the identity/dummy record: bounds-checked above, not histogrammed
-        int any = 0; for (int i = 8; i < 32; i++) any |= p->w[base + i] != 0;
-        if (!any) { empty++; continue; }   // trailing empty slots past the real record array: neither healthy nor broken, just unused
-        float w19 = sb_word_f(p, base + 19), w27 = sb_word_f(p, base + 27);
-        if (isfinite(w19) && isfinite(w27)) { if (!havemm) { mn19 = mx19 = w19; mn27 = mx27 = w27; havemm = 1; } else { if (w19 < mn19) mn19 = w19; if (w19 > mx19) mx19 = w19; if (w27 < mn27) mn27 = w27; if (w27 > mx27) mx27 = w27; } }
-        int identity = p->w[base + 8] == 0x3f800000u && p->w[base + 9] == 0x3f800000u && !p->w[base + 10] && !p->w[base + 11];
-        if (w19 == 0.0f && fabsf(w27 + 5.75f) < 1e-3f) { zm575++; if (!identity && nzero < 4) szero[nzero++] = r; }
-        else if (w19 > 0.0f) { wpos++; if (!identity && npos < 4) spos[npos++] = r; }
-        else { wother++; if (!identity && w19 == 0.0f && nzero < 4) szero[nzero++] = r; }
-    }
-    VLOG("sb peek deep hist: frame %llu shader %016llx binding %d addr %#llx: end_rec %d (scanned %d); valid 1..%d: w19_zero_m575 %d w19_pos %d w19_other %d empty %d; w19[min %g max %g] w27[min %g max %g]",
-         (unsigned long long)p->frame, (unsigned long long)p->key, p->binding, (unsigned long long)p->addr, end_rec, scan, end_rec - 1, zm575, wpos, wother, empty,
-         (double)mn19, (double)mx19, (double)mn27, (double)mx27);
-    for (int s = 0; s < npos + nzero; s++) {
-        int r = s < npos ? spos[s] : szero[s - npos], base = r * stride;
-        VLOG("sb peek deep rec %d: +8..11 (%g %g %g %g) +16..19 (%g %g %g %g) +24..27 (%g %g %g %g)", r,
-             (double)sb_word_f(p, base + 8), (double)sb_word_f(p, base + 9), (double)sb_word_f(p, base + 10), (double)sb_word_f(p, base + 11),
-             (double)sb_word_f(p, base + 16), (double)sb_word_f(p, base + 17), (double)sb_word_f(p, base + 18), (double)sb_word_f(p, base + 19),
-             (double)sb_word_f(p, base + 24), (double)sb_word_f(p, base + 25), (double)sb_word_f(p, base + 26), (double)sb_word_f(p, base + 27));
-    }
+    VLOG("sb peek deep: frame %llu shader %016llx stage %d binding %d addr %#llx: %d of %d words non-zero; nz word ranges: %s; first nz:%s",
+         (unsigned long long)p->frame, (unsigned long long)p->key, p->st, p->binding, (unsigned long long)p->addr, total, p->n,
+         ranges[0] ? ranges : "none", samples[0] ? samples : " none");
 }
 static void peek_done(void *arg) {
     for (sb_peek *p = arg, *nx; p; p = nx) {
@@ -3714,12 +3674,20 @@ static int ind_dump_hit(uint64_t fs) {
 
 // DM_VK_FAULT_DUMP=<n draws> (diagnostic): a ring of the last n recorded draws' one-line descriptions, flushed whole on a
 // submit error or a GPU hang (vka_exec.c), so the draw that faulted the GPU is named from the log without per-draw logging
-// in a good run. With DM_VK_CHUNK=<small> + DM_VK_SUBMIT_WAIT=1 the flushed window tightens to the faulting part. 0 = off
+// in a good run. With DM_VK_CHUNK=<small> + DM_VK_SUBMIT_WAIT=1 the flushed window tightens to the faulting part. 0 = off.
+// g_fd_mu guards the ring, the sequence counters and the lazy init: fault_dump_note (replay thread) writes a slot while
+// vka_fault_dump_flush may run on the replay thread (submit error) or on the vk-hang watchdog thread (vka_dev.c). The
+// watchdog must never block on a stuck replay thread, so flush takes the mutex with trylock and skips (with a log line)
+// when a note is in flight; note takes it blocking (an uncontended lock on the replay thread, held only across one
+// snprintf; a flush printing the ring delays one draw, never deadlocks: neither side calls the other while holding it)
 static char (*g_fd_ring)[320]; static int g_fd_n; static int g_fd_init; static uint64_t g_fd_seq, g_fd_flushed;
+static pthread_mutex_t g_fd_mu = PTHREAD_MUTEX_INITIALIZER;
 uint64_t vka_frame(void);
 static void fault_dump_note(uint64_t vs, uint64_t fs, const p_draw *dw, const p_draw_idx *di) {
+    if (g_fd_init && !g_fd_ring) return;   // latched off (DM_VK_FAULT_DUMP=0 or no allocation): no lock on the draw path
+    pthread_mutex_lock(&g_fd_mu);
     if (!g_fd_init) { g_fd_init = 1; int n = VKA_ENV("DM_VK_FAULT_DUMP", 0); if (n > 4096) n = 4096; if (n > 0 && (g_fd_ring = calloc((size_t)n, sizeof *g_fd_ring))) g_fd_n = n; }
-    if (!g_fd_ring) return;
+    if (!g_fd_ring) { pthread_mutex_unlock(&g_fd_mu); return; }
     char *slot = g_fd_ring[g_fd_seq % (uint64_t)g_fd_n];
     if (di) snprintf(slot, 320, "frame %llu #%llu vs %016llx fs %016llx prim %d indexed count %u inst %u basev %d ib %#llx ind %#llx mdi %u/%u",
                      (unsigned long long)vka_frame(), (unsigned long long)g_fd_seq, (unsigned long long)vs, (unsigned long long)fs, di->prim,
@@ -3729,16 +3697,20 @@ static void fault_dump_note(uint64_t vs, uint64_t fs, const p_draw *dw, const p_
                           (unsigned long long)vka_frame(), (unsigned long long)g_fd_seq, (unsigned long long)vs, (unsigned long long)fs, dw->prim,
                           (unsigned)dw->count, dw->first, (unsigned)(dw->instances > 0 ? dw->instances : 1),
                           (unsigned long long)dw->ind, (unsigned)dw->mdi_i, (unsigned)dw->mdi_n);
-    else return;
+    else { pthread_mutex_unlock(&g_fd_mu); return; }
     g_fd_seq++;
+    pthread_mutex_unlock(&g_fd_mu);
 }
 void vka_fault_dump_flush(void) {
-    if (!g_fd_ring || g_fd_flushed == g_fd_seq) return;
-    uint64_t from = g_fd_seq > (uint64_t)g_fd_n ? g_fd_seq - (uint64_t)g_fd_n : 0;
+    if (pthread_mutex_trylock(&g_fd_mu)) { VRED("fault dump: ring busy (a draw is being recorded); not flushed"); return; }   // (vk-hang must not block, and a replay-thread flush simply retries at the next report)
+    uint64_t seq = g_fd_seq;   // (snapshot under the lock: the loop below prints a stable window)
+    if (!g_fd_ring || g_fd_flushed == seq) { pthread_mutex_unlock(&g_fd_mu); return; }
+    uint64_t from = seq > (uint64_t)g_fd_n ? seq - (uint64_t)g_fd_n : 0;
     if (from < g_fd_flushed) from = g_fd_flushed;
-    VRED("fault dump: last %llu recorded draws (DM_VK_FAULT_DUMP)", (unsigned long long)(g_fd_seq - from));
-    for (uint64_t s = from; s < g_fd_seq; s++) VRED("fault dump: %s", g_fd_ring[s % (uint64_t)g_fd_n]);
-    g_fd_flushed = g_fd_seq;
+    VRED("fault dump: last %llu recorded draws (DM_VK_FAULT_DUMP)", (unsigned long long)(seq - from));
+    for (uint64_t s = from; s < seq; s++) VRED("fault dump: %s", g_fd_ring[s % (uint64_t)g_fd_n]);
+    g_fd_flushed = seq;
+    pthread_mutex_unlock(&g_fd_mu);
 }
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
