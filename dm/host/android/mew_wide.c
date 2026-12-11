@@ -29,7 +29,12 @@
 // fields the fit reads carry the picture's shape as well. Kind 4 rewrites the logical width default
 // the app constructor stores (1280.0 into +0xbd0 at main+0x7b2e4c, beside the 720.0 height at +0xbd8):
 // the rendering viewport is laid out at that logical size, so widening the window alone left the
-// 16:9 logical rect anchored at the left of the wider framebuffer (seen on device 2026-12-11).
+// 16:9 logical rect anchored at the left of the wider framebuffer (seen on device 2026-12-11). And
+// kind 5 rewrites the render-scale store (main+0xa422c4, `str x8,[x19,#0xc18]`): on Android the
+// viewport is the window times the render scale (the host perf patch's 0.75 default, loader.c
+// mew_perf_apply), so in the widened window it would cover only the left-top 75% -- on a wider
+// picture the default scale is restored to 1.0 so the viewport fills the window (an explicit
+// DM_MEW_SCALE choice is left alone).
 #include "wide_shape.h"
 
 #define MEW_MAIN_BUILD "2b5b50dd34e74ff21c7488a7507523bd"
@@ -147,6 +152,23 @@ static void log_width(uint64_t *r, int reg) {
     *v = out;
 }
 
+// Kind 5: the render-scale store about to execute (`str x8,[x19,#0xc18]`): x<reg> holds the scale as
+// a double's bits (the shipped 1.0, or the host perf patch's 0.75 default on Android). On that 0.75
+// default a wider picture restores 1.0, so the viewport (window * scale) fills the widened window
+// instead of covering its left-top 75%; an explicit DM_MEW_SCALE choice (any other value) is kept.
+static void render_scale(uint64_t *r, int reg) {
+    double A = aspect();
+    if (!A || reg < 0 || reg > 30) return;
+    uint64_t *bits = &r[reg];
+    double v;
+    memcpy(&v, bits, sizeof v);
+    if (!ws_close_to(v, 0.75, 0.001)) return;
+    unsigned lg = atomic_load_explicit(&g_logs, memory_order_relaxed);
+    if (lg < 8 && atomic_fetch_add_explicit(&g_logs, 1, memory_order_relaxed) < 8)
+        LOG("mew wide: render scale %.2f -> 1.00 for the %.4f picture (Hor+)", v, A);
+    *bits = 0x3ff0000000000000ULL;   // 1.0
+}
+
 static void mew_wide_gate(uint64_t *r, int param) {
     if (param < 0) return;
     switch (param >> 5) {
@@ -155,6 +177,7 @@ static void mew_wide_gate(uint64_t *r, int param) {
     case 2: win_create(r, param & 31); break; // before SDL_CreateWindow: width register in bits 0-4 (w1), height candidates in w8/w9
     case 3: win_store(r, param & 31); break;  // packed window-size store: packed register in bits 0-4 (x8)
     case 4: log_width(r, param & 31); break;  // logical width default store: double register in bits 0-4 (x8)
+    case 5: render_scale(r, param & 31); break; // render-scale store: double-bits register in bits 0-4 (x8)
     }
 }
 

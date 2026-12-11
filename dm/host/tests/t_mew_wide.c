@@ -1,9 +1,10 @@
 // Mewgenics logical aspect callbacks (android/mew_wide.c): opt-in and build gates, the height/width
 // arm (kind 0, dividend d1 scaled) and the width/height arm (kind 1, divisor d1 adjusted) widened in
 // proportion on a frame ratio, the selected window width before SDL_CreateWindow (kind 2) and the
-// packed window-size store (kind 3) widened to height * picture on a frame shape, and the constructor's
-// logical width default (kind 4) widened on the exact default, for a wider picture; other ratios and
-// narrower pictures untouched. Every case runs in its own process (the shape is read once).
+// packed window-size store (kind 3) widened to height * picture on a frame shape, the constructor's
+// logical width default (kind 4) widened on the exact default, and the render-scale store (kind 5)
+// restored to 1.0 only from the 0.75 perf default, for a wider picture; other ratios and narrower
+// pictures untouched. Every case runs in its own process (the shape is read once).
 #include "../android/mew_wide.c"
 #include <assert.h>
 #include <sys/wait.h>
@@ -126,13 +127,29 @@ static void lwidth_case(int which) {
     }
 }
 
+static void scale_case(int which) {
+    double A; int on;
+    setup(which, &A, &on);
+    double vals[] = {0.75, 0.5, 0.6875, 1.0, 0.0, NAN};   // perf default, explicit choices, already full, unset, nonsense
+    for (int v = 0; v < 6; v++) {
+        uint64_t r[100];
+        memset(r, 0, sizeof r);
+        memcpy(&r[8], &vals[v], 8);   // x8: the render scale as a double's bits
+        callbacks[OBS_MEW_WIDE](r, 5 << 5 | 8);   // kind 5, register 8 in bits 0-4
+        double out;
+        memcpy(&out, &r[8], 8);
+        if (on && v == 0) assert(out == 1.0);
+        else assert(out == vals[v] || (v == 5 && isnan(out)));
+    }
+}
+
 int main(void) {
     for (int i = 0; i < 7; i++) {
         pid_t c = fork(); assert(c >= 0);
-        if (!c) { inv_case(i); fwd_case(i); win_case(i); store_case(i); lwidth_case(i); _exit(0); }
+        if (!c) { inv_case(i); fwd_case(i); win_case(i); store_case(i); lwidth_case(i); scale_case(i); _exit(0); }
         int st; assert(waitpid(c, &st, 0) == c);
         if (!WIFEXITED(st) || WEXITSTATUS(st)) { fprintf(stderr, "mew wide case %d failed\n", i); return 1; }
     }
-    puts("mew wide: 7 shape cases (opt-in, build, 21:9, 13:6, narrower) of all five sites passed");
+    puts("mew wide: 7 shape cases (opt-in, build, 21:9, 13:6, narrower) of all six sites passed");
     return 0;
 }

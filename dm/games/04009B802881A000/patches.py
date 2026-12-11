@@ -3,7 +3,7 @@
 _MEW_WIDE = 45        # OBS_MEW_WIDE in dm/host/dm.h
 
 # Mewgenics 1.1.21220 main: the view follows a picture wider than 16:9 (Game settings > Aspect ratio /
-# Screen shape; dm/host/android/mew_wide.c, GPL-3.0-or-later). Nine observation gates (five kinds) on
+# Screen shape; dm/host/android/mew_wide.c, GPL-3.0-or-later). Ten observation gates (six kinds) on
 # the logical aspect divisions of the video setup's render-size fit and on the window size itself: the
 # getter (main+0xa45920, returning
 # the fitted render size) divides logical height/width at main+0xa45978 (`fdiv d4,d1,d0`, kind 0, the
@@ -21,12 +21,15 @@ _MEW_WIDE = 45        # OBS_MEW_WIDE in dm/host/dm.h
 # the 1920x1080 packed in x8 widened the same way), so the guest swapchain's extent and the fields the
 # fit reads both carry the picture's shape. The rendering viewport is laid out at the logical size
 # fields (+0xbd0/+0xbd8, the constructor's 1280.0/720.0 defaults at main+0x7b2e4c/main+0x7b2e58), so
-# kind 4 widens the 1280.0 store the same way; the guest-Vulkan present then needs no bars. The
-# original words are position independent and checked by the rewriter. (The fit divisions alone did
-# not take effect on device -- the 2026-12-11 run at Screen shape 20:9 never executed them: no
-# callback log and a pillarboxed 16:9 picture, the guest swapchain stayed at the created window's
-# 1920x1080 -- and widening the window alone left the 16:9 logical rect anchored at the left of the
-# wider framebuffer, seen on device the same day.)
+# kind 4 widens the 1280.0 store the same way; and the viewport is the window times the render scale
+# (+0xc18: the host perf patch's 0.75 default on Android, loader.c mew_perf_apply), so kind 5 restores
+# that default to 1.0 on a wider picture (an explicit DM_MEW_SCALE value is kept), letting the
+# viewport fill the widened window. The guest-Vulkan present then needs no bars. The original words
+# are position independent and checked by the rewriter. (The fit divisions alone did not take effect
+# on device -- the 2026-12-11 run at Screen shape 20:9 never executed them: no callback log and a
+# pillarboxed 16:9 picture, the guest swapchain stayed at the created window's 1920x1080 -- and
+# widening the window alone left the 16:9 logical rect anchored at the left of the wider framebuffer
+# with the viewport covering only its left-top 75%, seen on device the same day.)
 OBS = {
     '2b5b50dd34e74ff21c7488a7507523bd': [
         (0xa45978, _MEW_WIDE | 1 << 8, '1e601824', 'render-size fit: logical height/width division (fdiv d4,d1,d0) in the getter; dividend d1 scaled by 16:9 over the picture shape'),
@@ -38,6 +41,7 @@ OBS = {
         (0xa42454, _MEW_WIDE | 1 << 8 | 2 << 13, '1a88b122', 'window creation height selection (csel w2,w9,w8,lt before bl SDL_CreateWindow, selected width in w1); width widened to selected height * picture shape on a frame shape'),
         (0xa42358, _MEW_WIDE | 8 << 8 | 3 << 13, 'f9060a68', 'init window-size store (str x8,[x19,#0xc10], packed 1920x1080); width half widened to height * picture shape on a frame shape'),
         (0x7b2e4c, _MEW_WIDE | 8 << 8 | 4 << 13, 'f905ea68', 'constructor logical width store (str x8,[x19,#0xbd0], 1280.0 double beside the 720.0 height at +0xbd8); width widened to the picture shape'),
+        (0xa422c4, _MEW_WIDE | 8 << 8 | 5 << 13, 'f9060e68', 'render-scale store (str x8,[x19,#0xc18]); the 0.75 perf default restored to 1.0 so the viewport fills the widened window'),
     ],
 }
 

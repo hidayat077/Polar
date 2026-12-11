@@ -131,7 +131,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Mario Tennis Fever](#mario-tennis-fever) | 0 | 10 | 0 | 0 | 4 | `build` → `game` ×5 |
 | [METAL GEAR SOLID: Peace Walker - Master Collection Version (Game)](#metal-gear-solid-peace-walker---master-collection-version-game) | 0 | 0 | 3 | 0 | 0 | `game` |
 | [Metroid Dread](#metroid-dread) | 0 | 0 | 1 | 0 | 0 | `build` → unreviewed |
-| [Mewgenics](#mewgenics) | 0 | 9 | 0 | 0 | 2 | `build` → `game` ×2 |
+| [Mewgenics](#mewgenics) | 0 | 10 | 0 | 0 | 2 | `build` → `game` ×2 |
 | [Minecraft Dungeons II](#minecraft-dungeons-ii) | 0 | 4 | 1 | 0 | 1 | `game`, `build` → `game` ×2 |
 | [Monster Hunter Rise](#monster-hunter-rise) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [MOUSE P.I. For Hire](#mouse-pi-for-hire) | 0 | 1 | 0 | 0 | 1 | `build` → `game` ×2 |
@@ -568,7 +568,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, rendering, blocked: one build on hand; the divisions could be found by function fingerprint (the render-size fit's logical aspect divisions in the getter and the resize handler), checked: disassembled in 1.1.21220 main 2b5b50dd34e74ff21c7488a7507523bd, read in place from the user .nup: the app struct init (window +0xc10/+0xc14, render scale +0xc18, MSAA +0xc24 at main+0xa42260; the packed 1920x1080 store at main+0xa42358), the window creation (main+0xa423e0: the width/height selections at main+0xa42440/+0xa42454 from the fields or the SDL globals, then SDL_CreateWindow), the render-size getter (main+0xa45920: logical divisions at main+0xa45978/+0xa459a8, fitted size returned packed), the resize handler (main+0xa43ab0: the same divisions at main+0xa43b28/+0xa43b58, the logical-rect divisions at main+0xa43ba0/+0xa43bdc, offsets and the publish of the sizes), and the guest-Vulkan present's aspect-fit (vka_guest.c), and the app constructor's logical size defaults (1280.0 at +0xbd0 stored at main+0x7b2e4c, 720.0 at +0xbd8). The first attempt gated only the fit divisions; the 2026-12-11 device run at Screen shape 20:9 never executed them (no callback log; the guest swapchain stayed at the created window's 1920x1080 and the picture pillarboxed), so the window sites were added; widening the window alone then left the 16:9 logical rect anchored at the left of the wider framebuffer (dark right side on device the same day), so the logical width default gate was added. On-device check pending: logical aspect: the view follows a picture wider than 16:9 (Game settings > Aspect ratio / Screen shape). Nicalis' video setup fits the render size to the window (app +0xc10/+0xc14, 1920x1080) times its render scale (+0xc18) at the logical aspect (the window's own, or the logical size fields +0xbd0/+0xbd8 when the +0xbc7 flag is set): the getter (main+0xa45920) and the resize handler (main+0xa43ab0) divide logical height/width and width/height for the fit, the framebuffer follows the created SDL window, and the rendering viewport is laid out at the logical size fields the constructor defaults to 1280x720 (+0xbd0/+0xbd8 at main+0x7b2e4c), so the gates widen the fit's aspect registers, the selected window width before SDL_CreateWindow (main+0xa42454), the init's packed window-size store (main+0xa42358) and that logical width default on a frame ratio; the render scale and the scale factors keep their shipped form (Hor+, the vertical logical extent kept), and the guest-Vulkan present needs no bars
 - **`build` → `game`**, rendering, blocked: one build on hand; future updates require offset and original-word verification, judgement: Mewgenics Android perf defaults (2x MSAA, 0.75 render_scale) in main v0. Mewgenics hardcodes 4x MSAA and 1.0 render_scale at fixed instructions in main v0 with no in-game AA setting; both instructions are validated before patching
 
-- **1.1.21220 `main`** `2b5b50dd…` ([patches.py:31](../../dm/games/04009B802881A000/patches.py#L31))
+- **1.1.21220 `main`** `2b5b50dd…` ([patches.py:34](../../dm/games/04009B802881A000/patches.py#L34))
   - gate 301 at `+0xa45978`: render-size fit: logical height/width division (fdiv d4,d1,d0) in the getter; dividend d1 scaled by 16:9 over the picture shape
   - gate 8493 at `+0xa459a8`: render-size fit: logical width/height division (fdiv d0,d0,d1) in the getter; divisor d1 adjusted so the ratio becomes the picture shape
   - gate 301 at `+0xa43b28`: resize: logical height/width division (fdiv d4,d1,d0) for the render size; dividend d1 scaled by 16:9 over the picture shape
@@ -578,7 +578,8 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 16685 at `+0xa42454`: window creation height selection (csel w2,w9,w8,lt before bl SDL_CreateWindow, selected width in w1); width widened to selected height * picture shape on a frame shape
   - gate 26669 at `+0xa42358`: init window-size store (str x8,[x19,#0xc10], packed 1920x1080); width half widened to height * picture shape on a frame shape
   - gate 34861 at `+0x7b2e4c`: constructor logical width store (str x8,[x19,#0xbd0], 1280.0 double beside the 720.0 height at +0xbd8); width widened to the picture shape
-  - host [mew_wide.c:35](../../dm/host/android/mew_wide.c#L35): build check
+  - gate 43053 at `+0xa422c4`: render-scale store (str x8,[x19,#0xc18]); the 0.75 perf default restored to 1.0 so the viewport fills the widened window
+  - host [mew_wide.c:40](../../dm/host/android/mew_wide.c#L40): build check
   - host [loader.c:963](../../dm/host/loader.c#L963): build check
 
 ### Minecraft Dungeons II
