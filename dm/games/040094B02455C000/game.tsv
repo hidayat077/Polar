@@ -16,6 +16,12 @@ build	v458752	v458752	main=bf453c0d862d3629012d027e04c0957c	subsdk0=7d98817943ff
 package	v458752
 shader_versions	v458752
 
+# ---- Aspect ratio ----
+# Game settings > Aspect ratio (dm/games/README.md "Aspect ratio without a variant"): a picture shape wider
+# than 16:9 that the view follows (dm/host/android/mouse_wide.c, patches.py OBS row). Screen shape (the phone
+# window's own 19.5:9..21:9) works the same way; 16:9 and narrower stay as shipped.
+aspect	21:9
+
 # ---- Files ----
 # every module main imports from; rtld is replaced by the host
 modules	main subsdk0 sdk
