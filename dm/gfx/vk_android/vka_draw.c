@@ -571,6 +571,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_rd_gw = VKA_ENV("DM_VK_RD_GW", 1);
     { int e = VKA_ENV("DM_VK_DRAW", -1); g_draws_env = e > 0 ? 1 : e; }
     vka_texu_elem = VKA_ENV("DM_VK_TEXU_ELEM", 1);   // see vka_bind.h (live, A/B)
+    vka_texu_swap = VKA_ENV("DM_VK_TEXU_SWAP", 1);   // see vka_bind.h (live, A/B)
     for (int i = 0; i < g_ndp[g_slot]; i++) vk.vkResetDescriptorPool(V.dev, g_dp[g_slot][i], 0);   // the slot's last submission is done (mtl_sub_begin waited for it)
     g_cur_dp[g_slot] = 0;
     vka_pso_save(0);

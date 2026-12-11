@@ -275,6 +275,29 @@ static void test_walk(void) {
         CHECK(ni == 2 && r[0].what == VKA_R_IMG && r[0].tid == 117 && (r[0].flags & DMSH_VK_BF_ATOMIC) && r[1].what == VKA_R_NULL,
               "image handle in a uniform buffer: %d, what %d tid %d, then %d (%s)", ni, ni > 0 ? r[0].what : -1, ni > 0 ? r[0].tid : -1, ni > 1 ? r[1].what : -1, why);
     }
+    // A separate-handle TEX_UBO whose words arrived swapped (BindlessElimination packs sampler-first when the compiler ORs
+    // sampler|texture from a game uniform buffer): the texture ID sits at soff, the sampler ID at off; the walk falls back
+    {
+        dmsh_vk_bind sw = {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 258, .count = 1, .reg = 0, .off = 0x90, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 0, .soff = 0x94, .dim = 1};
+        dmsh_vk_entry es = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};
+        uint32_t wtex = 21, wsamp = 31u << 20, zero = 0;
+        memcpy(g_mem + 0x90, &wtex, 4); memcpy(g_mem + 0x94, &wsamp, 4);   // normal order: texture word at off, sampler word at soff
+        int ns = vka_walk(&s, 1, &es, &sw, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(ns == 1 && r[0].what == VKA_R_TEX && r[0].tid == 121 && r[0].sid == 231, "tex_ubo normal: %d tid %d sid %d", ns, r[0].tid, r[0].sid);
+        memcpy(g_mem + 0x90, &wsamp, 4); memcpy(g_mem + 0x94, &wtex, 4);   // swapped: sampler word at off, texture word at soff
+        ns = vka_walk(&s, 1, &es, &sw, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(ns == 1 && r[0].what == VKA_R_TEX && r[0].tid == 121 && r[0].sid == 231, "tex_ubo swapped falls back: %d tid %d sid %d", ns, r[0].tid, r[0].sid);
+        memcpy(g_mem + 0x90, &zero, 4);   // swapped with no sampler word: texture from soff, sampler stays 0
+        ns = vka_walk(&s, 1, &es, &sw, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(ns == 1 && r[0].what == VKA_R_TEX && r[0].tid == 121 && r[0].sid == 0, "tex_ubo swapped, sampler 0: %d tid %d sid %d", ns, r[0].tid, r[0].sid);
+        vka_texu_swap = 0;   // DM_VK_TEXU_SWAP=0: the record as built (A/B)
+        ns = vka_walk(&s, 1, &es, &sw, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(ns == 1 && r[0].what == VKA_R_NULL, "tex_ubo swapped, swap off: %d what %d", ns, r[0].what);
+        vka_texu_swap = 1;
+        memcpy(g_mem + 0x94, &wsamp, 4);   // genuinely unbound: no texture word at either offset (off still 0)
+        ns = vka_walk(&s, 1, &es, &sw, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(ns == 1 && r[0].what == VKA_R_NULL && r[0].tid == 0, "tex_ubo unbound stays unbound: %d what %d tid %d", ns, r[0].what, r[0].tid);
+    }
     // A storage buffer off the device's alignment is refused (SHADERS.md open problem 2)
     dmsh_vk_bind un = {.kind = DMSH_VK_KIND_SBUF, .desc = 7, .binding = 256, .count = 1, .reg = 4};
     dmsh_vk_entry e1 = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};

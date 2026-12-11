@@ -24,6 +24,7 @@ static uint64_t ubo_word(const vka_bstate *s, int st, int reg, unsigned off, uns
     return v;
 }
 int vka_texu_elem = 1;
+int vka_texu_swap = 1;   // a TEX_UBO whose texture word reads 0 takes its texture ID (and sampler ID) from the sampler word instead (DM_VK_TEXU_SWAP=0 disables; see the TEX_UBO case in vka_walk)
 // Element k's byte offset past an array's base: a uniform buffer's array of 64-bit NVN handles that the shader indexes (BindlessToArray: the host fills element k from base + 8k)
 static unsigned ubo_elem(const dmsh_vk_bind *b, unsigned k) { return b->count > 1 && vka_texu_elem ? 8u * k : 0; }
 static int ubo_tex_id(const vka_bstate *s, uint32_t h) { int t = (int)(h & 0xfffff); return t ? t + s->tex_base : 0; }
@@ -82,10 +83,24 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
                 if (a) { r.what = VKA_R_BUF; r.addr = a; r.size = 0; }   // the size is not known: to the end of the chunk
                 break; }
             case DMSH_VK_KIND_TEX: case DMSH_VK_KIND_TEX_UBO: case DMSH_VK_KIND_TEX_C2A: {
-                int tid = b->kind == DMSH_VK_KIND_TEX_UBO ? (noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx)))
-                        : b->kind == DMSH_VK_KIND_TEX_C2A ? tex_id(s, vka_c2_handle(s, st, b->off + 8u * k))
-                        : noslot ? 0 : tex_id(s, vka_tex_slot(s, st, (unsigned)reg));
-                int sid = b->skind ? samp_of(s, st, b, k, rd, ctx) : 0;
+                int tid = 0, sid = 0;
+                if (b->kind == DMSH_VK_KIND_TEX_UBO && !noslot && b->skind == DMSH_VK_KIND_SAMP_UBO && (b->reg != b->sreg || b->off != b->soff)) {
+                    // A separate-handle TEX_UBO: the shader ORs a texture word (low 20 bits texture ID) with a sampler word
+                    // (high bits sampler ID) — commutative, so the compiler may emit sampler-first. Ryujinx's BindlessElimination
+                    // packs (texture offset, sampler offset) into the handle name in operand order and only swaps them back when the
+                    // sampler word is in c[2]'s sampler table; for a game's own uniform buffer (e.g. UE4 deferred shaders' c16
+                    // GBuffer handles, all sharing the sampler word's offset) the record arrives swapped: off names the sampler
+                    // word, soff the texture word. Read both words once and fall back to each other for whichever ID is missing.
+                    uint32_t w0 = (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx);
+                    uint32_t w1 = (uint32_t)ubo_word(s, st, b->sreg, b->soff + ubo_elem(b, k), 4, rd, ctx);
+                    tid = ubo_tex_id(s, w0); sid = ubo_samp_id(s, w1);
+                    if (vka_texu_swap) { if (!tid) tid = ubo_tex_id(s, w1); if (!sid) sid = ubo_samp_id(s, w0); }
+                } else {
+                    tid = b->kind == DMSH_VK_KIND_TEX_UBO ? (noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx)))
+                            : b->kind == DMSH_VK_KIND_TEX_C2A ? tex_id(s, vka_c2_handle(s, st, b->off + 8u * k))
+                            : noslot ? 0 : tex_id(s, vka_tex_slot(s, st, (unsigned)reg));
+                    sid = b->skind ? samp_of(s, st, b, k, rd, ctx) : 0;
+                }
                 if (b->kind == DMSH_VK_KIND_TEX_C2A) r.flags |= VKA_RF_C2A;
                 if (tid) { r.what = VKA_R_TEX; r.tid = tid; r.sid = sid; }
                 break; }
