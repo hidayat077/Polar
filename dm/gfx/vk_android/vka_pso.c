@@ -361,7 +361,6 @@ static uint64_t spv_cache_salt(void) {
           uint32_t bits; memcpy(&bits, &f, 4); s ^= (uint64_t)bits << 5; }   // DM_VK_SANITIZE_MAX mixed in
         s ^= (uint64_t)(!!VKA_ENV("DM_VK_REMAP_HIGH_LOC", V.driver_id == VK_DRIVER_ID_MESA_TURNIP)) << 6;   // DM_VK_REMAP_HIGH_LOC mixed in
         s ^= (uint64_t)(!!VKA_ENV("DM_VK_BARY_FALLBACK", !V.has_fragment_barycentric)) << 7;   // DM_VK_BARY_FALLBACK mixed in
-        s ^= (uint64_t)(VKA_ENV("DM_VK_DBG_AFD5", 0) & 7) << 8;   // DM_VK_DBG_AFD5 visual probe mode mixed in (its patched module must not hit a stale cached pipeline)
         g_spv_cache_salt = s;
     }
     return g_spv_cache_salt;
@@ -675,7 +674,7 @@ static void pc_open_once(void) {
             }
         }
     }
-    if ((e && !strcmp(e, "0")) || vka_fp_guest() || VKA_ENV("DM_VK_DBG_AFD5", 0)) g_pc_path[0] = 0;   // DM_VK_DBG_AFD5: no disk pipeline cache load or save (its rewritten module must be compiled fresh)
+    if ((e && !strcmp(e, "0")) || vka_fp_guest()) g_pc_path[0] = 0;
     else if (e && *e) snprintf(g_pc_path, sizeof g_pc_path, "%s", e);
     else if ((t && *t) || (home && *home)) {   // a custom driver (DM_VK_DRIVER) keeps its own file, so switching drivers leaves the system driver's cache alone
         const char *dt = vka_driver_tag(), *dir = t && *t ? t : home;
