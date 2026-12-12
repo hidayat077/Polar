@@ -1150,9 +1150,9 @@ void vka_mem_grew(uint64_t bytes) {
     if (s == 1) { const char *e = getenv("DM_VK_MEMLOG"); s = (e ? strtoull(e, NULL, 10) : 512) << 20; atomic_store_explicit(&step, s, memory_order_relaxed); }
     if (!s || atomic_fetch_add(&acc, bytes) + bytes < s) return;
     atomic_store(&acc, 0);
-    int ni; uint32_t ns; uint64_t img = vka_tex_mem_nolock(&ni), scr = vka_scratch_bytes(&ns), pl = vka_mem_placed_nolock(), sp = vks_bytes_nolock();
-    VLOG("memory: placed pools %.0f MiB, images %.0f MiB (%d), sparse tile blocks %.0f MiB, scratch %.0f MiB (%u blocks): %.0f MiB", pl / 1048576.0, img / 1048576.0, ni, sp / 1048576.0,
-         scr / 1048576.0, ns, (pl + img + sp + scr) / 1048576.0);
+    int ni, ntb; uint32_t ns; uint64_t img = vka_tex_mem_nolock(&ni), scr = vka_scratch_bytes(&ns), pl = vka_mem_placed_nolock(), sp = vks_bytes_nolock(), tb = vka_tbuf_bytes(&ntb);
+    VLOG("memory: placed pools %.0f MiB, images %.0f MiB (%d), tbuf %.0f MiB (%d), sparse tile blocks %.0f MiB, scratch %.0f MiB (%u blocks): %.0f MiB", pl / 1048576.0, img / 1048576.0, ni, tb / 1048576.0, ntb, sp / 1048576.0,
+         scr / 1048576.0, ns, (pl + img + tb + sp + scr) / 1048576.0);
 }
 // Idle blocks (their value reached) larger than the standard 16 MiB, or beyond 64 MiB of idle blocks in all, are freed (under g_smu): at every miss and at every retire.
 // Kept, every block stayed for the process's life: Mario Kart World 1.8.0's boot uploads (levels of up to 144 MiB, each in a block of its size) left 1.4 GB of scratch

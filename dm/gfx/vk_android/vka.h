@@ -486,6 +486,12 @@ VkBufferView vka_tbuf_view(int id, int storage, uint8_t dim);     // a texel buf
 int vka_tbuf_pending(int id, uint8_t dim);           // buffer texture id read as an image of shape dim needs its copy refreshed (outside a render pass: vka_tbuf_refresh)
 void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb);   // copies buffer texture id's guest memory into its image (outside a render pass)
 VkImageView vka_tbuf_image_view(int id, uint8_t dim);   // that image's view (after vka_tbuf_refresh); VK_NULL_HANDLE = none
+VkImageView vka_tbuf_image_view_ex(int id, uint8_t dim, uint64_t *serial_out);   // the same, with the timg's unique serial (top bit set: never a vka_img serial) for the bindless slot record
+typedef struct { VkImageView view; uint64_t serial; void *payload; } vka_tbuf_retire;   // one evicted timg awaiting its bindless-slot nulling (vka_tbuf_prune_idle / take / finish below)
+void vka_tbuf_prune_idle(uint64_t cur_frame, int urgent);   // evict idle timg copies over the byte budget (all idle when urgent) into the pending-retire queue; takes no lock of vka_tex.c's
+int vka_tbuf_take_retired(vka_tbuf_retire **out);   // swap out the pending-retire queue (caller owns it, frees with vka_tbuf_finish_retired); returns the count
+void vka_tbuf_finish_retired(vka_tbuf_retire *list, int n);   // destroy each retired timg after the next fence (+1) and free list; call only once no bindless slot names its view
+uint64_t vka_tbuf_bytes(int *n);   // live timg device-memory bytes (and count when n given); lock-free atomics, safe under any lock
 void vka_tbuf_peek_info(int id, uint8_t dim, char *buf, size_t n);   // DM_VK_TEX_PEEK: the cached timg state of buffer texture id read as shape dim, one line (vka_tbuf.c)
 void vka_tbuf_wrote(uint64_t addr, uint64_t n);     // GPU work that writes guest memory [addr, addr+n) was recorded (vka_tex.c gw_add): images of buffer textures over it are copied again at their next use
 void vka_tbuf_sub_begin(void);                      // submission start: resets per-submission unaligned texel buffer scratch copy cache

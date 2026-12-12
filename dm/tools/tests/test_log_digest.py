@@ -112,6 +112,16 @@ class Base(unittest.TestCase):
 
 
 class Verdicts(Base):
+    def test_vk_memory_line_captures_the_total_with_tbuf(self):
+        # the [vk] memory: line gained a "tbuf N MiB (n)" field before its final total (vka_dev.c vka_mem_grew);
+        # VKMEM_RX must still capture the TOTAL (the last ": N MiB"), never the tbuf figure
+        p = L.Perf()
+        self.assertTrue(p.feed(1, '[dm] [vk] memory: placed pools 280 MiB, images 354 MiB (1200), tbuf 190 MiB (180), sparse tile blocks 0 MiB, scratch 12 MiB (3 blocks): 836 MiB'))
+        self.assertEqual(p.vkmem, [836])
+        self.assertEqual(p.summary()['vk_memory_mib']['max'], 836.0)
+        self.assertTrue(p.feed(2, '[dm] [vk] memory: placed pools 100 MiB, images 200 MiB (5), sparse tile blocks 1 MiB, scratch 2 MiB (1 blocks): 303 MiB'))
+        self.assertEqual(p.vkmem, [836, 303])
+
     def test_max_map_count_in_header(self):
         d = self.digest(start() + frames(1))
         self.assertEqual(d['header']['max_map_count'], '65530 (read from /proc/sys/vm/max_map_count)')

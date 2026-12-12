@@ -11,9 +11,11 @@
 // Not done: a buffer texture bound as a storage image (its writes would have to go back to the memory); it reads and writes nothing (logged)
 #include "vka.h"
 #include "vka_tbuf_align.h"
+#include "vka_tbuf_budget.h"
 #include "../nvn/nvn_dirty.h"
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -210,8 +212,13 @@ VkBufferView vka_tbuf_view(int id, int writes, uint8_t dim) {
 }
 
 // ---------- Images of buffer textures ----------
-typedef struct { uint64_t addr, bytes, last, copied_frame, hash, last_copied, srefreshes, dirty_stamp; uint32_t elems, w, h, last_nruns; int id, format, is2d, laid, dirty, hash_ok, sparse, need_clear; VkFormat vfmt; VkImage img; VkDeviceMemory mem; VkImageView v; } timg;
+typedef struct { uint64_t addr, bytes, last, copied_frame, hash, last_copied, srefreshes, dirty_stamp; uint32_t elems, w, h, last_nruns; int id, format, is2d, laid, dirty, hash_ok, sparse, need_clear; VkFormat vfmt; VkImage img; VkDeviceMemory mem; VkImageView v; uint64_t serial, alloc_bytes; } timg;
 static timg g_i[NIMG]; static _Atomic int g_ni, g_nsparse;
+static _Atomic uint64_t g_timg_serial = 1;      // next timg serial (tagged with the top bit when made: never a vka_img serial in the bindless slot record)
+static _Atomic uint64_t g_tbuf_cached_bytes;    // timg bytes live in g_i (drops at eviction enqueue, before the GPU fence: the budget loop must not over-evict)
+static _Atomic uint64_t g_tbuf_live_bytes;      // timg bytes whose VkDeviceMemory is allocated (drops in destroy_img)
+static _Atomic int g_tbuf_live_n;
+uint64_t vka_tbuf_bytes(int *n) { if (n) *n = atomic_load_explicit(&g_tbuf_live_n, memory_order_relaxed); return atomic_load_explicit(&g_tbuf_live_bytes, memory_order_relaxed); }
 static uint64_t g_tb_phys_alias, g_tb_last_fr;
 static void tbuf_sparse_diag_locked(void) {
     static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_VPOOL_DIAG", 0) != 0;
@@ -303,9 +310,84 @@ static void destroy_img(void *a) {
     if (x->v) vk.vkDestroyImageView(V.dev, x->v, NULL);
     if (x->img) vk.vkDestroyImage(V.dev, x->img, NULL);
     if (x->mem) vk.vkFreeMemory(V.dev, x->mem, NULL);
+    if (x->alloc_bytes) { atomic_fetch_sub_explicit(&g_tbuf_live_bytes, x->alloc_bytes, memory_order_relaxed); atomic_fetch_sub_explicit(&g_tbuf_live_n, 1, memory_order_relaxed); }   // (a make that failed keeps alloc_bytes 0: its counters were never added)
     free(x);
 }
-static void retire_img(const timg *x) { timg *c = malloc(sizeof *c); if (!c) return; *c = *x; vka_after(vka_fence_last(), destroy_img, c); }
+// Two-phase retirement (the bindless slots in vka_tex.c may still name an evicted timg's view, and only vka_tex.c may
+// null them, under g_tmu, which is never held with g_mu): eviction unlinks the timg and queues a copy here; the next
+// vka_tex_prepare takes the queue, nulls the slots, and only then finishes it (destroy after the next fence, +1).
+static vka_tbuf_retire *g_retire; static int g_retire_n, g_retire_cap;   // (under g_mu; payload: a malloc'd timg copy)
+static int tbuf_evict_locked(int slot) {   // (g_mu held): move g_i[slot] to the retire queue and clear the slot; 0 = could not (kept)
+    if (g_retire_n == g_retire_cap) {
+        int nc = g_retire_cap ? g_retire_cap * 2 : 16;
+        vka_tbuf_retire *np = realloc(g_retire, (size_t)nc * sizeof *np);
+        if (!np) return 0;   // (kept: destroying a view a bindless slot may name would be a use-after-free; leaking the slot is not an option either)
+        g_retire = np; g_retire_cap = nc;
+    }
+    timg *c = malloc(sizeof *c); if (!c) return 0;
+    *c = g_i[slot];
+    img_unlink(slot);
+    if (c->alloc_bytes) atomic_fetch_sub_explicit(&g_tbuf_cached_bytes, c->alloc_bytes, memory_order_relaxed);   // (the budget stops over-evicting before the fence)
+    if (c->sparse) atomic_fetch_sub_explicit(&g_nsparse, 1, memory_order_relaxed);   // (vka_tbuf_wrote stops scanning for sparse physical aliases once none are left)
+    g_retire[g_retire_n++] = (vka_tbuf_retire){c->v, c->serial, c};
+    atomic_fetch_add_explicit(&g_twrote_gen, 1, memory_order_release);   // (both memos key on it — vka_tbuf_pending's g_tpm and stage_writes' write memo: neither may serve the retired view)
+    memset(&g_i[slot], 0, sizeof g_i[slot]);
+    return 1;
+}
+static void tbuf_span_locked(void) {   // (g_mu held): recompute g_i_lo/g_i_hi over the live entries (img_link only ever widens them)
+    int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
+    uint64_t lo = 0, hi = 0;
+    for (int i = 0; i < ni; i++) {
+        if (!g_i[i].img) continue;
+        uint64_t a = g_i[i].addr, b = a + g_i[i].bytes;
+        if (!hi || a < lo) lo = a;
+        if (b > hi) hi = b;
+    }
+    g_i_lo = lo; g_i_hi = hi;
+}
+static uint64_t g_pick_last[NIMG], g_pick_bytes[NIMG];   // (under g_mu: scratch arrays for vktb_pick_victim)
+static int tbuf_pick_locked(uint64_t cur_frame, int allow_ws) {   // (g_mu held)
+    int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
+    for (int i = 0; i < ni; i++) { g_pick_last[i] = g_i[i].last; g_pick_bytes[i] = g_i[i].alloc_bytes; }
+    return vktb_pick_victim(g_pick_last, g_pick_bytes, ni, cur_frame, allow_ws);
+}
+static void tbuf_evict_until_locked(uint64_t cur_frame, int allow_ws, uint64_t target) {   // (g_mu held)
+    int evicted = 0;
+    while (atomic_load_explicit(&g_tbuf_cached_bytes, memory_order_relaxed) > target) {
+        int s = tbuf_pick_locked(cur_frame, allow_ws);
+        if (s < 0 || !tbuf_evict_locked(s)) break;
+        evicted = 1;
+    }
+    if (evicted) tbuf_span_locked();
+}
+static uint64_t g_tbuf_mem_total; static int g_tbuf_mem_known;   // (under g_mu: MemTotal, read once)
+static uint64_t tbuf_budget_locked(void) {   // (g_mu held)
+    if (!g_tbuf_mem_known) {
+        g_tbuf_mem_known = 1;
+        FILE *f = fopen("/proc/meminfo", "r");
+        if (f) { char line[128]; while (fgets(line, sizeof line, f)) if (!strncmp(line, "MemTotal:", 9)) { g_tbuf_mem_total = strtoull(line + 9, NULL, 10) << 10; break; } fclose(f); }
+    }
+    return vktb_budget_bytes(g_tbuf_mem_total);
+}
+void vka_tbuf_prune_idle(uint64_t cur_frame, int urgent) {
+    pthread_mutex_lock(&g_mu);
+    uint64_t budget = tbuf_budget_locked();
+    tbuf_evict_until_locked(cur_frame, 0, urgent ? 0 : budget);   // (idle only: the working set stays, as the image cache's policy keeps it)
+    pthread_mutex_unlock(&g_mu);
+}
+int vka_tbuf_take_retired(vka_tbuf_retire **out) {
+    if (!out) return 0;
+    pthread_mutex_lock(&g_mu);
+    *out = g_retire; int n = g_retire_n;
+    g_retire = NULL; g_retire_n = g_retire_cap = 0;
+    pthread_mutex_unlock(&g_mu);
+    return n;
+}
+void vka_tbuf_finish_retired(vka_tbuf_retire *list, int n) {
+    if (!list) return;
+    for (int i = 0; i < n; i++) if (list[i].payload) vka_after(vka_fence_last() + 1, destroy_img, list[i].payload);   // (+1: the submission being recorded at finish time may still name the view)
+    free(list);
+}
 // The image shapes a buffer texture can be read as: 2D (rows of ROW texels) or 1D, no array, multisample or depth compare
 static int shape(uint8_t dim, int *is2d) {
     if (dim & (DMSH_VK_DIM_ARRAY | DMSH_VK_DIM_MS | DMSH_VK_DIM_DEPTH)) return 0;
@@ -329,13 +411,28 @@ static timg *img_make(const tb_t *t, int is2d, VkFormat vfmt) {   // (g_mu held)
         w = t->elems; h = 1;
         if (w > V.props.limits.maxImageDimension1D) { w = V.props.limits.maxImageDimension1D; VRED_ONCE("buffer texture of %u elements read as a 1D image: only its first %u (the device's 1D images)", t->elems, w); }
     }
+    // Evict idle copies before allocating when the new one would pass the byte budget, and pick the slot first
+    // (an empty one, else the next fresh one, else — the cache full — a victim any age, retired before allocating).
+    uint64_t cur = vka_frame() + 1, budget = tbuf_budget_locked(), est = (uint64_t)w * h * t->f.bpb;
+    if (atomic_load_explicit(&g_tbuf_cached_bytes, memory_order_relaxed) + est > budget) tbuf_evict_until_locked(cur, 0, budget >= est ? budget - est : 0);
+    int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
+    int slot = -1, fresh = 0;
+    for (int i = 0; i < ni; i++) if (!g_i[i].img && !g_i[i].alloc_bytes) { slot = i; break; }   // a slot an eviction emptied
+    if (slot < 0 && ni < NIMG) { slot = ni; fresh = 1; }
+    if (slot < 0) {
+        int v = tbuf_pick_locked(cur, 1);
+        if (v < 0 || !tbuf_evict_locked(v)) return NULL;   // (no slot to take: the caller leaves it unbound this submission)
+        tbuf_span_locked();
+        slot = v;
+    }
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = t->f.vk != vfmt ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0, .imageType = is2d ? VK_IMAGE_TYPE_2D : VK_IMAGE_TYPE_1D,
                             .format = t->f.vk, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
-    timg x = {t->addr, t->bytes, 0, 0, 0, 0, 0, 0, t->elems, w, h, 0, t->id, t->format, is2d, 0, 1, 0, 0, 0, vfmt, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    timg x = {t->addr, t->bytes, 0, 0, 0, 0, 0, 0, t->elems, w, h, 0, t->id, t->format, is2d, 0, 1, 0, 0, 0, vfmt, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0};
+    uint64_t alloc_size = 0;
     VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &x.img);
     if (!r) {
-        VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev, x.img, &mr);
+        VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev, x.img, &mr); alloc_size = mr.size;
         uint32_t ty = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0); if (ty == UINT32_MAX) ty = vka_mem_type(mr.memoryTypeBits, 0, 0);
         VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = ty};
         r = ty == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, &x.mem);
@@ -347,16 +444,22 @@ static timg *img_make(const tb_t *t, int is2d, VkFormat vfmt) {   // (g_mu held)
         r = vk.vkCreateImageView(V.dev, &vi, NULL, &x.v);
     }
     if (r) {
+        if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) { vka_tex_oom_need(alloc_size); tbuf_evict_until_locked(cur, 0, 0); }   // (vka_tex_oom_need is atomic only: no lock nested under g_mu; the idle copies go to the retire queue, their memory back after the slots are nulled and the fence passes)
         static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VRED("buffer texture ID %d (%u elements, VkFormat %d): its %s image %ux%u could not be made (%d): not bound", t->id, t->elems, t->f.vk, is2d ? "2D" : "1D", w, h, r);
-        x.laid = 0; timg *c = malloc(sizeof *c); if (c) { *c = x; destroy_img(c); }
+        if (x.v) vk.vkDestroyImageView(V.dev, x.v, NULL);   // (directly, no malloc'd copy: an OOM here must not leak the partial handles if malloc fails too; alloc_bytes is still 0, the live counters were never added)
+        if (x.img) vk.vkDestroyImage(V.dev, x.img, NULL);
+        if (x.mem) vk.vkFreeMemory(V.dev, x.mem, NULL);
         return NULL;
     }
-    int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
-    int slot = ni < NIMG ? ni : 0;
-    if (ni < NIMG) atomic_store_explicit(&g_ni, ni + 1, memory_order_release);
-    else { for (int i = 1; i < NIMG; i++) if (g_i[i].last < g_i[slot].last) slot = i; img_unlink(slot); retire_img(&g_i[slot]); }
+    x.serial = (1ULL << 63) | atomic_fetch_add_explicit(&g_timg_serial, 1, memory_order_relaxed);
+    x.alloc_bytes = alloc_size;
+    if (fresh) atomic_store_explicit(&g_ni, ni + 1, memory_order_release);
     g_i[slot] = x;
     img_link(slot);
+    atomic_fetch_add_explicit(&g_tbuf_cached_bytes, alloc_size, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_tbuf_live_bytes, alloc_size, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_tbuf_live_n, 1, memory_order_relaxed);
+    vka_mem_grew(alloc_size);   // (its stats reads are the lock-free *_nolock atomics/plain reads and vka_tbuf_bytes: it takes neither g_mu nor g_tmu)
     return &g_i[slot];
 }
 int vka_tbuf_pending(int id, uint8_t dim) {
@@ -386,6 +489,7 @@ int vka_tbuf_pending(int id, uint8_t dim) {
             }
             x->copied_frame = fr;
         }
+        x->last = fr;   // (a hit is a use: stage_writes may serve its write memo and skip vka_tbuf_image_view, which also stamps last — without this an active sparse copy looks idle to the prune)
         pthread_mutex_unlock(&g_mu);
         *pm = (tpm_ent){id, mode, dim, ver, fr, wgen};
         return 0;
@@ -547,16 +651,18 @@ void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb) {
     for (uint32_t k = 0; k < npr; k++) nvn_dirty_protect((const void *)(uintptr_t)pr[k].addr, (size_t)pr[k].len);
     if (pr != pr_stk) free(pr);
 }
-VkImageView vka_tbuf_image_view(int id, uint8_t dim) {
+VkImageView vka_tbuf_image_view_ex(int id, uint8_t dim, uint64_t *serial_out) {
+    if (serial_out) *serial_out = 0;
     tb_t t; int is2d;
     if (!shape(dim, &is2d) || !tb_of(id, &t)) return VK_NULL_HANDLE;
     VkFormat vfmt = tbuf_view_fmt(t.f.view, dim);
     pthread_mutex_lock(&g_mu);
     timg *x = img_find(&t, is2d, vfmt); VkImageView v = VK_NULL_HANDLE;
-    if (x && x->copied_frame) { x->last = vka_frame() + 1; v = x->v; }
+    if (x && x->copied_frame) { x->last = vka_frame() + 1; v = x->v; if (serial_out) *serial_out = x->serial; }
     pthread_mutex_unlock(&g_mu);
     return v;
 }
+VkImageView vka_tbuf_image_view(int id, uint8_t dim) { return vka_tbuf_image_view_ex(id, dim, NULL); }
 // DM_VK_TEX_PEEK (vka_draw.c): the cached sampled-image state of buffer texture id read as shape dim, so a peek line can say
 // whether its image was ever refreshed, by which path (sparse marks the multi-run copy; the contiguous copy leaves
 // last_nruns/last_copied at 0), and whether the whole range is one run in its segment now.
