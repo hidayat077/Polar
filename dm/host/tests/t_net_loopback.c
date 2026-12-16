@@ -12,6 +12,33 @@
 #include "../hle_offline.c"
 #pragma pop_macro("HLE_FORCE")
 #include "../hle_net.c"
+#if defined(__APPLE__)
+#include <mach-o/getsect.h>
+extern const struct mach_header_64 _mh_execute_header;
+#else
+extern const hle_force_ent __start_swforce[], __stop_swforce[];   // ELF: PLAT_TABLE(swforce) lands in the swforce section (plat.h)
+#endif
+
+// Duplicate forced-takeover names abort the host at boot (loader.c force_init). hle_offline.c is included above as plain_
+// functions (no swforce entries), so this scan covers hle_net.c's own entries only; the cross-file duplicate check over all
+// libnxhost sources is dm/tools/tests/test_host_force_duplicates.py (run-net alone cannot link both files' same-named stubs)
+static int force_dups(void) {
+    const hle_force_ent *e;
+    size_t n;
+#if defined(__APPLE__)
+    unsigned long bytes = 0;
+    e = (const hle_force_ent *)getsectiondata(&_mh_execute_header, "__DATA", "swforce", &bytes);
+    n = e ? bytes / sizeof *e : 0;
+#else
+    e = __start_swforce;
+    n = (size_t)(__stop_swforce - __start_swforce);
+#endif
+    int dups = 0;
+    for (size_t i = 0; e && i < n; i++)
+        for (size_t j = i + 1; j < n; j++)
+            if (!strcmp(e[i].name, e[j].name)) { printf("✗ duplicate swforce entry: %s\n", e[i].name); dups++; }
+    return dups;
+}
 
 static int g_errno;
 static int *errno_loc(void) { return &g_errno; }   // the guest's __errno_location
@@ -34,6 +61,7 @@ static int g_close_fd, g_recv_result, g_recv_errno;
 static void *blocked_recv(void *p) { (void)p; char buf[16]; g_recv_result = (int)h_sk_RecvFrom(g_close_fd, buf, sizeof buf, 0, NULL, NULL); g_recv_errno = dm_sk_geterr(); return NULL; }
 
 int main(void) {
+    CHECK(force_dups() == 0, "swforce: no duplicate forced-takeover names in hle_net.c's entries");
     unsigned char sa[16], from[16]; unsigned al;
     char buf[64];
 
