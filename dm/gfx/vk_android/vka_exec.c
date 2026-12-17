@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "vka_tstick.h"
+#include "vka_tbdr_ckpt.h"
 
 typedef struct { uint64_t serial; p_set_rt rt; int has_rt; p_scissor sc; int has_sc; int64_t copy_stride, copy_img_stride; int rc_skip; vka_dstate d; } qstate;   // what a queue keeps between submissions (d: the draw state, vka_draw.c)
 static qstate S;
@@ -29,6 +30,23 @@ static unsigned g_slot_i;
 static int g_tbdr_disc_on = 1, g_tbdr_store_dc_on = 1, g_tbdr_store_none_on = 1;   // tbdr_pass_scan's switches, latched once a submission (vka_rp_sub_begin)
 static const uint8_t *g_tbdr_p;   // the draw record being replayed, for a pass its draw begins (vka_exec_tbdr_scan); NULL outside vka_draw
 static uint64_t g_tbdr_scans, g_tbdr_ops, g_tbdr_ns;   // Batch 8B: cumulative tbdr_pass_scan calls, opcodes scanned and time
+static uint64_t g_tbdr_hits, g_tbdr_placed;   // Batch 8C: calls satisfied by the suffix checkpoint cache, calls whose record p is in a placed segment
+// Batch 8C: submission-scoped direct-mapped suffix checkpoint cache (tbdr_pass_scan). Generation-tagged so a new submission
+// costs one increment instead of a 24 KiB memset; a wrapped generation clears the table once.
+enum { TBDR_CACHE_N = 512 };
+typedef struct {
+    const uint8_t *p;
+    uint64_t rt_sig, st_sig;
+    uint64_t max_draws_in;
+    vka_pass_hints out;
+    uint32_t gen;
+} tbdr_cache_ent;
+static tbdr_cache_ent g_tbdr_cache[TBDR_CACHE_N];
+static uint32_t g_tbdr_cache_gen = 1;
+static void tbdr_cache_reset(void) {
+    g_tbdr_cache_gen++;
+    if (!g_tbdr_cache_gen) { memset(g_tbdr_cache, 0, sizeof g_tbdr_cache); g_tbdr_cache_gen = 1; }
+}
 static int g_chunk_draws = -1, g_chunk_pass = 300, g_partlog, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, mid-pass split threshold, parts this submission, draws at its part's start
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
@@ -976,6 +994,7 @@ void vka_rp_sub_begin(void) {
     g_tbdr_store_dc_on = VKA_ENV("DM_VK_TBDR_STORE_DC", 1) != 0;
     g_tbdr_store_none_on = V.has_store_op_none && VKA_ENV("DM_VK_DS_STORE_NONE", 1) != 0;
     g_tbdr_p = NULL;
+    tbdr_cache_reset();
     g_t_begin += now_ns() - tb0;
 }
 
@@ -2091,6 +2110,40 @@ static void scan_mark_clear_tex(vka_pass_hints *out, const p_clear_tex *ct) {
         if (S.rt.color[ci] && !S.rt.has_cview[ci] && S.rt.color[ci]->serial == ct->tex->serial)
             out->store_dc_color |= (uint8_t)(1u << ci);
 }
+static uint64_t tbdr_hash_bytes(uint64_t h, const void *p, size_t n) {
+    const uint8_t *b = p;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ull; }
+    h ^= h >> 29; h *= 0xbf58476d1ce4e5b9ull; h ^= h >> 32;
+    return h;
+}
+static uint64_t tbdr_rt_sig(const p_set_rt *rt) {
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ (uint64_t)(uint32_t)rt->n;
+    uint64_t ds = rt->depth ? rt->depth->serial : 0;
+    h = tbdr_hash_bytes(h, &ds, sizeof ds);
+    h = tbdr_hash_bytes(h, &rt->has_dview, sizeof rt->has_dview);
+    if (rt->has_dview) h = tbdr_hash_bytes(h, &rt->dview, sizeof rt->dview);
+    for (int i = 0; i < rt->n && i < 8; i++) {
+        uint64_t cs = rt->color[i] ? rt->color[i]->serial : 0;
+        h = tbdr_hash_bytes(h, &cs, sizeof cs);
+        h = tbdr_hash_bytes(h, &rt->has_cview[i], sizeof rt->has_cview[i]);
+        if (rt->has_cview[i]) h = tbdr_hash_bytes(h, &rt->cview[i], sizeof rt->cview[i]);
+    }
+    return h;
+}
+static uint64_t tbdr_state_sig(const ds_st *ds, const chmask_st *chmask, uint32_t st_wm0, uint32_t st_wm1,
+                               uint8_t rast_disc, int has_sc, const p_scissor *sc, int nret, const uint8_t *const *ret) {
+    uint64_t h = 0x243f6a8885a308d3ull;
+    h = tbdr_hash_bytes(h, ds, sizeof *ds);
+    h = tbdr_hash_bytes(h, chmask, sizeof *chmask);
+    h = tbdr_hash_bytes(h, &st_wm0, sizeof st_wm0);
+    h = tbdr_hash_bytes(h, &st_wm1, sizeof st_wm1);
+    h = tbdr_hash_bytes(h, &rast_disc, sizeof rast_disc);
+    h = tbdr_hash_bytes(h, &has_sc, sizeof has_sc);
+    if (has_sc) h = tbdr_hash_bytes(h, sc, sizeof *sc);
+    h = tbdr_hash_bytes(h, &nret, sizeof nret);
+    for (int i = 0; i < nret; i++) { uint64_t v = (uint64_t)(uintptr_t)ret[i]; h = tbdr_hash_bytes(h, &v, sizeof v); }
+    return h;
+}
 static int tbdr_pass_scan(const uint8_t *p) {
     vka_pass_hints out = {0};
     int disc_on = g_tbdr_disc_on;
@@ -2110,6 +2163,14 @@ static int tbdr_pass_scan(const uint8_t *p) {
     uint32_t st_wm0 = S.d.st_wmask[0], st_wm1 = S.d.st_wmask[1];
     uint8_t rast_disc = S.d.rast_discard;
     uint64_t draws_in = g_stat_draws - g_chunk_d0;
+    uint64_t rt_sig = tbdr_rt_sig(&S.rt);
+    uint64_t st_sig = tbdr_state_sig(&ds, &chmask, st_wm0, st_wm1, rast_disc, has_sc, &cur_sc, nret, ret);
+    {
+        tbdr_cache_ent *ce = &g_tbdr_cache[(((uintptr_t)p >> 3) * 0x9e3779b97f4a7c15ull) >> 55];
+        if (ce->gen == g_tbdr_cache_gen && ce->p == p && ce->rt_sig == rt_sig && ce->st_sig == st_sig && draws_in <= ce->max_draws_in) {
+            vka_rp_set_hints(&ce->out); g_tbdr_hits++; return 0;
+        }
+    }
     int pass_ended = 0, post_ops = 0, clean_end = 0, saw_bar = 0, no_dc = 0, ended_by_rt = 0;   // no_dc: a barrier then a draw, or a UBO update, in the pass: no store-dont-care hint from what follows
     int d_wrote = 0, s_wrote = 0, d_read = 0, s_read = 0;
     uint8_t c_wrote = 0;
@@ -2118,6 +2179,11 @@ static int tbdr_pass_scan(const uint8_t *p) {
     for (int ci = 0; ci < S.rt.n && ci < 8; ci++) if (S.rt.color[ci]) all_c |= (uint8_t)(1u << ci);
     int has_ds = S.rt.depth != NULL;
     int ops = 0;
+    int ckpt_ok = 1, nck = 0, saw_bar_in_seg = 0;
+    const uint8_t *ck_p[VKA_TBDR_CKPT_MAX];
+    uint64_t ck_st[VKA_TBDR_CKPT_MAX], ck_di[VKA_TBDR_CKPT_MAX];
+    vka_tbdr_seg ck_seg[VKA_TBDR_CKPT_MAX];
+    uint8_t tail_dw = 0, tail_sw = 0, tail_cw = 0, tail_no_dc = 0;
     for (int guard = 0; guard < 4096; guard++) {
         ops++;
         op_hdr h; memcpy(&h, p, sizeof h);
@@ -2139,8 +2205,26 @@ static int tbdr_pass_scan(const uint8_t *p) {
         if (h.size < 8) break;
         if (!pass_ended) {
             switch (h.op) {
-            case OP_DRAW: case OP_DRAW_IDX:
+            case OP_DRAW: case OP_DRAW_IDX: {
                 if (saw_bar) { no_dc = 1; saw_bar = 0; }
+                if (nck > 0 && saw_bar_in_seg) ck_seg[nck - 1].no_dc = 1;
+                saw_bar_in_seg = 0;
+                int rec_ck = ckpt_ok && nck < VKA_TBDR_CKPT_MAX;
+                if (ckpt_ok && !rec_ck) ckpt_ok = 0;
+                if (rec_ck) {
+                    ck_p[nck] = p;
+                    ck_st[nck] = tbdr_state_sig(&ds, &chmask, st_wm0, st_wm1, rast_disc, has_sc, &cur_sc, nret, ret);
+                    ck_di[nck] = draws_in;
+                    vka_tbdr_seg sg = {0};
+                    if (!rast_disc) {
+                        if (ds.dt) { sg.d_read = 1; if (ds.dw) sg.d_wrote = 1; }
+                        if (ds.st) { sg.s_read = 1; if (st_wm0 || st_wm1) sg.s_wrote = 1; }
+                        for (int ci = 0; ci < S.rt.n && ci < 8; ci++)
+                            if (S.rt.color[ci] && ((chmask.mask >> (4 * ci)) & 0xfu)) sg.c_wrote |= (uint8_t)(1u << ci);
+                    }
+                    ck_seg[nck] = sg;
+                    nck++;
+                }
                 draws_in++;
                 if (g_chunk_pass > 0 && draws_in >= (uint64_t)g_chunk_pass) { guard = 4096; break; }   // mid-pass chunk split may end pass early
                 if (!rast_disc) {
@@ -2149,7 +2233,7 @@ static int tbdr_pass_scan(const uint8_t *p) {
                     for (int ci = 0; ci < S.rt.n && ci < 8; ci++)
                         if (S.rt.color[ci] && ((chmask.mask >> (4 * ci)) & 0xfu)) c_wrote |= (uint8_t)(1u << ci);
                 }
-                break;
+                break; }
             case OP_BIND_STATE: {
                 const p_bind_state *bs = a;
                 if (bs->kind == 2) memcpy(&chmask, bs->bytes, sizeof chmask);
@@ -2180,6 +2264,13 @@ static int tbdr_pass_scan(const uint8_t *p) {
                     const p_clear_ds *cd = a;
                     if (cd->depth_mask) d_wrote = 1;
                     if (cd->stencil_mask & 0xff) s_wrote = 1;
+                    if (nck > 0) {
+                        if (cd->depth_mask) ck_seg[nck - 1].d_wrote = 1;
+                        if (cd->stencil_mask & 0xff) ck_seg[nck - 1].s_wrote = 1;
+                    } else {
+                        if (cd->depth_mask) tail_dw = 1;
+                        if (cd->stencil_mask & 0xff) tail_sw = 1;
+                    }
                 }
                 break;
             case OP_CLEAR_COLOR: {
@@ -2192,11 +2283,15 @@ static int tbdr_pass_scan(const uint8_t *p) {
                         if (full_sc) out.store_dc_color |= (uint8_t)(1u << cc->index);
                     }
                     pass_ended = 1; clean_end = 1;
-                } else if (cc->index >= 0 && cc->index < S.rt.n && cc->index < 8) c_wrote |= (uint8_t)(1u << cc->index);
+                } else if (cc->index >= 0 && cc->index < S.rt.n && cc->index < 8) {
+                    uint8_t bit = (uint8_t)(1u << cc->index);
+                    c_wrote |= bit;
+                    if (nck > 0) ck_seg[nck - 1].c_wrote |= bit; else tail_cw |= bit;
+                }
                 break;
             }
             case OP_BARRIER:
-                saw_bar = 1;
+                saw_bar = 1; saw_bar_in_seg = 1;
                 break;
             case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BIND_PROGRAM:
             case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_VBUF1: case OP_BIND_UBO:
@@ -2206,7 +2301,10 @@ static int tbdr_pass_scan(const uint8_t *p) {
             case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_COPY_STRIDE: case OP_REPORT_COUNTER: case OP_REPORT_VALUE: case OP_RESET_COUNTER:
             case OP_FENCE_SYNC: case OP_SIGNAL_EVENT: case OP_BEGIN: case OP_RENDER_COND:
                 break;
-            case OP_UPDATE_UB: no_dc = 1; break;
+            case OP_UPDATE_UB:
+                no_dc = 1;
+                if (nck > 0) ck_seg[nck - 1].no_dc = 1; else tail_no_dc = 1;
+                break;
             case OP_DISCARD_COLOR: {
                 const p_discard_color *dc = a;
                 if (disc_on && !no_dc && dc->index >= 0 && dc->index < S.rt.n && dc->index < 8) out.store_dc_color |= (uint8_t)(1u << dc->index);
@@ -2252,7 +2350,7 @@ static int tbdr_pass_scan(const uint8_t *p) {
             } else if (h.op == OP_SET_RT) {
                 post_rt = *(const p_set_rt *)a;
                 if (ended_by_rt && scan_rt_same(&S.rt, &post_rt)) {
-                    pass_ended = 0; clean_end = 0; ended_by_rt = 0;
+                    pass_ended = 0; clean_end = 0; ended_by_rt = 0; ckpt_ok = 0;
                 }
             } else if (h.op == OP_SCISSOR) {
                 cur_sc = *(const p_scissor *)a;
@@ -2307,6 +2405,26 @@ static int tbdr_pass_scan(const uint8_t *p) {
         out.s_read = (uint8_t)s_read;
         out.c_wrote = c_wrote;
     }
+    if (clean_end && ckpt_ok && nck > 1) {
+        vka_tbdr_suffix_propagate(ck_seg, nck, tail_dw, tail_sw, tail_cw, tail_no_dc);
+        for (int i = 1; i < nck; i++) {
+            vka_pass_hints ho = {0};
+            ho.ds_ro_ok = 1;
+            ho.d_wrote = ck_seg[i].d_wrote;
+            ho.s_wrote = ck_seg[i].s_wrote;
+            ho.d_read = ck_seg[i].d_read;
+            ho.s_read = ck_seg[i].s_read;
+            ho.c_wrote = ck_seg[i].c_wrote;
+            if (!no_dc && !ck_seg[i].no_dc) { ho.store_dc_color = out.store_dc_color; ho.store_dc_ds = out.store_dc_ds; }
+            tbdr_cache_ent *ce = &g_tbdr_cache[(((uintptr_t)ck_p[i] >> 3) * 0x9e3779b97f4a7c15ull) >> 55];
+            ce->p = ck_p[i];
+            ce->rt_sig = rt_sig;
+            ce->st_sig = ck_st[i];
+            ce->max_draws_in = ck_di[i];
+            ce->out = ho;
+            ce->gen = g_tbdr_cache_gen;
+        }
+    }
     vka_rp_set_hints(&out);
     return ops;
 }
@@ -2316,16 +2434,20 @@ void vka_exec_tbdr_scan(void) {
     const uint8_t *p = g_tbdr_p;
     if (!p) return;
     g_tbdr_p = NULL;
+    const uint8_t *dp = NULL; uint64_t dav = 0;
+    if (vka_host_span((uint64_t)(uintptr_t)p, &dp, &dav)) g_tbdr_placed++;
     uint64_t t0 = now_ns();
     int ops = tbdr_pass_scan(p);
     g_tbdr_ns += now_ns() - t0;
     g_tbdr_scans++;
     g_tbdr_ops += (uint64_t)ops;
 }
-void vka_exec_tbdr_scan_stats(uint64_t *scans, uint64_t *ops, uint64_t *ns) {
+void vka_exec_tbdr_scan_stats(uint64_t *scans, uint64_t *ops, uint64_t *ns, uint64_t *hits, uint64_t *placed) {
     if (scans) *scans = g_tbdr_scans;
     if (ops) *ops = g_tbdr_ops;
     if (ns) *ns = g_tbdr_ns;
+    if (hits) *hits = g_tbdr_hits;
+    if (placed) *placed = g_tbdr_placed;
 }
 static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk holds where it goes on)
     for (;;) {
@@ -2536,17 +2658,18 @@ void vka_rp_gate(uint64_t g, VkEvent ev) {
         if (!vka_enc_call(gate_ev_wait, &ga, sizeof ga)) gate_ev_wait(&ga);
     }
 }
-void vka_rp_exec(const uint8_t *handle, uint64_t fence) { if (fence) g_cur_fence = fence; if (handle) { g_pk = NULL; g_nxret = 0; exec(handle, 0); } }
+void vka_rp_exec(const uint8_t *handle, uint64_t fence) { if (fence) g_cur_fence = fence; if (handle) { g_pk = NULL; g_nxret = 0; tbdr_cache_reset(); exec(handle, 0); } }
 // The worker's replay of one handle of a submission: 1 when it stopped at a wait that does not hold yet (out: where it goes on)
 int vka_rp_exec_pk(const uint8_t *handle, uint64_t fence, qs_cont *out) {
     if (fence) g_cur_fence = fence;
     if (!handle) return 0;
-    g_pk = out; g_nxret = 0; int r = exec(handle, 0); g_pk = NULL; g_nxret = 0;
+    g_pk = out; g_nxret = 0; tbdr_cache_reset(); int r = exec(handle, 0); g_pk = NULL; g_nxret = 0;
     return r;
 }
 // Goes on where a park stopped (c): the rest of the innermost list, then each caller's rest, outermost last
 int vka_rp_resume(const qs_cont *c, uint64_t fence, qs_cont *out) {
     if (fence) g_cur_fence = fence;
+    tbdr_cache_reset();
     qs_cont k = *c; int r = 0;
     g_pk = out; g_nxret = k.nret; memcpy(g_xret, k.ret, sizeof(g_xret[0]) * (size_t)k.nret);
     if (exec(k.p, k.nret)) r = 1;

@@ -748,7 +748,7 @@ typedef struct {
 } vka_pass_hints;
 void vka_rp_set_hints(const vka_pass_hints *h);
 void vka_exec_tbdr_scan(void);   // vka_exec.c: scans the recorded stream ahead of the draw being replayed (g_tbdr_p) for the pass about to begin; called by rp_begin
-void vka_exec_tbdr_scan_stats(uint64_t *scans, uint64_t *ops, uint64_t *ns);   // cumulative tbdr_pass_scan counts and time (vka_exec.c)
+void vka_exec_tbdr_scan_stats(uint64_t *scans, uint64_t *ops, uint64_t *ns, uint64_t *hits, uint64_t *placed);   // cumulative tbdr_pass_scan counts, time, suffix-cache hits and placed-record scans (vka_exec.c)
 void vka_rp_discard_color(const tex_t *t);
 void vka_rp_discard_ds(const tex_t *t);
 void vka_rp_discard_clear(uint64_t serial);

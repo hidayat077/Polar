@@ -3,7 +3,9 @@
 // a write is pending, prefers the exact Tier 1 memcmp, then the Tier 2 content hash; the adaptive
 // Tier 2 backoff (streak/cooldown/probe for >64 KiB textures) follows its bounded schedule.
 #include <stdio.h>
+#include <string.h>
 #include "../../gfx/vk_android/vka_gw_opt.h"
+#include "../../gfx/vk_android/vka_tbdr_ckpt.h"
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -263,6 +265,32 @@ int main(void) {
         gw_sim off = {0, 0, 0, 1};
         for (uint64_t f = 1; f <= 6; f++) gw_sim_check(&off, 1ull << 20, 0, f, 1, &dh);
         CHECK(off.streak == 0 && off.cool == 0 && off.hash_ok, "adapt off: streak never arms (hash every frame)");
+    }
+    {   // Batch 8C: TBDR pass-scan suffix back-propagation
+        vka_tbdr_seg s[3];
+        memset(s, 0, sizeof s);
+        s[0].d_wrote = 1; s[1].d_read = 1; s[2].d_read = 1;
+        vka_tbdr_suffix_propagate(s, 3, 0, 0, 0, 0);
+        CHECK(s[0].d_wrote == 1 && s[0].d_read == 1, "suffix 0 keeps depth write and read");
+        CHECK(s[1].d_wrote == 0 && s[1].d_read == 1, "suffix 1 only reads depth (ds_store_none preserved on mid-pass split)");
+        CHECK(s[2].d_wrote == 0 && s[2].d_read == 1, "suffix 2 only reads depth");
+    }
+    {   // mid-pass barrier between draw 0 and draw 1
+        vka_tbdr_seg s[3];
+        memset(s, 0, sizeof s);
+        s[0].no_dc = 1;
+        vka_tbdr_suffix_propagate(s, 3, 0, 0, 0, 0);
+        CHECK(s[0].no_dc == 1, "suffix 0 sees barrier then draw");
+        CHECK(s[1].no_dc == 0 && s[2].no_dc == 0, "suffixes after the barrier do not");
+    }
+    {   // tail clear after the last draw
+        vka_tbdr_seg s[2];
+        memset(s, 0, sizeof s);
+        vka_tbdr_suffix_propagate(s, 2, 1, 0, 0x2, 0);
+        for (int i = 0; i < 2; i++) {
+            CHECK(s[i].d_wrote == 1, "suffix %d inherits tail depth write", i);
+            CHECK(s[i].c_wrote == 0x2, "suffix %d inherits tail color write", i);
+        }
     }
     printf("t_android_gw_opt: %d failures\n", fails);
     return fails != 0;

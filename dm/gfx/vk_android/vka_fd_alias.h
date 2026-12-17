@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 static VkBufferUsageFlags vka_guest_usage(int bda) {
@@ -14,7 +15,7 @@ static VkBufferUsageFlags vka_guest_usage(int bda) {
            VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT | (bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
 }
 
-typedef struct { VkBuffer buf; VkDeviceMemory mem; void *mapped; int fd; } vka_fd_memory;
+typedef struct { VkBuffer buf; VkDeviceMemory mem; void *mapped; int fd; uint32_t mem_type; VkMemoryPropertyFlags mem_flags; } vka_fd_memory;
 
 static void vka_fd_destroy(vka_fns *f, VkDevice dev, vka_fd_memory *m) {
     if (m->fd >= 0) close(m->fd);
@@ -41,6 +42,7 @@ static VkResult vka_fd_create(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, con
         if (type == UINT32_MAX || (mp->memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) type = i;
     }
     if (type == UINT32_MAX) { r = VK_ERROR_FEATURE_NOT_PRESENT; goto fail; }
+    out->mem_type = type; out->mem_flags = mp->memoryTypes[type].propertyFlags;
     VkMemoryAllocateFlagsInfo af = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
     VkMemoryDedicatedAllocateInfo ded = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .pNext = bda ? &af : NULL, .buffer = out->buf};
     VkExportMemoryAllocateInfo ex = {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, .pNext = &ded, .handleTypes = qi.handleType};
@@ -56,6 +58,21 @@ fail:
 
 static int vka_fd_enabled(void) { const char *e = getenv("DM_VK_FD_ALIAS"); return !e || strcmp(e, "0"); }
 
+// 1 MiB sequential read through a volatile pointer (16 passes over a 64 KiB buffer, 262,144 uint32_t loads): tells a
+// cached mapping (a few hundredths of a ms) from a write-combining / uncached one (tens of ms) at startup
+static double vka_fd_read_ms(const volatile uint32_t *buf, size_t nw) {
+    uint32_t sink = 0;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (int pass = 0; pass < 16; pass++) {
+        for (size_t i = 0; i < nw; i++) sink ^= buf[i];
+        __asm__ volatile("" : "+r"(sink));
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    (void)sink;
+    return (double)(t1.tv_sec - t0.tv_sec) * 1000.0 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+}
+
 static int vka_fd_probe(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkPhysicalDeviceMemoryProperties *mp, int bda, char *why, size_t whyn) {
     const size_t n = 65536; vka_fd_memory m; VkResult r = vka_fd_create(f, pd, dev, mp, n, bda, &m);
     if (r) { snprintf(why, whyn, "export allocation failed (%d)", r); return 0; }
@@ -69,7 +86,18 @@ static int vka_fd_probe(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkP
             for (size_t i = 0; i < n / 4; i++) alias[i] = (uint32_t)i ^ 0xc0ffee00;
             if (mprotect((char *)a + 4096, 4096, PROT_READ) || mprotect((char *)a + 4096, 4096, PROT_READ | PROT_WRITE)) ok = 0;
             for (size_t i = 0; i < n / 4; i++) if (original[i] != ((uint32_t)i ^ 0xc0ffee00) || alias[i] != original[i]) { ok = 0; break; }
-            snprintf(why, whyn, "%s bidirectional fixed alias and mprotect", ok ? "passed" : "failed");
+            if (!ok) snprintf(why, whyn, "failed bidirectional fixed alias and mprotect");
+            else {
+                size_t nw = n / 4;
+                uint32_t *anon = calloc(nw, sizeof *anon);
+                double t_anon = 0.0;
+                if (anon) { memset(anon, 0, n); t_anon = vka_fd_read_ms(anon, nw); }
+                double t_vk = vka_fd_read_ms((const volatile uint32_t *)m.mapped, nw);
+                double t_fd = vka_fd_read_ms((const volatile uint32_t *)a, nw);
+                free(anon);
+                snprintf(why, whyn, "passed (type %u %#x; 1MiB read anon %.2f / vkMap %.2f / fd %.2f ms)",
+                         m.mem_type, (unsigned)m.mem_flags, t_anon, t_vk, t_fd);
+            }
         } else snprintf(why, whyn, "exported fd mmap failed (errno %d)", errno);
         munmap(at, n);
     } else snprintf(why, whyn, "alias reservation failed (errno %d)", errno);
