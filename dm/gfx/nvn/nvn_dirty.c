@@ -39,7 +39,7 @@ enum { BLK_SHIFT = 10, BLK = 1 << BLK_SHIFT, NBLK = 256, MAX_RANGE = BLK * NBLK 
 // it was in no pool) could not see a write made in between: the old pool's pages were made writable when it was destroyed, and the game wrote the next pool's data into them
 // without a fault. A stamp older than born therefore counts as written (nvn_dirty_since_span, nvn_dirty_bounds_since). Atomic: a reader through a kept handle may read it while
 // the slot is registered again; it then sees either value, and the next check, after the release store of live, sees the new one
-typedef struct { uintptr_t base, end, mem; _Atomic uint8_t *state; _Atomic uint64_t *gen, *sgen; uint8_t *ever; size_t cap; _Atomic int live, red; _Atomic uint64_t born; } range_t;   // red: a write protection in it failed (logged once)
+typedef struct { uintptr_t base, end, mem; _Atomic uint8_t *state; _Atomic uint64_t *gen, *sgen; uint8_t *ever; size_t cap; _Atomic int live, red; _Atomic uint64_t born, rgen; } range_t;   // red: a write protection in it failed (logged once)
 static _Atomic(range_t *) g_blk[NBLK];
 static inline range_t *rg(int i) { return &atomic_load_explicit(&g_blk[i >> BLK_SHIFT], memory_order_acquire)[i & (BLK - 1)]; }
 static _Atomic int g_nr;
@@ -140,6 +140,17 @@ static void block_bounds(const range_t *r, uintptr_t *p, uintptr_t *q) {
 // (memory_order_release on success; acquire fence if already >= v) so any reader observing gen[p] > stamp
 // also observes sgen[p >> 4] > stamp.
 static inline void sgen_raise(range_t *r, size_t page, uint64_t v) {
+    // Raise the per-range max-generation summary first (O(1) early-out for nvn_dirty_since_span /
+    // nvn_dirty_bounds_since): r->rgen is always raised before r->sgen[page >> 4] and r->gen[page],
+    // so a reader observing r->rgen <= stamp can skip the per-page scan entirely.
+    {
+        uint64_t cur = atomic_load_explicit(&r->rgen, memory_order_relaxed);
+        int raised = 0;
+        while (cur < v) {
+            if (atomic_compare_exchange_weak_explicit(&r->rgen, &cur, v, memory_order_release, memory_order_relaxed)) { raised = 1; break; }
+        }
+        if (!raised) atomic_thread_fence(memory_order_acquire);
+    }
     _Atomic uint64_t *sg = r->sgen;
     if (!sg) return;
     _Atomic uint64_t *slot = &sg[page >> 4];
@@ -314,7 +325,7 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
         if (sgen && nb) memset((void *)sgen, 0, nb * sizeof *sgen);
     }
     r->base = base; r->end = end; r->mem = (uintptr_t)mem; r->state = state; r->gen = gen; r->sgen = sgen; r->ever = ever; atomic_store(&r->red, 0);
-    atomic_store_explicit(&r->born, atomic_fetch_add(&g_now, 1) + 1, memory_order_relaxed); atomic_fetch_add(&g_now, 1);   // published by the release store of live below; stamps taken from now on are past it
+    atomic_store_explicit(&r->born, atomic_fetch_add(&g_now, 1) + 1, memory_order_relaxed); atomic_store_explicit(&r->rgen, 0, memory_order_relaxed); atomic_fetch_add(&g_now, 1);   // published by the release store of live below; stamps taken from now on are past it
     if (slot == n) atomic_store(&g_nr, n + 1);
     atomic_store_explicit(&r->live, 1, memory_order_release);
     atomic_fetch_add(&g_range_epoch, 1);
@@ -432,6 +443,7 @@ int nvn_dirty_since_span(const void *span, const void *addr, size_t len, uint64_
     if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a0 < r->base || a0 + len > r->end) r = find_span(a0, len);
     if (!r) return 1;   // When untracked, conservatively treat as dirty: better to upload more than to show stale content
     if (stamp < atomic_load_explicit(&r->born, memory_order_relaxed)) return 1;   // checked before this pool was registered over the memory: what was written there in between left no generation (born)
+    if (atomic_load_explicit(&r->rgen, memory_order_acquire) <= stamp) return 0;   // no page in this range was stamped past stamp: the whole span is provably clean
     _Atomic uint64_t *gen = r->gen, *sgen = r->sgen;
     uintptr_t a = (uintptr_t)addr, p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift;
     for (uintptr_t i = p; i <= q; ) {
@@ -470,6 +482,7 @@ int nvn_dirty_bounds_since(const void *span, const void *addr, size_t len, uint6
     if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || a + len > r->end) r = find_span(a, len);
     if (!r) return 1;
     if (stamp < atomic_load_explicit(&r->born, memory_order_relaxed)) return 1;   // all of it: checked before this pool was registered over the memory (born)
+    if (atomic_load_explicit(&r->rgen, memory_order_acquire) <= stamp) return 0;   // no page past stamp: nothing written
     _Atomic uint64_t *gen = r->gen, *sgen = r->sgen;
     uintptr_t p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift, f = UINTPTR_MAX, l = 0;
     for (uintptr_t i = p; i <= q; ) {

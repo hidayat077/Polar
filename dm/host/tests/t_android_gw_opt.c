@@ -131,6 +131,19 @@ int main(void) {
     CHECK(vka_gwo_should_clear_hash_after_upload(1, 1) == 0, "pending write + single snapshot: keep baseline (ABA-safe)");
     CHECK(vka_gwo_should_clear_hash_after_upload(1, 0) == 1, "pending write + no snapshot: clear baseline (torn-hash risk)");
 
+    // Batch 6B: vka_gwo_should_lazy_idle — deferral requires lazy-on, skip-on, opaque range,
+    // no pending block, not a vpool, not gpu-owned, not storage, pfb active, idle 4+ frames.
+    CHECK(vka_gwo_should_lazy_idle(1, 1, 1, 0, 0, 0, 0, 1, 0, 7) == 1, "idle opaque eligible: defer");
+    CHECK(vka_gwo_should_lazy_idle(1, 1, 1, 0, 0, 0, 0, 1, 0, 4) == 0, "active (age <= 4): no defer");
+    CHECK(vka_gwo_should_lazy_idle(1, 1, 0, 0, 0, 0, 0, 1, 0, 7) == 0, "non-opaque: no defer");
+    CHECK(vka_gwo_should_lazy_idle(1, 1, 1, 1, 0, 0, 0, 1, 0, 7) == 0, "pend_block: no defer");
+    CHECK(vka_gwo_should_lazy_idle(1, 1, 1, 0, 1, 0, 0, 1, 0, 7) == 0, "vpool: no defer");
+    CHECK(vka_gwo_should_lazy_idle(1, 1, 1, 0, 0, 1, 0, 1, 0, 7) == 0, "gpu_owned: no defer");
+    CHECK(vka_gwo_should_lazy_idle(1, 1, 1, 0, 0, 0, 1, 1, 0, 7) == 0, "storage image: no defer");
+    CHECK(vka_gwo_should_lazy_idle(1, 1, 1, 0, 0, 0, 0, 0, 0, 7) == 0, "pfb inactive: no defer");
+    CHECK(vka_gwo_should_lazy_idle(0, 1, 1, 0, 0, 0, 0, 1, 0, 7) == 0, "DM_VK_GW_LAZY_IDLE=0: no defer");
+    CHECK(vka_gwo_should_lazy_idle(1, 0, 1, 0, 0, 0, 0, 1, 0, 7) == 0, "DM_VK_GW_UNCHANGED_SKIP=0: no defer");
+
     // Adaptive Tier 2 backoff (DM_VK_GW_UNCHANGED_SKIP, vka_gwo_dyn_*): schedule, eligibility, streak, state machine
     CHECK(VKA_GWO_DYN_MIN_BYTES == 65536, "dyn min bytes %d", VKA_GWO_DYN_MIN_BYTES);
     CHECK(VKA_GWO_DYN_STREAK_TRIG == 3, "dyn trigger %d", VKA_GWO_DYN_STREAK_TRIG);

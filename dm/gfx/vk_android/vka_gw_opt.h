@@ -124,3 +124,12 @@ static inline int vka_gwo_dyn_decide(uint64_t bytes, int adapt_on, uint8_t *cool
     if (*last_fr != fr) { *last_fr = fr; (*cool)--; }
     return *cool ? VKA_GWO_DYN_SKIP_HASH : VKA_GWO_DYN_PROBE_HASH;
 }
+
+// DM_VK_GW_LAZY_IDLE: may a landed GW_OPAQUE re-check of this idle image be deferred until it is next
+// bound or read through the pool? Requires: lazy on, skip-on, opaque range, no pending block, not a vpool,
+// not GPU-owned, not storage (binding-2 IMG_POOL slots must never serve stale data), PFB active (so a
+// nulled binding-0 slot re-arms via pfb_hit -> PFB_WANT -> write_tex before a shader can read stale bytes),
+// and idle (cur_frame > last_frame + 4). Pure (unit-tested in t_android_gw_opt.c).
+static inline int vka_gwo_should_lazy_idle(int lazy_on, int gw_skip_on, int is_opaque, int pend_block, int is_vpool, int gpu_owned, int is_storage, int pfb_active, uint64_t last_frame, uint64_t cur_frame) {
+    return lazy_on && gw_skip_on && is_opaque && !pend_block && !is_vpool && !gpu_owned && !is_storage && pfb_active && cur_frame > last_frame + 4;
+}
