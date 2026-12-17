@@ -150,6 +150,19 @@ int main(void) {
     CHECK(vka_gwo_need_pend_scan(0, 0) == 1, "opaque skip off: always scan (opaque pending blocks)");
     CHECK(vka_gwo_need_pend_scan(0, 1) == 1, "opaque skip off + known: scan");
 
+    // Batch 8A: lockless pending-known overlap test (rd_cb fast path)
+    CHECK(vka_gwo_known_range_overlaps(0, 0x1000, 0x2000, 0x1000, 0x100) == 0, "known_n 0: no overlap");
+    CHECK(vka_gwo_known_range_overlaps(-1, 0x1000, 0x2000, 0x1000, 0x100) == 0, "negative known_n: no overlap");
+    CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, 0x800, 0x800) == 0, "disjoint before: end == lo (exclusive)");
+    CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, 0x2000, 0x100) == 0, "disjoint after: addr == hi (exclusive)");
+    CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, 0x800, 0x801) == 1, "partial overlap before");
+    CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, 0x1f00, 0x200) == 1, "partial overlap after");
+    CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, 0x1200, 0x100) == 1, "query contained in known range");
+    CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, 0x800, 0x1000) == 1, "query contains known range");
+    CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, 0x1800, 0) == 0, "n == 0: no overlap");
+    CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, UINT64_MAX - 0x10, 0x20) == 1, "query overflow wrap is conservative overlap");
+    CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, UINT64_MAX - 0xff, 0x200) == 1, "query overflow wrap (end < addr) is conservative overlap");
+
     // Batch 6A: vka_gwo_should_clear_hash_after_upload — clear baseline only when a GPU write was
     // in flight AND no single immutable snapshot was used for both upload and gw_hash_store.
     CHECK(vka_gwo_should_clear_hash_after_upload(0, 0) == 0, "no pending write: keep baseline");

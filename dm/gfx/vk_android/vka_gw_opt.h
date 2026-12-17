@@ -145,3 +145,12 @@ static inline int vka_gwo_walk_reaches(uint64_t max_end_j, uint64_t lo) { return
 // Whether the per-image pending-GPU-write scan can be skipped: with opaque-skip on only known-byte (non-opaque) pending
 // writes block, so when none exists anywhere the answer is 0 without scanning g_gw. Returns 1 when the scan must run.
 static inline int vka_gwo_need_pend_scan(int pend_opq_skip, int any_pend_known) { return !(pend_opq_skip && !any_pend_known); }
+// Batch 8A: lockless overlap test for rd_cb()'s O(1) pending-known fast-path. [known_lo, known_hi) is a superset of
+// every pending known-byte GPU write (GW_COPY / GW_FILL / GW_UPDATE); known_n == 0 means none. Exclusive end,
+// conservative on address+n overflow. Pure (unit-tested in t_android_gw_opt.c).
+static inline int vka_gwo_known_range_overlaps(int known_n, uint64_t known_lo, uint64_t known_hi, uint64_t addr, uint64_t n) {
+    if (known_n <= 0 || !n) return 0;
+    uint64_t end = addr + n;
+    if (end < addr) return 1;
+    return end > known_lo && addr < known_hi;
+}

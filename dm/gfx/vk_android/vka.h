@@ -805,6 +805,7 @@ void vka_tex_gw_fill(uint64_t dst, uint64_t n, uint32_t value);
 void vka_tex_gw_update(uint64_t dst, uint64_t n, const void *data);
 void vka_tex_gw_opaque(uint64_t dst, uint64_t n);   // bytes the host does not know at recording (shader stores, texture → buffer copies)
 int vka_tex_gw_read(uint64_t addr, uint64_t n, void *out);   // [addr, addr + n) as the GPU sees it now (guest RAM + pending gw_t writes); out NULL = only whether known (no opaque write)
+int vka_tex_gw_has_known_pending(uint64_t addr, uint64_t n);   // O(1) lockless: 1 if a pending known-byte write (GW_COPY/GW_FILL/GW_UPDATE) may overlap [addr, addr + n)
 int vka_tex_gw_pending(uint64_t addr, uint64_t n);           // 0 = none, 1 = pending CPU-known writes, 2 = pending opaque or chained-copy writes
 int vka_tex_gw_hash(uint64_t addr, uint64_t bytes, uint64_t *out_hash, uint64_t *out_head, uint64_t expect_head, int has_expect_head);   // vka_tbuf_hash.h hash of [addr,addr+bytes) as the GPU sees it now: 1 = hashed (*out_hash, *out_head set when non-NULL), 0 = cannot hash (a pending opaque write overlaps, or unreadable), -1 = fast head mismatch; call WITHOUT g_mu
 int vka_tex_gml_take(VkDescriptorBufferInfo *bi);  // a raw global memory write log for one draw or dispatch, read when its submission is done (0 = none free)

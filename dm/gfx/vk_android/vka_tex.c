@@ -985,6 +985,27 @@ static uint64_t mem_hash(const uint8_t *p, uint64_t n) { uint64_t h = 1469598103
 enum { GW_COPY, GW_FILL, GW_UPDATE, GW_OPAQUE };
 typedef struct { uint64_t lo, hi, src, seq, fence; uint32_t kind, value; uint8_t *data; } gw_t;
 static gw_t *g_gw; static int g_ngw, g_gwcap; static uint64_t g_gwseq = 1, g_gw_over, g_gw_late, g_gw_skip, g_gw_skip_bytes;   // g_gw_skip*: DM_VK_GW_UNCHANGED_SKIP re-uploads avoided (and their bytes)
+static _Atomic int g_gw_known_n;   // Batch 8A: lockless superset of pending known-byte writes (GW_COPY/GW_FILL/GW_UPDATE) in g_gw[0..g_ngw): count and [lo,hi); updated under g_tmu
+static _Atomic uint64_t g_gw_known_lo, g_gw_known_hi;
+static int gw_known_sync(int n) {   // (g_tmu held): exact known count and [lo,hi) superset over g_gw[0..n); returns the count
+    int kn = 0; uint64_t lo = 0, hi = 0;
+    for (int i = 0; i < n; i++) if (g_gw[i].kind != GW_OPAQUE) {
+        if (!kn || g_gw[i].lo < lo) lo = g_gw[i].lo;
+        if (!kn || g_gw[i].hi > hi) hi = g_gw[i].hi;
+        kn++;
+    }
+    atomic_store_explicit(&g_gw_known_lo, lo, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_known_hi, hi, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_known_n, kn, memory_order_release);
+    return kn;
+}
+int vka_tex_gw_has_known_pending(uint64_t addr, uint64_t n) {   // O(1) lockless: 1 if a pending known-byte write may overlap [addr, addr + n)
+    int kn = atomic_load_explicit(&g_gw_known_n, memory_order_acquire);
+    if (kn <= 0 || !n) return 0;
+    uint64_t lo = atomic_load_explicit(&g_gw_known_lo, memory_order_relaxed);
+    uint64_t hi = atomic_load_explicit(&g_gw_known_hi, memory_order_relaxed);
+    return vka_gwo_known_range_overlaps(kn, lo, hi, addr, n);
+}
 static uint64_t g_lazy_def, g_lazy_wake_skip, g_lazy_wake_up;   // DM_VK_GW_LAZY_IDLE: lazy deferrals, wake-ups proved unchanged (skip), wake-ups that uploaded
 enum { GWOC_MISMATCH, GWOC_NO_BASE, GWOC_COOL, GWOC_PENDING, GWOC_UNMAPPED, GWOC_SPARSE, GWOC_T1_SKIP, GWOC_T2_SKIP, GWOC_DEFERRED, GWOC_N };   // Batch 4 gw outcome split (300-frame line in vka_tex_prepare): re-upload reasons, unchanged skips by tier, same-frame deferrals
 static uint64_t g_gwoc_n[GWOC_N], g_gwoc_bytes[GWOC_N];
@@ -1011,6 +1032,19 @@ static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t va
         }
     uint8_t *cp = NULL; if (kind == GW_UPDATE && (cp = malloc(n))) memcpy(cp, data, n); else if (kind == GW_UPDATE) kind = GW_OPAQUE;
     g_gw[g_ngw++] = (gw_t){dst, dst + n, src, g_gwseq++, 0, (uint32_t)kind, value, cp};
+    if (kind != GW_OPAQUE) {   // Batch 8A: widen the lockless pending-known superset before publishing the new count
+        int kn = atomic_load_explicit(&g_gw_known_n, memory_order_relaxed);
+        uint64_t lo = dst, hi = dst + n;
+        if (kn > 0) {
+            uint64_t old_lo = atomic_load_explicit(&g_gw_known_lo, memory_order_relaxed);
+            uint64_t old_hi = atomic_load_explicit(&g_gw_known_hi, memory_order_relaxed);
+            if (old_lo < lo) lo = old_lo;
+            if (old_hi > hi) hi = old_hi;
+        }
+        atomic_store_explicit(&g_gw_known_lo, lo, memory_order_relaxed);
+        atomic_store_explicit(&g_gw_known_hi, hi, memory_order_relaxed);
+        atomic_store_explicit(&g_gw_known_n, kn + 1, memory_order_release);
+    }
     pthread_mutex_unlock(&g_tmu);
 }
 void vka_tex_gw_copy(uint64_t src, uint64_t dst, uint64_t n) { gw_add(GW_COPY, dst, n, src, 0, NULL); }
@@ -5390,8 +5424,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             nland++;
         }
         g_ngw = k;
-        any_pend_known = 0;   // O(1) pending-known test for the scan and the drain: neither appends to g_gw, so it stays exact (also conservative over a kept landed entry on the realloc-fail path)
-        for (int i = 0; i < k; i++) if (g_gw[i].kind != GW_OPAQUE) { any_pend_known = 1; break; }
+        any_pend_known = gw_known_sync(k) > 0;   // O(1) pending-known test for the scan and the drain: neither appends to g_gw, so it stays exact (also conservative over a kept landed entry on the realloc-fail path); Batch 8A keeps the lockless superset exact too
         static uint64_t *lazy_sers; static int lazy_sers_cap; int nlazy_sers = 0;   // serials that turned lazy in this scan: their bindless slots are nulled in ONE pass after the range loop
         int nranges = nland;
         if (gw_skip_on && nranges > 1) nranges = vka_gwo_coalesce(gw_ranges, nranges);
@@ -5505,6 +5538,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
         #undef GW_TAKES_UNINIT
         #undef GW_TAKES
         g_ngw = k;
+        (void)gw_known_sync(k);   // Batch 8A: recompute the lockless pending-known superset after compaction
     }
     // Deferred opaque re-checks (g_gw_def, queued by the scan above when an image was already proved
     // unchanged this frame): verify each one's deferred seq now that its match frame is over (invariant:

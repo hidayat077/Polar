@@ -89,11 +89,19 @@ static struct {
     uint16_t ubo_ri[WK_UBO_MAX];
     uint8_t ubo_reg[WK_UBO_MAX], ubo_is_ssbo[WK_UBO_MAX];
     uint64_t ub_gen;   // g_ub_gen at store: an OP_UPDATE_UB inside a UBO changes bindless handles at the same (addr,size); the walk must not hit across it
+    uint64_t tsig0, tsig1; uint32_t ntex; uint8_t has_tbuf;   // Batch 8A per-stage texture-binding signature + count + any buffer-texture binding (restored on memo hit/patch; feeds the has_ubo_ind side-memos)
     vka_res r[VKA_MAX_DESCS];   // this slot's walk records: a hit points g_wk.r[st] here (zero copy); without it an interleaved shader's walk would leave the shared array holding the wrong shader's records
 } g_wk_prev[VKA_NSTAGE][4];
 static int g_wk_sel[VKA_NSTAGE];   // per-stage slot walk_all matched/stored this draw; tex_masks/make_images/stage_writes read the memo through it
 static uint64_t g_wk_tick;
 static uint8_t g_wk_hit[VKA_NSTAGE], g_wk_tex_hit[VKA_NSTAGE];
+static uint64_t g_wk_tsig0[VKA_NSTAGE], g_wk_tsig1[VKA_NSTAGE];   // Batch 8A: per-stage texture-binding signature over the walk records (TEX/IMG/TBUF with tid)
+static uint32_t g_wk_ntex[VKA_NSTAGE];   // TEX/IMG/TBUF records with tid; UINT32_MAX when the walk refused (n < 0)
+static uint8_t g_wk_has_tbuf[VKA_NSTAGE];   // any TEX buffer texture or TBUF binding in the stage
+static uint64_t g_side_tick;   // LRU tick shared by the 4-slot side-memos below
+static struct { uint64_t tick, sig0, sig1, tgen, rp; uint32_t ntex; uint8_t valid; } g_ds_memo[VKA_NSTAGE][4], g_bh_memo[VKA_NSTAGE][4];   // depth_sampled / bar_hazard binding-check memos (has_ubo_ind stages)
+static struct { uint64_t tick, sig0, sig1, tgen; uint32_t ntex; const vka_shader *sh; uint8_t valid; } g_tm_memo[VKA_NSTAGE][4];   // tex_masks memo
+static struct { uint64_t tick, sig0, sig1, tgen, fr; uint32_t ntex; uint8_t valid; } g_mi_memo[VKA_NSTAGE][4];   // make_images dry-run memo (no buffer textures, no BC dirty)
 enum { SWM_MAX = 128 };
 static struct {
     int valid, nw;
@@ -546,7 +554,13 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
         }
         g_wk_sel[i] = 0;
         g_wk_hit[i] = 0; g_wk_tex_hit[i] = 0;
+        g_wk_tsig0[i] = g_wk_tsig1[i] = 0; g_wk_ntex[i] = 0; g_wk_has_tbuf[i] = 0;
     }
+    memset(g_ds_memo, 0, sizeof g_ds_memo);
+    memset(g_bh_memo, 0, sizeof g_bh_memo);
+    memset(g_tm_memo, 0, sizeof g_tm_memo);
+    memset(g_mi_memo, 0, sizeof g_mi_memo);
+    g_side_tick = 0;
     if (g_sb_peek_on < 0) { const char *e = getenv("DM_VK_SB_PEEK"); g_sb_peek_on = e && *e ? 1 : 0; }
     if (g_ub_peek_on < 0) { const char *e = getenv("DM_VK_UB_PEEK"); g_ub_peek_on = e && *e ? 1 : 0; }
     if (g_tex_peek_on < 0) { const char *e = getenv("DM_VK_TEX_PEEK"); g_tex_peek_on = e && *e ? 1 : 0; }
@@ -1568,7 +1582,13 @@ static int cpu_read(uint64_t addr, void *out, size_t n) {   // guest bytes as th
 // inline updates land nowhere else.
 static int rd_cb(void *ctx, uint64_t addr, void *out, size_t n) {
     (void)ctx;
-    if (n && g_rd_gw && vka_addr(addr, n, NULL, NULL, NULL) && vka_tex_gw_read(addr, n, out)) { if (UB.n) ub_apply(addr, out, n); return 1; }
+    if (n && g_rd_gw) {
+        if (!vka_tex_gw_has_known_pending(addr, n)) {   // Batch 8A: no pending known-byte write can overlap -> direct read, no g_tmu lock / g_gw scan (an overlapping opaque write yields the same guest RAM cpu_read would)
+            if (vka_read(addr, out, n)) { if (UB.n) ub_apply(addr, out, n); return 1; }
+            return cpu_read(addr, out, n);
+        }
+        if (vka_addr(addr, n, NULL, NULL, NULL) && vka_tex_gw_read(addr, n, out)) { if (UB.n) ub_apply(addr, out, n); return 1; }
+    }
     return cpu_read(addr, out, n);
 }
 int vka_cpu_read(uint64_t addr, void *out, size_t n) { return cpu_read(addr, out, n); }
@@ -2460,7 +2480,8 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     uint64_t t0_ = g_prof ? cntvct() : 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st];
-        if (!s) { g_wk.n[st] = 0; g_wk.pool[st] = 0; g_wk.has_write[st] = 0; g_wk_hit[st] = 0; g_wk_tex_hit[st] = 0; g_wk_sel[st] = 0; g_wk.r[st] = g_wk_scratch[st]; continue; }
+        if (!s) { g_wk.n[st] = 0; g_wk.pool[st] = 0; g_wk.has_write[st] = 0; g_wk_hit[st] = 0; g_wk_tex_hit[st] = 0; g_wk_sel[st] = 0; g_wk.r[st] = g_wk_scratch[st];
+                  g_wk_tsig0[st] = g_wk_tsig1[st] = 0; g_wk_ntex[st] = 0; g_wk_has_tbuf[st] = 0; continue; }
         // 4-slot memo per stage (LRU by tick): interleaved shaders (A-B-A) keep their walks. g_wk_sel[st] names the slot this
         // draw matched or stored into; tex_masks/make_images/stage_writes read their mi/tm/ds sub-memos through that exact slot.
         int hit = -1, patch = -1;
@@ -2478,6 +2499,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
             g_wk_sel[st] = hit; e->tick = ++g_wk_tick;
             g_wk.r[st] = e->r;   // zero-copy: this slot's records are the walk result (an interleaved shader may have overwritten any shared array)
             g_wk.n[st] = e->cn; g_wk.pool[st] = e->cpool; g_wk.has_write[st] = e->chw;
+            g_wk_tsig0[st] = e->tsig0; g_wk_tsig1[st] = e->tsig1; g_wk_ntex[st] = e->ntex; g_wk_has_tbuf[st] = e->has_tbuf;
             g_wk_hit[st] = 1; g_wk_tex_hit[st] = 1;
             continue;
         }
@@ -2502,6 +2524,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
             }
             e->s_ubo = d->s_ubo[st]; e->tick = ++g_wk_tick;
             g_wk.n[st] = e->cn; g_wk.pool[st] = e->cpool; g_wk.has_write[st] = e->chw;
+            g_wk_tsig0[st] = e->tsig0; g_wk_tsig1[st] = e->tsig1; g_wk_ntex[st] = e->ntex; g_wk_has_tbuf[st] = e->has_tbuf;   // UBO patch only touches CBUF/UBO_PTR records, never TEX/IMG/TBUF
             g_wk_hit[st] = 0; g_wk_tex_hit[st] = 1;
             continue;
         }
@@ -2516,11 +2539,24 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
         g_wk.n[st] = vka_walk(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_MAX_DESCS, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
         uint8_t hw = 0;
         const vka_res *rr = g_wk.r[st];
+        uint64_t s0 = 0x9e3779b97f4a7c15ull, s1 = 0xbf58476d1ce4e5b9ull;
+        uint32_t nt = 0; uint8_t htb = 0;
         for (int i = 0; i < g_wk.n[st]; i++) {
-            if ((rr[i].flags & DMSH_VK_BF_RW) || rr[i].what == VKA_R_IMG || rr[i].what == VKA_R_GMEM_LOG) { hw = 1; break; }
+            const vka_res *rx = &rr[i];
+            if ((rx->flags & DMSH_VK_BF_RW) || rx->what == VKA_R_IMG || rx->what == VKA_R_GMEM_LOG) hw = 1;
+            if (rx->tid && (rx->what == VKA_R_TEX || rx->what == VKA_R_IMG || rx->what == VKA_R_TBUF)) {
+                uint64_t v = ((uint64_t)(uint32_t)rx->tid << 32) | ((uint64_t)rx->binding << 16) | ((uint64_t)rx->dim << 8) | ((uint64_t)rx->what << 4) | (rx->flags & 0xfu);
+                s0 ^= v; s0 *= 0x94d049bb133111ebull; s0 ^= s0 >> 31;
+                s1 = (s1 * 0x517cc1b727220a95ull) ^ (v + 0x9e3779b97f4a7c15ull); s1 ^= s1 >> 29;
+                nt++;
+                if (rx->what == VKA_R_TBUF || (rx->what == VKA_R_TEX && vka_tex_id_is_buffer(rx->tid))) htb = 1;
+            }
         }
+        if (g_wk.n[st] < 0) nt = UINT32_MAX;   // refused walk: never treat it as an empty/clean signature
+        g_wk_tsig0[st] = s0; g_wk_tsig1[st] = s1; g_wk_ntex[st] = nt; g_wk_has_tbuf[st] = htb;
         g_wk.has_write[st] = hw;
         if (cacheable_walk && g_wk.n[st] >= 0) {   // metadata only below: e->r already holds the walk (no memset over it)
+            e->tsig0 = s0; e->tsig1 = s1; e->ntex = nt; e->has_tbuf = htb;
             e->sh = s;
             e->s_ubo = d->s_ubo[st];
             e->s_ssbo = d->s_ssbo[st];
@@ -2596,6 +2632,15 @@ static void tex_masks(vka_shader *const sh[VKA_NSTAGE], uint64_t tu[5], uint64_t
     uint64_t tgen = vka_tex_tabpool_gen();
     for (size_t j = 0; j < sizeof st_of / sizeof *st_of; j++) {
         int st = st_of[j]; vka_shader *s = sh[st]; if (!s) continue;
+        if (g_wk_ntex[st] == 0) continue;   // Batch 8A: no texture/image/tbuf bindings -> nothing to retype
+        {
+            int tm_hit = -1;
+            for (int k = 0; k < 4; k++) {
+                typeof(g_tm_memo[0][0]) *c = &g_tm_memo[st][k];
+                if (c->valid && c->sh == s && c->ntex == g_wk_ntex[st] && c->sig0 == g_wk_tsig0[st] && c->sig1 == g_wk_tsig1[st] && c->tgen == tgen) { tm_hit = k; break; }
+            }
+            if (tm_hit >= 0) { g_tm_memo[st][tm_hit].tick = ++g_side_tick; continue; }
+        }
         if (g_wk_tex_hit[st] && g_wk_prev[st][g_wk_sel[st]].valid && g_wk_prev[st][g_wk_sel[st]].tm_ok && g_wk_prev[st][g_wk_sel[st]].tm_tgen == tgen) continue;
         int rg = vka_shader_tex_range(s); if (rg < 0 || rg >= 5) continue;
         vka_res *r = g_wk.r[st]; uint64_t um = 0, sm = 0, fm = 0, lo = (uint64_t)rg * DMSH_VK_STAGE_BINDINGS;
@@ -2611,6 +2656,11 @@ static void tex_masks(vka_shader *const sh[VKA_NSTAGE], uint64_t tu[5], uint64_t
         uint64_t mixed = (um & sm) | ((um | sm) & fm); um &= ~mixed; sm &= ~mixed;
         if (!(um | sm)) {
             if (g_wk_prev[st][g_wk_sel[st]].valid) { g_wk_prev[st][g_wk_sel[st]].tm_ok = 1; g_wk_prev[st][g_wk_sel[st]].tm_tgen = tgen; }
+            if (g_wk.n[st] >= 0) {
+                typeof(g_tm_memo[0][0]) *c = &g_tm_memo[st][0];
+                for (int k = 1; k < 4; k++) if (g_tm_memo[st][k].tick < c->tick) c = &g_tm_memo[st][k];
+                *c = (typeof(*c)){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = tgen, .ntex = g_wk_ntex[st], .sh = s };
+            }
             continue;
         }
         vka_texmod_key tk = {DMSH_VK_MOD_BASE, 0, 0, 0, 0, -1, um, sm};   // (the rewrite's check on the base module; the pipeline's own module is made in pstate_fill)
@@ -2876,17 +2926,26 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st]) continue;
         int skip_loop = 0;
-        if (dry && g_wk_prev[st][g_wk_sel[st]].valid && !g_wk.has_write[st]) {
+        if (dry && !g_wk.has_write[st]) {
             if (!mi_gens_ok) {
                 mi_tgen_now = vka_tex_tabpool_gen();
                 mi_twgen_now = vka_tbuf_wrote_gen();
                 mi_fr_now = vka_frame();
                 mi_gens_ok = 1;
             }
-            if (g_wk_tex_hit[st] && g_wk_prev[st][g_wk_sel[st]].mi_ok && g_wk_prev[st][g_wk_sel[st]].mi_tgen == mi_tgen_now &&
-                g_wk_prev[st][g_wk_sel[st]].mi_fr == mi_fr_now && !has_bc &&
-                (!g_wk_prev[st][g_wk_sel[st]].mi_has_tbuf || (g_wk_prev[st][g_wk_sel[st]].mi_twgen == mi_twgen_now && !has_tbuf))) {   // a stage whose walk names no buffer texture cannot gain a tbuf pending from a tbuf write: mi_twgen (and the global any-buffer check) gate only stages that read one
-                skip_loop = 1;
+            if (!has_bc) {
+                if (g_wk_ntex[st] == 0) skip_loop = 1;   // Batch 8A: no texture/image bindings -> the dry loop has nothing to do
+                else if (!g_wk_has_tbuf[st]) {   // never skip a stage that binds any buffer texture (tbuf refresh check must run)
+                    for (int k = 0; k < 4; k++) {
+                        typeof(g_mi_memo[0][0]) *c = &g_mi_memo[st][k];
+                        if (c->valid && c->ntex == g_wk_ntex[st] && c->sig0 == g_wk_tsig0[st] && c->sig1 == g_wk_tsig1[st] && c->tgen == mi_tgen_now && c->fr == mi_fr_now) { c->tick = ++g_side_tick; skip_loop = 1; break; }
+                    }
+                }
+                if (!skip_loop && g_wk_prev[st][g_wk_sel[st]].valid && g_wk_tex_hit[st] && g_wk_prev[st][g_wk_sel[st]].mi_ok && g_wk_prev[st][g_wk_sel[st]].mi_tgen == mi_tgen_now &&
+                    g_wk_prev[st][g_wk_sel[st]].mi_fr == mi_fr_now &&
+                    (!g_wk_prev[st][g_wk_sel[st]].mi_has_tbuf || (g_wk_prev[st][g_wk_sel[st]].mi_twgen == mi_twgen_now && !has_tbuf))) {   // a stage whose walk names no buffer texture cannot gain a tbuf pending from a tbuf write: mi_twgen (and the global any-buffer check) gate only stages that read one
+                    skip_loop = 1;
+                }
             }
         }
         int st_has_tbuf = 0;   // any VKA_R_TEX binding of this stage names a buffer texture (stored with mi_ok below)
@@ -2908,12 +2967,19 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
                     vka_tex_id_bc_flush(x->tid, g_cb);
                 }
             }
-            if (dry && g_wk_prev[st][g_wk_sel[st]].valid && !g_wk.has_write[st] && mi_gens_ok) {
-                g_wk_prev[st][g_wk_sel[st]].mi_ok = 1;
-                g_wk_prev[st][g_wk_sel[st]].mi_has_tbuf = (uint8_t)st_has_tbuf;
-                g_wk_prev[st][g_wk_sel[st]].mi_tgen = mi_tgen_now;
-                g_wk_prev[st][g_wk_sel[st]].mi_twgen = mi_twgen_now;
-                g_wk_prev[st][g_wk_sel[st]].mi_fr = mi_fr_now;
+            if (dry && !g_wk.has_write[st] && mi_gens_ok) {
+                if (g_wk_prev[st][g_wk_sel[st]].valid) {
+                    g_wk_prev[st][g_wk_sel[st]].mi_ok = 1;
+                    g_wk_prev[st][g_wk_sel[st]].mi_has_tbuf = (uint8_t)st_has_tbuf;
+                    g_wk_prev[st][g_wk_sel[st]].mi_tgen = mi_tgen_now;
+                    g_wk_prev[st][g_wk_sel[st]].mi_twgen = mi_twgen_now;
+                    g_wk_prev[st][g_wk_sel[st]].mi_fr = mi_fr_now;
+                }
+                if (!g_wk_has_tbuf[st] && !has_bc && g_wk.n[st] >= 0) {   // Batch 8A side-memo: clean dry run, no buffer texture, no BC dirty, no write
+                    typeof(g_mi_memo[0][0]) *c = &g_mi_memo[st][0];
+                    for (int k = 1; k < 4; k++) if (g_mi_memo[st][k].tick < c->tick) c = &g_mi_memo[st][k];
+                    *c = (typeof(*c)){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = mi_tgen_now, .fr = mi_fr_now, .ntex = g_wk_ntex[st] };
+                }
             }
         }
         // The first entries of a table of handles the stage reads through the pool (vka_bind.h vka_tabpool_ids) are made here too, as the array's bindings
@@ -2980,15 +3046,33 @@ static int draw_writes(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
 // 300-frame stats line identify which class actually ends passes).
 static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
     if (draw_writes(sh, d)) return 2;
+    uint64_t tgen = vka_tex_tabpool_gen();
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st] || (st == 1 && d->rast_discard)) continue;
         if (g_wk.pool[st] & VKA_POOL_READS) return 1;
         if (g_wk.n[st] < 0) return 3;
         const vka_res *r = g_wk.r[st];
+        if (g_wk_ntex[st] == 0) {   // Batch 8A: no TEX/TBUF binding -> only the non-binding checks remain
+            for (int i = 0; i < g_wk.n[st]; i++) if (r[i].what == VKA_R_IMG || r[i].what == VKA_R_GMEM_MAP || r[i].what == VKA_R_GMEM_LOG) return 4;
+            continue;
+        }
+        int bh_hit = -1;
+        for (int k = 0; k < 4; k++) {
+            typeof(g_bh_memo[0][0]) *c = &g_bh_memo[st][k];
+            if (c->valid && c->ntex == g_wk_ntex[st] && c->sig0 == g_wk_tsig0[st] && c->sig1 == g_wk_tsig1[st] && c->rp == vka_n_rp && c->tgen == tgen) { bh_hit = k; break; }
+        }
+        if (bh_hit >= 0) {
+            for (int i = 0; i < g_wk.n[st]; i++) if (r[i].what == VKA_R_IMG || r[i].what == VKA_R_GMEM_MAP || r[i].what == VKA_R_GMEM_LOG) return 4;
+            g_bh_memo[st][bh_hit].tick = ++g_side_tick;
+            continue;
+        }
         for (int i = 0; i < g_wk.n[st]; i++) {
             if (r[i].what == VKA_R_IMG || r[i].what == VKA_R_GMEM_MAP || r[i].what == VKA_R_GMEM_LOG) return 4;
             if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass_rec(r[i].tid, r[i].dim)) return 5;
         }
+        typeof(g_bh_memo[0][0]) *c = &g_bh_memo[st][0];
+        for (int k = 1; k < 4; k++) if (g_bh_memo[st][k].tick < c->tick) c = &g_bh_memo[st][k];
+        *c = (typeof(*c)){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = tgen, .rp = vka_n_rp, .ntex = g_wk_ntex[st] };
     }
     return 0;
 }
@@ -2996,9 +3080,23 @@ static int depth_sampled(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
     uint64_t tgen = R.on ? vka_tex_tabpool_gen() : 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st] || (st == 1 && d->rast_discard)) continue;
+        if (g_wk_ntex[st] == 0) continue;   // Batch 8A: no TEX/TBUF binding -> cannot sample depth
+        if (R.on) {
+            int ds_hit = -1;
+            for (int k = 0; k < 4; k++) {
+                typeof(g_ds_memo[0][0]) *c = &g_ds_memo[st][k];
+                if (c->valid && c->ntex == g_wk_ntex[st] && c->sig0 == g_wk_tsig0[st] && c->sig1 == g_wk_tsig1[st] && c->rp == vka_n_rp && c->tgen == tgen) { ds_hit = k; break; }
+            }
+            if (ds_hit >= 0) { g_ds_memo[st][ds_hit].tick = ++g_side_tick; continue; }
+        }
         if (R.on && g_wk_tex_hit[st] && g_wk_prev[st][g_wk_sel[st]].valid && g_wk_prev[st][g_wk_sel[st]].ds_ok && g_wk_prev[st][g_wk_sel[st]].ds_rp == vka_n_rp && g_wk_prev[st][g_wk_sel[st]].ds_tgen == tgen) continue;
         const vka_res *r = g_wk.r[st];
         for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass_rec(r[i].tid, r[i].dim) == 2) return 1;
+        if (R.on && g_wk.n[st] >= 0) {
+            typeof(g_ds_memo[0][0]) *c = &g_ds_memo[st][0];
+            for (int k = 1; k < 4; k++) if (g_ds_memo[st][k].tick < c->tick) c = &g_ds_memo[st][k];
+            *c = (typeof(*c)){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = tgen, .rp = vka_n_rp, .ntex = g_wk_ntex[st] };
+        }
         if (R.on && g_wk_prev[st][g_wk_sel[st]].valid) { g_wk_prev[st][g_wk_sel[st]].ds_ok = 1; g_wk_prev[st][g_wk_sel[st]].ds_rp = vka_n_rp; g_wk_prev[st][g_wk_sel[st]].ds_tgen = tgen; }
     }
     return 0;

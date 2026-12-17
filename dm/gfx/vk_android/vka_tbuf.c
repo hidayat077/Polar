@@ -960,7 +960,9 @@ int vka_tbuf_pending(int id, uint8_t dim) {
         g_tb_staged = g_pn_ok = g_pn_fb_sbuf = g_pn_fb_noubo = g_pn_fb_nomatch = g_pn_fb_ovf = 0;
     }
     tpm_ent *pm = tpm_slot(id, dim);
-    if (pm->id == id && pm->dim == dim && pm->mode == mode && pm->ver == ver && pm->fr == fr && pm->wgen == wgen && pm->ref_gen == g_tref_gen) return pm->res;
+    // Batch 8A: a clean (res == 0) verdict stays valid across unrelated refreshes' g_tref_gen bumps; every
+    // dirty/eviction path bumps g_twrote_gen (wgen), so only a write/eviction can invalidate a clean entry.
+    if (pm->id == id && pm->dim == dim && pm->mode == mode && pm->ver == ver && pm->fr == fr && pm->wgen == wgen && (pm->res == 0 || pm->ref_gen == g_tref_gen)) return pm->res;
     tb_t t; int is2d;
     if (!shape(dim, &is2d) || !tb_of(id, &t)) return 0;
     VkFormat vfmt = tbuf_view_fmt(t.f.view, dim);
