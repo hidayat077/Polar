@@ -124,6 +124,13 @@ int main(void) {
     CHECK(vka_gwo_pending_taints_hash(0) == 0, "clean upload (no pending write) keeps Tier 2 hash");
     CHECK(vka_gwo_pending_taints_hash(1) == 1, "pending opaque/any upload taints Tier 2 reuse + stored baseline (ABA guard)");
 
+    // Batch 6A: vka_gwo_should_clear_hash_after_upload — clear baseline only when a GPU write was
+    // in flight AND no single immutable snapshot was used for both upload and gw_hash_store.
+    CHECK(vka_gwo_should_clear_hash_after_upload(0, 0) == 0, "no pending write: keep baseline");
+    CHECK(vka_gwo_should_clear_hash_after_upload(0, 1) == 0, "no pending write + snapshot: keep baseline");
+    CHECK(vka_gwo_should_clear_hash_after_upload(1, 1) == 0, "pending write + single snapshot: keep baseline (ABA-safe)");
+    CHECK(vka_gwo_should_clear_hash_after_upload(1, 0) == 1, "pending write + no snapshot: clear baseline (torn-hash risk)");
+
     // Adaptive Tier 2 backoff (DM_VK_GW_UNCHANGED_SKIP, vka_gwo_dyn_*): schedule, eligibility, streak, state machine
     CHECK(VKA_GWO_DYN_MIN_BYTES == 65536, "dyn min bytes %d", VKA_GWO_DYN_MIN_BYTES);
     CHECK(VKA_GWO_DYN_STREAK_TRIG == 3, "dyn trigger %d", VKA_GWO_DYN_STREAK_TRIG);

@@ -52,6 +52,15 @@ static inline int vka_gwo_pending_taints_hash(int has_pending_any) {
     return has_pending_any != 0;
 }
 
+// Whether gw_hash_ok / gw_head_hash / gw_match_fr must be cleared after a pending upload.
+// Returns 1 iff a GPU write was in flight (pend_any) AND the upload did NOT read from a single
+// immutable snapshot buffer (snap_taken == 0). When snap_taken, both upload() and gw_hash_store()
+// read the identical snapshot, so gw_hash_ok stays 1 even while GW_OPAQUE is in flight — ABA-safe
+// without clearing the baseline.
+static inline int vka_gwo_should_clear_hash_after_upload(int pend_any, int snap_taken) {
+    return pend_any && !snap_taken;
+}
+
 // The gw scan's skip decision for one overlapping image: a blocking pending write over it always
 // uploads (known bytes via gw_content(), or opaque when DM_VK_GW_PENDING_OPAQUE_SKIP=0). Otherwise
 // exact bytes win first (Tier 1, last_mem retained), then the stored content hash (Tier 2, any size).
