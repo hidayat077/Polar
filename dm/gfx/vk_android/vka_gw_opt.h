@@ -133,3 +133,15 @@ static inline int vka_gwo_dyn_decide(uint64_t bytes, int adapt_on, uint8_t *cool
 static inline int vka_gwo_should_lazy_idle(int lazy_on, int gw_skip_on, int is_opaque, int pend_block, int is_vpool, int gpu_owned, int is_storage, int pfb_active, uint64_t last_frame, uint64_t cur_frame) {
     return lazy_on && gw_skip_on && is_opaque && !pend_block && !is_vpool && !gpu_owned && !is_storage && pfb_active && cur_frame > last_frame + 4;
 }
+
+// Batch 7: exact prefix maximum of image end addresses over the address-sorted list (vka_tex.c by_max_end[]).
+// me' = max(me, start + size). Monotonic non-decreasing, so once walk_reaches() is false at index j no image at an index <= j ends past lo.
+static inline uint64_t vka_gwo_max_end_step(uint64_t me, uint64_t start, uint64_t size) {
+    uint64_t end = start + size;
+    return end > me ? end : me;
+}
+// The backward walk over images below a write continues while some image at or below j can still overlap [lo, ...).
+static inline int vka_gwo_walk_reaches(uint64_t max_end_j, uint64_t lo) { return max_end_j > lo; }
+// Whether the per-image pending-GPU-write scan can be skipped: with opaque-skip on only known-byte (non-opaque) pending
+// writes block, so when none exists anywhere the answer is 0 without scanning g_gw. Returns 1 when the scan must run.
+static inline int vka_gwo_need_pend_scan(int pend_opq_skip, int any_pend_known) { return !(pend_opq_skip && !any_pend_known); }

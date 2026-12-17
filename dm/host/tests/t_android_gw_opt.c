@@ -124,6 +124,32 @@ int main(void) {
     CHECK(vka_gwo_pending_taints_hash(0) == 0, "clean upload (no pending write) keeps Tier 2 hash");
     CHECK(vka_gwo_pending_taints_hash(1) == 1, "pending opaque/any upload taints Tier 2 reuse + stored baseline (ABA guard)");
 
+    // Batch 7: prefix-max end walk (by_max_end[]) vs the old global-maxsz walk, and the O(1) pending-known gate
+    {
+        uint64_t st[6] = {0x1000, 0x1800, 0x2000, 0x9000, 0x9100, 0xa000}, sz[6] = {0x4000, 0x100, 0x200, 0x100, 0x2000, 0x10};
+        uint64_t me = 0, mx[6], maxsz = 0;
+        for (int i = 0; i < 6; i++) { me = vka_gwo_max_end_step(me, st[i], sz[i]); mx[i] = me; if (sz[i] > maxsz) maxsz = sz[i]; }
+        CHECK(mx[0] == 0x5000 && mx[1] == 0x5000 && mx[2] == 0x5000 && mx[3] == 0x9100 && mx[4] == 0xb100 && mx[5] == 0xb100, "prefix max values");
+        for (int i = 1; i < 6; i++) CHECK(mx[i] >= mx[i - 1], "prefix max monotonic at %d", i);
+        // every lo: the new walk visits a superset of overlapping images (exactness) and never fewer than the true overlaps
+        for (uint64_t lo = 0; lo < 0xc000; lo += 0x40) {
+            for (int j = 5; j >= 0; j--) {
+                int ov = lo < st[j] + sz[j];   // image j ends past lo
+                if (ov) CHECK(vka_gwo_walk_reaches(mx[j], lo), "walk must reach j=%d lo=%#llx", j, (unsigned long long)lo);
+                if (!vka_gwo_walk_reaches(mx[j], lo)) for (int q = 0; q <= j; q++) CHECK(!(lo < st[q] + sz[q]), "stop at j=%d lo=%#llx hid image %d", j, (unsigned long long)lo, q);
+            }
+        }
+        // the old maxsz bound walks at least as far as it needs, the new bound is never looser than exact
+        CHECK(vka_gwo_walk_reaches(mx[0], 0x4fff) && !vka_gwo_walk_reaches(mx[0], 0x5000), "end is exclusive");
+        CHECK(!vka_gwo_walk_reaches(0, 0), "empty prefix never reaches");
+        (void)maxsz;
+        CHECK(vka_gwo_max_end_step(5, 1, 2) == 5 && vka_gwo_max_end_step(2, 1, 2) == 3, "max_end_step");
+    }
+    CHECK(vka_gwo_need_pend_scan(1, 0) == 0, "opaque skip + no known pending: no scan");
+    CHECK(vka_gwo_need_pend_scan(1, 1) == 1, "opaque skip + known pending somewhere: scan");
+    CHECK(vka_gwo_need_pend_scan(0, 0) == 1, "opaque skip off: always scan (opaque pending blocks)");
+    CHECK(vka_gwo_need_pend_scan(0, 1) == 1, "opaque skip off + known: scan");
+
     // Batch 6A: vka_gwo_should_clear_hash_after_upload — clear baseline only when a GPU write was
     // in flight AND no single immutable snapshot was used for both upload and gw_hash_store.
     CHECK(vka_gwo_should_clear_hash_after_upload(0, 0) == 0, "no pending write: keep baseline");

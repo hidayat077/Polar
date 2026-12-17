@@ -5043,6 +5043,30 @@ static void gw_lazy_null_slots_for_im(vka_img *im) {
     if (rnw) vk.vkUpdateDescriptorSets(V.dev, (uint32_t)rnw, rw, 0, NULL);
     if (any) pfb_backoff_reset_locked();
 }
+// Batched twin of gw_lazy_null_slots_for_im: one pass over the bindless slots nulls every binding-0 slot naming any serial in sers[0..n)
+// (all images that turned lazy in one gw scan; was one full pass per image). Same descriptor batches (64) and PFB_NULL handling; caller holds g_tmu
+// (not nvn_pool_use) and bumps g_tgen once afterwards. Serial 0 never occurs in sers (the caller nulls such an image directly).
+static int gw_u64_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+static void gw_lazy_null_slots_batch(uint64_t *sers, int n) {
+    if (n <= 0 || !g_set || !g_sv[0].e || !g_sv[0].n) return;
+    if (n > 16) qsort(sers, (size_t)n, sizeof *sers, gw_u64_cmp);
+    enum { RB = 64 }; VkWriteDescriptorSet rw[RB]; VkDescriptorImageInfo rii[RB]; int rnw = 0, any = 0;
+    for (int id = 1; id < g_ntreg && (uint32_t)id < g_sv[0].n; id++) {
+        uint64_t s = g_sv[0].e[id].serial;
+        if (!s) continue;
+        int hit = 0;
+        if (n > 16) hit = bsearch(&s, sers, (size_t)n, sizeof *sers, gw_u64_cmp) != NULL;
+        else for (int q = 0; q < n; q++) if (sers[q] == s) { hit = 1; break; }
+        if (!hit) continue;
+        rii[rnw] = (VkDescriptorImageInfo){VK_NULL_HANDLE, g_null_view, VK_IMAGE_LAYOUT_GENERAL};
+        rw[rnw] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_set, .dstBinding = 0, .dstArrayElement = (uint32_t)id, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .pImageInfo = &rii[rnw]};
+        if (slot_put_locked(0, id, g_null_view, 0, 2)) { rnw++; any = 1; }
+        if (g_pfb_st && id < (1 << 20)) g_pfb_st[id] |= PFB_NULL;
+        if (rnw >= RB) { vk.vkUpdateDescriptorSets(V.dev, (uint32_t)rnw, rw, 0, NULL); rnw = 0; }
+    }
+    if (rnw) vk.vkUpdateDescriptorSets(V.dev, (uint32_t)rnw, rw, 0, NULL);
+    if (any) pfb_backoff_reset_locked();
+}
 // DM_VK_GW_LAZY_IDLE: resolve a lazy idle GW verification. Caller MUST already hold nvn_pool_use(1)
 // BEFORE g_tmu (strict order: nvn_pool_use → g_tmu). Returns 0 if resolved (no pass break; upload done
 // internally when allow_upload), 1 if caller must break the render pass and call id_view().
@@ -5306,13 +5330,14 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     if (vka_nan_on()) { for (int i = 0; i < g_ngw; i++) if (g_gw[i].fence && g_gw[i].fence <= vka_done()) kinds[g_gw[i].kind]++;
         if (nprep % 600 == 0) VLOG("NaN scan: GPU writes into guest memory done so far: %llu copies, %llu fills, %llu inline updates, %llu stores / texture → buffer copies (%llu pages from raw global memory logs, %llu logs full, %llu without a log); textures re-uploaded after them %llu", (unsigned long long)kinds[0], (unsigned long long)kinds[1], (unsigned long long)kinds[2], (unsigned long long)kinds[3], (unsigned long long)g_gml_pages, (unsigned long long)g_gml_full, (unsigned long long)g_gml_none, (unsigned long long)g_gw_late); }
     (void)ntake;
+    int any_pend_known = 0;
     if (g_ngw) {
         // The images whose content comes from their storage, by start address, searched for each done write (hundreds a frame, thousands of images). The live images with
         // storage are kept sorted by address while none joins or leaves (g_live_gen; an image's storage address never changes): each submission with a done write sorted
         // all of them again (DM_VK_GW_SORT_KEEP, live, default 1; 0: filtered and sorted at each, as before). Which of them take part (from_mem, gpu_owned, vpool, a dead
         // pool can change) is checked at each use, and the scan's reach (maxsz) is the largest of those that take part, as before; images at one address keep an order qsort
         // does not promise either way
-        static vka_img **by; static int bycap, nall; static uint64_t by_gen = ~0ull; int nby = 0; uint64_t maxsz = 0, done = vka_done(); int k = 0, any = 0;
+        static vka_img **by; static uint64_t *by_max_end; static int bycap, nall; static uint64_t by_gen = ~0ull; int nby = 0; uint64_t done = vka_done(); int k = 0, any = 0;   // by_max_end[i]: the largest end address among by[0..i] (exact prefix max; by_gen follows g_live_gen, the live-list gen, not g_tgen)
         int keep = VKA_ENV("DM_VK_GW_SORT_KEEP", 1) != 0;
         #define GW_TAKES_MEM(im) (!(im)->gpu_owned && (im)->mem && !(im)->vpool && !img_pool_dead(im))
         #define GW_TAKES_UNINIT(im) ((im)->samples == 1 && (im)->f.kind < 3 && !((im)->d.flags & (NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE)))
@@ -5320,18 +5345,19 @@ void vka_tex_prepare(VkCommandBuffer cb) {
         for (int i = 0; i < g_ngw && !any; i++) any = g_gw[i].fence && g_gw[i].fence <= done;
         static vka_img **sp_by; static int sp_cap; int nsp = 0;
         if (any) {
-            if (bycap < g_nlive) { bycap = g_nlive + 256; by = realloc(by, (size_t)bycap * sizeof *by); by_gen = ~0ull; }
+            if (bycap < g_nlive) { bycap = g_nlive + 256; by = realloc(by, (size_t)bycap * sizeof *by); by_max_end = realloc(by_max_end, (size_t)bycap * sizeof *by_max_end); by_gen = ~0ull; }
             if (sp_diag_on()) {
                 if (sp_cap < g_nlive) { sp_cap = g_nlive + 256; sp_by = realloc(sp_by, (size_t)sp_cap * sizeof *sp_by); }
                 for (int j = 0; j < g_nlive; j++) { vka_img *im = g_live[j]; if (im->vpool && im->mem && !im->gpu_owned && !img_pool_dead(im)) sp_by[nsp++] = im; }
             }
             if (keep) {
-                if (by_gen != g_live_gen) { nall = 0; for (int j = 0; j < g_nlive; j++) if (g_live[j]->mem) by[nall++] = g_live[j]; qsort(by, (size_t)nall, sizeof *by, img_by_mem); by_gen = g_live_gen; }
-                nby = nall; for (int j = 0; j < nby; j++) if (GW_TAKES(by[j]) && by[j]->L.size > maxsz) maxsz = by[j]->L.size;
+                if (by_gen != g_live_gen) { nall = 0; for (int j = 0; j < g_nlive; j++) if (g_live[j]->mem) by[nall++] = g_live[j]; qsort(by, (size_t)nall, sizeof *by, img_by_mem); { uint64_t me = 0; for (int j = 0; j < nall; j++) { me = vka_gwo_max_end_step(me, (uint64_t)(uintptr_t)by[j]->mem, by[j]->L.size); by_max_end[j] = me; } } by_gen = g_live_gen; }
+                nby = nall;
             } else {
                 by_gen = ~0ull;
-                for (int j = 0; j < g_nlive; j++) { vka_img *im = g_live[j]; if (GW_TAKES(im)) { by[nby++] = im; if (im->L.size > maxsz) maxsz = im->L.size; } }
+                for (int j = 0; j < g_nlive; j++) { vka_img *im = g_live[j]; if (GW_TAKES(im)) by[nby++] = im; }
                 qsort(by, (size_t)nby, sizeof *by, img_by_mem);
+                { uint64_t me = 0; for (int j = 0; j < nby; j++) { me = vka_gwo_max_end_step(me, (uint64_t)(uintptr_t)by[j]->mem, by[j]->L.size); by_max_end[j] = me; } }
             }
         }
         // Landed writes are collected first (the unlanded stay, compacted in order as before), then scanned
@@ -5364,6 +5390,9 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             nland++;
         }
         g_ngw = k;
+        any_pend_known = 0;   // O(1) pending-known test for the scan and the drain: neither appends to g_gw, so it stays exact (also conservative over a kept landed entry on the realloc-fail path)
+        for (int i = 0; i < k; i++) if (g_gw[i].kind != GW_OPAQUE) { any_pend_known = 1; break; }
+        static uint64_t *lazy_sers; static int lazy_sers_cap; int nlazy_sers = 0;   // serials that turned lazy in this scan: their bindless slots are nulled in ONE pass after the range loop
         int nranges = nland;
         if (gw_skip_on && nranges > 1) nranges = vka_gwo_coalesce(gw_ranges, nranges);
         for (int ri = 0; ri < nranges; ri++) {
@@ -5378,7 +5407,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             }
             int lo = 0, hi = nby;   // the first image starting at or after the write's end
             while (lo < hi) { int m = (lo + hi) / 2; if ((uint64_t)(uintptr_t)by[m]->mem < rg->hi) lo = m + 1; else hi = m; }
-            for (int j = lo - 1; j >= 0 && (uint64_t)(uintptr_t)by[j]->mem + maxsz > rg->lo; j--) {
+            for (int j = lo - 1; j >= 0 && vka_gwo_walk_reaches(by_max_end[j], rg->lo); j--) {
                 vka_img *im = by[j]; uint64_t a = (uint64_t)(uintptr_t)im->mem;
                 if (rg->lo >= a + im->L.size || im->gw_seen >= rg->seq || im->gpu_owned) continue;
                 if (!GW_TAKES_MEM(im)) continue;
@@ -5386,15 +5415,19 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                 im->from_mem = 1;
                 gw_reuse_t reuse = {0, 0, 0, 0, 0};   // a Tier 2 hash computed below, handed to the upload (gw_hash_store); unused on every other path here
                 int scan_oc = GWOC_MISMATCH;   // Batch 4: Tier 2's outcome reason when Tier 1 had no copy (set below; consumed at the upload)
-                int pend_block = gw_pending_blocks(im->mem, im->L.size, gw_pend_opq_skip);
+                int pend_block = vka_gwo_need_pend_scan(gw_pend_opq_skip, any_pend_known) ? gw_pending_blocks(im->mem, im->L.size, gw_pend_opq_skip) : 0;
                 int is_stor = (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 || (im->d.flags & NVN_TEXTURE_FLAGS_IMAGE) != 0;
                 if (vka_gwo_should_lazy_idle(gw_lazy_on, gw_skip_on, kind == GW_OPAQUE, pend_block, im->vpool != NULL, im->gpu_owned, is_stor, pfb_active, im->last_frame, cur_frame)) {
                     int was_lazy = (im->gw_lazy_seq > im->gw_seen);
                     if (rg->seq > im->gw_lazy_seq) im->gw_lazy_seq = rg->seq;
                     if (!was_lazy) {
                         if (im->gw_def_q) { if (im->gw_def_seq > im->gw_lazy_seq) im->gw_lazy_seq = im->gw_def_seq; gw_def_forget(im); im->gw_def_seq = 0; }
-                        gw_lazy_null_slots_for_im(im);
-                        g_tgen++;
+                        if (im->serial && nlazy_sers == lazy_sers_cap) {
+                            int nc = lazy_sers_cap ? 2 * lazy_sers_cap : 256; uint64_t *nl = realloc(lazy_sers, (size_t)nc * sizeof *nl);
+                            if (nl) { lazy_sers = nl; lazy_sers_cap = nc; }
+                        }
+                        if (im->serial && nlazy_sers < lazy_sers_cap) lazy_sers[nlazy_sers++] = im->serial;
+                        else { gw_lazy_null_slots_for_im(im); g_tgen++; }   // serial 0 or OOM: direct, as before
                     }
                     g_lazy_def++;
                     continue;
@@ -5466,6 +5499,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                 }
             }
         }
+        if (nlazy_sers > 0) { gw_lazy_null_slots_batch(lazy_sers, nlazy_sers); g_tgen++; }   // one pass over the slots for every image that turned lazy above
         for (int i = 0; i < nland; i++) free(gw_land[i].data);
         #undef GW_TAKES_MEM
         #undef GW_TAKES_UNINIT
@@ -5490,7 +5524,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             if (im->gw_seen >= def_seq || im->gpu_owned || !im->mem || im->vpool || img_pool_dead(im)) continue;   // covered since (gw_seen), GPU content, or storage no longer read: nothing to verify
             gw_reuse_t reuse = {0, 0, 0, 0, 0};
             int matched = 0, doc = GWOC_MISMATCH;
-            int pend_block = gw_pending_blocks(im->mem, im->L.size, gw_pend_opq_skip_d);
+            int pend_block = vka_gwo_need_pend_scan(gw_pend_opq_skip_d, any_pend_known) ? gw_pending_blocks(im->mem, im->L.size, gw_pend_opq_skip_d) : 0;
             if (gw_skip_d && !pend_block) {
                 if (im->last_mem && im->last_mem_sz == im->L.size) {   // Batch 4: a Tier 1 entry deferred on its match frame re-verifies here by exact memcmp against the then-current last_mem (never dropped, never by Tier 2 hash): equal advances gw_seen below, different re-uploads
                     uint64_t st = im->track ? nvn_dirty_now() : 0;
@@ -5538,7 +5572,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     int vid_new = vw != vw_seen || ve != ve_seen;
     static int g_wbf_wait; static uint64_t g_wbf_up, g_wbf_waits; int g_wbf_on = VKA_ENV("DM_VK_WB_FOLLOW", 1) != 0; uint64_t done = vka_done();   // g_wbf_wait: a GPU-written linear texture waited for its copy-back in the last scan
     int full_scan = now != seen || vnow != vseen || vid_new;   // (else the scan runs only for the images that waited for a copy-back: vka_wbfollow.h wbf_visit)
-    int hot_prom = VKA_ENV("DM_VK_TEX_HOT_PROMOTE", 6), hot_dem = VKA_ENV("DM_VK_TEX_HOT_DEMOTE", 8);
+    int hot_prom = VKA_ENV("DM_VK_TEX_HOT_PROMOTE", 6), hot_dem = VKA_ENV("DM_VK_TEX_HOT_DEMOTE", 60);
     int hot_min_pages = VKA_ENV("DM_VK_TEX_HOT_MIN_PAGES", 4);
     uint64_t hot_max_span = (uint64_t)VKA_ENV("DM_VK_TEX_HOT_MAX_SPAN_KB", 4096) << 10;
     uint64_t hot_max_poll = (uint64_t)VKA_ENV("DM_VK_TEX_HOT_MAX_POLL_KB", 8192) << 10;
@@ -5685,7 +5719,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             if (!nvn_dirty_bounds_since(im->span, im->mem, size, im->stamp, &lo, &hi)) continue;
             if (!wbf && unchanged_skip_elig(im) && im->last_mem && im->last_mem_sz == size && !gw_pending_blocks(im->mem, size, pend_opq_skip)) {
                 uint64_t st = nvn_dirty_now();
-                hot_protect_outside(im);
+                hot_protect_outside(im);   // (before the memcmp, for soundness; on a promotion below the new hot span was just re-protected PROT_READ: nvn_dirty.h has no per-span unprotect, so its first CPU write faults once and the fault handler unprotects the page)
                 if (memcmp(im->last_mem, im->mem, size) == 0) {
                     im->stamp = st;
                     img_edges_take(im);
