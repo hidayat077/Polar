@@ -109,6 +109,21 @@ int main(void) {
     CHECK(vka_gwo_should_defer_opaque(1, 1, 0, 7, 6) == 0, "match frame after cur (stale state) never defers");
     CHECK(vka_gwo_should_defer_opaque(1, 1, 0, 0, 0) == 0, "frame 0 sentinel never defers");
 
+    // Batch 5: known-pending vs opaque-only-pending gate (DM_VK_GW_PENDING_OPAQUE_SKIP) and ABA tainting
+    CHECK(vka_gwo_pending_blocks(1, 1, 1) == 1, "known pending always blocks even with opaque skip on");
+    CHECK(vka_gwo_pending_blocks(1, 1, 0) == 1, "known pending blocks with opaque skip off");
+    CHECK(vka_gwo_pending_blocks(0, 1, 1) == 0, "opaque-only pending does NOT block when DM_VK_GW_PENDING_OPAQUE_SKIP=1");
+    CHECK(vka_gwo_pending_blocks(0, 1, 0) == 1, "opaque-only pending blocks when DM_VK_GW_PENDING_OPAQUE_SKIP=0");
+    CHECK(vka_gwo_pending_blocks(0, 0, 1) == 0, "no pending does not block (opaque skip on)");
+    CHECK(vka_gwo_pending_blocks(0, 0, 0) == 0, "no pending does not block (opaque skip off)");
+    CHECK(vka_gwo_decide(vka_gwo_pending_blocks(1, 1, 1), 1, 1, 1, 1) == VKA_GWO_UPLOAD, "known pending beats tier1+tier2 even with opaque skip on");
+    CHECK(vka_gwo_decide(vka_gwo_pending_blocks(0, 1, 1), 1, 1, 0, 0) == VKA_GWO_SKIP_MEMCMP, "opaque-only pending + opaque skip on allows Tier 1 memcmp skip");
+    CHECK(vka_gwo_decide(vka_gwo_pending_blocks(0, 1, 1), 0, 0, 1, 1) == VKA_GWO_SKIP_HASH, "opaque-only pending + opaque skip on allows Tier 2 hash skip");
+    CHECK(vka_gwo_decide(vka_gwo_pending_blocks(0, 1, 1), 0, 0, 1, 0) == VKA_GWO_UPLOAD, "opaque-only pending + mismatch still uploads");
+    CHECK(vka_gwo_decide(vka_gwo_pending_blocks(0, 1, 0), 1, 1, 1, 1) == VKA_GWO_UPLOAD, "opaque-only pending + opaque skip off forces upload");
+    CHECK(vka_gwo_pending_taints_hash(0) == 0, "clean upload (no pending write) keeps Tier 2 hash");
+    CHECK(vka_gwo_pending_taints_hash(1) == 1, "pending opaque/any upload taints Tier 2 reuse + stored baseline (ABA guard)");
+
     // Adaptive Tier 2 backoff (DM_VK_GW_UNCHANGED_SKIP, vka_gwo_dyn_*): schedule, eligibility, streak, state machine
     CHECK(VKA_GWO_DYN_MIN_BYTES == 65536, "dyn min bytes %d", VKA_GWO_DYN_MIN_BYTES);
     CHECK(VKA_GWO_DYN_STREAK_TRIG == 3, "dyn trigger %d", VKA_GWO_DYN_STREAK_TRIG);

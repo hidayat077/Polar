@@ -34,10 +34,28 @@ static inline int vka_gwo_coalesce(vka_gwo_range *r, int n) {
 
 enum { VKA_GWO_UPLOAD = 0, VKA_GWO_SKIP_MEMCMP = 1, VKA_GWO_SKIP_HASH = 2 };
 
-// The gw scan's skip decision for one overlapping image: a pending (unlanded) write over it
-// always uploads (its bytes are not final in guest memory). Otherwise exact bytes win first
-// (Tier 1, last_mem retained), then the stored content hash (Tier 2, any size). memcmp_eq is
-// only consulted when has_last_mem, hash_eq only when hash_ok (callers compute lazily).
+// Whether an overlapping pending GPU write blocks unchanged-skip and same-frame opaque deferral:
+// known-byte pending writes (GW_COPY / GW_FILL / GW_UPDATE) always block so gw_content() can
+// apply them immediately; opaque-only pending writes (GW_OPAQUE) only block when pending_opaque_skip
+// is off (DM_VK_GW_PENDING_OPAQUE_SKIP=0). Pure (unit-tested in t_android_gw_opt.c).
+static inline int vka_gwo_pending_blocks(int has_pending_known, int has_pending_any, int pending_opaque_skip) {
+    if (has_pending_known) return 1;
+    if (!pending_opaque_skip && has_pending_any) return 1;
+    return 0;
+}
+
+// Whether a re-upload after a failed proof must discard any pre-upload Tier 2 reuse hash and clear
+// gw_hash_ok / gw_match_fr after upload (ABA / torn-hash protection): whenever any GPU write is
+// pending (even an opaque one that did not block the skip check), in-flight GPU writes can race
+// with the CPU upload read without bumping g_gwseq.
+static inline int vka_gwo_pending_taints_hash(int has_pending_any) {
+    return has_pending_any != 0;
+}
+
+// The gw scan's skip decision for one overlapping image: a blocking pending write over it always
+// uploads (known bytes via gw_content(), or opaque when DM_VK_GW_PENDING_OPAQUE_SKIP=0). Otherwise
+// exact bytes win first (Tier 1, last_mem retained), then the stored content hash (Tier 2, any size).
+// memcmp_eq is only consulted when has_last_mem, hash_eq only when hash_ok (callers compute lazily).
 static inline int vka_gwo_decide(int has_pending, int has_last_mem, int memcmp_eq, int hash_ok, int hash_eq) {
     if (has_pending) return VKA_GWO_UPLOAD;
     if (has_last_mem) return memcmp_eq ? VKA_GWO_SKIP_MEMCMP : VKA_GWO_UPLOAD;   // exact bytes proved different: never fall through to the hash tier
