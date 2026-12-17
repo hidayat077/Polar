@@ -3,9 +3,11 @@
 // a write is pending, prefers the exact Tier 1 memcmp, then the Tier 2 content hash; the adaptive
 // Tier 2 backoff (streak/cooldown/probe for >64 KiB textures) follows its bounded schedule.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../../gfx/vk_android/vka_gw_opt.h"
 #include "../../gfx/vk_android/vka_tbdr_ckpt.h"
+#include "../../gfx/nvn/nvn_cmdcache.h"
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -291,6 +293,75 @@ int main(void) {
             CHECK(s[i].d_wrote == 1, "suffix %d inherits tail depth write", i);
             CHECK(s[i].c_wrote == 0x2, "suffix %d inherits tail color write", i);
         }
+    }
+    {   // Batch 8D: cached command-memory pool (nvn_cmdcache.h)
+        CHECK(nvn_cmdcache_bucket(4096) == 4096, "bucket 4096");
+        CHECK(nvn_cmdcache_bucket(4097) == 8192, "bucket 4097 -> 8192");
+        CHECK(nvn_cmdcache_bucket(NVN_CMDCACHE_MAX_SEG + 1) == 0, "bucket oversize -> 0");
+    }
+    {   // full-cover reclaim + FIFO oldest-first reuse of the same bucket
+        nvn_cmdcache_t c = {0};
+        uint8_t *a = nvn_cmdcache_take(&c, 0x10000, 0x8000);
+        uint8_t *b = nvn_cmdcache_take(&c, 0x20000, 0x8000);
+        CHECK(a && b && a != b, "two cached grants");
+        uint8_t *raw_a = c.segs[0].raw, *raw_b = c.segs[1].raw;
+        nvn_cmdcache_release(&c, 0x10000, 0x18000);
+        CHECK(c.segs[0].busy == 0 && c.segs[0].free_seq > 0, "first grant fully reclaimed");
+        nvn_cmdcache_release(&c, 0x20000, 0x28000);
+        CHECK(c.segs[1].busy == 0 && c.segs[1].free_seq > c.segs[0].free_seq, "second grant reclaimed later");
+        uint8_t *a2 = nvn_cmdcache_take(&c, 0x30000, 0x8000);
+        CHECK(a2 == raw_a, "next take reuses the oldest free segment (first's raw, not second's)");
+        CHECK(a2 != raw_b, "second's raw not reused first");
+        for (int i = 0; i < c.n; i++) free(c.segs[i].raw);
+        free(c.segs);
+    }
+    {   // ring-buffer split reclaim: left-trim then right-trim
+        nvn_cmdcache_t c = {0};
+        uint8_t *p = nvn_cmdcache_take(&c, 0x10000, 0x10000);
+        CHECK(p != NULL && c.segs[0].busy == 1, "64 KiB grant live");
+        nvn_cmdcache_release(&c, 0x10000, 0x18000);
+        CHECK(c.segs[0].busy == 1 && c.segs[0].live_lo == 0x18000 && c.segs[0].live_hi == 0x20000, "left trim keeps right half live");
+        nvn_cmdcache_release(&c, 0x18000, 0x20000);
+        CHECK(c.segs[0].busy == 0 && c.segs[0].live_lo == 0 && c.segs[0].live_hi == 0, "right trim completes reclaim");
+        for (int i = 0; i < c.n; i++) free(c.segs[i].raw);
+        free(c.segs);
+    }
+    {   // strict interior sub-range (SMBW display list): must stay busy and untrimmed
+        nvn_cmdcache_t c = {0};
+        uint8_t *p = nvn_cmdcache_take(&c, 0x10000, 0x40000);
+        CHECK(p != NULL, "256 KiB grant live");
+        nvn_cmdcache_release(&c, 0x11000, 0x12000);
+        CHECK(c.segs[0].busy == 1 && c.segs[0].live_lo == 0x10000 && c.segs[0].live_hi == 0x50000, "interior sub-range never frees or trims surrounding live range");
+        for (int i = 0; i < c.n; i++) free(c.segs[i].raw);
+        free(c.segs);
+    }
+    {   // alignment parity: org_lo & 7 == 4 -> base = raw + 4
+        nvn_cmdcache_t c = {0};
+        uint8_t *p = nvn_cmdcache_take(&c, 0x10004, 0x1000);
+        CHECK(p != NULL, "unaligned-offset grant taken");
+        CHECK(c.segs[0].base == c.segs[0].raw + 4, "base == raw + pad");
+        CHECK(((uintptr_t)c.segs[0].base & 7) == 4, "base preserves guest alignment mod 8");
+        for (int i = 0; i < c.n; i++) free(c.segs[i].raw);
+        free(c.segs);
+    }
+    {   // origin maps (begin, cur) inside a cached segment back to guest coordinates
+        nvn_cmdcache_t c = {0};
+        uint8_t *base = nvn_cmdcache_take(&c, 0x20000, 0x4000);
+        uintptr_t lo = 0, hi = 0;
+        int r = nvn_cmdcache_origin(&c, (uintptr_t)(base + 0x300), base + 0x100, base + 0x4000, &lo, &hi);
+        CHECK(r == 1 && lo == 0x20100 && hi == 0x20000 + 0x300 + 16, "origin with begin maps exact guest range");
+        r = nvn_cmdcache_origin(&c, (uintptr_t)(base + 0x300), NULL, base + 0x4000, &lo, &hi);
+        CHECK(r == 1 && lo == 0x20300 && hi == 0x20310, "origin without begin uses cur");
+        r = nvn_cmdcache_origin(&c, (uintptr_t)(base + 0x300), base, base + 0x4001, &lo, &hi);
+        CHECK(r == 0, "origin rejects wrong end pointer");
+        for (int i = 0; i < c.n; i++) free(c.segs[i].raw);
+        free(c.segs);
+    }
+    {   // oversize grant returns NULL cleanly
+        nvn_cmdcache_t c = {0};
+        CHECK(nvn_cmdcache_take(&c, 0x100000, NVN_CMDCACHE_MAX_SEG + 1) == NULL, "oversize grant -> NULL");
+        CHECK(c.n == 0 && c.bytes == 0, "oversize grant allocates nothing");
+        free(c.segs);
     }
     printf("t_android_gw_opt: %d failures\n", fails);
     return fails != 0;

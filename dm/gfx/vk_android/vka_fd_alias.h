@@ -73,7 +73,8 @@ static double vka_fd_read_ms(const volatile uint32_t *buf, size_t nw) {
     return (double)(t1.tv_sec - t0.tv_sec) * 1000.0 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
 }
 
-static int vka_fd_probe(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkPhysicalDeviceMemoryProperties *mp, int bda, char *why, size_t whyn) {
+static int vka_fd_probe_ex(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkPhysicalDeviceMemoryProperties *mp, int bda, char *why, size_t whyn, int *slow_out) {
+    if (slow_out) *slow_out = 0;
     const size_t n = 65536; vka_fd_memory m; VkResult r = vka_fd_create(f, pd, dev, mp, n, bda, &m);
     if (r) { snprintf(why, whyn, "export allocation failed (%d)", r); return 0; }
     void *at = mmap(NULL, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); int ok = 0;
@@ -95,6 +96,7 @@ static int vka_fd_probe(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkP
                 double t_vk = vka_fd_read_ms((const volatile uint32_t *)m.mapped, nw);
                 double t_fd = vka_fd_read_ms((const volatile uint32_t *)a, nw);
                 free(anon);
+                if (slow_out && t_fd >= 0.5 && (t_anon <= 0.0 || t_fd >= t_anon * 3.0)) *slow_out = 1;
                 snprintf(why, whyn, "passed (type %u %#x; 1MiB read anon %.2f / vkMap %.2f / fd %.2f ms)",
                          m.mem_type, (unsigned)m.mem_flags, t_anon, t_vk, t_fd);
             }
@@ -102,4 +104,8 @@ static int vka_fd_probe(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkP
         munmap(at, n);
     } else snprintf(why, whyn, "alias reservation failed (errno %d)", errno);
     vka_fd_destroy(f, dev, &m); return ok;
+}
+
+static int vka_fd_probe(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkPhysicalDeviceMemoryProperties *mp, int bda, char *why, size_t whyn) {
+    return vka_fd_probe_ex(f, pd, dev, mp, bda, why, whyn, NULL);
 }
