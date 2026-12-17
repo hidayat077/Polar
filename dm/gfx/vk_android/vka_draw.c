@@ -80,7 +80,7 @@ enum { WK_UBO_MAX = 32 };
 static struct {
     const vka_shader *sh; uint64_t s_ubo, s_ssbo, s_tex; int tex_base, samp_base; int valid;
     int cn, cpool; uint8_t chw;   // g_wk.n/pool/has_write as stored: a null-stage walk_all (2242) zeroes the shared scratch but not the cached r[]; restored on a hit
-    uint8_t mi_ok, tm_ok, ds_ok;
+    uint8_t mi_ok, tm_ok, ds_ok, mi_has_tbuf;   // mi_has_tbuf: the stored walk named a buffer texture as VKA_R_TEX (scopes make_images' mi_ok skip: a tbuf-free stage needs no mi_twgen/global-has_tbuf guard)
     uint64_t mi_tgen, mi_twgen, mi_fr;
     uint64_t tm_tgen;
     uint64_t ds_rp, ds_tgen;
@@ -539,7 +539,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     for (int i = 0; i < VKA_NSTAGE; i++) {
         for (int k = 0; k < 4; k++) {
             g_wk_prev[i][k].valid = 0;
-            g_wk_prev[i][k].mi_ok = g_wk_prev[i][k].tm_ok = g_wk_prev[i][k].ds_ok = 0;
+            g_wk_prev[i][k].mi_ok = g_wk_prev[i][k].tm_ok = g_wk_prev[i][k].ds_ok = g_wk_prev[i][k].mi_has_tbuf = 0;
             g_wk_prev[i][k].ubo_idx_ok = 0;
             g_wk_prev[i][k].tick = 0;
             g_swm[i][k].valid = 0;
@@ -2530,6 +2530,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
             e->cn = g_wk.n[st]; e->cpool = g_wk.pool[st]; e->chw = hw;
             e->ub_gen = g_ub_gen;
             e->mi_ok = 0;
+            e->mi_has_tbuf = 0;
             e->tm_ok = 0;
             e->ds_ok = 0;
             uint8_t ubo_ok = (st != 5); uint32_t un = 0, ri = 0;
@@ -2883,15 +2884,18 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
                 mi_gens_ok = 1;
             }
             if (g_wk_tex_hit[st] && g_wk_prev[st][g_wk_sel[st]].mi_ok && g_wk_prev[st][g_wk_sel[st]].mi_tgen == mi_tgen_now &&
-                g_wk_prev[st][g_wk_sel[st]].mi_twgen == mi_twgen_now && g_wk_prev[st][g_wk_sel[st]].mi_fr == mi_fr_now && !has_bc && !has_tbuf) {
+                g_wk_prev[st][g_wk_sel[st]].mi_fr == mi_fr_now && !has_bc &&
+                (!g_wk_prev[st][g_wk_sel[st]].mi_has_tbuf || (g_wk_prev[st][g_wk_sel[st]].mi_twgen == mi_twgen_now && !has_tbuf))) {   // a stage whose walk names no buffer texture cannot gain a tbuf pending from a tbuf write: mi_twgen (and the global any-buffer check) gate only stages that read one
                 skip_loop = 1;
             }
         }
+        int st_has_tbuf = 0;   // any VKA_R_TEX binding of this stage names a buffer texture (stored with mi_ok below)
         if (!skip_loop) {
             const vka_res *r = g_wk.r[st];
             for (int i = 0; i < g_wk.n[st]; i++) {
                 const vka_res *x = &r[i];
                 if (!x->tid || (x->what != VKA_R_TEX && x->what != VKA_R_IMG)) continue;
+                if (x->what == VKA_R_TEX && vka_tex_id_is_buffer(x->tid)) st_has_tbuf = 1;
                 if (vka_tex_id_pending_rec(x->tid, x->dim) || (x->what == VKA_R_IMG && vka_tex_id_storage_pending(x->tid))) {   // (an image remade with storage use copies its content: outside the pass)
                     any = 1; if (dry) { g_mi_reason = MIR_TEX; return 1; }
                     vka_tex_id_view(x->tid, g_cb, x->dim, wbf_view_of_binding(x->what == VKA_R_IMG, x->flags, DMSH_VK_BF_RW), NULL);
@@ -2906,6 +2910,7 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
             }
             if (dry && g_wk_prev[st][g_wk_sel[st]].valid && !g_wk.has_write[st] && mi_gens_ok) {
                 g_wk_prev[st][g_wk_sel[st]].mi_ok = 1;
+                g_wk_prev[st][g_wk_sel[st]].mi_has_tbuf = (uint8_t)st_has_tbuf;
                 g_wk_prev[st][g_wk_sel[st]].mi_tgen = mi_tgen_now;
                 g_wk_prev[st][g_wk_sel[st]].mi_twgen = mi_twgen_now;
                 g_wk_prev[st][g_wk_sel[st]].mi_fr = mi_fr_now;
@@ -3999,7 +4004,22 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 VLOG("bindings of draw %016llx stage %d: binding %u elem %u what %u desc %u dim %#x flags %#x tid %d sid %d addr %#llx size %#llx %s", (unsigned long long)sh[st]->key, st,
                      x->binding, x->elem, x->what, x->desc, x->dim, x->flags, x->tid, x->sid, (unsigned long long)x->addr, (unsigned long long)x->size, why); }
     }
-    if (make_images(d, sh, 1)) { if (R.on) { g_rpe_make++; switch (g_mi_reason) { case MIR_TEX: g_rpm_tex++; break; case MIR_TBUF: g_rpm_tbuf++; break; case MIR_BC: g_rpm_bc++; break; case MIR_PREMAKE: g_rpm_pre++; break; case MIR_POOL: g_rpm_pool++; break; default: break; } } vka_rp_end(); make_images(d, sh, 0); }
+    if (make_images(d, sh, 1)) { if (R.on) { g_rpe_make++; switch (g_mi_reason) { case MIR_TEX: g_rpm_tex++; break; case MIR_TBUF: g_rpm_tbuf++; break; case MIR_BC: g_rpm_bc++; break; case MIR_PREMAKE: g_rpm_pre++; break; case MIR_POOL: g_rpm_pool++; break; default: break; } }
+        if (g_mi_reason == MIR_TBUF && VKA_ENV("DM_VK_TBUF_BATCH", 1)) {   // also with no pass open (the draw right after a dispatch closed it): vka_rp_end below is a no-op then, and the window soundness does not depend on R.on; the g_rpe_make/g_rpm_tbuf counters above stay strictly under if (R.on)
+            // Batch 3: one pass break serves the trigger draw and the producer-free window segment after it:
+            // after the single rp_end, pre-refresh the already-laid dirty copies of the trigger's own buffer
+            // textures and of every buffer tid upcoming draws slot-bind (vka_exec_tbuf_window), in one batch.
+            // make_images(0) below still handles whatever the window missed (no_timg/sparse/hash/tex).
+            vka_rp_end();
+            int ids[64]; int nids = 0;
+            for (int st = 0; st < VKA_NSTAGE; st++) for (int i = 0; i < g_wk.n[st]; i++) { const vka_res *x = &g_wk.r[st][i]; if (x->what != VKA_R_TEX || !x->tid || !vka_tex_id_is_buffer(x->tid)) continue; int dup = 0; for (int j = 0; j < nids; j++) if (ids[j] == x->tid) { dup = 1; break; } if (!dup && nids < 64) ids[nids++] = x->tid; }
+            int wids[64]; int wstop = VKA_TBUF_WIN_OTHER;
+            int nw = vka_exec_tbuf_window(wids, 64, &wstop);
+            for (int i = 0; i < nw; i++) { int dup = 0; for (int j = 0; j < nids; j++) if (ids[j] == wids[i]) { dup = 1; break; } if (!dup && nids < 64) ids[nids++] = wids[i]; }
+            (void)vka_tbuf_refresh_existing(ids, nids, g_cb);
+            vka_tbuf_window_note(wstop, nw);
+        } else vka_rp_end();
+        make_images(d, sh, 0); }
     if (di && !expand && vpool_ib_on()) { size_t isz0 = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4; uint64_t ibneed = di->ind ? 0 : isz0 * (uint64_t)(di->count > 0 ? di->count : 1);
         if (vpool_ib_need_range(di->ibuf, ibneed)) { vka_rp_end(); vpool_ib_sync(di->ibuf, ibneed); } }
     if (g_prof) { uint64_t ipk_n_ = cntvct(); g_ipk[1] += ipk_n_ - ipk_t_; ipk_t_ = ipk_n_; }   // make bucket ends (bind-log check + make_images dry/split + vpool_ib)

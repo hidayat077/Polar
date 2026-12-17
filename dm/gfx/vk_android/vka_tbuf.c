@@ -298,6 +298,7 @@ static _Atomic int g_tbuf_live_n;
 uint64_t vka_tbuf_bytes(int *n) { if (n) *n = atomic_load_explicit(&g_tbuf_live_n, memory_order_relaxed); return atomic_load_explicit(&g_tbuf_live_bytes, memory_order_relaxed); }
 static uint64_t g_tb_phys_alias, g_tb_last_fr;
 static uint64_t g_tb_copied, g_tb_skip_clean, g_tb_skip_dirty, g_tb_fast_reject, g_tb_stat_fr;   // refresh/skip accounting (300-frame VLOG in vka_tbuf_pending)
+static uint64_t g_tb_win_scans, g_tb_win_tids, g_tb_win_refreshed, g_tb_win_stops[8];   // Batch 3 tbuf-window provenance (same accounting): scans at MIR_TBUF breaks, tids the lookahead staged to a draw, copies vka_tbuf_refresh_existing made, stop-reason histogram (VKA_TBUF_WIN_*)
 static uint64_t g_tb_evicted, g_tb_dyn_cool, g_tb_recycled;   // evictions (g_mu, in tbuf_evict_locked), dynamic-cooldown bypasses, and recycle-pool hits, same accounting
 // Per-reason copy triggers at vka_tbuf_pending's `return 1` exits (Batch 2 diagnostics for Batch 3,
 // zero behavior change; relaxed plain increments on the same cold paths as the counters above):
@@ -954,10 +955,12 @@ int vka_tbuf_pending(int id, uint8_t dim) {
         g_tb_stat_fr = fr;
         if (g_tb_copied | g_tb_skip_clean | g_tb_skip_dirty | g_tb_fast_reject | g_tb_no_timg | g_tb_hash_off | g_tb_over_cap | g_tb_dirty_inflight | g_tb_gw_unhashable | g_tb_hash_mismatch | g_tb_sparse_dirty | g_tb_evicted | g_tb_dyn_cool | g_tb_recycled) VLOG("tbuf refreshes: %llu copied, %llu skipped (clean %llu, dirty %llu, fast-reject %llu; DM_VK_TBUF_HASH_MAX_KB/DM_VK_TBUF_HASH_DIRTY/DM_VK_TBUF_BATCH) [copy reasons: no_timg %llu, hash_off_or_zero %llu, over_cap %llu, dirty_inflight %llu, gw_unhashable %llu, hash_mismatch %llu, sparse_dirty %llu, evicted %llu, recycled %llu, dyn_cool %llu]", (unsigned long long)g_tb_copied, (unsigned long long)(g_tb_skip_clean + g_tb_skip_dirty), (unsigned long long)g_tb_skip_clean, (unsigned long long)g_tb_skip_dirty, (unsigned long long)g_tb_fast_reject, (unsigned long long)g_tb_no_timg, (unsigned long long)g_tb_hash_off, (unsigned long long)g_tb_over_cap, (unsigned long long)g_tb_dirty_inflight, (unsigned long long)g_tb_gw_unhashable, (unsigned long long)g_tb_hash_mismatch, (unsigned long long)g_tb_sparse_dirty, (unsigned long long)g_tb_evicted, (unsigned long long)g_tb_recycled, (unsigned long long)g_tb_dyn_cool);
         if (g_tb_staged | g_pn_ok | g_pn_fb_sbuf | g_pn_fb_noubo | g_pn_fb_nomatch | g_pn_fb_ovf) VLOG("tbuf batch: staged %llu [pool narrow: ok %llu, fb_sbuf %llu, fb_no_ubo %llu, fb_no_match %llu, fb_ovf %llu]", (unsigned long long)g_tb_staged, (unsigned long long)g_pn_ok, (unsigned long long)g_pn_fb_sbuf, (unsigned long long)g_pn_fb_noubo, (unsigned long long)g_pn_fb_nomatch, (unsigned long long)g_pn_fb_ovf);
+        if (g_tb_win_scans | g_tb_win_refreshed) VLOG("tbuf window: scans %llu, win_tids %llu, refreshed %llu [stops: disp %llu, wr %llu, rt %llu, defer %llu, cond %llu, end %llu, cap %llu, other %llu]", (unsigned long long)g_tb_win_scans, (unsigned long long)g_tb_win_tids, (unsigned long long)g_tb_win_refreshed, (unsigned long long)g_tb_win_stops[VKA_TBUF_WIN_DISP], (unsigned long long)g_tb_win_stops[VKA_TBUF_WIN_WRITE], (unsigned long long)g_tb_win_stops[VKA_TBUF_WIN_RT], (unsigned long long)g_tb_win_stops[VKA_TBUF_WIN_DEFER], (unsigned long long)g_tb_win_stops[VKA_TBUF_WIN_COND], (unsigned long long)g_tb_win_stops[VKA_TBUF_WIN_END], (unsigned long long)g_tb_win_stops[VKA_TBUF_WIN_CAP], (unsigned long long)g_tb_win_stops[VKA_TBUF_WIN_OTHER]);
         g_tb_copied = g_tb_skip_clean = g_tb_skip_dirty = g_tb_fast_reject = 0;
         g_tb_no_timg = g_tb_hash_off = g_tb_over_cap = g_tb_dirty_inflight = g_tb_gw_unhashable = g_tb_hash_mismatch = g_tb_sparse_dirty = 0;
         g_tb_evicted = g_tb_dyn_cool = g_tb_recycled = 0;
         g_tb_staged = g_pn_ok = g_pn_fb_sbuf = g_pn_fb_noubo = g_pn_fb_nomatch = g_pn_fb_ovf = 0;
+        g_tb_win_scans = g_tb_win_tids = g_tb_win_refreshed = 0; memset(g_tb_win_stops, 0, sizeof g_tb_win_stops);
     }
     tpm_ent *pm = tpm_slot(id, dim);
     if (pm->id == id && pm->dim == dim && pm->mode == mode && pm->ver == ver && pm->fr == fr && pm->wgen == wgen && pm->ref_gen == g_tref_gen) return pm->res;
@@ -1434,6 +1437,65 @@ void vka_tbuf_refresh_pool_dirty(VkCommandBuffer cb) {
     }
     pthread_mutex_unlock(&g_mu);
     free(merged);
+}
+void vka_tbuf_window_note(int stop_reason, int win_tids) {
+    g_tb_win_scans++;
+    if (win_tids > 0) g_tb_win_tids += (uint64_t)win_tids;
+    if (stop_reason >= 0 && stop_reason < 8) g_tb_win_stops[stop_reason]++;
+}
+// DM_VK_TBUF_BATCH (Batch 3): submission-scoped pre-refresh for the draw_body MIR_TBUF hook: copies the
+// already-laid, non-sparse dirty sampled copies of buffer textures ids that the consuming draws would copy
+// anyway (dirty_inflight, or dirty with no usable hash), in one batch, so those draws need no pass break.
+// Soundness boundaries (see niagara_tbuf_prerefresh_audit.md): never creates a timg and never guesses dim
+// (a first-touch/no_timg or sparse copy stays on the consuming draw's path); clean hash-skip entries
+// (dirty==0, or dirty with hash_ok and the write landed, which vka_tbuf_pending skips by hash without
+// breaking the pass) are never selected; x->last is deliberately not stamped (vka_tbuf_image_view_ex stamps
+// it when the copy is actually sampled, vka_tbuf.c image_view_ex; only refresh-that-is-about-to-be-sampled
+// elsewhere stamps). tb_of (g_tmu) is resolved before g_mu is taken, preserving the non-nesting invariant.
+int vka_tbuf_refresh_existing(const int *ids, int n, VkCommandBuffer cb) {
+    if (!cb || !ids || n <= 0 || !VKA_ENV("DM_VK_TBUF_BATCH", 1)) return 0;
+    if (n > 64) n = 64;
+    tb_t ts[64]; int nts = 0;
+    for (int i = 0; i < n; i++) {
+        int dup = 0;
+        for (int j = 0; j < nts; j++) if (ts[j].id == ids[i]) { dup = 1; break; }
+        if (!dup && tb_of(ids[i], &ts[nts])) nts++;
+    }
+    if (!nts) return 0;
+    tbuf_bt_ent bt[64]; int nb = 0;
+    uint64_t fr = vka_frame() + 1, done = vka_done();
+    pthread_mutex_lock(&g_mu);
+    int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
+    for (int ti = 0; ti < nts; ti++) {
+        const tb_t *t = &ts[ti];
+        for (int i = 0; i < ni; i++) {
+            timg *x = &g_i[i];
+            if (!x->img || !x->laid || x->sparse || !x->dirty) continue;
+            if (x->addr != t->addr || x->elems != t->elems || x->format != t->format) continue;
+            if (!(done < x->dirty_fence || !x->hash_ok)) continue;   // a landed dirty entry with a hash is hash-skipped by pending: no break to save, leave it (and its hash) alone
+            int dup = 0;
+            for (int j = 0; j < nb; j++) if (bt[j].x == x) { dup = 1; break; }
+            if (dup) continue;
+            uint64_t bytes = (x->is2d ? x->elems : x->w) * t->f.bpb;
+            VkBuffer buf; VkDeviceSize off = 0;
+            if (!bytes || vka_addr_run(x->addr, bytes, &buf, &off) != bytes || (t->f.bpb && off % t->f.bpb)) continue;   // contiguous single run only (sparse/multi-run stays on the draw's path)
+            if (nb >= 64) break;
+            bt[nb++] = (tbuf_bt_ent){x, *t, x->is2d, bytes, buf, off, VK_NULL_HANDLE, 0, 0};
+        }
+    }
+    if (!nb) { pthread_mutex_unlock(&g_mu); return 0; }
+    tbuf_emit_batch_locked(cb, bt, nb);   // ends with vka_barrier(cb): the work recorded before is ordered before any fallback copy reads guest memory
+    int refreshed = 0;
+    for (int j = 0; j < nb; j++) {
+        timg *x = bt[j].x;
+        if (bt[j].fb) { tbuf_emit_b2i_locked(cb, x->id, bt[j].buf, bt[j].off, bt[j].bytes, x, &bt[j].t, x->is2d); vka_barrier(cb); }   // could not stage in the batch: the single-copy path (its own align staging via the shared g_align_buf); the barrier after each one finishes its read of g_align_buf before the next fallback overwrites it (WAR)
+        x->copied_frame = fr; x->dirty = 0; x->need_clear = 0;
+        x->hash = 0; x->head_hash = 0; x->hash_ok = 0;   // no hash was computed: never leave a hash that does not describe the image
+        g_tb_copied++; g_tref_gen++; refreshed++;
+    }
+    pthread_mutex_unlock(&g_mu);
+    g_tb_win_refreshed += (uint64_t)refreshed;
+    return refreshed;
 }
 VkImageView vka_tbuf_image_view_ex(int id, uint8_t dim, uint64_t *serial_out) {
     if (serial_out) *serial_out = 0;
