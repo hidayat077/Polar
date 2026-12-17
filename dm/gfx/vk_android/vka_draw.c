@@ -2884,7 +2884,6 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
         }
     }
     if (ntb) vka_tbuf_refresh_many(tb_ids, tb_dims, ntb, g_cb);   // DM_VK_TBUF_BATCH: one barrier pair for the draw's buffer-texture copies (still outside any pass: make_images runs before rp_begin, or after rp_end on a split)
-    if (ntb) vka_tbuf_refresh_active_dirty(g_cb);   // DM_VK_TBUF_BATCH (inside): the pass is broken anyway — sweep the active working set's other dirty copies now, so following draws do not break it again; sparse/cold copies still refresh per draw above
     if (vka_tbuf_pool_dirty()) {
         for (int st = 0; st < VKA_NSTAGE; st++) {
             if (!sh[st] || (st == 1 && d->rast_discard)) continue;

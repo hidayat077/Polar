@@ -307,11 +307,11 @@ static uint64_t g_tb_evicted, g_tb_dyn_cool, g_tb_recycled;   // evictions (g_mu
 // hash_mismatch (rc==1 && h != old_hash, plus a matched hash that lost the recheck race at the relock),
 // sparse_dirty (a sparse timg's pages were CPU-written since its copy).
 static uint64_t g_tb_no_timg, g_tb_hash_off, g_tb_over_cap, g_tb_dirty_inflight, g_tb_gw_unhashable, g_tb_hash_mismatch, g_tb_sparse_dirty;
-// Batch provenance (same 300-frame accounting, companion VLOG in vka_tbuf_pending): copies by the
-// active-working-set sweep, copies that needed 64B align staging, and the pool-narrow outcome per
+// Batch provenance (same 300-frame accounting, companion VLOG in vka_tbuf_pending): copies that
+// needed 64B align staging, and the pool-narrow outcome per
 // dispatch (narrowed to UBO-named spans, or a fallback: SBUF-class binding present, no usable UBO
 // words, no UBO word named a tracked span, tracker overflow). Replay thread only, like the above.
-static uint64_t g_tb_sweep, g_tb_staged, g_pn_ok, g_pn_fb_sbuf, g_pn_fb_noubo, g_pn_fb_nomatch, g_pn_fb_ovf;
+static uint64_t g_tb_staged, g_pn_ok, g_pn_fb_sbuf, g_pn_fb_noubo, g_pn_fb_nomatch, g_pn_fb_ovf;
 void vka_tbuf_pool_narrow_note(int fb_sbuf) {   // vka_draw.c dispatch path: why narrowing was not used this dispatch
     if (fb_sbuf) g_pn_fb_sbuf++;
     else g_pn_fb_noubo++;
@@ -953,11 +953,11 @@ int vka_tbuf_pending(int id, uint8_t dim) {
     if (fr >= g_tb_stat_fr + 300) {   // the refresh/skip accounting, every 300 frames
         g_tb_stat_fr = fr;
         if (g_tb_copied | g_tb_skip_clean | g_tb_skip_dirty | g_tb_fast_reject | g_tb_no_timg | g_tb_hash_off | g_tb_over_cap | g_tb_dirty_inflight | g_tb_gw_unhashable | g_tb_hash_mismatch | g_tb_sparse_dirty | g_tb_evicted | g_tb_dyn_cool | g_tb_recycled) VLOG("tbuf refreshes: %llu copied, %llu skipped (clean %llu, dirty %llu, fast-reject %llu; DM_VK_TBUF_HASH_MAX_KB/DM_VK_TBUF_HASH_DIRTY/DM_VK_TBUF_BATCH) [copy reasons: no_timg %llu, hash_off_or_zero %llu, over_cap %llu, dirty_inflight %llu, gw_unhashable %llu, hash_mismatch %llu, sparse_dirty %llu, evicted %llu, recycled %llu, dyn_cool %llu]", (unsigned long long)g_tb_copied, (unsigned long long)(g_tb_skip_clean + g_tb_skip_dirty), (unsigned long long)g_tb_skip_clean, (unsigned long long)g_tb_skip_dirty, (unsigned long long)g_tb_fast_reject, (unsigned long long)g_tb_no_timg, (unsigned long long)g_tb_hash_off, (unsigned long long)g_tb_over_cap, (unsigned long long)g_tb_dirty_inflight, (unsigned long long)g_tb_gw_unhashable, (unsigned long long)g_tb_hash_mismatch, (unsigned long long)g_tb_sparse_dirty, (unsigned long long)g_tb_evicted, (unsigned long long)g_tb_recycled, (unsigned long long)g_tb_dyn_cool);
-        if (g_tb_sweep | g_tb_staged | g_pn_ok | g_pn_fb_sbuf | g_pn_fb_noubo | g_pn_fb_nomatch | g_pn_fb_ovf) VLOG("tbuf batch: sweep %llu, staged %llu [pool narrow: ok %llu, fb_sbuf %llu, fb_no_ubo %llu, fb_no_match %llu, fb_ovf %llu]", (unsigned long long)g_tb_sweep, (unsigned long long)g_tb_staged, (unsigned long long)g_pn_ok, (unsigned long long)g_pn_fb_sbuf, (unsigned long long)g_pn_fb_noubo, (unsigned long long)g_pn_fb_nomatch, (unsigned long long)g_pn_fb_ovf);
+        if (g_tb_staged | g_pn_ok | g_pn_fb_sbuf | g_pn_fb_noubo | g_pn_fb_nomatch | g_pn_fb_ovf) VLOG("tbuf batch: staged %llu [pool narrow: ok %llu, fb_sbuf %llu, fb_no_ubo %llu, fb_no_match %llu, fb_ovf %llu]", (unsigned long long)g_tb_staged, (unsigned long long)g_pn_ok, (unsigned long long)g_pn_fb_sbuf, (unsigned long long)g_pn_fb_noubo, (unsigned long long)g_pn_fb_nomatch, (unsigned long long)g_pn_fb_ovf);
         g_tb_copied = g_tb_skip_clean = g_tb_skip_dirty = g_tb_fast_reject = 0;
         g_tb_no_timg = g_tb_hash_off = g_tb_over_cap = g_tb_dirty_inflight = g_tb_gw_unhashable = g_tb_hash_mismatch = g_tb_sparse_dirty = 0;
         g_tb_evicted = g_tb_dyn_cool = g_tb_recycled = 0;
-        g_tb_sweep = g_tb_staged = g_pn_ok = g_pn_fb_sbuf = g_pn_fb_noubo = g_pn_fb_nomatch = g_pn_fb_ovf = 0;
+        g_tb_staged = g_pn_ok = g_pn_fb_sbuf = g_pn_fb_noubo = g_pn_fb_nomatch = g_pn_fb_ovf = 0;
     }
     tpm_ent *pm = tpm_slot(id, dim);
     if (pm->id == id && pm->dim == dim && pm->mode == mode && pm->ver == ver && pm->fr == fr && pm->wgen == wgen && pm->ref_gen == g_tref_gen) return pm->res;
@@ -1434,61 +1434,6 @@ void vka_tbuf_refresh_pool_dirty(VkCommandBuffer cb) {
     }
     pthread_mutex_unlock(&g_mu);
     free(merged);
-}
-// DM_VK_TBUF_BATCH (the sweep is part of the batch: =0 disables it for A/B): on a make_images break
-// the pass is already ended and this draw's pending copies are about to refresh anyway; sweep every
-// other *active* dirty copy too, so the following draws of the same producer phase do not each
-// break the pass again. Active = sampled this or last frame (x->last, stamped at every use), which
-// keeps the sweep in the working set: a dirty-all dispatch over thousands of cached timgs cannot
-// explode copies here, because cold entries (age > 1) are left for their own draw's refresh.
-// Eligibility mirrors vka_tbuf_refresh_pool_dirty (live image, valid format, one contiguous run);
-// sparse copies stay with the per-draw multi-run path. One batch emit (one barrier pair, staging
-// batched likewise); entries that cannot stage fall back to the single-copy emit under the same
-// lock, still inside this call. Hash stamps are cleared unconditionally (as the pool sweep): the
-// sweep copies without hashing, so no hash describes the new image contents. x->last is NOT stamped:
-// only actual sampling uses keep an entry in the working set (and out of the idle prune).
-void vka_tbuf_refresh_active_dirty(VkCommandBuffer cb) {
-    if (!cb || !VKA_ENV("DM_VK_TBUF_BATCH", 1)) return;
-    enum { SWEEP_MAX = 256 };
-    tbuf_bt_ent bt[SWEEP_MAX];
-    uint64_t fr = vka_frame() + 1;
-    int nb = 0, did = 0;
-    pthread_mutex_lock(&g_mu);
-    int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
-    for (int i = 0; i < ni && nb < SWEEP_MAX; i++) {
-        timg *x = &g_i[i];
-        if (!x->img || !x->dirty || x->sparse) continue;
-        if (x->last > fr || fr - x->last > 1) continue;   // not sampled this or last frame: not the active working set
-        vka_fmt f; if (!vka_fmt_of(x->format, &f) || !f.bpb) continue;
-        uint64_t n = x->is2d ? x->elems : x->w, bytes = n * f.bpb;
-        VkBuffer buf = VK_NULL_HANDLE; VkDeviceSize off = 0;
-        if (!bytes || vka_addr_run(x->addr, bytes, &buf, &off) != bytes || (off % f.bpb)) continue;
-        tb_t t = {.id = x->id, .format = x->format, .addr = x->addr, .bytes = bytes, .elems = x->elems, .f = f};
-        bt[nb++] = (tbuf_bt_ent){x, t, x->is2d, bytes, buf, off, VK_NULL_HANDLE, 0, 0};
-    }
-    if (nb) {
-        tbuf_emit_batch_locked(cb, bt, nb);
-        for (int j = 0; j < nb; j++) {
-            timg *x = bt[j].x;
-            if (bt[j].fb) {   // staging failed or over the batch budget: the single-copy emit (reused align buffer) under the same lock
-                if (!x->laid) {
-                    VkImageMemoryBarrier im = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                                               .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = x->img,
-                                               .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-                    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &im);
-                    x->laid = 1;
-                }
-                tbuf_emit_b2i_locked(cb, bt[j].t.id, bt[j].buf, bt[j].off, bt[j].bytes, x, &bt[j].t, bt[j].is2d);
-                vka_barrier(cb);   // WAR on the shared align buffer: its B2I read must finish before the next fallback overwrites it
-            }
-            x->copied_frame = fr; x->dirty = 0; x->need_clear = 0;   // x->last deliberately untouched (see header)
-            x->hash = 0; x->head_hash = 0; x->hash_ok = 0;   // unconditional: the sweep copies without hashing, so no stored hash describes the new image
-            g_tb_copied++; g_tb_sweep++; g_tref_gen++;
-            did++;
-        }
-    }
-    pthread_mutex_unlock(&g_mu);
-    if (did) { static int snoted; if (!snoted++) VLOG("buffer textures: active sweep refreshed %d dirty timg copies on a make_images break (DM_VK_TBUF_BATCH)", did); }
 }
 VkImageView vka_tbuf_image_view_ex(int id, uint8_t dim, uint64_t *serial_out) {
     if (serial_out) *serial_out = 0;
