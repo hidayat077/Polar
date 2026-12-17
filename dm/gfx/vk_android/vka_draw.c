@@ -2884,6 +2884,7 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
         }
     }
     if (ntb) vka_tbuf_refresh_many(tb_ids, tb_dims, ntb, g_cb);   // DM_VK_TBUF_BATCH: one barrier pair for the draw's buffer-texture copies (still outside any pass: make_images runs before rp_begin, or after rp_end on a split)
+    if (ntb) vka_tbuf_refresh_active_dirty(g_cb);   // DM_VK_TBUF_BATCH (inside): the pass is broken anyway — sweep the active working set's other dirty copies now, so following draws do not break it again; sparse/cold copies still refresh per draw above
     if (vka_tbuf_pool_dirty()) {
         for (int st = 0; st < VKA_NSTAGE; st++) {
             if (!sh[st] || (st == 1 && d->rast_discard)) continue;
@@ -4940,10 +4941,11 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (sh[5]->has_pool_tbuf_rw) {   // (writable pool texel buffers may have changed: their sampled copies are recopied at their next use in this submission; skipped dispatches returned above and never reach here)
         int narrow = VKA_ENV("DM_VK_TBUF_POOL_NARROW", 1) != 0;
         uint16_t ubo_mask = 0;
+        int fb_sbuf = 0;   // pool-narrow provenance (300-frame tbuf batch line): an SBUF-class binding below disabled narrowing this dispatch
         if (narrow) {
             for (unsigned bi = 0; bi < sh[5]->e->bind_count; bi++) {
                 uint8_t bk = sh[5]->b[bi].kind;
-                if (bk == DMSH_VK_KIND_SBUF || bk == DMSH_VK_KIND_SBUF_UBO || bk == DMSH_VK_KIND_GMEM_MAP || bk == DMSH_VK_KIND_GMEM_LOG || bk == DMSH_VK_KIND_UNKNOWN) { narrow = 0; break; }
+                if (bk == DMSH_VK_KIND_SBUF || bk == DMSH_VK_KIND_SBUF_UBO || bk == DMSH_VK_KIND_GMEM_MAP || bk == DMSH_VK_KIND_GMEM_LOG || bk == DMSH_VK_KIND_UNKNOWN) { narrow = 0; fb_sbuf = 1; break; }
                 if ((bk == DMSH_VK_KIND_CBUF || bk == DMSH_VK_KIND_DRVCB || bk == DMSH_VK_KIND_UBO_PTR) && sh[5]->b[bi].reg < 16) ubo_mask |= (uint16_t)(1u << sh[5]->b[bi].reg);
             }
         }
@@ -4961,8 +4963,9 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
                 nw += (int)cnt;
             }
             if (!full && nw > 0) vka_tbuf_wrote_pool_words(uwords, nw);
-            else vka_tbuf_wrote_pool();
+            else { vka_tbuf_pool_narrow_note(0); vka_tbuf_wrote_pool(); }   // no usable UBO words this dispatch
         } else {
+            vka_tbuf_pool_narrow_note(fb_sbuf);
             vka_tbuf_wrote_pool();
         }
     }

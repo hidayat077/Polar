@@ -307,6 +307,15 @@ static uint64_t g_tb_evicted, g_tb_dyn_cool, g_tb_recycled;   // evictions (g_mu
 // hash_mismatch (rc==1 && h != old_hash, plus a matched hash that lost the recheck race at the relock),
 // sparse_dirty (a sparse timg's pages were CPU-written since its copy).
 static uint64_t g_tb_no_timg, g_tb_hash_off, g_tb_over_cap, g_tb_dirty_inflight, g_tb_gw_unhashable, g_tb_hash_mismatch, g_tb_sparse_dirty;
+// Batch provenance (same 300-frame accounting, companion VLOG in vka_tbuf_pending): copies by the
+// active-working-set sweep, copies that needed 64B align staging, and the pool-narrow outcome per
+// dispatch (narrowed to UBO-named spans, or a fallback: SBUF-class binding present, no usable UBO
+// words, no UBO word named a tracked span, tracker overflow). Replay thread only, like the above.
+static uint64_t g_tb_sweep, g_tb_staged, g_pn_ok, g_pn_fb_sbuf, g_pn_fb_noubo, g_pn_fb_nomatch, g_pn_fb_ovf;
+void vka_tbuf_pool_narrow_note(int fb_sbuf) {   // vka_draw.c dispatch path: why narrowing was not used this dispatch
+    if (fb_sbuf) g_pn_fb_sbuf++;
+    else g_pn_fb_noubo++;
+}
 static void tbuf_sparse_diag_locked(void) {
     static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_VPOOL_DIAG", 0) != 0;
     if (!on || !atomic_load_explicit(&g_nsparse, memory_order_relaxed)) return;
@@ -369,15 +378,32 @@ void vka_tbuf_wrote(uint64_t addr, uint64_t n) {
 }
 // Guest spans installed in Set 1 binding 3 (pool texel buffers, vka_tex.c write_tex), keyed by texture ID: a dispatch that
 // writes through them dirties only the sampled copies over these spans (vka_tbuf_wrote_pool, from vka_draw.c), not every
-// cached timg. Bounded table, ring-overwritten past 256 distinct IDs (then the overflow fallback dirties all, for
-// correctness). Entries are removed by vka_tbuf_pool_untrack when the slot is cleared (vka_tex_prepare), never by segment
-// generation: vka_seg_gen moves on unrelated pool frees, and these spans are long-lived. Own mutex, never nested with g_tmu
-// or g_mu (the strict g_tmu/g_mu non-nesting invariant).
-enum { NPOOLSPAN = 1024 };
+// cached timg. Dynamically grown table (1024 -> 8192 entries; past the hard cap new IDs ring-overwrite and the overflow
+// fallback dirties all, for correctness — the flag then stays latched because ring-overwritten IDs may still be live,
+// so a later untrack must not clear it and re-expose their stale copies). Entries are removed by vka_tbuf_pool_untrack
+// when the slot is cleared (vka_tex_prepare), never by segment generation: vka_seg_gen moves on unrelated pool frees,
+// and these spans are long-lived. Own mutex, never nested with g_tmu or g_mu (the strict g_tmu/g_mu non-nesting invariant).
+enum { POOLSPAN_INIT = 1024, POOLSPAN_MAX = 8192 };
 typedef struct { int id; uint64_t addr, bytes; } poolspan;
 typedef struct { uint64_t lo, hi; } ps_range;
 static pthread_mutex_t g_ps_mu = PTHREAD_MUTEX_INITIALIZER;
-static poolspan g_poolspans[NPOOLSPAN]; static int g_poolspans_n, g_poolspans_overflow, g_poolspans_rr;
+static poolspan *g_poolspans; static int g_poolspans_n, g_poolspans_cap, g_poolspans_overflow, g_poolspans_rr;
+// Copy the tracked spans out under g_ps_mu (malloc'd; caller frees). A failed allocation with entries present reports
+// overflow, the sound dirty-all fallback. *ovf is the latched hard-cap overflow.
+static int poolspans_snapshot(poolspan **out, int *ovf) {
+    pthread_mutex_lock(&g_ps_mu);
+    int n = g_poolspans_n;
+    *ovf = g_poolspans_overflow;
+    poolspan *cp = NULL;
+    if (n) {
+        cp = malloc((size_t)n * sizeof *cp);
+        if (cp) memcpy(cp, g_poolspans, (size_t)n * sizeof *cp);
+        else *ovf = 1;
+    }
+    pthread_mutex_unlock(&g_ps_mu);
+    *out = cp;
+    return cp ? n : 0;
+}
 static _Atomic int g_pool_tbuf_dirty;
 static int ps_cmp(const void *a, const void *b) {
     uint64_t la = ((const ps_range *)a)->lo, lb = ((const ps_range *)b)->lo;
@@ -413,8 +439,16 @@ void vka_tbuf_pool_track(int id, uint64_t addr, uint64_t bytes) {
     if (!id || !addr || !bytes) return;
     pthread_mutex_lock(&g_ps_mu);
     for (int i = 0; i < g_poolspans_n; i++) if (g_poolspans[i].id == id) { g_poolspans[i].addr = addr; g_poolspans[i].bytes = bytes; pthread_mutex_unlock(&g_ps_mu); return; }
-    if (g_poolspans_n < NPOOLSPAN) g_poolspans[g_poolspans_n++] = (poolspan){id, addr, bytes};
-    else { g_poolspans[g_poolspans_rr & (NPOOLSPAN - 1)] = (poolspan){id, addr, bytes}; g_poolspans_rr++; g_poolspans_overflow = 1; }
+    if (g_poolspans_n >= g_poolspans_cap) {
+        int ncap = g_poolspans_cap ? g_poolspans_cap * 2 : POOLSPAN_INIT;
+        if (ncap <= POOLSPAN_MAX) {
+            poolspan *np = realloc(g_poolspans, (size_t)ncap * sizeof *np);
+            if (np) { g_poolspans = np; g_poolspans_cap = ncap; }
+        }
+    }
+    if (g_poolspans_n < g_poolspans_cap) g_poolspans[g_poolspans_n++] = (poolspan){id, addr, bytes};
+    else if (g_poolspans) { g_poolspans[g_poolspans_rr & (g_poolspans_cap - 1)] = (poolspan){id, addr, bytes}; g_poolspans_rr++; g_poolspans_overflow = 1; }   // hard cap (or growth failed): ring-overwrite, dirty-all covers the lost span
+    else g_poolspans_overflow = 1;   // initial allocation failed: drop the span, dirty-all covers it
     pthread_mutex_unlock(&g_ps_mu);
 }
 void vka_tbuf_pool_untrack(int id) {
@@ -428,10 +462,14 @@ static void tbuf_wrote_pool_spans(const poolspan *spans, int n, int ovf) {
     int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
     int ntc = atomic_load_explicit(&g_ntcopy, memory_order_relaxed);
     if (!ni && !ntc) return;
-    ps_range merged[NPOOLSPAN]; int nm = 0;
+    ps_range *merged = NULL; int nm = 0;
     if (!ovf) {
-        nm = ps_merge(spans, n, merged);
-        if (!nm) return;
+        merged = malloc((size_t)n * sizeof *merged);
+        if (!merged) ovf = 1;   // allocation failed: the sound dirty-all fallback
+        else {
+            nm = ps_merge(spans, n, merged);
+            if (!nm) { free(merged); return; }
+        }
     }
     uint64_t s_lo = ovf ? 0 : merged[0].lo, s_hi = ovf ? ~0ull : merged[nm - 1].hi;
     pthread_mutex_lock(&g_mu);
@@ -479,52 +517,54 @@ static void tbuf_wrote_pool_spans(const poolspan *spans, int n, int ovf) {
     }
     if (hit) atomic_fetch_add_explicit(&g_twrote_gen, 1, memory_order_release);
     pthread_mutex_unlock(&g_mu);
+    free(merged);
     if (pool_hit) atomic_store_explicit(&g_pool_tbuf_dirty, 1, memory_order_release);
 }
 void vka_tbuf_wrote_pool(void) {
-    poolspan spans[NPOOLSPAN]; int n, ovf;
-    pthread_mutex_lock(&g_ps_mu);
-    n = g_poolspans_n; ovf = g_poolspans_overflow;
-    if (!ovf && n) memcpy(spans, g_poolspans, (size_t)n * sizeof spans[0]);
-    pthread_mutex_unlock(&g_ps_mu);
+    poolspan *spans; int ovf;
+    int n = poolspans_snapshot(&spans, &ovf);
+    if (ovf) g_pn_fb_ovf++;
     tbuf_wrote_pool_spans(spans, n, ovf);
+    free(spans);
 }
 void vka_tbuf_wrote_pool_words(const uint32_t *words, int nw) {
-    poolspan spans[NPOOLSPAN]; int n, ovf;
-    pthread_mutex_lock(&g_ps_mu);
-    n = g_poolspans_n; ovf = g_poolspans_overflow;
-    if (!ovf && n) memcpy(spans, g_poolspans, (size_t)n * sizeof spans[0]);
-    pthread_mutex_unlock(&g_ps_mu);
+    poolspan *spans; int ovf;
+    int n = poolspans_snapshot(&spans, &ovf);
+    if (ovf) g_pn_fb_ovf++;
     if (!n && !ovf) return;
-    if (ovf || !words || nw <= 0) { tbuf_wrote_pool_spans(spans, n, ovf); return; }
-    enum { HT = 2048 };
-    uint16_t ht[HT];
-    memset(ht, 0, sizeof ht);
+    if (ovf || !words || nw <= 0) { tbuf_wrote_pool_spans(spans, n, ovf); free(spans); return; }
+    int htbits = 11; while ((1 << htbits) < n * 2) htbits++;   // open-addressing table at >=2x load, slots by top htbits of the mix
+    int ht_n = 1 << htbits;
+    uint16_t *ht = calloc((size_t)ht_n, sizeof *ht);
+    uint8_t *seen = calloc((size_t)n, sizeof *seen);
+    poolspan *matched = malloc((size_t)n * sizeof *matched);
+    if (!ht || !seen || !matched) { free(ht); free(seen); free(matched); tbuf_wrote_pool_spans(spans, n, 0); free(spans); return; }   // allocation failed: sound fallback to all tracked spans
     for (int i = 0; i < n; i++) {
-        uint32_t slot = ((uint32_t)spans[i].id * 2654435761u) >> 21;
-        while (ht[slot]) slot = (slot + 1) & (HT - 1);
+        uint32_t slot = ((uint32_t)spans[i].id * 2654435761u) >> (32 - htbits);
+        while (ht[slot]) slot = (slot + 1) & (uint32_t)(ht_n - 1);
         ht[slot] = (uint16_t)(i + 1);
     }
-    uint8_t seen[NPOOLSPAN];
-    memset(seen, 0, (size_t)n);
-    poolspan matched[NPOOLSPAN]; int nm = 0;
+    int nm = 0;
     for (int w = 0; w < nw; w++) {
         uint32_t tid = words[w] & 0xFFFFFu;
         if (!tid) continue;
-        uint32_t slot = (tid * 2654435761u) >> 21;
+        uint32_t slot = (tid * 2654435761u) >> (32 - htbits);
         while (ht[slot]) {
             int idx = ht[slot] - 1;
             if ((uint32_t)spans[idx].id == tid) {
                 if (!seen[idx]) { seen[idx] = 1; matched[nm++] = spans[idx]; }
                 break;
             }
-            slot = (slot + 1) & (HT - 1);
+            slot = (slot + 1) & (uint32_t)(ht_n - 1);
         }
     }
-    if (!nm) { tbuf_wrote_pool_spans(spans, n, 0); return; }   // no UBO match: sound fallback to all tracked spans
+    free(ht); free(seen);
+    if (!nm) { g_pn_fb_nomatch++; tbuf_wrote_pool_spans(spans, n, 0); free(matched); free(spans); return; }   // no UBO match: sound fallback to all tracked spans
+    g_pn_ok++;
     static int nnoted;
     if (!nnoted++) VLOG("buffer textures: narrowed IMG_POOL write to %d/%d tracked span(s) via compute UBOs (DM_VK_TBUF_POOL_NARROW=0 off)", nm, n);
     tbuf_wrote_pool_spans(matched, nm, 0);
+    free(matched); free(spans);
 }
 int vka_tbuf_pool_dirty(void) {
     return VKA_ENV("DM_VK_TBUF_POOL_SYNC", 1) && atomic_load_explicit(&g_pool_tbuf_dirty, memory_order_acquire) != 0;
@@ -913,9 +953,11 @@ int vka_tbuf_pending(int id, uint8_t dim) {
     if (fr >= g_tb_stat_fr + 300) {   // the refresh/skip accounting, every 300 frames
         g_tb_stat_fr = fr;
         if (g_tb_copied | g_tb_skip_clean | g_tb_skip_dirty | g_tb_fast_reject | g_tb_no_timg | g_tb_hash_off | g_tb_over_cap | g_tb_dirty_inflight | g_tb_gw_unhashable | g_tb_hash_mismatch | g_tb_sparse_dirty | g_tb_evicted | g_tb_dyn_cool | g_tb_recycled) VLOG("tbuf refreshes: %llu copied, %llu skipped (clean %llu, dirty %llu, fast-reject %llu; DM_VK_TBUF_HASH_MAX_KB/DM_VK_TBUF_HASH_DIRTY/DM_VK_TBUF_BATCH) [copy reasons: no_timg %llu, hash_off_or_zero %llu, over_cap %llu, dirty_inflight %llu, gw_unhashable %llu, hash_mismatch %llu, sparse_dirty %llu, evicted %llu, recycled %llu, dyn_cool %llu]", (unsigned long long)g_tb_copied, (unsigned long long)(g_tb_skip_clean + g_tb_skip_dirty), (unsigned long long)g_tb_skip_clean, (unsigned long long)g_tb_skip_dirty, (unsigned long long)g_tb_fast_reject, (unsigned long long)g_tb_no_timg, (unsigned long long)g_tb_hash_off, (unsigned long long)g_tb_over_cap, (unsigned long long)g_tb_dirty_inflight, (unsigned long long)g_tb_gw_unhashable, (unsigned long long)g_tb_hash_mismatch, (unsigned long long)g_tb_sparse_dirty, (unsigned long long)g_tb_evicted, (unsigned long long)g_tb_recycled, (unsigned long long)g_tb_dyn_cool);
+        if (g_tb_sweep | g_tb_staged | g_pn_ok | g_pn_fb_sbuf | g_pn_fb_noubo | g_pn_fb_nomatch | g_pn_fb_ovf) VLOG("tbuf batch: sweep %llu, staged %llu [pool narrow: ok %llu, fb_sbuf %llu, fb_no_ubo %llu, fb_no_match %llu, fb_ovf %llu]", (unsigned long long)g_tb_sweep, (unsigned long long)g_tb_staged, (unsigned long long)g_pn_ok, (unsigned long long)g_pn_fb_sbuf, (unsigned long long)g_pn_fb_noubo, (unsigned long long)g_pn_fb_nomatch, (unsigned long long)g_pn_fb_ovf);
         g_tb_copied = g_tb_skip_clean = g_tb_skip_dirty = g_tb_fast_reject = 0;
         g_tb_no_timg = g_tb_hash_off = g_tb_over_cap = g_tb_dirty_inflight = g_tb_gw_unhashable = g_tb_hash_mismatch = g_tb_sparse_dirty = 0;
         g_tb_evicted = g_tb_dyn_cool = g_tb_recycled = 0;
+        g_tb_sweep = g_tb_staged = g_pn_ok = g_pn_fb_sbuf = g_pn_fb_noubo = g_pn_fb_nomatch = g_pn_fb_ovf = 0;
     }
     tpm_ent *pm = tpm_slot(id, dim);
     if (pm->id == id && pm->dim == dim && pm->mode == mode && pm->ver == ver && pm->fr == fr && pm->wgen == wgen && pm->ref_gen == g_tref_gen) return pm->res;
@@ -1043,6 +1085,15 @@ static VkBuffer tbuf_align_ensure_locked(uint64_t need) {   // (g_mu held)
     g_align_buf = nb; g_align_mem = nm; g_align_cap = sz;
     return g_align_buf;
 }
+static void tbuf_emit_b2i_regions_locked(VkCommandBuffer cb, VkBuffer src_buf, VkDeviceSize src_off, const timg *x, const tb_t *t, int is2d) {   // (g_mu held)
+    VkBufferImageCopy rg[2]; uint32_t nr = 0;
+    if (is2d) {
+        uint32_t full = t->elems / ROW, rem = t->elems % ROW;
+        if (full) rg[nr++] = (VkBufferImageCopy){src_off, ROW, full, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {ROW, full, 1}};
+        if (rem) rg[nr++] = (VkBufferImageCopy){src_off + (VkDeviceSize)full * ROW * t->f.bpb, rem, 1, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, (int32_t)full, 0}, {rem, 1, 1}};
+    } else rg[nr++] = (VkBufferImageCopy){src_off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {x->w, 1, 1}};
+    vk.vkCmdCopyBufferToImage(cb, src_buf, x->img, VK_IMAGE_LAYOUT_GENERAL, nr, rg);
+}
 static void tbuf_emit_b2i_locked(VkCommandBuffer cb, int id, VkBuffer buf, VkDeviceSize off, uint64_t bytes, const timg *x, const tb_t *t, int is2d) {   // (g_mu held)
     VkBuffer src_buf = buf;
     VkDeviceSize src_off = off;
@@ -1055,19 +1106,56 @@ static void tbuf_emit_b2i_locked(VkCommandBuffer cb, int id, VkBuffer buf, VkDev
             vk.vkCmdCopyBuffer(cb, buf, ab, 1, &bc);
             VkMemoryBarrier mid = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT};
             vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mid, 0, NULL, 0, NULL);
-            src_buf = ab; src_off = 0;
+            src_buf = ab; src_off = 0; g_tb_staged++;
             static int anoted;
             if (!anoted++) VLOG("buffer textures: unaligned 2D/1D copy staged to 64-byte aligned buffer (first: texture ID %d, off %#llx, %llu bytes; DM_VK_TBUF_ALIGN64=0 off)",
                                 id, (unsigned long long)off, (unsigned long long)bytes);
         }
     }
-    VkBufferImageCopy rg[2]; uint32_t nr = 0;
-    if (is2d) {
-        uint32_t full = t->elems / ROW, rem = t->elems % ROW;
-        if (full) rg[nr++] = (VkBufferImageCopy){src_off, ROW, full, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {ROW, full, 1}};
-        if (rem) rg[nr++] = (VkBufferImageCopy){src_off + (VkDeviceSize)full * ROW * t->f.bpb, rem, 1, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, (int32_t)full, 0}, {rem, 1, 1}};
-    } else rg[nr++] = (VkBufferImageCopy){src_off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {x->w, 1, 1}};
-    vk.vkCmdCopyBufferToImage(cb, src_buf, x->img, VK_IMAGE_LAYOUT_GENERAL, nr, rg);
+    tbuf_emit_b2i_regions_locked(cb, src_buf, src_off, x, t, is2d);
+}
+// One batched refresh emit (g_mu held): one pre-barrier, every aligned-staging CopyBuffer, one
+// mid-barrier iff anything staged, every CopyBufferToImage, one post-barrier — instead of the
+// staging barrier pair inside each unaligned copy (tbuf_emit_b2i_locked). Entries needing staging
+// get a vka_scratch span (live to the submission fence, like every other scratch use; total staged
+// bytes per batch capped so a 256-entry sweep cannot allocate unbounded scratch on an 8 GB phone).
+// An entry that cannot stage (scratch failure or over the batch budget) comes back with fb=1 and no
+// copy emitted: the caller falls back to the single-copy path for it, the batch stays sound.
+typedef struct { timg *x; tb_t t; int is2d; uint64_t bytes; VkBuffer buf; VkDeviceSize off; VkBuffer sbuf; VkDeviceSize soff; int fb; } tbuf_bt_ent;
+enum { TBUF_BATCH_STAGED_MAX = 32u << 20 };
+static void tbuf_emit_batch_locked(VkCommandBuffer cb, tbuf_bt_ent *e, int n) {
+    uint64_t sal = V.props.limits.optimalBufferCopyOffsetAlignment;
+    if (sal < 64) sal = 64;
+    int align64 = VKA_ENV("DM_VK_TBUF_ALIGN64", 1) != 0;
+    uint64_t staged_bytes = 0;
+    int any_staged = 0;
+    vka_barrier(cb);   // the work recorded before (stores into guest memory) before any copy reads it
+    for (int i = 0; i < n; i++) {
+        tbuf_bt_ent *b = &e[i];
+        b->sbuf = b->buf; b->soff = b->off; b->fb = 0;
+        if (!align64 || !vka_tbuf_b2i_align(b->bytes, (uint64_t)b->off, (uint64_t)V.props.limits.optimalBufferCopyOffsetAlignment)) continue;
+        vka_span sp;
+        if (staged_bytes + b->bytes <= TBUF_BATCH_STAGED_MAX && vka_scratch(b->bytes, (VkDeviceSize)sal, &sp)) {
+            VkBufferCopy bc = {b->off, sp.off, b->bytes};
+            vk.vkCmdCopyBuffer(cb, b->buf, sp.buf, 1, &bc);
+            b->sbuf = sp.buf; b->soff = sp.off;
+            staged_bytes += b->bytes; any_staged = 1; g_tb_staged++;
+        } else b->fb = 1;
+    }
+    if (any_staged) vka_barrier(cb);   // every staging copy before the image copies that read it
+    for (int i = 0; i < n; i++) {
+        if (e[i].fb) continue;   // no copy and no layout stamp: the caller's fallback path owns this entry (incl. its laid barrier)
+        timg *x = e[i].x;
+        if (!x->laid) {
+            VkImageMemoryBarrier im = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                                       .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = x->img,
+                                       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &im);
+            x->laid = 1;
+        }
+        tbuf_emit_b2i_regions_locked(cb, e[i].sbuf, e[i].soff, x, &e[i].t, e[i].is2d);
+    }
+    vka_barrier(cb);   // the copies before the reads that follow
 }
 void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb) {
     tb_t t; int is2d;
@@ -1261,7 +1349,8 @@ void vka_tbuf_refresh_many(const int *ids, const uint8_t *dims, int n, VkCommand
         for (int i = 0; i < ne; i++) vka_tbuf_refresh(ent[i].id, ent[i].dim, cb);
         return;
     }
-    vka_barrier(cb);   // the work recorded before (stores into the memory) before the copies read it
+    tbuf_bt_ent bt[64];
+    int bt_of[64], nb = 0;
     for (int i = 0; i < ne; i++) {
         rment *e = &ent[i];
         if (!e->x) continue;
@@ -1270,19 +1359,23 @@ void vka_tbuf_refresh_many(const int *ids, const uint8_t *dims, int n, VkCommand
             fb_ids[nfb] = e->id; fb_dims[nfb] = e->dim; nfb++;
             continue;
         }
-        if (!x->laid) {
-            VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                                      .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = x->img,
-                                      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-            vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
-            x->laid = 1;
-        }
-        tbuf_emit_b2i_locked(cb, e->id, e->buf, e->off, e->bytes, x, &e->t, e->is2d);
+        bt[nb] = (tbuf_bt_ent){e->x, e->t, e->is2d, e->bytes, e->buf, e->off, VK_NULL_HANDLE, 0, 0};
+        bt_of[nb++] = i;
+    }
+    if (nb < 2) {   // the re-find left nothing to batch: refresh the collected set one by one
+        pthread_mutex_unlock(&g_mu);
+        for (int i = 0; i < ne; i++) vka_tbuf_refresh(ent[i].id, ent[i].dim, cb);
+        return;
+    }
+    tbuf_emit_batch_locked(cb, bt, nb);
+    for (int j = 0; j < nb; j++) {
+        rment *e = &ent[bt_of[j]];
+        if (bt[j].fb) { fb_ids[nfb] = e->id; fb_dims[nfb] = e->dim; nfb++; continue; }   // could not stage in the batch: the single path below (reused align buffer) copies it
+        timg *x = e->x;
         if (x->dirty && vka_done() < x->dirty_fence) { e->hok = 0; e->h = 0; e->hh = 0; }   // same in-flight guard as vka_tbuf_refresh: never store a hash that does not describe the image
         x->copied_frame = fr; x->dirty = 0; x->need_clear = 0; x->last = fr; x->hash = e->h; x->head_hash = e->hh; x->hash_ok = e->hok;
         g_tb_copied++; g_tref_gen++;
     }
-    vka_barrier(cb);   // the copies before the reads
     pthread_mutex_unlock(&g_mu);
     for (int i = 0; i < nfb; i++) vka_tbuf_refresh(fb_ids[i], fb_dims[i], cb);
 }
@@ -1292,17 +1385,19 @@ void vka_tbuf_refresh_many(const int *ids, const uint8_t *dims, int n, VkCommand
 void vka_tbuf_refresh_pool_dirty(VkCommandBuffer cb) {
     if (!cb || !VKA_ENV("DM_VK_TBUF_POOL_SYNC", 1)) return;
     if (!atomic_exchange_explicit(&g_pool_tbuf_dirty, 0, memory_order_acq_rel)) return;
-    poolspan spans[NPOOLSPAN]; int nsp, ovf;
-    pthread_mutex_lock(&g_ps_mu);
-    nsp = g_poolspans_n; ovf = g_poolspans_overflow;
-    if (!ovf && nsp) memcpy(spans, g_poolspans, (size_t)nsp * sizeof spans[0]);
-    pthread_mutex_unlock(&g_ps_mu);
+    poolspan *spans; int ovf;
+    int nsp = poolspans_snapshot(&spans, &ovf);
     if (!nsp && !ovf) return;
-    ps_range merged[NPOOLSPAN]; int nm = 0;
+    ps_range *merged = NULL; int nm = 0;
     if (!ovf) {
-        nm = ps_merge(spans, nsp, merged);
-        if (!nm) return;
+        merged = malloc((size_t)nsp * sizeof *merged);
+        if (!merged) ovf = 1;   // allocation failed: the sound refresh-all fallback below
+        else {
+            nm = ps_merge(spans, nsp, merged);
+            if (!nm) { free(spans); free(merged); return; }
+        }
     }
+    free(spans);
     uint64_t s_lo = ovf ? 0 : merged[0].lo, s_hi = ovf ? ~0ull : merged[nm - 1].hi;
     uint64_t fr = vka_frame() + 1;
     int did = 0;
@@ -1338,6 +1433,62 @@ void vka_tbuf_refresh_pool_dirty(VkCommandBuffer cb) {
         if (!pnoted++) VLOG("buffer textures: refreshed %d dirty TEX_POOL buffer copy(ies) after IMG_POOL write (DM_VK_TBUF_POOL_SYNC=0 off)", did);
     }
     pthread_mutex_unlock(&g_mu);
+    free(merged);
+}
+// DM_VK_TBUF_BATCH (the sweep is part of the batch: =0 disables it for A/B): on a make_images break
+// the pass is already ended and this draw's pending copies are about to refresh anyway; sweep every
+// other *active* dirty copy too, so the following draws of the same producer phase do not each
+// break the pass again. Active = sampled this or last frame (x->last, stamped at every use), which
+// keeps the sweep in the working set: a dirty-all dispatch over thousands of cached timgs cannot
+// explode copies here, because cold entries (age > 1) are left for their own draw's refresh.
+// Eligibility mirrors vka_tbuf_refresh_pool_dirty (live image, valid format, one contiguous run);
+// sparse copies stay with the per-draw multi-run path. One batch emit (one barrier pair, staging
+// batched likewise); entries that cannot stage fall back to the single-copy emit under the same
+// lock, still inside this call. Hash stamps are cleared unconditionally (as the pool sweep): the
+// sweep copies without hashing, so no hash describes the new image contents. x->last is NOT stamped:
+// only actual sampling uses keep an entry in the working set (and out of the idle prune).
+void vka_tbuf_refresh_active_dirty(VkCommandBuffer cb) {
+    if (!cb || !VKA_ENV("DM_VK_TBUF_BATCH", 1)) return;
+    enum { SWEEP_MAX = 256 };
+    tbuf_bt_ent bt[SWEEP_MAX];
+    uint64_t fr = vka_frame() + 1;
+    int nb = 0, did = 0;
+    pthread_mutex_lock(&g_mu);
+    int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
+    for (int i = 0; i < ni && nb < SWEEP_MAX; i++) {
+        timg *x = &g_i[i];
+        if (!x->img || !x->dirty || x->sparse) continue;
+        if (x->last > fr || fr - x->last > 1) continue;   // not sampled this or last frame: not the active working set
+        vka_fmt f; if (!vka_fmt_of(x->format, &f) || !f.bpb) continue;
+        uint64_t n = x->is2d ? x->elems : x->w, bytes = n * f.bpb;
+        VkBuffer buf = VK_NULL_HANDLE; VkDeviceSize off = 0;
+        if (!bytes || vka_addr_run(x->addr, bytes, &buf, &off) != bytes || (off % f.bpb)) continue;
+        tb_t t = {.id = x->id, .format = x->format, .addr = x->addr, .bytes = bytes, .elems = x->elems, .f = f};
+        bt[nb++] = (tbuf_bt_ent){x, t, x->is2d, bytes, buf, off, VK_NULL_HANDLE, 0, 0};
+    }
+    if (nb) {
+        tbuf_emit_batch_locked(cb, bt, nb);
+        for (int j = 0; j < nb; j++) {
+            timg *x = bt[j].x;
+            if (bt[j].fb) {   // staging failed or over the batch budget: the single-copy emit (reused align buffer) under the same lock
+                if (!x->laid) {
+                    VkImageMemoryBarrier im = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                                               .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = x->img,
+                                               .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+                    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &im);
+                    x->laid = 1;
+                }
+                tbuf_emit_b2i_locked(cb, bt[j].t.id, bt[j].buf, bt[j].off, bt[j].bytes, x, &bt[j].t, bt[j].is2d);
+                vka_barrier(cb);   // WAR on the shared align buffer: its B2I read must finish before the next fallback overwrites it
+            }
+            x->copied_frame = fr; x->dirty = 0; x->need_clear = 0;   // x->last deliberately untouched (see header)
+            x->hash = 0; x->head_hash = 0; x->hash_ok = 0;   // unconditional: the sweep copies without hashing, so no stored hash describes the new image
+            g_tb_copied++; g_tb_sweep++; g_tref_gen++;
+            did++;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (did) { static int snoted; if (!snoted++) VLOG("buffer textures: active sweep refreshed %d dirty timg copies on a make_images break (DM_VK_TBUF_BATCH)", did); }
 }
 VkImageView vka_tbuf_image_view_ex(int id, uint8_t dim, uint64_t *serial_out) {
     if (serial_out) *serial_out = 0;
