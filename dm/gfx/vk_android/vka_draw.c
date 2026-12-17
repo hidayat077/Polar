@@ -35,6 +35,7 @@ enum { NDISC = 32 };
 static struct { uint64_t serial; uint8_t mask; } g_disc[NDISC];   // bit 0: colour/depth discarded, bit 1: stencil discarded
 static vka_pass_hints g_pass_hints;
 static uint64_t g_tbdr_load_dc, g_tbdr_store_dc, g_tbdr_ds_none, g_tbdr_load_clear, g_tbdr_color_none;
+static uint64_t g_rp_begin_ns, g_rp_end_ns, g_rp_begin_n, g_rp_end_n;   // Batch 8B: cumulative rp_begin / vka_rp_end time and call counts
 #define VKA_STORE_OP_NONE ((VkAttachmentStoreOp)1000301000)
 static void disc_set(uint64_t serial, uint8_t mask) {
     if (!serial || !mask) return;
@@ -66,11 +67,22 @@ void vka_rp_discard_ds(const tex_t *t) { if (g_discard_ops && t && t->serial) di
 void vka_rp_set_hints(const vka_pass_hints *h) { if (h) g_pass_hints = *h; else memset(&g_pass_hints, 0, sizeof g_pass_hints); }
 void vka_rp_tbdr_stats(char *b, size_t n, double frames) {
     static uint64_t l0, s0, d0, c0, cn0;
+    static uint64_t pb_ns0, pe_ns0, pb_n0, pe_n0, ts_scans0, ts_ops0, ts_ns0;
     uint64_t dl = g_tbdr_load_dc - l0, ds = g_tbdr_store_dc - s0, dn = g_tbdr_ds_none - d0, dc = g_tbdr_load_clear - c0, dcn = g_tbdr_color_none - cn0;
     l0 = g_tbdr_load_dc; s0 = g_tbdr_store_dc; d0 = g_tbdr_ds_none; c0 = g_tbdr_load_clear; cn0 = g_tbdr_color_none;
+    uint64_t pb_ns = g_rp_begin_ns, pe_ns = g_rp_end_ns, pb_n = g_rp_begin_n, pe_n = g_rp_end_n;
+    uint64_t ts_scans = 0, ts_ops = 0, ts_ns = 0;
+    vka_exec_tbdr_scan_stats(&ts_scans, &ts_ops, &ts_ns);
+    uint64_t dpb_ns = pb_ns - pb_ns0, dpe_ns = pe_ns - pe_ns0, dpb_n = pb_n - pb_n0, dpe_n = pe_n - pe_n0;
+    uint64_t dscans = ts_scans - ts_scans0, dops = ts_ops - ts_ops0, dts_ns = ts_ns - ts_ns0;
+    pb_ns0 = pb_ns; pe_ns0 = pe_ns; pb_n0 = pb_n; pe_n0 = pe_n; ts_scans0 = ts_scans; ts_ops0 = ts_ops; ts_ns0 = ts_ns;
+    (void)dpb_n; (void)dpe_n;
     if (frames <= 0 || !(dl + ds + dn + dc + dcn)) { if (n) b[0] = 0; return; }
-    snprintf(b, n, "TBDR load/store opts per frame: load_clear %.1f, load_dont_care %.1f, store_dont_care %.1f, ds_store_none %.1f, color_store_none %.1f",
-             dc / frames, dl / frames, ds / frames, dn / frames, dcn / frames);
+    double ops_per_scan = dscans ? (double)dops / (double)dscans : 0.0;
+    snprintf(b, n, "TBDR load/store opts per frame: load_clear %.1f, load_dont_care %.1f, store_dont_care %.1f, ds_store_none %.1f, color_store_none %.1f"
+             "; pass_cpu: rp_begin %.2f ms (tbdr_scan %.2f ms, %.0f ops/scan, %.1f scans), rp_end %.2f ms",
+             dc / frames, dl / frames, ds / frames, dn / frames, dcn / frames,
+             dpb_ns / (1e6 * frames), dts_ns / (1e6 * frames), ops_per_scan, dscans / frames, dpe_ns / (1e6 * frames));
 }
 static int g_sb_peek_on = -1, g_ub_peek_on = -1, g_tex_peek_on = -1;
 static uint64_t g_ub_gen, g_sub_id;
@@ -907,6 +919,7 @@ static int g_mi_reason;
 static uint64_t g_bar_wr, g_bar_unres, g_bar_gmem, g_bar_inpass, g_bar_ind;
 int vka_rp_on(void) { return R.on; }
 void vka_rp_end(void) {
+    uint64_t t0 = now_ns();
     memset(&g_pass_hints, 0, sizeof g_pass_hints);
     if (PC.n) pc_flush();
     if (!R.on) return;
@@ -931,6 +944,7 @@ void vka_rp_end(void) {
     ub_flush();          // inline uniform updates deferred during the pass: copied into placed guest RAM
     R.on = 0; vka_tex_feedback(NULL, NULL, 0);
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
+    g_rp_end_ns += now_ns() - t0; g_rp_end_n++;
 }
 static void rt_peek(const char *what, int i, const tex_t *t, const vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl);   // DM_VK_TEX_PEEK
 static void rt_range(const vka_img *im, const view_t *v, int has_v, uint32_t *lv, uint32_t *l0, uint32_t *nl);
@@ -1077,7 +1091,7 @@ static int rp_area_fits(const p_scissor *sc, int has_sc, const vka_dstate *d, co
     return 0;
 }
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
-static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
+static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
     vka_clear_flush(g_cb);   // DM_VK_CLEAR_BAR_COALESCE: a pass never opens over a deferred clear (also when the pass stays open, above the early return)
     if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; g_rpe_setrt++; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
     if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();                             // clears of other targets: done before
@@ -1338,6 +1352,12 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     PC.n = 0;
     vka_cr_pass_begin();
     return 1;
+}
+static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
+    uint64_t t0 = now_ns();
+    int r = rp_begin_impl(rt, has_rt, sc, has_sc, d);
+    g_rp_begin_ns += now_ns() - t0; g_rp_begin_n++;
+    return r;
 }
 int vka_pass_keep(void) { return g_pass_keep; }
 void vka_rp_set_rt(const p_set_rt *rt) { if (R.on && rt && rt_same(rt, 1, &R.rt, R.has_rt)) R.rt_cont = 1; }
@@ -2536,7 +2556,21 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
         typeof(g_wk_prev[0][0]) *e = &g_wk_prev[st][victim];
         int cacheable_walk = !s->has_ubo_ind;
         g_wk.r[st] = cacheable_walk ? e->r : g_wk_scratch[st];   // cacheable walks land in the victim slot; indirect-UBO stages walk into scratch and evict no slot's records
-        g_wk.n[st] = vka_walk(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_MAX_DESCS, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
+        vka_ubo_fast uf; const vka_ubo_fast *ufp = NULL;
+        if (s->has_ubo_ind && s->ubo_ind_mask && g_rd_gw && !UB.n) {
+            memset(uf.ptr, 0, sizeof uf.ptr);
+            uint16_t m = s->ubo_ind_mask;
+            while (m) {
+                int r = __builtin_ctz((unsigned)m); m &= (uint16_t)(m - 1u);
+                uint64_t a = d->b.ubo[st][r].addr, sz = d->b.ubo[st][r].size;
+                if (!a) continue;
+                const uint8_t *p = NULL; uint64_t av = 0;
+                if (!vka_host_span(a, &p, &av) || !p || !av) continue;
+                uint64_t lim = sz ? (sz < av ? sz : av) : (av < 65536u ? av : 65536u);
+                if (!vka_tex_gw_has_known_pending(a, lim)) { uf.ptr[r] = p; uf.len[r] = lim; ufp = &uf; }
+            }
+        }
+        g_wk.n[st] = vka_walk_ex(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_MAX_DESCS, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st], ufp);
         uint8_t hw = 0;
         const vka_res *rr = g_wk.r[st];
         uint64_t s0 = 0x9e3779b97f4a7c15ull, s1 = 0xbf58476d1ce4e5b9ull;

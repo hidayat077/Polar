@@ -1029,6 +1029,13 @@ int vka_read(uint64_t addr, void *out, size_t len) {
     }
     return 1;
 }
+int vka_host_span(uint64_t addr, const uint8_t **ptr_out, uint64_t *avail_out) {
+    vseg_t tmp; const vseg_t *g = lookup((uintptr_t)addr, &tmp);
+    if (!g || !g->cpu) return 0;
+    *ptr_out = (const uint8_t *)(g->cpu + (addr - g->lo));
+    *avail_out = g->hi - addr;
+    return 1;
+}
 uint64_t vka_canon(uint64_t addr) {
     if (!atomic_load_explicit(&g_nvm_a, memory_order_relaxed)) return addr;
     pthread_rwlock_rdlock(&g_rw);

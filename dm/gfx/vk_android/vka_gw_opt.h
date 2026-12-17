@@ -154,3 +154,15 @@ static inline int vka_gwo_known_range_overlaps(int known_n, uint64_t known_lo, u
     if (end < addr) return 1;
     return end > known_lo && addr < known_hi;
 }
+// Batch 8B: tight known-pending test against up to cap individual [rlo[i], rhi[i]) ranges (published by seqlock in
+// vka_tex.c). First rejects with the outer box; known_n > cap means the small table overflowed, so an outer-box hit is
+// conservatively 1. Pure (unit-tested in t_android_gw_opt.c).
+enum { VKA_GWO_KNOWN_MAX = 16 };
+static inline int vka_gwo_known_any_overlap(int known_n, uint64_t blo, uint64_t bhi, const uint64_t *rlo, const uint64_t *rhi, int cap, uint64_t addr, uint64_t n) {
+    if (!vka_gwo_known_range_overlaps(known_n, blo, bhi, addr, n)) return 0;
+    if (known_n > cap) return 1;   // overflowed small table: conservative outer-box hit
+    uint64_t end = addr + n;
+    if (end < addr) return 1;
+    for (int i = 0; i < known_n; i++) if (end > rlo[i] && addr < rhi[i]) return 1;
+    return 0;
+}

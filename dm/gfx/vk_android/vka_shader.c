@@ -1083,6 +1083,7 @@ int vka_shader_fout_retyped(vka_shader *s, uint32_t umask, uint32_t smask) {
 // Classify a shader's binding records once for draw-path fast paths (walk_all memo and tabpool premake).
 static void shader_classify_binds(vka_shader *s) {
     s->has_ubo_ind = 0;
+    s->ubo_ind_mask = 0;
     s->has_pool_tbuf_rw = 0;
     s->has_pool_tex = 0;
     s->tp_ubo_mask = 0;
@@ -1093,6 +1094,11 @@ static void shader_classify_binds(vka_shader *s) {
             b->kind == DMSH_VK_KIND_SBUF_UBO || b->kind == DMSH_VK_KIND_IMG_UBO ||
             b->skind == DMSH_VK_KIND_SAMP_UBO)
             s->has_ubo_ind = 1;
+        if ((b->kind == DMSH_VK_KIND_TEX_UBO || b->kind == DMSH_VK_KIND_SAMP_UBO ||
+             b->kind == DMSH_VK_KIND_SBUF_UBO || b->kind == DMSH_VK_KIND_IMG_UBO) && b->reg >= 0 && b->reg < 16)
+            s->ubo_ind_mask |= (uint16_t)(1u << b->reg);
+        if (b->skind == DMSH_VK_KIND_SAMP_UBO && b->sreg >= 0 && b->sreg < 16)
+            s->ubo_ind_mask |= (uint16_t)(1u << b->sreg);
         if ((b->flags & VKA_BF_TABPOOL) && b->reserved >= 1 && b->reserved <= 16)
             s->tp_ubo_mask |= (uint16_t)(1u << (b->reserved - 1));
         if (b->kind == DMSH_VK_KIND_IMG_POOL && b->desc == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER && (b->flags & DMSH_VK_BF_RW))
@@ -1168,7 +1174,7 @@ vka_shader *vka_shader_mono_peer(vka_shader *s) {
     n->c1 = s->c1; n->c1_len = s->c1_len;
     n->tf_fx = s->tf_fx; memcpy(n->tf_stride, s->tf_stride, sizeof n->tf_stride);
     n->gs_fx = s->gs_fx; memcpy(n->fcomp, s->fcomp, sizeof n->fcomp);
-    n->memu = s->memu; n->has_ubo_ind = s->has_ubo_ind; n->has_pool_tbuf_rw = s->has_pool_tbuf_rw; n->has_pool_tex = s->has_pool_tex; n->tp_ubo_mask = s->tp_ubo_mask; n->chash = s->chash;
+    n->memu = s->memu; n->has_ubo_ind = s->has_ubo_ind; n->ubo_ind_mask = s->ubo_ind_mask; n->has_pool_tbuf_rw = s->has_pool_tbuf_rw; n->has_pool_tex = s->has_pool_tex; n->tp_ubo_mask = s->tp_ubo_mask; n->chash = s->chash;
     n->is_mono = 1;
     const char *why = NULL; char err[256] = "";
     int prev = g_no_remap;

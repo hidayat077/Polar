@@ -163,6 +163,20 @@ int main(void) {
     CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, UINT64_MAX - 0x10, 0x20) == 1, "query overflow wrap is conservative overlap");
     CHECK(vka_gwo_known_range_overlaps(1, 0x1000, 0x2000, UINT64_MAX - 0xff, 0x200) == 1, "query overflow wrap (end < addr) is conservative overlap");
 
+    // Batch 8B: tight per-range known-pending test (seqlock table) fixes outer-box poisoning
+    {
+        uint64_t rlo[VKA_GWO_KNOWN_MAX] = {0x1000, 0x90000000}, rhi[VKA_GWO_KNOWN_MAX] = {0x2000, 0x90001000};
+        uint64_t blo = 0x1000, bhi = 0x90001000;
+        CHECK(vka_gwo_known_any_overlap(2, blo, bhi, rlo, rhi, VKA_GWO_KNOWN_MAX, 0x50000, 4) == 0, "gap inside outer box: no overlap (poisoning fixed)");
+        CHECK(vka_gwo_known_any_overlap(2, blo, bhi, rlo, rhi, VKA_GWO_KNOWN_MAX, 0x1000, 4) == 1, "overlaps first range");
+        CHECK(vka_gwo_known_any_overlap(2, blo, bhi, rlo, rhi, VKA_GWO_KNOWN_MAX, 0x90000ffc, 4) == 1, "overlaps second range");
+        CHECK(vka_gwo_known_any_overlap(2, blo, bhi, rlo, rhi, VKA_GWO_KNOWN_MAX, 0x2000, 4) == 0, "exclusive boundary at first hi");
+        CHECK(vka_gwo_known_any_overlap(2, blo, bhi, rlo, rhi, VKA_GWO_KNOWN_MAX, 0x8fffffc, 4) == 0, "exclusive boundary before second lo");
+        // overflow (known_n == cap + 1): conservative outer-box hit only
+        CHECK(vka_gwo_known_any_overlap(VKA_GWO_KNOWN_MAX + 1, blo, bhi, rlo, rhi, VKA_GWO_KNOWN_MAX, 0x50000, 4) == 1, "overflow: gap inside outer box is conservative overlap");
+        CHECK(vka_gwo_known_any_overlap(VKA_GWO_KNOWN_MAX + 1, blo, bhi, rlo, rhi, VKA_GWO_KNOWN_MAX, 0x200000000ull, 4) == 0, "overflow: outside outer box is no overlap");
+    }
+
     // Batch 6A: vka_gwo_should_clear_hash_after_upload — clear baseline only when a GPU write was
     // in flight AND no single immutable snapshot was used for both upload and gw_hash_store.
     CHECK(vka_gwo_should_clear_hash_after_upload(0, 0) == 0, "no pending write: keep baseline");

@@ -28,6 +28,7 @@ static struct { VkCommandBuffer cb; uint64_t fence; VkCommandBuffer x[NCHUNK]; V
 static unsigned g_slot_i;
 static int g_tbdr_disc_on = 1, g_tbdr_store_dc_on = 1, g_tbdr_store_none_on = 1;   // tbdr_pass_scan's switches, latched once a submission (vka_rp_sub_begin)
 static const uint8_t *g_tbdr_p;   // the draw record being replayed, for a pass its draw begins (vka_exec_tbdr_scan); NULL outside vka_draw
+static uint64_t g_tbdr_scans, g_tbdr_ops, g_tbdr_ns;   // Batch 8B: cumulative tbdr_pass_scan calls, opcodes scanned and time
 static int g_chunk_draws = -1, g_chunk_pass = 300, g_partlog, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, mid-pass split threshold, parts this submission, draws at its part's start
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
@@ -2090,14 +2091,14 @@ static void scan_mark_clear_tex(vka_pass_hints *out, const p_clear_tex *ct) {
         if (S.rt.color[ci] && !S.rt.has_cview[ci] && S.rt.color[ci]->serial == ct->tex->serial)
             out->store_dc_color |= (uint8_t)(1u << ci);
 }
-static void tbdr_pass_scan(const uint8_t *p) {
+static int tbdr_pass_scan(const uint8_t *p) {
     vka_pass_hints out = {0};
     int disc_on = g_tbdr_disc_on;
     int store_dc_on = g_tbdr_store_dc_on;
     int store_none_on = g_tbdr_store_none_on;
     if (!S.has_rt || (!disc_on && !store_dc_on && !store_none_on)) {
         vka_rp_set_hints(&out);
-        return;
+        return 0;
     }
     const uint8_t *ret[17]; int nret = g_nxret;
     if (nret > 16) nret = 16;
@@ -2113,7 +2114,12 @@ static void tbdr_pass_scan(const uint8_t *p) {
     int d_wrote = 0, s_wrote = 0, d_read = 0, s_read = 0;
     uint8_t c_wrote = 0;
     p_set_rt post_rt = S.rt;
+    uint8_t all_c = 0;
+    for (int ci = 0; ci < S.rt.n && ci < 8; ci++) if (S.rt.color[ci]) all_c |= (uint8_t)(1u << ci);
+    int has_ds = S.rt.depth != NULL;
+    int ops = 0;
     for (int guard = 0; guard < 4096; guard++) {
+        ops++;
         op_hdr h; memcpy(&h, p, sizeof h);
         const void *a = p + 8;
         if (h.op == OP_END) {
@@ -2228,6 +2234,7 @@ static void tbdr_pass_scan(const uint8_t *p) {
                 guard = 4096;   // unknown -> conservative abort
                 break;
             }
+            if (no_dc && (!has_ds || (d_wrote && s_wrote)) && (c_wrote & all_c) == all_c) break;
         } else {
             if (no_dc && !ended_by_rt) break;
             if (++post_ops > 128) { if (ended_by_rt) clean_end = 0; break; }
@@ -2288,6 +2295,7 @@ static void tbdr_pass_scan(const uint8_t *p) {
             } else {
                 break;   // draw, dispatch, texture/image copy, DLSS, conditional render, wait, unknown -> stop immediately
             }
+            if (no_dc && (!has_ds || (d_wrote && s_wrote)) && (c_wrote & all_c) == all_c) break;
         }
         p += h.size;
     }
@@ -2300,6 +2308,7 @@ static void tbdr_pass_scan(const uint8_t *p) {
         out.c_wrote = c_wrote;
     }
     vka_rp_set_hints(&out);
+    return ops;
 }
 // Called by rp_begin (vka_draw.c) for every pass a draw begins (the first of a submission or part, a g_pass_keep transition, a split at a barrier hazard): the pass's hints
 // are scanned from the draw record being replayed. Outside a draw (g_tbdr_p NULL) there is nothing to scan
@@ -2307,7 +2316,16 @@ void vka_exec_tbdr_scan(void) {
     const uint8_t *p = g_tbdr_p;
     if (!p) return;
     g_tbdr_p = NULL;
-    tbdr_pass_scan(p);
+    uint64_t t0 = now_ns();
+    int ops = tbdr_pass_scan(p);
+    g_tbdr_ns += now_ns() - t0;
+    g_tbdr_scans++;
+    g_tbdr_ops += (uint64_t)ops;
+}
+void vka_exec_tbdr_scan_stats(uint64_t *scans, uint64_t *ops, uint64_t *ns) {
+    if (scans) *scans = g_tbdr_scans;
+    if (ops) *ops = g_tbdr_ops;
+    if (ns) *ns = g_tbdr_ns;
 }
 static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk holds where it goes on)
     for (;;) {

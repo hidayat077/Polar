@@ -276,6 +276,7 @@ uint64_t vks_bytes_nolock(void);
 // the CPU and GPU see the same bytes. A placed range is a segment with one VkBuffer over it
 int vka_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, VkDeviceAddress *bda);   // 1 = [addr, addr + len) lies in one placed segment
 int vka_read(uint64_t addr, void *out, size_t len);   // 1 = [addr, addr + len) lies in placed physical memory (resolving virtual pool aliases) and was copied to out
+int vka_host_span(uint64_t addr, const uint8_t **ptr_out, uint64_t *avail_out);   // 1 = [addr, ...) lies in placed physical memory: host pointer at addr and bytes available in its segment
 uint64_t vka_canon(uint64_t addr);                    // resolves a mapped virtual pool address to its physical guest address, else returns addr
 int vka_mem_release(uintptr_t lo, uintptr_t hi);    // the host gives [lo, hi) back: segments there are given back first; 0 = the host releases the range itself
 void vka_mem_unplace_drain(void);   // wait until every queued async give-back (DM_VK_UNPLACE_ASYNC) has finished: before the host unmaps a range a pool was finalized over (vka_selftest.c)
@@ -569,6 +570,7 @@ typedef struct vka_shader {
     struct vka_memu_sh *memu_d;         // a task / mesh shader drawn through compute: its layout and compute / vertex forms (vka_memu.c), made at its first draw
     uint8_t memu;                       // such a form itself: 1 a task / mesh shader as compute (the arena, records and push constant in its layout), 2 a generated vertex shader (the arena)
     uint8_t has_ubo_ind;                // 1 if any binding record reads a handle or pointer from a uniform buffer (*_UBO)
+    uint16_t ubo_ind_mask;              // bitmask of uniform buffer slots (< 16) read by *_UBO binding records (TEX/SAMP/SBUF/IMG_UBO)
     uint8_t has_pool_tbuf_rw;           // 1 if any binding record is a writable Set 1 binding 3 pool texel buffer (IMG_POOL STORAGE_TEXEL_BUFFER RW)
     uint8_t has_pool_tex;               // 1 if any binding record reads Set 1 binding 0 (DMSH_VK_KIND_TEX_POOL)
     uint16_t tp_ubo_mask;               // bitmask of uniform buffer slots (< 16) holding VKA_BF_TABPOOL handle tables
@@ -746,6 +748,7 @@ typedef struct {
 } vka_pass_hints;
 void vka_rp_set_hints(const vka_pass_hints *h);
 void vka_exec_tbdr_scan(void);   // vka_exec.c: scans the recorded stream ahead of the draw being replayed (g_tbdr_p) for the pass about to begin; called by rp_begin
+void vka_exec_tbdr_scan_stats(uint64_t *scans, uint64_t *ops, uint64_t *ns);   // cumulative tbdr_pass_scan counts and time (vka_exec.c)
 void vka_rp_discard_color(const tex_t *t);
 void vka_rp_discard_ds(const tex_t *t);
 void vka_rp_discard_clear(uint64_t serial);
