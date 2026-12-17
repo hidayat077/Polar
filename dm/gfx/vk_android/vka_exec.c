@@ -28,7 +28,6 @@ static struct { VkCommandBuffer cb; uint64_t fence; VkCommandBuffer x[NCHUNK]; V
 static unsigned g_slot_i;
 static int g_tbdr_disc_on = 1, g_tbdr_store_dc_on = 1, g_tbdr_store_none_on = 1;   // tbdr_pass_scan's switches, latched once a submission (vka_rp_sub_begin)
 static const uint8_t *g_tbdr_p;   // the draw record being replayed, for a pass its draw begins (vka_exec_tbdr_scan); NULL outside vka_draw
-static const uint8_t *g_pr_next;   // the record after the draw being replayed, for vka_exec_tbuf_window (Batch 3); set/cleared around every vka_draw call in exec, NULL outside one (separate from g_tbdr_p: TBDR's consume-and-null is untouched)
 static int g_chunk_draws = -1, g_chunk_pass = 300, g_partlog, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, mid-pass split threshold, parts this submission, draws at its part's start
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
@@ -2302,98 +2301,6 @@ static void tbdr_pass_scan(const uint8_t *p) {
     }
     vka_rp_set_hints(&out);
 }
-// Batch 3 (DM_VK_TBUF_BATCH): submission-scoped tbuf lookahead for draw_body's MIR_TBUF hook. Read-only walk
-// from the record after the draw being replayed (g_pr_next, set around every vka_draw call in exec: the only
-// two call sites, OP_DRAW at :2484 and OP_DRAW_IDX at :2487, cover direct, indexed, indirect (p_draw.ind /
-// p_draw_idx.ind) and multi-draw (mdi_* continuation records are OP_DRAW/OP_DRAW_IDX too) draws). Staged tids
-// come only from OP_BIND_TEX/TEX1 records inside the window (bind_rec-normalized, decoded like tex_id in
-// vka_bind.c, lock-free is_buffer filter); they flush into out_ids only when a draw opcode is reached, so binds
-// trailing into a producer or the end of the handle are never collected. Any recorded producer (dispatch,
-// copy/fill/clear, OP_UPDATE_UB), pass boundary (OP_SET_RT), sync point (waits/signals), conditional-render
-// switch, deferred bind (handles read fresh at bind time: stopping beats early-reading guest memory), pool-base
-// switch, short/unknown records and the guard/cap stop the walk immediately. Follows OP_CALL/OP_JUMP and
-// OP_END return-pop on a copy of the call stack, like tbdr_pass_scan above; never crosses a handle end.
-int vka_exec_tbuf_window(int *out_ids, int cap, int *stop_reason_out) {
-    int stop = VKA_TBUF_WIN_OTHER;
-    if (stop_reason_out) *stop_reason_out = stop;
-    const uint8_t *p = g_pr_next;
-    if (!p || !out_ids || cap <= 0) return 0;
-    if (cap > 64) cap = 64;
-    const int tex_base = S.d.b.tex_base;   // OP_SET_TEX_POOL stops the walk, so the decode base cannot change inside it
-    const uint8_t *ret[17]; int nret = g_nxret;
-    if (nret > 16) nret = 16;
-    if (nret > 0) memcpy(ret, g_xret, sizeof(ret[0]) * (size_t)nret);
-    int staged[64], nstaged = 0, nout = 0;
-    for (int guard = 0; guard < 512; guard++) {
-        op_hdr h; memcpy(&h, p, sizeof h);
-        const void *a = p + 8;
-        if (h.size < 8) { stop = VKA_TBUF_WIN_OTHER; goto done; }
-        if (h.op == OP_END) {
-            if (nret > 0) { p = ret[--nret]; continue; }
-            stop = VKA_TBUF_WIN_END; goto done;
-        }
-        if (h.op == OP_CALL) {
-            if (nret < 16 && h.size >= 16) {
-                uint64_t t; memcpy(&t, a, 8);
-                ret[nret++] = p + h.size;
-                p = (const uint8_t *)(uintptr_t)t;
-                continue;
-            }
-            stop = VKA_TBUF_WIN_OTHER; goto done;
-        }
-        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        switch (h.op) {
-        case OP_DRAW: case OP_DRAW_IDX:   // direct, indexed and indirect draws all replay through these two opcodes (continuation records of a multi-draw included: flushing there is harmless)
-            for (int i = 0; i < nstaged; i++) {
-                int dup = 0;
-                for (int j = 0; j < nout; j++) if (out_ids[j] == staged[i]) { dup = 1; break; }
-                if (dup) continue;
-                if (nout >= cap) { stop = VKA_TBUF_WIN_CAP; goto done; }
-                out_ids[nout++] = staged[i];
-            }
-            nstaged = 0;
-            break;
-        case OP_BIND_TEX: case OP_BIND_TEX1: {
-            p_bind_handles t1; const p_bind_handles *b = bind_rec(h.op, a, &t1);
-            if (b->defer) { stop = VKA_TBUF_WIN_DEFER; goto done; }
-            if (b->n < 0 || b->n > 32) { stop = VKA_TBUF_WIN_OTHER; goto done; }
-            for (int k = 0; k < b->n; k++) {
-                int lo = (int)(b->h[k] & 0xfffff);
-                int tid = lo ? lo + tex_base : 0;   // tex_id() (vka_bind.c): pool-relative ID + this draw's bound pool base (record handles already carry the recorded base, bind_rec for TEX1)
-                if (!tid || !vka_tex_id_is_buffer(tid)) continue;
-                int dup = 0;
-                for (int j = 0; j < nstaged; j++) if (staged[j] == tid) { dup = 1; break; }
-                if (dup) continue;
-                if (nstaged >= 64) { stop = VKA_TBUF_WIN_CAP; goto done; }
-                staged[nstaged++] = tid;
-            }
-            break; }
-        case OP_DISPATCH: stop = VKA_TBUF_WIN_DISP; goto done;   // a compute (or mesh-through-compute) producer ends the segment
-        case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_BUF:
-        case OP_CLEAR_TEX: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_DLSS: case OP_UPDATE_UB:
-            stop = VKA_TBUF_WIN_WRITE; goto done;
-        case OP_SET_RT: stop = VKA_TBUF_WIN_RT; goto done;
-        case OP_RENDER_COND: stop = VKA_TBUF_WIN_COND; goto done;
-        case OP_SET_TEX_POOL: case OP_WAIT_EVENT: case OP_WAIT_SYNC: case OP_SIGNAL_EVENT: case OP_DRAW_TEX:
-            stop = VKA_TBUF_WIN_OTHER; goto done;
-        case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BIND_STATE: case OP_BIND_PROGRAM:
-        case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_VBUF1:
-        case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_SSBO: case OP_BIND_SAMP: case OP_BIND_IMG:
-        case OP_POLY_OFFSET: case OP_SET_SAMP_POOL: case OP_BLEND_COLOR: case OP_DEPTH_CLAMP:
-        case OP_STENCIL: case OP_TF_BIND: case OP_TF_STATE: case OP_VP_SWIZZLE: case OP_PRIM_RESTART:
-        case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_COPY_STRIDE: case OP_REPORT_COUNTER: case OP_REPORT_VALUE:
-        case OP_RESET_COUNTER: case OP_FENCE_SYNC: case OP_BEGIN: case OP_SCISSOR: case OP_BARRIER:
-        case OP_DISCARD_COLOR: case OP_DISCARD_DS: case OP_RAST_DISCARD:
-            break;   // pure state/bind ops (a barrier orders memory but writes nothing) and draws' own state: cross
-        default: stop = VKA_TBUF_WIN_OTHER; goto done;
-        }
-        p += h.size;
-    }
-    stop = VKA_TBUF_WIN_CAP;
-done:
-    if (stop_reason_out) *stop_reason_out = stop;
-    return nout;
-}
 // Called by rp_begin (vka_draw.c) for every pass a draw begins (the first of a submission or part, a g_pass_keep transition, a split at a barrier hazard): the pass's hints
 // are scanned from the draw record being replayed. Outside a draw (g_tbdr_p NULL) there is nothing to scan
 void vka_exec_tbdr_scan(void) {
@@ -2574,10 +2481,10 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_BARRIER: if (g_cb && !bar_kept) { int32_t bits; memcpy(&bits, a, 4); if (!vka_gbar_game(g_cb, (uint32_t)bits)) vka_barrier(g_cb); } break;   // (vka_gbar.c: between dispatches, a compute-to-compute barrier at the next one)
         case OP_DRAW: if (S.rc_skip) vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition");
                       if (!S.rc_skip && g_cb) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t); g_stat_draws++; mdx_before_draw(p, d); memu_before_draw(p, d); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
-                          g_tbdr_p = p; g_pr_next = p + h.size; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, d, NULL); g_tbdr_p = NULL; g_pr_next = NULL; oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;
+                          g_tbdr_p = p; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, d, NULL); g_tbdr_p = NULL; oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;
         case OP_DRAW_IDX: if (S.rc_skip) vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition");
                           if (!S.rc_skip && g_cb) { p_draw_idx t; g_stat_draws++; mdx_before_draw(p, NULL); memu_before_draw(p, NULL); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
-                          g_tbdr_p = p; g_pr_next = p + h.size; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, NULL, draw_idx_rec(a, h.size, &t)); g_tbdr_p = NULL; g_pr_next = NULL; oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;
+                          g_tbdr_p = p; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, NULL, draw_idx_rec(a, h.size, &t)); g_tbdr_p = NULL; oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;
         case OP_DISPATCH: if (!S.rc_skip) { mdx_write(); vka_rp_discard_clear_all(); } if (!S.rc_skip && g_cb) {
             if (CR.ok && CR.want && CR.want_q >= CR.copied_hi) { CR.need_copy = 1; vka_cr_after_pass(); }
             int cr_d = CR.ok && CR.want && !CR.in_cb && CR.want_q >= CR.buf_lo && CR.want_q < CR.copied_hi && CR.want_q + OQ_N > g_oq_head;

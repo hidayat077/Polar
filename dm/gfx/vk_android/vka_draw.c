@@ -4004,22 +4004,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 VLOG("bindings of draw %016llx stage %d: binding %u elem %u what %u desc %u dim %#x flags %#x tid %d sid %d addr %#llx size %#llx %s", (unsigned long long)sh[st]->key, st,
                      x->binding, x->elem, x->what, x->desc, x->dim, x->flags, x->tid, x->sid, (unsigned long long)x->addr, (unsigned long long)x->size, why); }
     }
-    if (make_images(d, sh, 1)) { if (R.on) { g_rpe_make++; switch (g_mi_reason) { case MIR_TEX: g_rpm_tex++; break; case MIR_TBUF: g_rpm_tbuf++; break; case MIR_BC: g_rpm_bc++; break; case MIR_PREMAKE: g_rpm_pre++; break; case MIR_POOL: g_rpm_pool++; break; default: break; } }
-        if (g_mi_reason == MIR_TBUF && VKA_ENV("DM_VK_TBUF_BATCH", 1)) {   // also with no pass open (the draw right after a dispatch closed it): vka_rp_end below is a no-op then, and the window soundness does not depend on R.on; the g_rpe_make/g_rpm_tbuf counters above stay strictly under if (R.on)
-            // Batch 3: one pass break serves the trigger draw and the producer-free window segment after it:
-            // after the single rp_end, pre-refresh the already-laid dirty copies of the trigger's own buffer
-            // textures and of every buffer tid upcoming draws slot-bind (vka_exec_tbuf_window), in one batch.
-            // make_images(0) below still handles whatever the window missed (no_timg/sparse/hash/tex).
-            vka_rp_end();
-            int ids[64]; int nids = 0;
-            for (int st = 0; st < VKA_NSTAGE; st++) for (int i = 0; i < g_wk.n[st]; i++) { const vka_res *x = &g_wk.r[st][i]; if (x->what != VKA_R_TEX || !x->tid || !vka_tex_id_is_buffer(x->tid)) continue; int dup = 0; for (int j = 0; j < nids; j++) if (ids[j] == x->tid) { dup = 1; break; } if (!dup && nids < 64) ids[nids++] = x->tid; }
-            int wids[64]; int wstop = VKA_TBUF_WIN_OTHER;
-            int nw = vka_exec_tbuf_window(wids, 64, &wstop);
-            for (int i = 0; i < nw; i++) { int dup = 0; for (int j = 0; j < nids; j++) if (ids[j] == wids[i]) { dup = 1; break; } if (!dup && nids < 64) ids[nids++] = wids[i]; }
-            (void)vka_tbuf_refresh_existing(ids, nids, g_cb);
-            vka_tbuf_window_note(wstop, nw);
-        } else vka_rp_end();
-        make_images(d, sh, 0); }
+    if (make_images(d, sh, 1)) { if (R.on) { g_rpe_make++; switch (g_mi_reason) { case MIR_TEX: g_rpm_tex++; break; case MIR_TBUF: g_rpm_tbuf++; break; case MIR_BC: g_rpm_bc++; break; case MIR_PREMAKE: g_rpm_pre++; break; case MIR_POOL: g_rpm_pool++; break; default: break; } } vka_rp_end(); make_images(d, sh, 0); }
     if (di && !expand && vpool_ib_on()) { size_t isz0 = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4; uint64_t ibneed = di->ind ? 0 : isz0 * (uint64_t)(di->count > 0 ? di->count : 1);
         if (vpool_ib_need_range(di->ibuf, ibneed)) { vka_rp_end(); vpool_ib_sync(di->ibuf, ibneed); } }
     if (g_prof) { uint64_t ipk_n_ = cntvct(); g_ipk[1] += ipk_n_ - ipk_t_; ipk_t_ = ipk_n_; }   // make bucket ends (bind-log check + make_images dry/split + vpool_ib)

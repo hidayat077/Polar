@@ -500,10 +500,6 @@ void vka_tbuf_wrote_pool_words(const uint32_t *words, int nw);   // DM_VK_TBUF_P
 int vka_tbuf_pending(int id, uint8_t dim);           // buffer texture id read as an image of shape dim needs its copy refreshed (outside a render pass: vka_tbuf_refresh)
 void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb);   // copies buffer texture id's guest memory into its image (outside a render pass)
 void vka_tbuf_refresh_many(const int *ids, const uint8_t *dims, int n, VkCommandBuffer cb);   // DM_VK_TBUF_BATCH: refresh several (id,dim)s with one pre-barrier + copies + one post-barrier for the contiguous ones (sparse ones fall back to vka_tbuf_refresh); outside a render pass
-enum { VKA_TBUF_WIN_END, VKA_TBUF_WIN_DISP, VKA_TBUF_WIN_WRITE, VKA_TBUF_WIN_RT, VKA_TBUF_WIN_DEFER, VKA_TBUF_WIN_COND, VKA_TBUF_WIN_CAP, VKA_TBUF_WIN_OTHER };   // vka_exec_tbuf_window stop reasons (vka_tbuf_window_note counters)
-int vka_tbuf_refresh_existing(const int *ids, int n, VkCommandBuffer cb);   // DM_VK_TBUF_BATCH: pre-refresh already-laid, non-sparse dirty copies of buffer textures ids with no hash (the consuming draw's hash-skip stays intact); never creates a timg, never guesses dim; outside a render pass; returns copies made
-void vka_tbuf_window_note(int stop_reason, int win_tids);   // Batch 3 provenance counters for the tbuf window line (vka_tbuf_pending's 300-frame block)
-int vka_exec_tbuf_window(int *out_ids, int cap, int *stop_reason_out);   // read-only lookahead from the draw being replayed (g_pr_next): buffer-texture tids slot-bound by upcoming draws until the first producer/pass boundary; 0 outside a draw
 VkImageView vka_tbuf_image_view(int id, uint8_t dim);   // that image's view (after vka_tbuf_refresh); VK_NULL_HANDLE = none
 VkImageView vka_tbuf_image_view_ex(int id, uint8_t dim, uint64_t *serial_out);   // the same, with the timg's unique serial (top bit set: never a vka_img serial) for the bindless slot record
 typedef struct { VkImageView view; uint64_t serial; void *payload; } vka_tbuf_retire;   // one evicted timg awaiting its bindless-slot nulling (vka_tbuf_prune_idle / take / finish below)
