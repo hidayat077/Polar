@@ -295,6 +295,7 @@ static int cpuw_take(uint64_t s, int add) {   // add: insert; else: remove and s
 
 static void img_unchanged_invalidate(vka_img *im) {
     if (!im) return;
+    im->gw_match_fr = 0;   // Batch 4: the retained bytes a same-frame match was proved against are gone: the match frame must not defer a later re-check
     if (im->last_mem) { free(im->last_mem); im->last_mem = NULL; }
     im->last_mem_sz = 0;
     if (im->last_lin) { free(im->last_lin); im->last_lin = NULL; }
@@ -967,6 +968,10 @@ static uint64_t mem_hash(const uint8_t *p, uint64_t n) { uint64_t h = 1469598103
 enum { GW_COPY, GW_FILL, GW_UPDATE, GW_OPAQUE };
 typedef struct { uint64_t lo, hi, src, seq, fence; uint32_t kind, value; uint8_t *data; } gw_t;
 static gw_t *g_gw; static int g_ngw, g_gwcap; static uint64_t g_gwseq = 1, g_gw_over, g_gw_late, g_gw_skip, g_gw_skip_bytes;   // g_gw_skip*: DM_VK_GW_UNCHANGED_SKIP re-uploads avoided (and their bytes)
+enum { GWOC_MISMATCH, GWOC_NO_BASE, GWOC_COOL, GWOC_PENDING, GWOC_UNMAPPED, GWOC_SPARSE, GWOC_T1_SKIP, GWOC_T2_SKIP, GWOC_DEFERRED, GWOC_N };   // Batch 4 gw outcome split (300-frame line in vka_tex_prepare): re-upload reasons, unchanged skips by tier, same-frame deferrals
+static uint64_t g_gwoc_n[GWOC_N], g_gwoc_bytes[GWOC_N];
+static void gwoc_add(int oc, uint64_t bytes) { if (oc >= 0 && oc < GWOC_N) { g_gwoc_n[oc]++; g_gwoc_bytes[oc] += bytes; } }
+static uint64_t g_prep_ns[5], g_prep_fullscans;   // Batch 4 per-phase vka_tex_prepare timing (pfb_tbuf, prune, dirty_reg, gw, track) + Phase 8 full-scan count
 static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t value, const void *data) {
     if (!n) return;
     vka_tbuf_wrote(dst, n);   // (images of buffer textures over it are copied again at their next use)
@@ -1363,6 +1368,7 @@ static int gw_has_pending_known(const uint8_t *mem, uint64_t n) {
 static void img_last_mem_save(vka_img *im, const tex_t *t, int has_override) {
     if (im->last_lin) { free(im->last_lin); im->last_lin = NULL; im->last_lin_sz = 0; }
     if (has_override || !unchanged_skip_elig(im) || t->L.size != im->L.size || t->mem != im->mem) {
+        im->gw_match_fr = 0;   // Batch 4: as in img_unchanged_invalidate, the bytes a match was proved against are dropped here
         if (im->last_mem) { free(im->last_mem); im->last_mem = NULL; im->last_mem_sz = 0; }
         return;
     }
@@ -4928,10 +4934,11 @@ VkSampler vka_samp_default(void) {
 // mark) and refreshes the tracked stamp/edges. Returns 1 only on a proved match: every other outcome
 // (cooling, probe, no baseline, unmapped storage, mismatch) means the image is (re-)uploaded by the
 // caller. Caller holds g_tmu and nvn_pool_use, and has already excluded a pending write over im.
-static int gw_tier2_match(vka_img *im, uint64_t cur_frame, int gw_skip_on, gw_reuse_t *reuse) {
+static int gw_tier2_match(vka_img *im, uint64_t cur_frame, int gw_skip_on, gw_reuse_t *reuse, int *reason_out) {
     int dyn_dec = vka_gwo_dyn_decide(im->L.size, gw_skip_on, &im->gw_dyn_cool, &im->gw_dyn_fr, cur_frame);
-    if (dyn_dec != VKA_GWO_DYN_HASH || !im->gw_hash_ok) return 0;   // cooling/probe re-upload unhashed (probe stores a fresh baseline there); no baseline: nothing to prove against
-    if (dm_guest_unmapped((uintptr_t)im->mem, im->L.size)) return 0;   // the direct reads below fault on unmapped pages: upload via its override copy instead
+    if (dyn_dec != VKA_GWO_DYN_HASH) { if (reason_out) *reason_out = GWOC_COOL; return 0; }   // cooling (or the probe frame: both decided not to prove by hash this check; the probe's upload stores a fresh baseline there)
+    if (!im->gw_hash_ok) { if (reason_out) *reason_out = GWOC_NO_BASE; return 0; }   // no baseline: nothing to prove against
+    if (dm_guest_unmapped((uintptr_t)im->mem, im->L.size)) { if (reason_out) *reason_out = GWOC_UNMAPPED; return 0; }   // the direct reads below fault on unmapped pages: upload via its override copy instead
     uint64_t st2 = im->track ? nvn_dirty_now() : 0;
     if (im->track && !nvn_dirty_span_all_protected(im->span, im->mem, im->L.size)) nvn_dirty_protect(im->mem, im->L.size);
     uint64_t head = gw_head_of(im->mem, im->L.size);
@@ -4946,6 +4953,7 @@ static int gw_tier2_match(vka_img *im, uint64_t cur_frame, int gw_skip_on, gw_re
         im->gw_dyn_streak = vka_gwo_dyn_streak_add(im->gw_dyn_streak);
         if (im->gw_dyn_streak >= VKA_GWO_DYN_STREAK_TRIG) { im->gw_dyn_cool = vka_gwo_dyn_cooldown(im->gw_dyn_streak); im->gw_dyn_fr = cur_frame; }   // cooling from the next check: the upload below stores no hash while cool > 0 (gw_hash_store)
     }
+    if (reason_out) *reason_out = heq ? GWOC_T2_SKIP : GWOC_MISMATCH;   // Batch 4 outcome split (a head fast-reject mismatch counts as mismatch: no full hash was computed)
     if (heq) {
         im->gw_dyn_streak = 0; im->gw_dyn_cool = 0; im->gw_match_fr = cur_frame;   // proved unchanged this frame (the opaque-deferral mark)
         if (im->track) { im->stamp = st2; if (!im->edged || im->edge_blk != nvn_dirty_block_bytes()) img_edges_take(im); }   // a CPU write during the hash faults on the protected pages and moves the stamp past st2
@@ -4978,6 +4986,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     // bindless slots naming them are nulled, and only after g_tmu is released are they destroyed (fence +1).
     vka_tbuf_retire *tret = NULL; int ntret = 0;
     uint64_t cur_frame = vka_frame() + 1;
+    uint64_t pt0 = now_ns();   // Batch 4 phase timing (300-frame line at the stats block below)
     {   // Stamp every live pool-read buffer texture used before the idle prune below: a PFB readback lags the
         // submission that read it, so a live copy's last stamp can be frames old while the GPU still reads its
         // slot — pruning it here nulls the slot and the geometry/lighting read through it vanishes for frames.
@@ -5016,6 +5025,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
         if (tn) vka_tbuf_touch_recs(recs, tn, cur_frame);
         if (recs != stk) free(recs);
     }
+    uint64_t pt1 = now_ns(); g_prep_ns[0] += pt1 - pt0;
     vka_tbuf_prune_idle(cur_frame, 0);
     ntret = vka_tbuf_take_retired(&tret);
     nvn_pool_use(1);   // the re-uploads below read guest storage: no pool is finalized (and unmapped) under them. Taken before g_tmu, as write_tex does
@@ -5043,6 +5053,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     g_reg_dedup_on = VKA_ENV("DM_VK_TEX_REG_DEDUP", 1) != 0;
     pfb_consume_locked();   // the texture IDs read through the pool in submissions done: their images stamped used, null slots written again with their images ("Texture pool reads")
     vka_tex_prune_locked(0, 0);   // (the limit measured again every 60 frames; nothing to do under it; a placed pool or scratch block that ran out of device memory set g_oom_need, spent here)
+    uint64_t pt2 = now_ns(); g_prep_ns[1] += pt2 - pt1;
     int n_up = 0;
     for (int i = 0; i < g_nredo; i++) {   // CPU writes to textures that already have an image (WriteTexels): from now on they follow their storage
         smap_ent *e = map_get(g_redo[i]); vka_img *im = e ? e->im : NULL;
@@ -5072,7 +5083,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
         tex_region_write_t *w = &g_reg_writes[i];
         vka_img *im = w->im;
         if (!im->gpu_owned && !img_pool_dead(im)) {
-            if (im->last_mem) { free(im->last_mem); im->last_mem = NULL; im->last_mem_sz = 0; }
+            if (im->last_mem) { free(im->last_mem); im->last_mem = NULL; im->last_mem_sz = 0; im->gw_match_fr = 0; }   // Batch 4: a region write supersedes the retained whole-storage bytes (and the match proved against them)
             int lin_elig = unchanged_skip_elig(im) && im->levels == 1 && im->layers == 1 && im->depth == 1 && im->f.kind < 3 && !im->base &&
                            w->level == 0 && w->layer == 0 && w->z == 0 && w->x >= 0 && w->y >= 0 && (w->x % (int32_t)im->f.bw) == 0 && (w->y % (int32_t)im->f.bh) == 0;
             size_t full_row = 0, full_sz = 0, w_row = 0; uint32_t x0 = 0, y0 = 0, w_by = 0;
@@ -5157,6 +5168,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     g_nreg_writes = 0;
     if (any_rw) vka_barrier(cb);
     // GPU writes whose submission is done: the images over them that did not get their bytes are uploaded again (see gw_t above)
+    uint64_t pt3 = now_ns(); g_prep_ns[2] += pt3 - pt2;
     gml_poll();
     if (vka_nan_on()) watch_scan(cb);
     static uint64_t nprep, kinds[4], ntake; nprep++;
@@ -5239,6 +5251,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                 if (!im->from_mem && (kind == GW_OPAQUE || !GW_TAKES_UNINIT(im))) continue;
                 im->from_mem = 1;
                 gw_reuse_t reuse = {0, 0, 0, 0, 0};   // a Tier 2 hash computed below, handed to the upload (gw_hash_store); unused on every other path here
+                int scan_oc = GWOC_MISMATCH;   // Batch 4: Tier 2's outcome reason when Tier 1 had no copy (set below; consumed at the upload)
                 if (gw_skip_on && !gw_has_pending(im->mem, im->L.size)) {
                     int has_lm = im->last_mem && im->last_mem_sz == im->L.size;
                     if (vka_gwo_should_defer_opaque(kind == GW_OPAQUE, gw_skip_on, has_lm, im->gw_match_fr, cur_frame)) {
@@ -5247,6 +5260,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                         // Defer: remember the seq (gw_seen deliberately NOT advanced, so the write is never dropped when this prepare
                         // compacts it away) and re-verify from g_gw_def on a later frame (drain below). Non-opaque kinds never defer.
                         if (rg->seq > im->gw_def_seq) im->gw_def_seq = rg->seq;
+                        gwoc_add(GWOC_DEFERRED, 0);
                         if (im->gw_def_q) continue;
                         if (g_ngw_def == g_gw_def_cap) { int nc = g_gw_def_cap ? 2 * g_gw_def_cap : 64; vka_img **nd = realloc(g_gw_def, (size_t)nc * sizeof *nd); if (nd) { g_gw_def = nd; g_gw_def_cap = nc; } }
                         if (g_ngw_def < g_gw_def_cap) { g_gw_def[g_ngw_def++] = im; im->gw_def_q = 1; continue; }
@@ -5258,20 +5272,26 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                         // Stamp before the protection check: on PG_PROT pages a CPU write from here faults and stamps past st, so the skip below stays sound without re-protecting (lockless fast path); anything else re-protects in full.
                         if (im->track && !nvn_dirty_span_all_protected(im->span, im->mem, im->L.size)) nvn_dirty_protect(im->mem, im->L.size);
                         eq = memcmp(im->last_mem, im->mem, im->L.size) == 0;
-                        if (eq && im->track) { im->stamp = st; if (!im->edged || im->edge_blk != nvn_dirty_block_bytes()) img_edges_take(im); }   // edged at this block size: the edge hashes still describe these bytes (whole-storage equality just proved); a never-edged image, or one edged under a smaller block, takes them now
+                        if (eq) { im->gw_match_fr = cur_frame; if (im->track) { im->stamp = st; if (!im->edged || im->edge_blk != nvn_dirty_block_bytes()) img_edges_take(im); } }   // Batch 4: a Tier 1 proof stamps gw_match_fr like Tier 2's (the same-frame opaque deferral below); edged at this block size: the edge hashes still describe these bytes (whole-storage equality just proved); a never-edged image, or one edged under a smaller block, takes them now
                     }
-                    int hh = 0, heq = 0;
+                    int hh = 0, heq = 0, t2_reason = GWOC_MISMATCH;
                     if (!has_lm) {   // Tier 2 lazily: only when Tier 1 had no retained copy to compare (never hash after Tier 1 ran; the unmapped walk likewise only runs here)
-                        heq = gw_tier2_match(im, cur_frame, gw_skip_on, &reuse);   // backoff + head fast-reject + full hash (gw_tier2_match; a match also stamps gw_match_fr)
+                        heq = gw_tier2_match(im, cur_frame, gw_skip_on, &reuse, &t2_reason);   // backoff + head fast-reject + full hash (gw_tier2_match; a match also stamps gw_match_fr)
+                        scan_oc = t2_reason;
                         hh = heq;   // the decision below skips only on a proved match, exactly as with hh/heq set in the check (every non-match outcome uploads)
                     }
                     if (vka_gwo_decide(0, has_lm, eq, hh, heq) != VKA_GWO_UPLOAD) {
                         im->gw_seen = rg->seq;
+                        gwoc_add(has_lm ? GWOC_T1_SKIP : GWOC_T2_SKIP, im->L.size);
                         g_gw_skip++; g_gw_skip_bytes += im->L.size;
                         if (!(g_gw_skip & (g_gw_skip - 1))) VLOG("gw unchanged skip: %llu images (%llu bytes) not re-uploaded (DM_VK_GW_UNCHANGED_SKIP)", (unsigned long long)g_gw_skip, (unsigned long long)g_gw_skip_bytes);
                         continue;
                     }
                 }
+                { int ocf = scan_oc;   // Batch 4 outcome split: pending (skip gate bypassed) and sparse (no Tier 1/2 proof exists) outrank the proof outcome; skip-off uploads count as mismatch (no proof was attempted)
+                  if (gw_has_pending(im->mem, im->L.size)) ocf = GWOC_PENDING;
+                  else if (im->vtrack) ocf = GWOC_SPARSE;
+                  gwoc_add(ocf, im->L.size); }
                 gw_reupload(im, cb, reuse.ok ? &reuse : NULL, cur_frame);
                 if (im->gw_seen < rg->seq) im->gw_seen = rg->seq;   // gw_content's cap can sit below rg->seq under a newer pending opaque: this landed write is included now (the drain's twin guard)
                 if (im->gw_def_q && im->gw_seen >= im->gw_def_seq) { gw_def_forget(im); im->gw_def_seq = 0; }   // a queued deferral this upload covers must not re-upload in the drain later in this prepare
@@ -5315,18 +5335,37 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             g_gw_def[di] = g_gw_def[--g_ngw_def]; im->gw_def_q = 0; im->gw_def_seq = 0;   // popped before processing (the swapped-in entry is examined next, same di)
             if (im->gw_seen >= def_seq || im->gpu_owned || !im->mem || im->vpool || img_pool_dead(im)) continue;   // covered since (gw_seen), GPU content, or storage no longer read: nothing to verify
             gw_reuse_t reuse = {0, 0, 0, 0, 0};
-            int matched = gw_skip_d && !gw_has_pending(im->mem, im->L.size) && gw_tier2_match(im, cur_frame, gw_skip_d, &reuse);   // pending write: upload directly below; skip off: same
-            if (matched) {   // proved unchanged again (gw_tier2_match stamped gw_match_fr): advance past the deferred write
+            int matched = 0, doc = GWOC_MISMATCH;
+            if (gw_skip_d && !gw_has_pending(im->mem, im->L.size)) {
+                if (im->last_mem && im->last_mem_sz == im->L.size) {   // Batch 4: a Tier 1 entry deferred on its match frame re-verifies here by exact memcmp against the then-current last_mem (never dropped, never by Tier 2 hash): equal advances gw_seen below, different re-uploads
+                    uint64_t st = im->track ? nvn_dirty_now() : 0;
+                    if (im->track && !nvn_dirty_span_all_protected(im->span, im->mem, im->L.size)) nvn_dirty_protect(im->mem, im->L.size);
+                    matched = memcmp(im->last_mem, im->mem, im->L.size) == 0;
+                    if (matched) { im->gw_match_fr = cur_frame; if (im->track) { im->stamp = st; if (!im->edged || im->edge_blk != nvn_dirty_block_bytes()) img_edges_take(im); } }
+                    doc = matched ? GWOC_T1_SKIP : GWOC_MISMATCH;
+                } else {
+                    int t2r = GWOC_MISMATCH;
+                    matched = gw_tier2_match(im, cur_frame, gw_skip_d, &reuse, &t2r);   // pending write: upload directly below; skip off: same; no Tier 1 copy (never had one, or freed since the deferral): the Tier 2 proof, exactly as before Batch 4
+                    doc = matched ? GWOC_T2_SKIP : t2r;
+                }
+            }
+            if (matched) {   // proved unchanged again (either tier stamped gw_match_fr): advance past the deferred write
                 im->gw_seen = def_seq;
+                gwoc_add(doc, im->L.size);
                 g_gw_skip++; g_gw_skip_bytes += im->L.size;
                 if (!(g_gw_skip & (g_gw_skip - 1))) VLOG("gw unchanged skip: %llu images (%llu bytes) not re-uploaded (DM_VK_GW_UNCHANGED_SKIP)", (unsigned long long)g_gw_skip, (unsigned long long)g_gw_skip_bytes);
                 continue;
             }
+            { int ocf = doc;   // Batch 4 outcome split, drain twin of the scan's
+              if (gw_has_pending(im->mem, im->L.size)) ocf = GWOC_PENDING;
+              else if (im->vtrack) ocf = GWOC_SPARSE;
+              gwoc_add(ocf, im->L.size); }
             gw_reupload(im, cb, reuse.ok ? &reuse : NULL, cur_frame);
             if (im->gw_seen < def_seq) im->gw_seen = def_seq;   // upload_tracked's gw_content cap may sit below it under a newer pending opaque; def_seq itself is landed and now included
             g_gw_late++; if (g_gw_late <= 8 || !(g_gw_late & (g_gw_late - 1))) VLOG("textures re-uploaded after a GPU write into their storage: %llu (uploads that applied pending GPU writes: %llu; pages raw global memory stores wrote: %llu; gw unchanged skips: %llu/%llu bytes)", (unsigned long long)g_gw_late, (unsigned long long)g_gw_over, (unsigned long long)g_gml_pages, (unsigned long long)g_gw_skip, (unsigned long long)g_gw_skip_bytes);
         }
     }
+    uint64_t pt4 = now_ns(); g_prep_ns[3] += pt4 - pt3;
     // Tracked images whose pages the CPU wrote since their last upload (a write to a protected page moves the dirty clock, so nothing is scanned while it stands still)
     // Sparse pools' textures also when a mapping request came since (the page table's generation moved)
     // Video pictures: the scan below runs when a picture was written into a video pool or a pool came or went since the last one (before 2026-11-10 every live image
@@ -5344,6 +5383,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     uint64_t cur_fr = vka_frame();
     int rows = VKA_ENV("DM_VK_ROWS", 1);   // read once per scan, not per texture
     if (full_scan || g_wbf_wait || g_hot_n > 0) {
+        if (full_scan) g_prep_fullscans++;
         seen = now; vseen = vnow; vw_seen = vw; ve_seen = ve; g_wbf_wait = 0;
         for (int i = 0; i < g_nlive; i++) {
             vka_img *im = g_live[i];
@@ -5505,8 +5545,10 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             if (g_reup++ < 8) VLOG("texture serial %llu %ux%u format %#x flags %#x target %d: its storage changed, re-uploaded", (unsigned long long)im->serial, im->w, im->h, im->d.format, im->d.flags, im->d.target);
         }
     }
+    uint64_t pt5 = now_ns(); g_prep_ns[4] += pt5 - pt4;
     {
         static uint64_t uc_fr, uc_prev, rc_coalesce_prev, hp_prev, hd_prev, hps_prev, hpu_prev, wb_prev;
+        static uint64_t pp_prev[5], pp_fs_prev, pp_oc_n[GWOC_N], pp_oc_b[GWOC_N];
         static uint64_t rn_prev, rs_prev, rc_prev, rw_prev, rb_prev;
         uint64_t fr = vka_frame();
         if (!uc_fr) uc_fr = fr ? fr : 1;
@@ -5530,6 +5572,23 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                 VLOG("hot texture tracking (f%llu): active %d (%llu KiB), promoted %llu, demoted %llu, polls skipped %llu, polls uploaded %llu, clean wb waits avoided %llu",
                      (unsigned long long)fr, g_hot_n, (unsigned long long)(g_hot_poll_bytes >> 10), (unsigned long long)dhp, (unsigned long long)dhd,
                      (unsigned long long)dhps, (unsigned long long)dhpu, (unsigned long long)dwb);
+            VLOG("tex prepare phases (f%llu): pfb_tbuf %.2f, prune %.2f, dirty_reg %.2f, gw %.2f, track %.2f ms/frame (full scans %.1f/frame)", (unsigned long long)fr,
+                 (g_prep_ns[0] - pp_prev[0]) / (1e6 * df), (g_prep_ns[1] - pp_prev[1]) / (1e6 * df), (g_prep_ns[2] - pp_prev[2]) / (1e6 * df),
+                 (g_prep_ns[3] - pp_prev[3]) / (1e6 * df), (g_prep_ns[4] - pp_prev[4]) / (1e6 * df), (double)(g_prep_fullscans - pp_fs_prev) / df);
+            VLOG("gw outcomes (f%llu): re-upload mismatch %llu (%.1f MiB), no_base %llu (%.1f), cool %llu (%.1f), pending %llu (%.1f), unmapped %llu (%.1f), sparse %llu (%.1f); skipped t1 %llu (%.1f MiB), t2 %llu (%.1f), deferred %llu",
+                 (unsigned long long)fr,
+                 (unsigned long long)(g_gwoc_n[GWOC_MISMATCH] - pp_oc_n[GWOC_MISMATCH]), (g_gwoc_bytes[GWOC_MISMATCH] - pp_oc_b[GWOC_MISMATCH]) / 1048576.0,
+                 (unsigned long long)(g_gwoc_n[GWOC_NO_BASE] - pp_oc_n[GWOC_NO_BASE]), (g_gwoc_bytes[GWOC_NO_BASE] - pp_oc_b[GWOC_NO_BASE]) / 1048576.0,
+                 (unsigned long long)(g_gwoc_n[GWOC_COOL] - pp_oc_n[GWOC_COOL]), (g_gwoc_bytes[GWOC_COOL] - pp_oc_b[GWOC_COOL]) / 1048576.0,
+                 (unsigned long long)(g_gwoc_n[GWOC_PENDING] - pp_oc_n[GWOC_PENDING]), (g_gwoc_bytes[GWOC_PENDING] - pp_oc_b[GWOC_PENDING]) / 1048576.0,
+                 (unsigned long long)(g_gwoc_n[GWOC_UNMAPPED] - pp_oc_n[GWOC_UNMAPPED]), (g_gwoc_bytes[GWOC_UNMAPPED] - pp_oc_b[GWOC_UNMAPPED]) / 1048576.0,
+                 (unsigned long long)(g_gwoc_n[GWOC_SPARSE] - pp_oc_n[GWOC_SPARSE]), (g_gwoc_bytes[GWOC_SPARSE] - pp_oc_b[GWOC_SPARSE]) / 1048576.0,
+                 (unsigned long long)(g_gwoc_n[GWOC_T1_SKIP] - pp_oc_n[GWOC_T1_SKIP]), (g_gwoc_bytes[GWOC_T1_SKIP] - pp_oc_b[GWOC_T1_SKIP]) / 1048576.0,
+                 (unsigned long long)(g_gwoc_n[GWOC_T2_SKIP] - pp_oc_n[GWOC_T2_SKIP]), (g_gwoc_bytes[GWOC_T2_SKIP] - pp_oc_b[GWOC_T2_SKIP]) / 1048576.0,
+                 (unsigned long long)(g_gwoc_n[GWOC_DEFERRED] - pp_oc_n[GWOC_DEFERRED]));
+            for (int i = 0; i < 5; i++) pp_prev[i] = g_prep_ns[i];
+            pp_fs_prev = g_prep_fullscans;
+            for (int i = 0; i < GWOC_N; i++) { pp_oc_n[i] = g_gwoc_n[i]; pp_oc_b[i] = g_gwoc_bytes[i]; }
             uc_fr = fr; uc_prev = g_reup_unchanged_skip;
             rn_prev = g_reup_diag_n; rs_prev = g_reup_small; rc_prev = g_reup_comp_flag; rw_prev = g_reup_wbf_cnt; rb_prev = g_reup_bytes_cnt;
             hp_prev = g_hot_promoted; hd_prev = g_hot_demoted; hps_prev = g_hot_polls_skip; hpu_prev = g_hot_polls_up; wb_prev = g_wbf_wait_avoided;

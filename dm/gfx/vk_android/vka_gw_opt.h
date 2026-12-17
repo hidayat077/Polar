@@ -49,11 +49,15 @@ static inline int vka_gwo_decide(int has_pending, int has_last_mem, int memcmp_e
 // caller records the range's seq in the image's gw_def_seq and queues it in g_gw_def, without advancing
 // gw_seen, so the write is re-verified — never dropped — once the frame it matched in is over)? Only for
 // opaque ranges: an explicit GW_COPY/GW_FILL/GW_UPDATE carries known bytes the caller would otherwise
-// upload now, so it is never deferred. Only without a retained Tier 1 copy (has_last_mem: the Tier 1
-// memcmp already proved/disproved this prepare). match_fr is the frame Tier 2 last proved the image
-// unchanged (0: never); cur_fr is this prepare's frame (vka_frame()+1). Pure (unit-tested).
+// upload now, so it is never deferred. match_fr is the frame either tier last proved the image unchanged
+// (Tier 2 hash match, or Tier 1 last_mem memcmp match; 0: never); cur_fr is this prepare's frame
+// (vka_frame()+1). Batch 4: Tier 1 (has_last_mem) entries defer identically — the drain re-verifies them
+// by exact memcmp against the then-current last_mem, so a stale match frame (last_mem since freed or
+// replaced; gw_match_fr is cleared with last_mem) can never skip verification. has_last_mem kept in the
+// signature for the caller's context. Pure (unit-tested).
 static inline int vka_gwo_should_defer_opaque(int is_opaque, int gw_skip_on, int has_last_mem, uint64_t match_fr, uint64_t cur_fr) {
-    return gw_skip_on && is_opaque && !has_last_mem && match_fr && match_fr == cur_fr;
+    (void)has_last_mem;
+    return gw_skip_on && is_opaque && match_fr && match_fr == cur_fr;
 }
 
 // Adaptive Tier 2 hash backoff for large dynamic gw textures (vka_tex.c vka_tex_prepare, gated by
