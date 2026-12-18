@@ -1,0 +1,5 @@
+# Super Mario Galaxy (010099C022B96000): guest Vulkan on Android pass-through (dm/gfx/vk_android/vka_guest.c); bring-up on Android is still open (no device run with it yet).
+# A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
+status	bring-up
+
+# No Android shader library of this game has been built or measured here: Hagi generates its SPIR-V at run time and the guest pass-through hands it to the driver as it is. Turnip's acceptance of the NVIDIA-lenient SPIR-V (ArrayStride on the struct member, dual-source blending without an Index decoration) is unmeasured.

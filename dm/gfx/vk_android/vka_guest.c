@@ -495,6 +495,8 @@ static VkResult guest_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice
                 else { int32_t ww = ANativeWindow_getWidth(win), wh = ANativeWindow_getHeight(win); if (ww > 0 && wh > 0) out->currentExtent = (VkExtent2D){(uint32_t)ww, (uint32_t)wh}; }
                 out->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
                 out->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+                // Super Mario Galaxy (Hagi) asserts INHERIT is listed before creating its swapchain; the real swapchain stays IDENTITY (swap_window).
+                if (!strcmp(DM_GAME_ID, "010099C022B96000")) out->supportedTransforms |= VK_SURFACE_TRANSFORM_INHERIT_BIT_KHR;
             }
             vka_guest_end_wsi();
         }
