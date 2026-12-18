@@ -1098,6 +1098,7 @@ HLE_FORCE("_ZN5movie7Decoder19GetOutputBufferSizeEPiS1_", "movie decoder: output
 // Native texture mode: the client Buffer's data pointer is the NVNtexture object itself (capacity is not a byte extent; Metroid Dread gives 8, MK11 gives 0; Metroid Dread main+0x226c98: the texture object embedded at +0x18 of a texture pool entry), plus the NVN device and a sync object (SetNvnDev / SetNvnSync).
 // In the SDK, NnCodecConsumer draws the decoded frame into that texture on the GPU and signals the sync when done; the host writes the texture storage on the CPU (as WriteTexels; the replay layer re-uploads dirty pages), and the sync counts as done once written
 int nvn_host_write_texture(const void *nvntex, const void *src, int w, int h, size_t row, int *tw, int *th);
+int nvn_host_read_texture(const void *nvntex, uint8_t *dst, int w, int h, size_t row);
 int nvn_host_signal_sync(void *nvnsync);
 // The SDK returns a native-texture output to the decoder in GetOutputBuffer (below), and its hardware decoder fills it again later, so a client that also releases the index
 // (Metroid Dread; TSUKIHIME, GitHub issue #700) always does so first. The host decodes inside a release: returned in GetOutputBuffer, the slot was decoded into again and
@@ -1148,6 +1149,7 @@ static int md_letterbox_tex(mdec_t *d, const uint8_t **src, int h, size_t rowb) 
     if (!d->lb) return 0;
     md_lb_rows(d->lb, *src, h, rowb, f, md_fill_rgba); *src = d->lb; return 1;
 }
+static void md_yuv_range(const uint8_t *p, size_t n, unsigned *mn, unsigned *mx, double *mean, unsigned char first4[4]);
 static int md_out_tex(mdec_t *d, int i, void *buf) {
     // SDK 4's Buffer has no sync object (Dark Souls Remastered's subsdk0 exports no GetNvnSync): the game reads the texture once GetOutputBuffer returns, which the CPU write already satisfies
     static int sync_looked; if (!sync_looked) { G.nvn_sync = guest_sym("_ZNK5movie6Buffer10GetNvnSyncEv"); sync_looked = 1; }
@@ -1172,7 +1174,21 @@ static int md_out_tex(mdec_t *d, int i, void *buf) {
             src = d->bgra;
         }
         md_letterbox_tex(d, &src, h, (size_t)d->w * 4);
+        if (d->yuv_log < 3) {   // the first frames: is the picture itself black, or is it lost after this write?
+            unsigned mn, mx; double mean; unsigned char f4[4];
+            d->yuv_log++;
+            md_yuv_range(src, (size_t)d->w * h * 4, &mn, &mx, &mean, f4);
+            LOG("[movie] frame %u into texture %p (%dx%d of %dx%d, format %#x): RGBA min %u max %u mean %.1f, first %02x %02x %02x %02x",
+                d->yuv_log, tex, w, h, tw, th, f, mn, mx, mean, f4[0], f4[1], f4[2], f4[3]);
+        }
         nvn_host_write_texture(tex, src, w, h, (size_t)d->w * 4, NULL, NULL);
+        if (d->yuv_log == 1) {   // read the first 4 texels back: the picture in storage, or a stale image the GPU still holds
+            uint8_t back[16];
+            if (!nvn_host_read_texture(tex, back, 4, 1, 16))
+                LOG("[movie] read back 4 texels: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x (written: %02x%02x%02x%02x ...)",
+                    back[0], back[1], back[2], back[3], back[4], back[5], back[6], back[7], back[8], back[9], back[10], back[11], back[12], back[13], back[14], back[15],
+                    src[0], src[1], src[2], src[3]);
+        }
     }
     void *sy = G.nvn_sync ? md_g_nvn_sync(buf) : NULL; if (sy && nvn_host_signal_sync(sy) && !d->red_dec++) LOG("[RED] movie: the buffer's sync object %p is not an NVNsync", sy);
     MD_TRACE(d, 12, "GetOutputBuffer index %d → texture %p (%d×%d format %#x)%s", i, tex, tw, th, f, d->out[i].pic ? "" : " (no picture: the texture keeps its last frame)");
