@@ -1,0 +1,5 @@
+# Ni no Kuni Wrath of the White Witch (0100E5600D446000): NVN title whose modules are 32-bit ARM; packed by ahead-of-time translation to AArch64 (arch 32 in game.tsv, dm/tools/arm32_xlate.c) and run by dm/host/hle_arm32.c, backported from upstream nxnative. Android bring-up is still open (no device run yet, 2026-12-18; upstream Mac-verified to Motorville at 60 fps; see README.md).
+# A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
+status	bring-up
+
+# Shaders are in VFS3 PACK assets in data.vfs (dm/gfx/tools/vfs3.py); the Android shader library is built by vk_android_build.py at pack time and has not been device-checked yet.

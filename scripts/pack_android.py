@@ -216,10 +216,55 @@ def equiv_files():
     return out
 
 
+# 32-bit ARM profiles (`arch 32` in game.tsv): their modules are AArch32 NSOs that patch_nso.py cannot rewrite; arm32_thumb.py + arm32_xlate.c translate them
+# ahead of time to AArch64 (upstream nxnative's AOT translator; dm/host/hle_arm32.c runs the result), writing <module>.bin/.tr.bin/.tr.idx/.fixups.tsv instead
+# of <module>.patched.bin. The PC packer only: the translator is a compiled C tool, which the phone's in-process packer cannot start
+ARM32_REWRITER = ('arm32_xlate.c', 'arm32_thumb.py')
+ARM32_OUTPUT_EXTS = ('bin', 'tr.bin', 'tr.idx', 'fixups.tsv')
+
+
+def is_arm32_profile(g):
+    """The profile's `arch 32` row: its modules are 32-bit ARM, translated to AArch64 at pack time instead of rewritten"""
+    v = g.values('arch')
+    return bool(v and v[0] and v[0][0] in ('32', '0x32'))
+
+
+def module_ready(out, m, arm32_m):
+    """<module>'s rewritten files are in out: the translator's four for a translated module, .patched.bin otherwise"""
+    if arm32_m: return all((out / f'{m}.{e}').is_file() for e in ARM32_OUTPUT_EXTS)
+    return (out / f'{m}.patched.bin').is_file()
+
+
+def ensure_arm32_xlate(workdir):
+    """Compile dm/tools/arm32_xlate.c into workdir on demand (upstream build_ipa_from_nsp.py's ensure_arm32_xlate: clang -O2, reused while its inputs match)"""
+    exe = workdir / ('arm32_xlate.exe' if WINDOWS else 'arm32_xlate')
+    srcs = [REPO / 'dm/tools/arm32_xlate.c', REPO / 'dm/tools/arm32_thumb.py', REPO / 'dm/host/arm32.h']
+    h = hashlib.sha256()
+    for p in srcs: part(h, p.name, p.read_bytes())
+    key, kf = h.hexdigest(), workdir / 'arm32_xlate.key'
+    if exe.is_file() and kf.is_file() and kf.read_text().strip() == key: return exe
+    clang = shutil.which('clang')
+    if not clang: raise Error('arm32_xlate: clang not found on PATH (the ARM32 translator is compiled with it for this PC pack)')
+    workdir.mkdir(parents=True, exist_ok=True)
+    tmp = workdir / (exe.name + '.partial')
+    r = subprocess.run([clang, '-O2', '-Wall', '-Wextra', '-Wno-unused-function', f'-I{REPO / "dm/host"}', str(REPO / 'dm/tools/arm32_xlate.c'), '-o', str(tmp)])
+    if r.returncode: raise Error(f'arm32_xlate build failed (clang exit code {r.returncode}); see the compiler messages above')
+    os.replace(tmp, exe); write_lf(kf, key + '\n')
+    return exe
+
+
 def rewrite_keys(src, g, pack=None):
     """Every key that counts as the current rewriter's, rewrite_key's first: for the current REWRITER files and each with earlier equivalent bytes (EQUIV) in
     their place, the current key (ROWS), then the v1 key with the profile's game.tsv, then the v1 key with pack/game.tsv when pack names a pack folder that has
     one whose build rows are the profile's (the same rule as the launcher's RewriteKey.keys)"""
+    if is_arm32_profile(g):
+        # The translator's key (upstream's fingerprint: the two tools and the host ABI header, the module, the profile's build rows); the suffix keeps the key format the launcher parses
+        h = hashlib.sha256()
+        for name, p in (('arm32_xlate.c', REPO / 'dm/tools/arm32_xlate.c'), ('arm32_thumb.py', REPO / 'dm/tools/arm32_thumb.py'), ('arm32.h', REPO / 'dm/host/arm32.h')):
+            part(h, name, p.read_bytes())
+        part(h, src.name, src.read_bytes())
+        part(h, ROWS, build_rows((g.dir / 'game.tsv').read_bytes()))
+        return [h.hexdigest() + ' target=android']
     eq = equiv_files()
     variants = [[]]
     for f in REWRITER:
@@ -501,10 +546,14 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
     rewritten into a staging folder and swapped in when it is complete (swap_in), so a run stopped part way never leaves new code with old tables.
     in_process: each in this process (run_in_process) with one worker, one module after the other"""
     env = child_env(DM_GAME=g.id, DM_REWRITE_J=str(max(1, (os.cpu_count() or 4) // max(1, len(srcs)))))
+    arm32 = is_arm32_profile(g)
+    if arm32 and in_process and any(not m.startswith('nro') for m in srcs):
+        raise Error(f'{g.id}: a 32-bit ARM profile is translated by the compiled arm32_xlate tool, which this in-process packer cannot start: make the pack on a PC')
+    xlate = None   # the compiled translator, built on first use (ensure_arm32_xlate)
     todo = {}
     for m, src in srcs.items():
         keys = rewrite_keys(src, g, out); key = keys[0]; kf = out / f'{m}.android.key'
-        if (out / f'{m}.patched.bin').is_file() and kf.is_file() and (have := kf.read_text().strip()) in keys:   # the current rewriter's key, an equivalent one's (EQUIV), an earlier formula's
+        if module_ready(out, m, arm32 and not m.startswith('nro')) and kf.is_file() and (have := kf.read_text().strip()) in keys:   # the current rewriter's key, an equivalent one's (EQUIV), an earlier formula's
             if have != key: tmp = out / f'{m}.android.key.tmp'; write_lf(tmp, key + '\n'); os.replace(tmp, kf)   # the same rewrite: its key as rewrite_key's (upgrade_keys)
             print(f'  {m}: unchanged, kept'); continue
         todo[m] = (src, key)
@@ -543,19 +592,29 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
                 m = pending.pop(0); kf = out / f'{m}.android.key'; kf.unlink(missing_ok=True); shutil.rmtree(staging(out, m), ignore_errors=True)
                 print(f'  {m}: rewriting {todo[m][0]}', flush=True)
                 log = open(out / f'rewrite_{m}.log', 'w')
-                procs[m] = (subprocess.Popen([py, str(REPO / 'dm/tools/patch_nso.py'), str(rewriter_src(todo[m][0], out, m)), str(staging(out, m)), m, '--target', 'android'], env=env, stdout=log, stderr=subprocess.STDOUT), log)
+                if arm32 and not m.startswith('nro'):
+                    if xlate is None: xlate = ensure_arm32_xlate(out.parent)
+                    staging(out, m).mkdir(parents=True, exist_ok=True)   # arm32_xlate writes its files into it, it does not create it (patch_nso.py does)
+                    cmd = [py, str(REPO / 'dm/tools/arm32_thumb.py'), str(xlate), str(rewriter_src(todo[m][0], out, m)), str(staging(out, m) / m)]
+                    tool = 'arm32_thumb.py/arm32_xlate'
+                else:
+                    cmd = [py, str(REPO / 'dm/tools/patch_nso.py'), str(rewriter_src(todo[m][0], out, m)), str(staging(out, m)), m, '--target', 'android']
+                    tool = 'patch_nso.py'
+                procs[m] = (subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT), log, tool)
             for m in list(procs):
-                p, log = procs[m]
+                p, log, tool = procs[m]
                 if p.poll() is None: continue
                 log.close(); del procs[m]
                 if p.returncode:
                     tail = (out / f'rewrite_{m}.log').read_text(errors='replace').splitlines()[-20:]
-                    raise Error(f'patch_nso.py exit code {p.returncode} on {m}:\n' + '\n'.join(tail))
+                    raise Error(f'{tool} exit code {p.returncode} on {m}:\n' + '\n'.join(tail))
+                if arm32 and not m.startswith('nro') and (missing := [f'{m}.{e}' for e in ARM32_OUTPUT_EXTS if not (staging(out, m) / f'{m}.{e}').is_file()]):
+                    raise Error(f'arm32_xlate finished without expected outputs for {m}: {", ".join(missing)}')
                 swap_in(out, m, todo[m][1])
                 print(f'  {m}: done', flush=True)
             if procs: time.sleep(0.2)
     finally:
-        for p, log in procs.values():
+        for p, log, _tool in procs.values():
             if p.poll() is None: p.terminate(); p.wait()
             log.close()
 
@@ -570,6 +629,8 @@ def rewrite_variants(py, srcs, out, g, in_process=False):
     keyed '<the module's rewrite_key> variant=<name>' (the launcher's PackCheck checks it the same way); a module whose key matches is kept. Both versions
     stay in the pack, so the launcher's Game settings › Aspect ratio switches between them without another Prepare: the host loads a module from
     out/<name>/ when DM_PATCH_VARIANT=<name> (loader.c)"""
+    if is_arm32_profile(g) and variants(g):
+        raise Error(f'{g.id}: variants of a 32-bit ARM profile are not supported (translated modules have no patch variants)')
     for v, mods in variants(g):
         if not v.isalnum(): raise Error(f'{g.id}: variant name {v!r} is not a plain folder name')
         vout = out / v; vout.mkdir(exist_ok=True)
@@ -967,6 +1028,9 @@ def main():
             exe, romfs = pack_dump.version_part(folder, vers, ver, 'exefs'), pack_dump.version_part(folder, vers, ver, 'romfs')   # its own, else the base's
         if not (exe / 'main.npdm').is_file() or not romfs.is_dir(): raise Error(f'{vdir}: no exefs/main.npdm and romfs (neither its own nor the base\'s)')
         if (pid := pack_dump.program_id(exe / 'main.npdm')) != app: raise Error(f'{vdir}: program ID {pid:016X}, the base is {app:016X}')
+        # The profile's arch against the NPDM's 64-bit instruction flag (META +0x0C bit 0): a 32-bit process is translated, a 64-bit one rewritten; either mismatch packs code the host cannot load as written
+        if (head := (exe / 'main.npdm').read_bytes()[:0x10])[:4] == b'META' and is_arm32_profile(g) == bool(head[0x0C] & 1):
+            raise Error(f'{exe}/main.npdm: the profile selects arch {"32" if is_arm32_profile(g) else "64"} but the NPDM 64-bit flag says {"64" if head[0x0C] & 1 else "32"}')
         mods = dump_modules(g, exe)
         srcs = {m: exe / m for m in mods}
         if missing := [m for m in mods if not srcs[m].is_file()]: raise Error(f'{exe}: no {", ".join(missing)} (the profile\'s modules are {" ".join(mods)})')
@@ -986,8 +1050,11 @@ def main():
         if a.keep_code:
             stage('checking the rewritten code')
             # each module needs its rewritten code and, written last by the rewrite, its key: a module without the key is a rewrite that did not finish (or one from before keys)
-            gaps = [f'{m} ({" and ".join(f for f in (f"{m}.patched.bin", f"{m}.android.key") if not (out / f).is_file())} missing)'
-                    for m in mods if not (out / f'{m}.patched.bin').is_file() or not (out / f'{m}.android.key').is_file()]
+            def missfiles(m):
+                fs = [f'{m}.{e}' for e in ARM32_OUTPUT_EXTS] if is_arm32_profile(g) else [f'{m}.patched.bin']
+                return ' and '.join(f for f in fs + [f'{m}.android.key'] if not (out / f).is_file())
+            gaps = [f'{m} ({missfiles(m)} missing)'
+                    for m in mods if not module_ready(out, m, is_arm32_profile(g)) or not (out / f'{m}.android.key').is_file()]
             gaps += unfinished_nros(out)
             if gaps: raise Error(f'--keep-code: the rewrite step has not finished for {", ".join(gaps)} in {out}: run the rewrite step again')
             print('  modules kept as they are (--keep-code)')
