@@ -14,7 +14,17 @@ typedef struct { void (*fn)(void *); void *arg; } spawn_arg;
 typedef struct { _Alignas(16) uint8_t tt[0x200]; void *stack_alloc; pthread_t host_pt; int is_host_pt; } host_thread;
 void dm_thread_mark_host(void);
 static void spawn_tramp(void *p) { spawn_arg a = *(spawn_arg *)p; free(p); dm_thread_mark_host(); a.fn(a.arg); }
-static void *host_pt_tramp(void *p) { spawn_arg a = *(spawn_arg *)p; free(p); a.fn(a.arg); return NULL; }
+static void *host_pt_tramp(void *p) {
+    spawn_arg a = *(spawn_arg *)p; free(p);
+    if (g_is_arm32) {
+        // A plain pthread has no ARM32 context: a call into guest code from it (the movie player signals its events on this thread) would die in
+        // arm32_call ("before arm32_thread_init"). Give it a guest stack from the aux pool and its own TLS slot, as a guest thread gets.
+        size_t n = 64 << 10;
+        uint32_t stk = arm32_alloc_aux(n, 16);
+        arm32_thread_init(stk + (uint32_t)n);
+    }
+    a.fn(a.arg); return NULL;
+}
 void *dm_guest_thread_spawn(void (*fn)(void *), void *arg, int prio, size_t stack_size) {
     spawn_arg *sa = malloc(sizeof *sa); if (!sa) die("host guest thread: allocation failed"); sa->fn = fn; sa->arg = arg;
     host_thread *t = calloc(1, sizeof *t);                       // ThreadType is first, 0x1c0 bytes with headroom
