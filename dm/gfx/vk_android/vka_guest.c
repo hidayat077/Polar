@@ -489,6 +489,7 @@ static VkResult guest_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice
         ANativeWindow *win = vka_guest_begin_wsi(g->epoch);
         if (win) {
             r = real_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d, g->real, out);
+            uint32_t real_min_images = r == VK_SUCCESS && out ? out->minImageCount : 0, real_max_images = r == VK_SUCCESS && out ? out->maxImageCount : 0;
             // Super Mario Galaxy (Hagi) asserts INHERIT is listed before creating its swapchain; the real swapchain stays IDENTITY (swap_window).
             int galaxy = r == VK_SUCCESS && out && DM_GAME_PROGRAM_ID == 0x010099C022B96000ull;
             if (r == VK_SUCCESS && out && ((out->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) || galaxy)) {
@@ -497,16 +498,35 @@ static VkResult guest_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice
                 else { int32_t ww = ANativeWindow_getWidth(win), wh = ANativeWindow_getHeight(win); if (ww > 0 && wh > 0) out->currentExtent = (VkExtent2D){(uint32_t)ww, (uint32_t)wh}; }
                 out->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
                 out->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-                if (galaxy) out->supportedTransforms |= VK_SURFACE_TRANSFORM_INHERIT_BIT_KHR;
+                if (galaxy) {
+                    out->supportedTransforms |= VK_SURFACE_TRANSFORM_INHERIT_BIT_KHR;
+                    // Hagi's swapchain chooser requires its wanted image count (2) and extent (1920x1080) inside the reported ranges, with no fallback for the count: Android surfaces commonly report a higher minImageCount and min=max=window extent (2400x1080 here), where the Mac caps report 2..4 and 1x1..1920x1080.
+                    out->minImageCount = 2; out->maxImageCount = 4;
+                    out->minImageExtent = (VkExtent2D){1, 1}; out->maxImageExtent = (VkExtent2D){1920, 1080};
+                }
             }
-            if (r == VK_SUCCESS && out) { static int told; if (told++ < 8) VLOG("guest surface caps: game %s supportedTransforms 0x%x currentTransform 0x%x extent %ux%u", DM_GAME_ID, out->supportedTransforms, out->currentTransform, out->currentExtent.width, out->currentExtent.height); }
+            if (r == VK_SUCCESS && out) { static int told; if (told++ < 8) VLOG("guest surface caps: game %s supportedTransforms 0x%x currentTransform 0x%x extent %ux%u images %u..%u (real %u..%u) imageExtent %ux%u..%ux%u", DM_GAME_ID, out->supportedTransforms, out->currentTransform, out->currentExtent.width, out->currentExtent.height, out->minImageCount, out->maxImageCount, real_min_images, real_max_images, out->minImageExtent.width, out->minImageExtent.height, out->maxImageExtent.width, out->maxImageExtent.height); }
             vka_guest_end_wsi();
         }
     }
     pthread_mutex_unlock(&present_mu); return r;
 }
-SURFACE_QUERY(vkGetPhysicalDeviceSurfaceFormatsKHR, (VkPhysicalDevice d, VkSurfaceKHR s, uint32_t *n, VkSurfaceFormatKHR *out), (d, rs, n, out))
-SURFACE_QUERY(vkGetPhysicalDeviceSurfacePresentModesKHR, (VkPhysicalDevice d, VkSurfaceKHR s, uint32_t *n, VkPresentModeKHR *out), (d, rs, n, out))
+static VkResult guest_vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice d, VkSurfaceKHR s, uint32_t *n, VkSurfaceFormatKHR *out) {
+    pthread_mutex_lock(&present_mu);
+    GSurf *g = surf_of(s); VkResult r = VK_ERROR_SURFACE_LOST_KHR;
+    if (g && surf_window(g) && vka_guest_begin_wsi(g->epoch)) { VkSurfaceKHR rs = g->real; r = real_vkGetPhysicalDeviceSurfaceFormatsKHR(d, rs, n, out); vka_guest_end_wsi(); }
+    pthread_mutex_unlock(&present_mu);
+    if (n && *n) { static int told; if (told++ < 4) { VLOG("guest surface formats: %d (%u)", r, *n); if (out) for (uint32_t i = 0; i < *n && i < 8; i++) VLOG("  format %u colorspace %u", out[i].format, out[i].colorSpace); } }
+    return r;
+}
+static VkResult guest_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice d, VkSurfaceKHR s, uint32_t *n, VkPresentModeKHR *out) {
+    pthread_mutex_lock(&present_mu);
+    GSurf *g = surf_of(s); VkResult r = VK_ERROR_SURFACE_LOST_KHR;
+    if (g && surf_window(g) && vka_guest_begin_wsi(g->epoch)) { VkSurfaceKHR rs = g->real; r = real_vkGetPhysicalDeviceSurfacePresentModesKHR(d, rs, n, out); vka_guest_end_wsi(); }
+    pthread_mutex_unlock(&present_mu);
+    if (n && *n) { static int told; if (told++ < 4) { VLOG("guest surface present modes: %d (%u)", r, *n); if (out) for (uint32_t i = 0; i < *n && i < 8; i++) VLOG("  mode %u", out[i]); } }
+    return r;
+}
 #undef SURFACE_QUERY
 
 // A real image for s on the current window, made again if the window changed. idx: the real index. sem / fence: what the acquire signals.
