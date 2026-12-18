@@ -2158,10 +2158,11 @@ static int thumb_compare(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static int translate_thumb(emit_t *e, thumb_entry **index, size_t *count) {
+static int translate_thumb(emit_t *e, thumb_entry **index, size_t *count, const uint8_t *recs, size_t recs_len) {
     uint32_t rec[4];
-    size_t cap = 0;
-    while (fread(rec, sizeof rec, 1, stdin)) {
+    size_t cap = 0, pos = 0;
+    while (pos + sizeof rec <= recs_len) {
+        memcpy(rec, recs + pos, sizeof rec); pos += sizeof rec;
         uint32_t pc = rec[0], kind = rec[1], arg = rec[2], w = rec[3];
         if ((pc & 1) || pc >= e->text_size || (*count && (pc | 1) < (*index)[*count-1].pc)) return -1;
         if (!*count || (*index)[*count-1].pc != (pc | 1)) {
@@ -2201,7 +2202,7 @@ static int translate_thumb(emit_t *e, thumb_entry **index, size_t *count) {
             emit(e, a64_b(0));
         }
     }
-    return ferror(stdin) ? -1 : 0;
+    return pos == recs_len ? 0 : -1;
 }
 
 // Level-5 ARM32: the renderer caches an interval, stores interval / 60 seconds
@@ -2239,7 +2240,8 @@ static uint32_t level5_interval(const uint8_t *text, uint32_t size) {
 
 static int translate_text(int thumb, const uint8_t *text, uint32_t text_size, const char *tr_path, const char *idx_path,
                           uint32_t interval_site, uint32_t timing_page,
-                          uint32_t *out_tr_size, uint32_t *out_lowered, uint32_t *out_fb) {
+                          uint32_t *out_tr_size, uint32_t *out_lowered, uint32_t *out_fb,
+                          const uint8_t *thumb_recs, size_t thumb_recs_len) {
     uint32_t nwords = text_size / 4;
     uint32_t *tr_off = malloc((size_t)(nwords + 4) * sizeof(uint32_t));
     if (!tr_off) return -1;
@@ -2266,7 +2268,7 @@ static int translate_text(int thumb, const uint8_t *text, uint32_t text_size, co
 
     thumb_entry *index = NULL;
     size_t count = 0;
-    if (thumb && translate_thumb(&e, &index, &count)) return -1;
+    if (thumb && translate_thumb(&e, &index, &count, thumb_recs, thumb_recs_len)) return -1;
 
     // Pass 2: patch intra-module direct B placeholders
     for (size_t k = 0; k < e.nfix; k++) {
@@ -2310,9 +2312,9 @@ static int translate_text(int thumb, const uint8_t *text, uint32_t text_size, co
     return 0;
 }
 
-int main(int argc, char **argv) {
-    int thumb = argc > 1 && !strcmp(argv[argc - 1], "--thumb");
-    if (thumb) argc--;
+// One NSO: `arm32_xlate <in.nso> <out_prefix> [--thumb]`, with the Thumb records (arm32_thumb.py's) in recs, not on stdin.
+// Also the in-process entry (arm32_xlate_nso) of the phone's packer, which may not start a program.
+static int xlate_nso(int argc, char **argv, int thumb, const uint8_t *recs, size_t recs_len) {
     if (argc == 5 && !strcmp(argv[1], "--raw")) {
         FILE *f = fopen(argv[2], "rb");
         if (!f) { perror(argv[2]); return 1; }
@@ -2321,7 +2323,7 @@ int main(int argc, char **argv) {
         if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return 1; }
         fclose(f);
         uint32_t tr_sz = 0, nl = 0, nfb = 0;
-        if (translate_text(thumb, buf, (uint32_t)sz, argv[3], argv[4], 0, 0, &tr_sz, &nl, &nfb)) return 1;
+        if (translate_text(thumb, buf, (uint32_t)sz, argv[3], argv[4], 0, 0, &tr_sz, &nl, &nfb, recs, recs_len)) return 1;
         fprintf(stderr, "arm32_xlate --raw: %ld bytes -> %u bytes AArch64 (%u lowered, %u fallback)\n", sz, tr_sz, nl, nfb);
         free(buf);
         return 0;
@@ -2380,7 +2382,7 @@ int main(int argc, char **argv) {
     uint32_t tr_sz = 0, nl = 0, nfb = 0;
     uint32_t site = level5_interval(img + mo[0], sz[0]);
     if (site && image_size > UINT32_MAX - 0x4000) return 1;
-    if (translate_text(thumb, img + mo[0], sz[0], p_tr, p_idx, site, image_size, &tr_sz, &nl, &nfb)) return 1;
+    if (translate_text(thumb, img + mo[0], sz[0], p_tr, p_idx, site, image_size, &tr_sz, &nl, &nfb, recs, recs_len)) return 1;
 
     FILE *ff = fopen(p_fix, "w");
     if (!ff) return 1;
@@ -2404,4 +2406,28 @@ int main(int argc, char **argv) {
             argv[1], sz[0], tr_sz, image_size, nl, nfb, (nl + nfb) ? 100.0 * nl / (nl + nfb) : 100.0);
     free(img); free(nso);
     return 0;
+}
+
+// The phone's in-process form (scripts/pack_android.py, android/ONDEVICE.md): the Thumb records are passed in
+// instead of on stdin. Returns the exit code the command line would have.
+int arm32_xlate_nso(const char *in, const char *out_prefix, int thumb, const uint8_t *recs, size_t recs_len) {
+    char *argv[] = {(char *)"arm32_xlate", (char *)in, (char *)out_prefix, NULL};
+    return xlate_nso(3, argv, thumb, recs, recs_len);
+}
+
+int main(int argc, char **argv) {
+    int thumb = argc > 1 && !strcmp(argv[argc - 1], "--thumb");
+    if (thumb) argc--;
+    uint8_t *recs = NULL;
+    size_t recs_len = 0;
+    if (thumb) {   // the Thumb records on stdin, all of them
+        size_t cap = 0; int c;
+        while ((c = getchar()) != EOF) {
+            if (recs_len == cap) { cap = cap ? cap * 2 : 65536; recs = realloc(recs, cap); if (!recs) return 1; }
+            recs[recs_len++] = (uint8_t)c;
+        }
+    }
+    int rc = xlate_nso(argc, argv, thumb, recs, recs_len);
+    free(recs);
+    return rc;
 }

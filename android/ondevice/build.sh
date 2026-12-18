@@ -80,5 +80,10 @@ if [[ $WHAT == all || $WHAT == tools ]]; then
   zsh $G/build_spirv_tools.sh $W/spvtools > $W/spvtools.log 2>&1 || { tail -20 $W/spvtools.log; echo "[RED] SPIRV-Tools did not build (log: $W/spvtools.log)"; exit 1; }
   cp $W/xlate/lib/libdmsh_xlate.so $W/spvtools/libSPIRV-Tools-shared.so $S/lib/
   python3 $HERE/../../dm/gfx/tools/xlate_tree.py --check-lib $S/lib/libdmsh_xlate.so || exit 1   # built from this tree (build.gradle checks it again at every APK build)
+  # libarm32_xlate.so (dm/tools/arm32_xlate.c, export arm32_xlate_nso): the ARM32 AOT translator as a library, which the phone's
+  # in-process packer calls for a 32-bit game (arm32_thumb.py). A PC compiles the command-line tool instead (pack_android.py)
+  $=CC -shared -fPIC -O2 -Wall -Wextra -Wno-unused-function -I$HERE/../../dm/host -o $S/lib/libarm32_xlate.so $HERE/../../dm/tools/arm32_xlate.c -Wl,-z,max-page-size=16384
+  $BIN/llvm-strip --strip-debug $S/lib/libarm32_xlate.so
+  if grep -qaF "$HOME" $S/lib/libarm32_xlate.so; then echo "[RED] $S/lib/libarm32_xlate.so names this machine's home folder"; exit 1; fi
 fi
 du -sh $S/lib/* $S/python $S/bin/*

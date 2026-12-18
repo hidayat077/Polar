@@ -218,9 +218,11 @@ def equiv_files():
 
 # 32-bit ARM profiles (`arch 32` in game.tsv): their modules are AArch32 NSOs that patch_nso.py cannot rewrite; arm32_thumb.py + arm32_xlate.c translate them
 # ahead of time to AArch64 (upstream nxnative's AOT translator; dm/host/hle_arm32.c runs the result), writing <module>.bin/.tr.bin/.tr.idx/.fixups.tsv instead
-# of <module>.patched.bin. The PC packer only: the translator is a compiled C tool, which the phone's in-process packer cannot start
-ARM32_REWRITER = ('arm32_xlate.c', 'arm32_thumb.py')
+# of <module>.patched.bin. On a PC arm32_xlate is compiled with clang and started; the phone's in-process packer calls the same
+# translator as a library (libarm32_xlate.so, arm32_xlate_nso; android/ONDEVICE.md), and arm32_thumb.py assembles its records itself
+ARM32_REWRITER = ('arm32_xlate.c', 'arm32_thumb.py', 'arm32_asm.py')
 ARM32_OUTPUT_EXTS = ('bin', 'tr.bin', 'tr.idx', 'fixups.tsv')
+ARM32_LIB = os.environ.get('ARM32_XLATE_LIB', 'libarm32_xlate.so')   # the library's name in the APK's lib/ (or a path, for a local build)
 
 
 def is_arm32_profile(g):
@@ -238,7 +240,7 @@ def module_ready(out, m, arm32_m):
 def ensure_arm32_xlate(workdir):
     """Compile dm/tools/arm32_xlate.c into workdir on demand (upstream build_ipa_from_nsp.py's ensure_arm32_xlate: clang -O2, reused while its inputs match)"""
     exe = workdir / ('arm32_xlate.exe' if WINDOWS else 'arm32_xlate')
-    srcs = [REPO / 'dm/tools/arm32_xlate.c', REPO / 'dm/tools/arm32_thumb.py', REPO / 'dm/host/arm32.h']
+    srcs = [REPO / 'dm/tools/arm32_xlate.c', REPO / 'dm/tools/arm32_thumb.py', REPO / 'dm/tools/arm32_asm.py', REPO / 'dm/host/arm32.h']
     h = hashlib.sha256()
     for p in srcs: part(h, p.name, p.read_bytes())
     key, kf = h.hexdigest(), workdir / 'arm32_xlate.key'
@@ -258,9 +260,10 @@ def rewrite_keys(src, g, pack=None):
     their place, the current key (ROWS), then the v1 key with the profile's game.tsv, then the v1 key with pack/game.tsv when pack names a pack folder that has
     one whose build rows are the profile's (the same rule as the launcher's RewriteKey.keys)"""
     if is_arm32_profile(g):
-        # The translator's key (upstream's fingerprint: the two tools and the host ABI header, the module, the profile's build rows); the suffix keeps the key format the launcher parses
+        # The translator's key (upstream's fingerprint: the tools and the host ABI header, the module, the profile's build rows); the suffix keeps the key format the launcher parses
         h = hashlib.sha256()
-        for name, p in (('arm32_xlate.c', REPO / 'dm/tools/arm32_xlate.c'), ('arm32_thumb.py', REPO / 'dm/tools/arm32_thumb.py'), ('arm32.h', REPO / 'dm/host/arm32.h')):
+        for name, p in (('arm32_xlate.c', REPO / 'dm/tools/arm32_xlate.c'), ('arm32_thumb.py', REPO / 'dm/tools/arm32_thumb.py'),
+                        ('arm32_asm.py', REPO / 'dm/tools/arm32_asm.py'), ('arm32.h', REPO / 'dm/host/arm32.h')):
             part(h, name, p.read_bytes())
         part(h, src.name, src.read_bytes())
         part(h, ROWS, build_rows((g.dir / 'game.tsv').read_bytes()))
@@ -547,8 +550,6 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
     in_process: each in this process (run_in_process) with one worker, one module after the other"""
     env = child_env(DM_GAME=g.id, DM_REWRITE_J=str(max(1, (os.cpu_count() or 4) // max(1, len(srcs)))))
     arm32 = is_arm32_profile(g)
-    if arm32 and in_process and any(not m.startswith('nro') for m in srcs):
-        raise Error(f'{g.id}: a 32-bit ARM profile is translated by the compiled arm32_xlate tool, which this in-process packer cannot start: make the pack on a PC')
     xlate = None   # the compiled translator, built on first use (ensure_arm32_xlate)
     todo = {}
     for m, src in srcs.items():
@@ -575,10 +576,20 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
             print(f'  {m}: rewriting {src} (in process)', flush=True)
             t0 = time.monotonic()
             width = 1000 * size[m] // total
-            rc = run_in_process(REPO / 'dm/tools/patch_nso.py', [str(files[m]), staging(out, m), m, '--target', 'android'], {'DM_GAME': g.id, 'DM_REWRITE_J': '1'}, out / f'rewrite_{m}.log', (base, width))
+            log = out / f'rewrite_{m}.log'
+            if arm32 and not m.startswith('nro'):
+                # the translator as a library: the phone may not start programs. arm32_thumb.py loads it (ctypes) and
+                # assembles the Thumb records itself; the C translator's messages go to the same log
+                staging(out, m).mkdir(parents=True, exist_ok=True)
+                rc = run_in_process(REPO / 'dm/tools/arm32_thumb.py', [ARM32_LIB, str(files[m]), str(staging(out, m) / m)],
+                                    {'DM_GAME': g.id, 'ARM32_XLATE_LOG': str(log)}, log, (base, width))
+                if not rc and (missing := [f'{m}.{e}' for e in ARM32_OUTPUT_EXTS if not (staging(out, m) / f'{m}.{e}').is_file()]):
+                    raise Error(f'arm32_xlate finished without expected outputs for {m}: {", ".join(missing)}')
+            else:
+                rc = run_in_process(REPO / 'dm/tools/patch_nso.py', [str(files[m]), staging(out, m), m, '--target', 'android'], {'DM_GAME': g.id, 'DM_REWRITE_J': '1'}, log, (base, width))
             if rc:
-                tail = (out / f'rewrite_{m}.log').read_text(errors='replace').splitlines()[-20:]
-                raise Error(f'patch_nso.py exit code {rc} on {m}:\n' + '\n'.join(tail))
+                tail = log.read_text(errors='replace').splitlines()[-20:]
+                raise Error(f'{("arm32_thumb.py/arm32_xlate" if arm32 and not m.startswith("nro") else "patch_nso.py")} exit code {rc} on {m}:\n' + '\n'.join(tail))
             swap_in(out, m, key)
             base += width
             print(f'  {m}: done ({time.monotonic() - t0:.1f} s)', flush=True)

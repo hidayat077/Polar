@@ -1,10 +1,12 @@
 """Follow ARM BLX-immediate calls into Thumb code. Normalize ordinary Thumb
 instructions to ARM for arm32_xlate, keeping the original PCs for interworking."""
+import os
 import re
 import struct
 import subprocess
 import sys
 
+import arm32_asm
 import capstone
 import nso
 
@@ -99,26 +101,40 @@ def lower(width, m, op):
 
 
 def records(seen):
-    lines = ['.syntax unified', '.arm', '.text']
+    """The translator's (PC, operation, operand, ARM word) records, 16 bytes each, in PC order.
+    Each normalized instruction is assembled to its ARM word here (arm32_asm), not by clang:
+    the phone's in-process packer cannot start a program."""
+    out = bytearray()
     for pc, insn in sorted(seen.items()):
         kind, arg, code = lower(*insn)
         for word in (code if isinstance(code, list) else [code]):
-            lines.append(f'.long {pc}, {kind}, {arg}')
-            lines.append(f'.long {word}' if isinstance(word, int) else word)
-    # The assembler input has no symbols or relocations. Read the ELF32 .text section.
-    elf = subprocess.run(['clang', '-target', 'armv7-none-eabi', '-march=armv8-a', '-mfpu=neon-fp-armv8',
-                        '-x', 'assembler', '-c', '-o', '-', '-'], input='\n'.join(lines).encode(), stdout=subprocess.PIPE, check=True).stdout
-    off, = struct.unpack_from('<I', elf, 32)
-    size, count = struct.unpack_from('<HH', elf, 46)
-    for i in range(count):
-        _, typ, flags, _, start, length = struct.unpack_from('<6I', elf, off + i * size)
-        if typ == 1 and flags & 4:
-            if length != (len(lines) - 3) * 8: raise ValueError('unexpected Thumb record length')
-            return elf[start:start + length]
-    raise ValueError('no executable Thumb records')
+            w = word if isinstance(word, int) else arm32_asm.assemble(word)
+            out += struct.pack('<4I', pc, kind, arg, w)
+    return bytes(out)
 
 
 if __name__ == '__main__':
     mod = nso.read(sys.argv[2])
     seen = decode(mod.image[:mod.text_end])
-    subprocess.run([sys.argv[1], *sys.argv[2:], '--thumb'], input=records(seen) if seen else b'', check=True)
+    recs = records(seen) if seen else b''
+    target = sys.argv[1]
+    if target.endswith(('.so', '.dylib')):   # the translator as a library (the phone's in-process packer: android/ONDEVICE.md)
+        import ctypes
+        try:
+            lib = ctypes.CDLL(target)
+        except OSError as e:   # not in the APK (an old install) or the wrong ABI
+            sys.exit(f'{target}: {e}')
+        fn = lib.arm32_xlate_nso   # int arm32_xlate_nso(const char *in, const char *out_prefix, int thumb, const uint8_t *recs, size_t len)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int
+        log, saved = os.environ.get('ARM32_XLATE_LOG'), None   # the C translator writes to stderr: the pack's log file gets it
+        if log:
+            fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            saved = os.dup(2); os.dup2(fd, 2); os.close(fd)
+        try:
+            rc = fn(os.fsencode(sys.argv[2]), os.fsencode(sys.argv[3]), 1 if seen else 0, recs, len(recs))
+        finally:
+            if saved is not None:
+                sys.stderr.flush(); os.dup2(saved, 2); os.close(saved)
+        sys.exit(rc)
+    subprocess.run([target, *sys.argv[2:], '--thumb'], input=recs, check=True)

@@ -32,5 +32,5 @@ The bulk of the shaders live in VFS3 archives in `data.vfs` as PACK assets (a le
 
 - Combat and later scenes are unvalidated (upstream played only the opening to Motorville; the Android runs reached gameplay and cutscenes, 2026-12-18).
 - Only the Turnip driver is measured (v27.0.0-R3); the stock Adreno driver is untested.
-- iOS embedding of translated modules is not ported (the loader refuses them there with a clear message), and the phone's in-process packer cannot translate (the translator is a compiled tool): PC packs only.
+- iOS embedding of translated modules is not ported (the loader refuses them there with a clear message). Prepare on the phone works: the in-process packer calls the translator as a library (`libarm32_xlate.so`, `arm32_xlate_nso`) and assembles the Thumb records in Python (`arm32_asm.py`), so no PC and no clang are needed.
 - Host-side direct calls to the guest's `DestroySystemEvent` (audren, the movie codec) are still 64-bit-shaped here; upstream routes its wrapper through `arm32_call`. The movies play on device despite it.
