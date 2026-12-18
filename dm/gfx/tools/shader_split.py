@@ -4181,6 +4181,173 @@ def unreadable_why(e, name):
     why = str(e).removeprefix('[RED] ') if isinstance(e, SystemExit) else f'{type(e).__name__}: {e}'
     return why if why.lstrip('/').startswith(name.lstrip('/')) else f'{name}: {why}'   # most red lines name the file already
 
+VFS2 = b'VFS2'
+VFS2_MAX = 16 << 20   # single GLSLC output upper bound; keeps corrupt/fuzz length prefixes within fuzzlib's allocation cap
+_VFS2_INV = bytes(range(255, -1, -1))
+
+
+def zstd_block(data, size):
+    """Decode one Zstandard frame bounded by its exact raw size, including frames without a content size."""
+    zstd = zstd_mod()
+    if size < 0:
+        raise zstd.ZstdError(f'negative zstd block size {size}')
+    z = zstd.ZstdDecompressor()
+    out = z.decompress(data, max_length=size + 1)
+    if not z.eof or z.unused_data or len(out) != size:
+        raise zstd.ZstdError(f'the frame does not end at its {size:#x} raw bytes')
+    return out
+
+
+def vfs_pack(data, mode, label):
+    """VFS3 PACK assets use a length prefix and a zstd 0.4 frame, predating the standard format (a frame today's zstd decoder refuses).
+    Decoded through libzstd's ZSTDv04_decompress when the library has it, else the zstd tool (a build with legacy support decodes it)."""
+    if mode == 0: return bytes(data)
+    if mode != 3 or data[4:8] != b'\x24\xb5\x2f\xfd':
+        red(f'{label}: unsupported VFS pack encoding {mode}')
+    size, = field(data, '<I', 0, label)
+    if not 0 < size <= 128 << 20: red(f'{label}: invalid VFS pack length {size}')
+    import ctypes
+    import ctypes.util
+    try:
+        lib = ctypes.CDLL(ctypes.util.find_library('zstd') or 'libzstd.dylib')
+        decode = lib.ZSTDv04_decompress
+    except (OSError, AttributeError):
+        decode = None
+    if decode is not None:
+        decode.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t)
+        decode.restype = ctypes.c_size_t
+        out = bytearray(size)
+        if decode(ctypes.byref(ctypes.c_char.from_buffer(out)), size, bytes(data[4:]), len(data) - 4) != size:
+            red(f'{label}: failed to decode {size} bytes of zstd v0.4')
+        return out
+    import shutil
+    tool = shutil.which('zstd')
+    if tool:   # no legacy symbol in the system libzstd: the tool decodes v0.4 when it was built with legacy support
+        r = subprocess.run([tool, '-d', '-c', '-q'], input=bytes(data[4:]), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r.returncode == 0 and len(r.stdout) == size: return r.stdout
+    red(f'{label}: decoding zstd v0.4 needs a zstd with legacy support (a libzstd built with it, or a zstd tool: on macOS brew install zstd)')
+
+
+def vfs2_shaders(d, label):
+    """Cornfox & Bros. VFS2 archive (Oceanhorn: Monster of Uncharted Seas data.vfs): 'VFS2', u32 ndir, ndir × 20-byte directory records ({hash, idx, parent, first_sub, first_file}),
+    u32 nfile, nfile × 24-byte file records ({hash, idx, flags, dir_idx, offset, stored_size}), u32 names_off (0 = omitted), then payload data from data_start (data_start + offset).
+    Optional tail at names_off: u32 nfile + length-prefixed UTF-8 file names, u32 ndir + directory names. Per-file mode (flags & 7): 0 raw, 1 bitwise-NOT (^ 0xff),
+    2 u32 inflated length + zlib stream. Every indexed entry's bounds and encoding are validated; entries whose payload opens with GLSLC_MAGIC are decoded and read by glslc_shaders.
+    Level-5's early VFS3 (Ni no Kuni) is the same tables with a payload alignment in the header and 16-byte aligned data; its .pac entries hold PACK assets (vfs_pack)."""
+    # Early VFS3 adds a payload alignment before the VFS2 directory table.
+    v3 = d[:4] == b'VFS3'
+    start = 8 if v3 else 4
+    if len(d) < start + 12 or (not v3 and d[:4] != VFS2): red(f'{label}: truncated VFS2 header ({len(d)} bytes)')
+    with memoryview(d) as mv:
+        align = field(mv, '<I', 4, label)[0] if v3 else 1
+        if align not in (1, 16, 32): red(f'{label}: invalid VFS alignment {align}')
+        ndir, = field(mv, '<I', start, f'{label} VFS2 header')
+        if ndir > (len(mv) - start - 12) // 20: red(f'{label}: VFS2 directory table ({ndir} entries) lies outside the {len(mv):#x} bytes there are')
+        file_count_at = start + 4 + ndir * 20
+        nfile, = field(mv, '<I', file_count_at, f'{label} VFS2 file count')
+        file_off = file_count_at + 4
+        if nfile > (len(mv) - file_off - 4) // 24: red(f'{label}: VFS2 file table ({nfile} entries) lies outside the {len(mv):#x} bytes there are')
+        # Both VFS3 layouts use 16-byte alignment. Identify 40-byte records by the
+        # 64-bit pointer after them and the matching count at the name table.
+        wide_at = file_off + nfile * 40
+        wide = False
+        if v3 and wide_at + 8 <= len(mv):
+            ptr, = struct.unpack_from('<Q', mv, wide_at)
+            wide = wide_at + 8 <= ptr <= len(mv) - 4 and struct.unpack_from('<I', mv, ptr)[0] == nfile
+        names_off_at = wide_at if wide else file_off + nfile * 24
+        names_off, = field(mv, '<Q' if wide else '<I', names_off_at, f'{label} VFS name table offset')
+        data_start = (names_off_at + (8 if wide else 4) + align - 1) & -align
+        data_end = names_off if names_off else len(mv)
+        if names_off and not data_start <= names_off <= len(mv):
+            red(f'{label}: VFS2 name table offset {names_off:#x} lies outside [{data_start:#x}, {len(mv):#x}]')
+        parents = [struct.unpack_from('<i', mv, start + 4 + i * 20 + 8)[0] for i in range(ndir)]
+        for i, p in enumerate(parents):
+            if p < -1 or p >= ndir: red(f'{label}: VFS2 directory {i} has out-of-range parent {p}')
+        fnames, dnames = None, None
+        if names_off:
+            tpos = names_off
+            nf, = field(mv, '<I', tpos, f'{label} VFS2 file name count'); tpos += 4
+            if nf != nfile: red(f'{label}: VFS2 file name count {nf} does not match file count {nfile}')
+            fnames = []
+            for i in range(nf):
+                ln, = field(mv, '<I', tpos, f'{label} VFS2 file name #{i} length'); tpos += 4
+                if ln > len(mv) - tpos: red(f'{label}: VFS2 file name #{i} ({ln:#x} bytes at {tpos:#x}) lies outside the {len(mv):#x} bytes there are')
+                fnames.append(bytes(mv[tpos:tpos + ln]).decode('utf-8', 'replace')); tpos += ln
+            nd, = field(mv, '<I', tpos, f'{label} VFS2 directory name count'); tpos += 4
+            if nd != ndir: red(f'{label}: VFS2 directory name count {nd} does not match directory count {ndir}')
+            dnames = []
+            for i in range(nd):
+                ln, = field(mv, '<I', tpos, f'{label} VFS2 directory name #{i} length'); tpos += 4
+                if ln > len(mv) - tpos: red(f'{label}: VFS2 directory name #{i} ({ln:#x} bytes at {tpos:#x}) lies outside the {len(mv):#x} bytes there are')
+                dnames.append(bytes(mv[tpos:tpos + ln]).decode('utf-8', 'replace')); tpos += ln
+        dir_cache = {}
+        def dir_path(idx, names):
+            if idx in dir_cache: return dir_cache[idx]
+            parts, cur, seen = [], idx, set()
+            while cur >= 0:
+                if cur in seen: red(f'{label}: VFS2 directory parent cycle at {cur}')
+                seen.add(cur)
+                if names[cur]: parts.append(names[cur])
+                cur = parents[cur]
+            res = '/'.join(reversed(parts))
+            dir_cache[idx] = res
+            return res
+        found = []
+        data_span = data_end - data_start
+        for i, record in enumerate(struct.iter_unpack('<QQQ4I' if wide else '<6I', mv[file_off:names_off_at])):
+            if wide: off, sz, raw, _, _, flg, dir_idx = record
+            else: _, _, flg, dir_idx, off, sz = record
+            if ndir and dir_idx >= ndir: red(f'{label}: VFS2 entry #{i} names directory {dir_idx} of {ndir}')
+            if fnames is not None and dnames is not None:
+                dn = dir_path(dir_idx, dnames) if ndir else ''
+                where = f'{dn}/{fnames[i]}' if dn else fnames[i]
+            else:
+                where = f'#{i}'
+            if off > data_span or sz > data_span - off:
+                red(f'{label}: VFS2 entry {where} ({sz:#x} bytes at {off:#x}) lies outside the {data_span:#x}-byte data section')
+            at, mode = data_start + off, flg & 7
+            if wide:
+                if not where.lower().endswith(('.vs', '.ps', '.gs', '.cs', '.cache')): continue
+                if not 0 < raw <= 128 << 20: red(f'{label}/{where}: invalid VFS3 decoded length {raw}')
+                if mode == 0 and sz == raw:
+                    body = bytes(mv[at:at + sz])
+                elif mode == 3:
+                    with mv[at:at + sz] as frame:
+                        try: body = zstd_block(frame, raw)
+                        except zstd_mod().ZstdError as e: red(f'{label}/{where}: invalid VFS3 zstd frame ({e})')
+                else: red(f'{label}/{where}: invalid VFS3 encoding {mode} or stored length {sz}')
+                found.extend(glslc_shaders(body, f'{label}/{where}'))
+                continue
+            if v3:
+                if not where.endswith('.pac'): continue
+                body = vfs_pack(mv[at:at + sz], mode, f'{label}/{where}')
+                found.extend(glslc_shaders(body, f'{label}/{where}', need=False))
+                continue
+            if mode == 0:
+                if sz < 0x48 or mv[at:at + 4] != GLSLC_MAGIC: continue
+                body = bytes(mv[at:at + sz])
+            elif mode == 1:
+                if sz < 0x48 or bytes(mv[at:at + 4]).translate(_VFS2_INV) != GLSLC_MAGIC: continue
+                body = bytes(mv[at:at + sz]).translate(_VFS2_INV)
+            elif mode == 2:
+                if sz < 6: red(f'{label}: VFS2 compressed entry {where} is shorter than its 4-byte length and zlib header ({sz} bytes)')
+                ulen, = struct.unpack_from('<I', mv, at)
+                try: head = zlib.decompressobj().decompress(mv[at + 4:at + min(sz, 4 + 4096)], 4)
+                except zlib.error as e: red(f'{label}: VFS2 entry {where} has an invalid zlib stream: {e}')
+                if head != GLSLC_MAGIC: continue
+                if not 0x760 < ulen <= VFS2_MAX:
+                    red(f'{label}: VFS2 shader entry {where} declares {ulen:#x} inflated bytes (outside (0x760, {VFS2_MAX:#x}])')
+                z = zlib.decompressobj()
+                try: body = z.decompress(mv[at + 4:at + sz], ulen + 1)
+                except zlib.error as e: red(f'{label}: VFS2 shader entry {where} failed to inflate: {e}')
+                if not z.eof or z.unused_data or len(body) != ulen:
+                    red(f'{label}: VFS2 shader entry {where} inflated to {len(body)} bytes (expected {ulen}, eof={z.eof}, trailing={len(z.unused_data)})')
+            else:
+                red(f'{label}: VFS2 entry {where} uses unsupported encoding mode {mode} (flags {flg:#x})')
+            found.extend(glslc_shaders(body, f'{label}/{where}', need=True))
+    return found
+
+
 def scan_file(args):
     """→ (relative path, {key: …}, pairs, extra); extra = this file's Unity type trees, 'defer' (no type tree, scanned again in the second pass), or ('unreadable', why).
     A file no reader can read (a format revision the reader does not know: its red line, or the exception it raised) is left out, and the split goes on: one such
@@ -4300,6 +4467,16 @@ def scan_file_in(args):
     if head[:4] == RFRM:   # a Retro Studios form or pack (rfrm_shaders)
         from romfs import mmap   # mapped, not read: Metroid Prime 4's packs reach 3.9 GB and only their MTRL resources are looked at
         with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d: found += rfrm_shaders(d, '/' + rel)
+        return rel, uniq_keys(found), var_pairs(found), trees
+    if head[:4] in (VFS2, b'VFS3'):   # Level-5 / Cornfox VFS archives: the modern VFS3 (vfs3.py) or the early VFS3 layout that extends VFS2 (vfs2_shaders)
+        from romfs import mmap
+        import vfs3
+        with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+            if head.startswith(vfs3.HEADER):
+                for member, body in vfs3.shader_members(d, '/' + rel):
+                    found.extend(glslc_shaders(body, f'/{rel}{member}'))
+            else:
+                found += vfs2_shaders(d, '/' + rel)
         return rel, uniq_keys(found), var_pairs(found), trees
     if head[:4] == b'BERG':   # Snowdrop's SDF data slices: shader objects in individual compressed records
         with open(path, 'rb') as f: found += snowdrop_shaders(f.read(), '/' + rel)
