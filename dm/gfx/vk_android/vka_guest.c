@@ -401,6 +401,7 @@ static void guest_vkDestroySurfaceKHR(VkInstance i, VkSurfaceKHR h, const VkAllo
 }
 
 static VkResult guest_vkCreateSwapchainKHR(VkDevice d, const VkSwapchainCreateInfoKHR *ci, const VkAllocationCallbacks *a, VkSwapchainKHR *out) {
+    { static int told; if (told++ < 4) VLOG("guest vkCreateSwapchainKHR entry: sType %u minImages %u format %u colorspace %u extent %ux%u layers %u usage 0x%x transform 0x%x alpha %u mode %u", ci->sType, ci->minImageCount, ci->imageFormat, ci->imageColorSpace, ci->imageExtent.width, ci->imageExtent.height, ci->imageArrayLayers, ci->imageUsage, ci->preTransform, ci->compositeAlpha, ci->presentMode); }
     pthread_mutex_lock(&present_mu);
     GSurf *g = surf_of(ci->surface);
     GSwap *s = g && ci->minImageCount && ci->minImageCount <= GMAX ? calloc(1, sizeof *s) : NULL;
@@ -490,6 +491,7 @@ static VkResult guest_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice
         if (win) {
             r = real_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d, g->real, out);
             uint32_t real_min_images = r == VK_SUCCESS && out ? out->minImageCount : 0, real_max_images = r == VK_SUCCESS && out ? out->maxImageCount : 0;
+            uint32_t real_alpha = r == VK_SUCCESS && out ? out->supportedCompositeAlpha : 0;
             // Super Mario Galaxy (Hagi) asserts INHERIT is listed before creating its swapchain; the real swapchain stays IDENTITY (swap_window).
             int galaxy = r == VK_SUCCESS && out && DM_GAME_PROGRAM_ID == 0x010099C022B96000ull;
             if (r == VK_SUCCESS && out && ((out->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) || galaxy)) {
@@ -503,9 +505,11 @@ static VkResult guest_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice
                     // Hagi's swapchain chooser requires its wanted image count (2) and extent (1920x1080) inside the reported ranges, with no fallback for the count: Android surfaces commonly report a higher minImageCount and min=max=window extent (2400x1080 here), where the Mac caps report 2..4 and 1x1..1920x1080.
                     out->minImageCount = 2; out->maxImageCount = 4;
                     out->minImageExtent = (VkExtent2D){1, 1}; out->maxImageExtent = (VkExtent2D){1920, 1080};
+                    // The chooser also bit-tests the wanted composite alpha (OPAQUE) against the reported set; the real swapchain creation below already coerces to a supported alpha.
+                    out->supportedCompositeAlpha |= VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
                 }
             }
-            if (r == VK_SUCCESS && out) { static int told; if (told++ < 8) VLOG("guest surface caps: game %s supportedTransforms 0x%x currentTransform 0x%x extent %ux%u images %u..%u (real %u..%u) imageExtent %ux%u..%ux%u", DM_GAME_ID, out->supportedTransforms, out->currentTransform, out->currentExtent.width, out->currentExtent.height, out->minImageCount, out->maxImageCount, real_min_images, real_max_images, out->minImageExtent.width, out->minImageExtent.height, out->maxImageExtent.width, out->maxImageExtent.height); }
+            if (r == VK_SUCCESS && out) { static int told; if (told++ < 8) VLOG("guest surface caps: game %s supportedTransforms 0x%x currentTransform 0x%x extent %ux%u images %u..%u (real %u..%u) imageExtent %ux%u..%ux%u alpha 0x%x (real 0x%x) usage 0x%x", DM_GAME_ID, out->supportedTransforms, out->currentTransform, out->currentExtent.width, out->currentExtent.height, out->minImageCount, out->maxImageCount, real_min_images, real_max_images, out->minImageExtent.width, out->minImageExtent.height, out->maxImageExtent.width, out->maxImageExtent.height, out->supportedCompositeAlpha, real_alpha, out->supportedUsageFlags); }
             vka_guest_end_wsi();
         }
     }
