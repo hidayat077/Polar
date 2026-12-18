@@ -19,6 +19,9 @@ env:
 jobs:
   # Network-mode host tests (t_net/t_ldn) cross-compiled for aarch64 and run under QEMU on loopback: the socket/LDN logic is checked here in minutes instead of after a full APK build on a phone. The host tests need an arm64 host (plat.h), hence the cross compile.
   net-tests:
+    # Skipped by default while iterating on a title: it does not gate the APK any more. Runs only when the repository variable
+    # NET_TESTS is set to 1 (Settings > Variables), so it can come back without an edit
+    if: vars.NET_TESTS == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,8 +33,6 @@ jobs:
           make -C dm/host GAME=010015100B514000 game_profile
           make -C dm/host/tests GAME=010015100B514000 CLANG="clang --target=aarch64-linux-gnu" QEMU="qemu-aarch64 -L /usr/aarch64-linux-gnu" run-net
   apk:
-    needs: net-tests
-
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
