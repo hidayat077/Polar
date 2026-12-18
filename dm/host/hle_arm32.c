@@ -309,11 +309,12 @@ void arm32_svc_dispatch(uint32_t num, arm32_ctx_t *ctx) {
         svc_dispatch((int)num, r, g32_to_host(g[14]));
         g[0] = (uint32_t)r[0];
         return;
-    case 0x15: // CreateTransferMemory(addr [r1], size [r2], perm [r3]) -> r0=res, r1=handle
-        r[1] = g32_to_host(g[1]); r[2] = g[2]; r[3] = g[3];
-        svc_dispatch(0x15, r, g32_to_host(g[14]));
-        g[0] = (uint32_t)r[0]; g[1] = (uint32_t)r[1];
+    case 0x15: { // CreateTransferMemory(addr [r1], size [r2], perm [r3]) -> r0=res, r1=handle
+        // A real handle (hle_thread.c): the 64-bit dispatch has no case for it and used to answer a placeholder success, leaving the caller's r1 (the address it passed) as its "handle"
+        uint32_t h = hle_transfer_memory_create(g32_to_host(g[1]), g[2], g[3]);
+        g[0] = h ? 0 : 0xce01u; g[1] = h;
         return;
+    }
     case 0x18: // WaitSynchronization: r0:r3=timeout, r1=handles*, r2=num -> r0=res, r1=idx
         r[1] = g32_to_host(g[1]); r[2] = g[2]; r[3] = ((uint64_t)g[3] << 32) | g[0];
         svc_dispatch(0x18, r, g32_to_host(g[14]));

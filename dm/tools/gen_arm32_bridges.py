@@ -352,6 +352,13 @@ def main():
         r'(?<![A-Z_])HLE_FORCE\s*\(\s*"([^"]+)"\s*,\s*"(?:[^"\\]|\\.)*"\s*,\s*([^,]+?)\s*,\s*\w+\s*,\s*([^)]*)\)',
         re.S,
     )
+    # HLE_FORCE_BIG: the take-over implementation runs on the big host stack, and what its swforce entry registers is
+    # the generated stub <cname>_bs. The bridge names the mangled symbol as its host function, so the marshaller
+    # calls that stub (which switches the stack and jumps to the implementation), as a 64-bit call would.
+    pat_force_big = re.compile(
+        r'(?<![A-Z_])HLE_FORCE_BIG\s*\(\s*"([^"]+)"\s*,\s*"(?:[^"\\]|\\.)*"\s*,\s*([^,]+?)\s*,\s*\w+\s*,\s*([^)]*)\)',
+        re.S,
+    )
     pat_hle = re.compile(
         r'(?<![A-Z_])HLE\s*\(\s*"([^"]+)"\s*,\s*([^,]+?)\s*,\s*\w+\s*,\s*([^)]*)\)',
         re.S,
@@ -380,6 +387,18 @@ def main():
                 add_entry(mangled, mangled, sig, 1)
                 for v, vchs in arm32_mangled_variants(mangled, params, arg_chs):
                     add_entry(v, mangled, f'{ret_ch}:{"".join(vchs)}', 1)
+            for m in pat_force_big.finditer(txt):
+                mangled, ret_c, params_c = m.group(1), m.group(2), m.group(3)
+                if mangled in SKIP_FORCE:
+                    continue
+                params = parse_params(params_c)
+                if len(params) > 12:
+                    continue
+                ret_ch = classify_ret(ret_c, mangled)
+                arg_chs = [classify_param(p, mangled, i) for i, p in enumerate(params)]
+                if any(a is None for a in arg_chs):
+                    continue
+                add_entry(mangled, mangled, f'{ret_ch}:{"".join(arg_chs)}', 1)
             for m in pat_hle.finditer(txt):
                 mangled, ret_c, params_c = m.group(1), m.group(2), m.group(3)
                 params = parse_params(params_c)

@@ -28,7 +28,7 @@
 #define WAITERS_BIT   0x40000000u
 #define H_CUR_THREAD  0xFFFF8000u
 
-enum { O_FREE, O_THREAD, O_EVENT_R, O_EVENT_W };
+enum { O_FREE, O_THREAD, O_EVENT_R, O_EVENT_W, O_XFER };
 // Service-layer SystemEvent bindings (see hle_bind_system_event): guest SystemEventType address → the write-end handle of its kernel event.
 // An entry lives as long as that handle: CloseHandle on it removes the entry (se_unbind), so a SystemEvent destroyed and created again at the same address gets a new kernel event.
 // Entries used to stay forever: the second bind returned early, the new event was never created and signals went to the closed handle (or to whatever event reused its number).
@@ -1295,6 +1295,8 @@ static int svc_thread_impl(int num, uint64_t *regs) {
             g_h[i].type = O_FREE; g_h[i].obj = NULL;
             t->closed = 1;
             if (t->exited) thr_free(t);
+        } else if (i > 0 && i < MAX_H && g_h[i].type == O_XFER) {
+            free(g_h[i].obj); g_h[i].type = O_FREE; g_h[i].obj = NULL;
         }
         pthread_mutex_unlock(&G);
         regs[0] = 0; return 1;
@@ -1337,6 +1339,15 @@ uint32_t hle_dup_readable_handle(uint32_t h) {   // A second read end of the sam
     if (e) { e->refs++; r = h_new(O_EVENT_R, e); }
     pthread_mutex_unlock(&G);
     return r;
+}
+// A transfer memory handle: the guest range a service would map (CreateTransferMemory). The services this host serves read guest memory in place, so the handle only has to
+// exist, be usable as a kernel handle and close cleanly; its record keeps the range for a later MapTransferMemory.
+typedef struct { uint64_t addr; uint32_t size, perm; } xfer_t;
+uint32_t hle_transfer_memory_create(uint64_t addr, uint32_t size, uint32_t perm) {
+    xfer_t *x = calloc(1, sizeof *x); if (!x) die("transfer memory calloc");
+    *x = (xfer_t){addr, size, perm};
+    pthread_mutex_lock(&G); uint32_t h = h_new(O_XFER, x); pthread_mutex_unlock(&G);
+    return h;
 }
 int hle_signal_event_handle(uint32_t write_end) {   // Signal a host-made kernel event (hle_new_event) by its write end, from any thread; 0 once that end is closed
     pthread_mutex_lock(&G);
