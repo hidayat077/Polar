@@ -188,12 +188,20 @@ HLE_FORCE("_ZN2nn3web11ShowWebPageEPNS0_18WebPageReturnValueERKNS0_14ShowWebPage
 // Octopath Traveler 0 imports the offline HTML page applet too (pages shipped in the game's HTML document NCA, which the host does not extract)
 HLE_FORCE("_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", "offline HTML page applet (cut)", Result, h_web_Offline, void *rv, const void *arg) {
     (void)arg;
-    // No web view on Android, so the page cannot be shown (the screen stays black while the game waits). For a translated 32-bit guest answer as a
-    // page closed at once (exit reason 0, no last URL: OfflineHtmlPageReturnValue { u64 reason; char url[0x1000]; u64 url size }) so the game can go on.
-    // A probe, not the console's consent flow: with the page the user's choice comes back in the last URL (exit reason 3).
+    // No web view on Android, so the page cannot be shown (the screen stays black while the game waits). For a translated 32-bit guest, answer as a
+    // page that ended with a decision (OfflineHtmlPageReturnValue { u64 reason; char url[0x1000]; u64 url size }): Ni no Kuni parses the URL's tail
+    // after 21 bytes ("...pp.htdocs/index.html?" is 21) as a number when the reason is 3 (main+0x7fd920 / main+0xbed528). A probe of those answers,
+    // not the console's consent flow: DM_OFFLINE_PAGE_REASON and DM_OFFLINE_PAGE_NUMBER try other values without a new build.
     if (g_is_arm32 && rv) {
+        const char *es = getenv("DM_OFFLINE_PAGE_REASON"), *en = getenv("DM_OFFLINE_PAGE_NUMBER");
+        uint64_t reason = es ? strtoull(es, NULL, 0) : 3;
+        char url[64];
+        snprintf(url, sizeof url, "012345678901234567890%s", en ? en : "1");
         memset(rv, 0, 8 + 0x1000 + 8);
-        LOG("web::ShowOfflineHtmlPage: no web view on Android; answered as a page closed at once (exit reason 0)");
+        *(uint64_t *)rv = reason;
+        snprintf((char *)rv + 8, 0x1000, "%s", url);
+        *(uint64_t *)((char *)rv + 8 + 0x1000) = strlen(url) + 1;
+        LOG("web::ShowOfflineHtmlPage: no web view on Android; answered as a decided page (exit reason %llu, last URL %s)", (unsigned long long)reason, url);
         return RES_OK;
     }
     (void)rv; LOG("web::ShowOfflineHtmlPage (cut)"); return RES_FAIL;
