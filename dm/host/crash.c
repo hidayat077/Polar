@@ -49,6 +49,12 @@ static void *watchdog_main(void *arg) {
         uint64_t last = atomic_load(&g_watch_last_ns), now = watch_now_ns();
         if (last > now) continue;
         if (atomic_load(&g_watch_hold)) { atomic_store(&g_watch_last_ns, now); continue; }   // suspended: no stall (crash_watch_hold)
+        // DM_THR_DUMP=<seconds>: a thread state dump every that many seconds while the app runs (at most 5), for a run that keeps presenting frames but makes no progress --
+        // the stall dump below never fires then. Same dump as DM_CTL's "dump" (crash_dump_now: what each guest thread waits on)
+        { static _Atomic int every = -2; static uint64_t thr_last; static int thr_n;
+          int ev = atomic_load(&every);
+          if (ev == -2) { const char *e = getenv("DM_THR_DUMP"); ev = e ? atoi(e) : -1; atomic_store(&every, ev); }
+          if (ev > 0 && thr_n < 5 && now - thr_last >= (uint64_t)ev * 1000000000ull && atomic_load(&g_watch_tick) > 0) { thr_last = now; thr_n++; crash_dump_now("DM_THR_DUMP"); } }
         // Second-scale stall (progress has stopped for more than 1 second but has not yet reached the kill threshold): do not exit, dump what each thread is waiting on. When hitting a case of "only one frame every 2 seconds", the 15-second threshold cannot catch it and the log has nothing on what it is waiting for.
         // Dump only after entering a run; at most 3 dumps per process, at least 10 seconds between two dumps (the loading screen and the pause menu also stop ticks, do not let them flood the log)
         { static int dumps; static uint64_t last_dump, dumped_for;
