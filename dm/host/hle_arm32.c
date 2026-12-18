@@ -7,6 +7,8 @@
 #include "arm32.h"
 #include <stdatomic.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
+#include <unistd.h>
 
 int g_is_arm32;
 uint8_t *g_guest32_base;
@@ -188,6 +190,13 @@ static inline uint32_t host_to_g32(uint64_t a) {
     return (uint32_t)a;
 }
 
+// A 32-bit guest word read that cannot fault the host: a Break's message or stack scan may reach an unmapped page or a guard page (the 4 GiB window is reserved
+// PROT_NONE and only parts of it are mapped), and process_vm_readv answers EFAULT there instead of raising SIGSEGV
+static int guest_read32(uint32_t a, uint32_t *w) {
+    struct iovec local = { w, sizeof *w }, remote = { (void *)(g_guest32_base + (uint64_t)a), sizeof *w };
+    return a && process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)sizeof *w;
+}
+
 void arm32_svc_dispatch(uint32_t num, arm32_ctx_t *ctx) {
     uint64_t r[32] = {0};
     uint32_t *g = ctx->r;
@@ -326,7 +335,10 @@ void arm32_svc_dispatch(uint32_t num, arm32_ctx_t *ctx) {
         g[0] = (uint32_t)r[0]; g[1] = (uint32_t)r[1]; g[2] = (uint32_t)(r[1] >> 32);
         return;
     case 0x26: { // Break(reason, ptr, size)
-        uint32_t poff = 0, loff = 0, val = (g[1] && g[2] == 4) ? *(const uint32_t *)arm32_ptr(g[1]) : 0;
+        uint32_t poff = 0, loff = 0, val = 0;
+        if (g[1] && g[2] == 4)
+            guest_read32(g[1], &val);   // the message may be past a guard page too (a broken guest stack): never fault while reporting
+
         const char *pm = arm32_pc_desc(ctx->r[15], &poff), *lm = arm32_pc_desc(ctx->r[14], &loff);
         LOG("arm32 Break at %s+%#x lr=%s+%#x r0=%#x r1=%#x(*=%#x) r2=%#x fp=%#x sp=%#x", pm, poff, lm, loff, g[0], g[1], val, g[2], g[11], g[13]);
         // Walk ARM32 stack up to next 64 KiB boundary (never cross stack top guard page)
@@ -335,7 +347,7 @@ void arm32_svc_dispatch(uint32_t num, arm32_ctx_t *ctx) {
         if (sp_lim - sp > 0x400) sp_lim = sp + 0x400;
         for (uint32_t a = sp; a + 4 <= sp_lim && pos < 440; a += 4) {
             if (a < ARM32_MOD_START || a >= ARM32_HEAP_START + ARM32_HEAP_SIZE) break;
-            uint32_t w = *(const uint32_t *)arm32_ptr(a);
+            uint32_t w; if (!guest_read32(a, &w)) continue;   // the stack top is a guard page (Ni no Kuni's 128 KiB thread stacks): skip what is not readable
             uint32_t moff = 0; const char *mn = arm32_pc_desc(w, &moff);
             if (mn && mn[0] != '?') pos += snprintf(bt + pos, sizeof bt - (size_t)pos, " [+0x%x]%s+%#x", a - sp, mn, moff);
         }
