@@ -3936,10 +3936,12 @@ int nvn_host_write_texture(const void *nvntex, const void *src, int w, int h, si
 }
 // Diagnostic (a movie frame's path to the screen): read texels back through the same layout mtl_read_texels takes them from -- the GPU image when the
 // GPU owns it (so a stale upload shows as the old content), guest storage otherwise. w / h texels from (0, 0), row = dst's pitch in bytes.
-int nvn_host_read_texture(const void *nvntex, uint8_t *dst, int w, int h, size_t row) {
+// state (out): mtl_tex_state's view of the image the texture maps to.
+int nvn_host_read_texture(const void *nvntex, uint8_t *dst, int w, int h, size_t row, unsigned *state) {
     const tex_t *t = nvntex;
     uint32_t mg = 0;
     if (!t || (uintptr_t)t & 7 || plat_mem_read((uint64_t)(uintptr_t)t, &mg, 4) || t->magic != MAGIC('T', 'E', 'X', 0)) return -1;
+    if (state) *state = mtl_tex_state(t->serial);
     NVNcopyRegion r = {0, 0, 0, w, h, 1};
     read_texels(t, NULL, &r, dst, (ptrdiff_t)row, 0);
     return 0;

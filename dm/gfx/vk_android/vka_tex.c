@@ -3574,6 +3574,14 @@ int mtl_tex_gpu_owned(uint64_t serial) {   // hle_nvn.c nvn_ft_poll: the GPU has
 unsigned mtl_cpu_tex_count(void) {   // live images whose content follows their storage
     pthread_mutex_lock(&g_tmu); unsigned n = 0; for (int i = 0; i < g_nlive; i++) n += g_live[i]->track && !g_live[i]->gpu_owned; pthread_mutex_unlock(&g_tmu); return n;
 }
+unsigned mtl_tex_state(uint64_t serial) {   // Diagnostic (hle_nvn.c nvn_host_read_texture): what the image a host-written texture maps to is now
+    pthread_mutex_lock(&g_tmu);
+    smap_ent *e = map_get(serial);
+    unsigned s = 0x100;   // no image yet
+    if (e && e->im) s = (e->im->gpu_owned ? 1u : 0u) | (img_pool_dead(e->im) ? 2u : 0u) | (e->im->track ? 4u : 0u) | ((unsigned)e->im->mode << 8);
+    pthread_mutex_unlock(&g_tmu);
+    return s;
+}
 void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads) { if (uploads) *uploads = g_st_up[ST_TRACK] + g_st_up[ST_FILL] + g_st_up[ST_SPARSE]; if (reuploads) *reuploads = g_reup; }
 // The CPU wrote the texture's storage: uploaded at its first use, or again at the next submission unless the GPU has written it since (then the GPU's content wins)
 static uint64_t *g_redo; static int g_nredo, g_redocap;
