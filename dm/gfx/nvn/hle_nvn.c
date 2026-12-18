@@ -2528,6 +2528,7 @@ static int fstep_on(void) { return fps_step_cap() != 0; }   // the host decides 
 __attribute__((weak)) int dm_fps_target(void) { const char *e = getenv("DM_FPS_TARGET"); return e ? atoi(e) : DM_GAME_FPS_TARGET; }   // hle_fpslock.c; graphics unit tests have no host
 __attribute__((weak)) int dm_fps_target_gen(void) { return 0; }
 __attribute__((weak)) int dm_fps_lock_floor(void) { return 0; }
+__attribute__((weak)) int dm_fps_cut_active(void) { return 0; }   // loader.c: the runtime 60 fps patch is in effect (the game sets its own present interval)
 static int g_present_cap = -1, g_present_gen;
 static int fps_present_cap(void) {
     if (dm_fps_state) return fps_step_cap();
@@ -2535,7 +2536,10 @@ static int fps_present_cap(void) {
     if (g_present_cap < 0 || gen != g_present_gen) {
         int t = dm_fps_target(), first = g_present_cap < 0; g_present_gen = gen;
         g_present_cap = t > 0 && t <= 60 && 60 % t == 0 ? t : 0;
-        if (g_present_cap && !dm_fps_lock_engine()) {
+        if (g_present_cap && dm_fps_cut_active()) {
+            LOG("[nvn] present interval stays the game's own (runtime frame-rate patch, target %d fps)", g_present_cap);
+            g_present_cap = 0;
+        } else if (g_present_cap && !dm_fps_lock_engine()) {
             if (dm_fps_lock_floor()) LOG("[nvn] present cap %d fps: the game's frame-rate controller holds it (a floor or a step count the host writes, hle_fpslock.c), so presentation follows the interval the game sets", g_present_cap);
             else LOG("[nvn] present cap %d fps not applied: this main has neither a frame step nor an engine frame limit the host writes that fixes the rate, so the game's own present interval stays", g_present_cap);
             g_present_cap = 0;

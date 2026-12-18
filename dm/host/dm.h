@@ -166,6 +166,7 @@ void dm_fs_time(uint64_t *open_ns, uint64_t *read_ns, uint64_t *read_bytes);   /
 int dm_guest_wait_take(uint64_t *total_ns, uint64_t *max_ns, uint64_t *sleep_ns, uint64_t *native_ns, char *what, size_t n);   // this thread's guest waits since its last call: in all, the longest (and what ended it), SleepThread's sleeps, native HLE waits; 0 = not a guest thread (hle_thread.c)
 uint64_t guest_ns(void);              // Guest clock (hle_os.c; does not advance while frozen, guest_clock_freeze)
 uint64_t guest_ticks(void);           // The guest's system counter on that clock: 19.2 MHz, or 31.25 MHz for the Switch 2 (hle_os.c)
+int dm_fps_cut_active(void);          // loader.c: the runtime 60 fps patch is in effect (a 32-bit module's FPS_CUT_MODE timing byte set from fps_target), so the game sets its own present interval
 int dm_detclock_enabled(void);
 void dm_guest_clock_advanced(void);
 void guest_clock_freeze(int on);

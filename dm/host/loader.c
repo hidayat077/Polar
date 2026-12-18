@@ -382,8 +382,23 @@ static void oot_patches_apply(void) {
 // The settings in the state page, written when the game starts (main.c, after host loading): on iOS the loading runs at app launch, before the launcher has set DM_FPS_TARGET and
 // DM_RENDER_SCALE (Launcher.swift), and nothing reads the page before the game runs
 __attribute__((weak)) void dm_fps_step_fold(void) {}   // hle_fpslock.c; tests that link the loader alone have no limiter
+static int g_fps_cut_active;
+int dm_fps_cut_active(void) { return g_fps_cut_active; }
 void dm_fps_state_apply(void) {
     oot_patches_apply();
+    // A 32-bit module's timing page (arm32_xlate's FPS_CUT_MODE, found at the Level-5 frame-interval load): its byte selects the engine's 60 fps interval (1) or its own 30 fps one (0).
+    // These modules have no frame step state page, so this runs before the dm_fps_state check; the game keeps its own present interval either way (hle_nvn.c fps_present_cap)
+    g_fps_cut_active = 0;
+    for (int i = 0; i < g_nmod; i++) {
+        module_t *m = &g_mod[i];
+        if (!m->fps_cut_mode || m->native_fps_blocked) continue;
+        const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET;
+        m->base[m->fps_cut_mode] = (uint8_t)(t == 60);
+        g_fps_cut_active = 1;
+        if (t == 60) LOG("%s: 60 fps patch enabled (%s)", m->name, e ? "DM_FPS_TARGET" : "game profile fps_target");
+        else if (t == 0 || t == 30) LOG("%s: 60 fps patch off; the game's own 30 fps timing kept (%s)", m->name, e ? "DM_FPS_TARGET" : "game profile fps_target");
+        else LOG("[RED] %s: DM_FPS_TARGET=%s: the runtime frame-rate patch supports 0, 30 or 60 fps; keeping the game's timing", m->name, e);
+    }
     if (!dm_fps_state) return;
     const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET;
     if (t != 0 && t != 30 && t != 60) { LOG("[RED] DM_FPS_TARGET=%s: must be 0, 30 or 60; using the game's own frame step", e); t = 0; }

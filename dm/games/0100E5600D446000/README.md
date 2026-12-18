@@ -4,7 +4,7 @@ Switch 1.0.2 (v131072), SDK 9.3.1. Level-5 / Engine Software; the Switch build i
 
 ## Android status
 
-Bring-up (see `readiness.tsv`): the host runtime, pack-time translation and VFS3 shader reader are integrated, but **no Android device run yet** (2026-12-18). Upstream on an Apple M4 Pro played the opening movies and the title sequence at 1280×720 and 60.0 fps, and New Game on Normal reached Motorville, standing outside the shop at a measured 60.0 fps over two 300-frame windows with no red diagnostics; the stock baseline there was 30.0 fps. Combat, later scenes and iOS were not validated upstream (final iOS packages skipped). Here the timing is the stock 30 fps until the host applies the translator's `FPS_CUT_MODE` byte at start: the loader already validates that layout row, applying it is a later phase.
+Bring-up (see `readiness.tsv`): the host runtime, pack-time translation and VFS3 shader reader are integrated, but **no Android device run yet** (2026-12-18). Upstream on an Apple M4 Pro played the opening movies and the title sequence at 1280×720 and 60.0 fps, and New Game on Normal reached Motorville, standing outside the shop at a measured 60.0 fps over two 300-frame windows with no red diagnostics; the stock baseline there was 30.0 fps. Combat, later scenes and iOS were not validated upstream (final iOS packages skipped). The host applies the translator's `FPS_CUT_MODE` timing byte at start (`loader.c` `dm_fps_state_apply`, from `fps_target`; `DM_FPS_TARGET` overrides it, 0 or 30 keeps the game's own timing), so the engine runs at its 60 fps interval; these modules have no frame-step state page, and the game keeps its own present interval (`hle_nvn.c` `fps_present_cap`).
 
 ## Shaders
 
@@ -24,6 +24,6 @@ The bulk of the shaders live in VFS3 archives in `data.vfs` as PACK assets (a le
 ## Open
 
 - No Android device run yet: the 4 GiB guest-window mapping (`g_guest32_base`), the ELF conversion of `arm32_entry.S`, and the Turnip shader library are all unproven on Android.
-- The 60 fps byte application (above) is a later phase; combat and later scenes are unvalidated upstream.
+- Combat and later scenes are unvalidated upstream (only the opening to Motorville was played).
 - iOS embedding of translated modules is not ported (the loader refuses them there with a clear message), and the phone's in-process packer cannot translate (the translator is a compiled tool): PC packs only.
 - Host-side direct calls to the guest's `DestroySystemEvent` (audren, the movie codec) are still 64-bit-shaped here; upstream routes its wrapper through `arm32_call`. Untested until a device run exercises the movies.
