@@ -7,6 +7,7 @@
 #include <string.h>
 #include "../../gfx/vk_android/vka_gw_opt.h"
 #include "../../gfx/vk_android/vka_tbdr_ckpt.h"
+#include "../../gfx/vk_android/vka_pass_rar.h"
 #include "../../gfx/nvn/nvn_cmdcache.h"
 
 static int fails;
@@ -362,6 +363,27 @@ int main(void) {
         CHECK(nvn_cmdcache_take(&c, 0x100000, NVN_CMDCACHE_MAX_SEG + 1) == NULL, "oversize grant -> NULL");
         CHECK(c.n == 0 && c.bytes == 0, "oversize grant allocates nothing");
         free(c.segs);
+    }
+    {   // Batch 9: live pass attachment-write predicates (vka_pass_rar.h)
+        // depth sample: RAR when nothing wrote depth/stencil, even with colour written (the 7-MRT BasePass case)
+        CHECK(vka_pass_inpass_is_raw(2, 1, 0, 0) == 0, "depth sample with only colour written is RAR (no split)");
+        CHECK(vka_pass_inpass_is_raw(2, 0, 0, 0) == 0, "depth sample with nothing written is RAR");
+        CHECK(vka_pass_inpass_is_raw(2, 0, 1, 0) == 1, "depth sample after depth write is RAW");
+        CHECK(vka_pass_inpass_is_raw(2, 0, 0, 1) == 1, "depth sample after stencil write is RAW");
+        CHECK(vka_pass_inpass_is_raw(2, 1, 1, 1) == 1, "depth sample after depth/stencil write is RAW");
+        // colour sample: RAW only when a colour target was written
+        CHECK(vka_pass_inpass_is_raw(1, 0, 0, 0) == 0, "colour sample with no colour write is RAR");
+        CHECK(vka_pass_inpass_is_raw(1, 0, 1, 1) == 0, "colour sample with only depth/stencil written is RAR");
+        CHECK(vka_pass_inpass_is_raw(1, 1, 0, 0) == 1, "colour sample after colour write is RAW");
+        CHECK(vka_pass_inpass_is_raw(0, 1, 1, 1) == 0, "not a pass attachment is never RAW");
+
+        // depth split predicate: false-positive RAR split removed, genuine RAW and WAR kept
+        CHECK(vka_pass_depth_hazard(1, 1, 0, 0, 0, 0) == 0, "ds sampled + rt_cont + no depth write is RAR (no split)");
+        CHECK(vka_pass_depth_hazard(1, 1, 0, 0, 1, 0) == 1, "ds sampled + rt_cont + depth wrote is RAW (split)");
+        CHECK(vka_pass_depth_hazard(1, 1, 0, 0, 0, 1) == 1, "ds sampled + rt_cont + stencil wrote is RAW (split)");
+        CHECK(vka_pass_depth_hazard(0, 0, 1, 1, 0, 0) == 1, "depth write after the pass sampled depth is WAR (split)");
+        CHECK(vka_pass_depth_hazard(1, 0, 0, 0, 1, 1) == 0, "ds sampled without rt_cont is not a split");
+        CHECK(vka_pass_depth_hazard(0, 1, 0, 1, 0, 0) == 0, "no sample and no write is not a split");
     }
     printf("t_android_gw_opt: %d failures\n", fails);
     return fails != 0;

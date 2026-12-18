@@ -17,6 +17,7 @@ static void fbl_pass_begin(void);
 #include "vka_prepass.h"
 #include "vka_wbfollow.h"
 #include "vka_gpl_stats.h"
+#include "vka_pass_rar.h"
 #include <math.h>
 #include <stdio.h>
 #include <stddef.h>
@@ -115,7 +116,7 @@ static uint8_t g_wk_rsig_ok[VKA_NSTAGE];   // 1 = rsig0/rsig1 describe the stage
 static uint32_t g_wk_ntex[VKA_NSTAGE];   // TEX/IMG/TBUF records with tid; UINT32_MAX when the walk refused (n < 0)
 static uint8_t g_wk_has_tbuf[VKA_NSTAGE];   // any TEX buffer texture or TBUF binding in the stage
 static uint64_t g_side_tick;   // LRU tick shared by the 4-slot side-memos below
-static struct { uint64_t tick, sig0, sig1, tgen, rp; uint32_t ntex; uint8_t valid; } g_ds_memo[VKA_NSTAGE][4], g_bh_memo[VKA_NSTAGE][4];   // depth_sampled / bar_hazard binding-check memos (has_ubo_ind stages)
+static struct { uint64_t tick, sig0, sig1, tgen, rp; uint32_t ntex; uint8_t valid, rwmask; } g_ds_memo[VKA_NSTAGE][4], g_bh_memo[VKA_NSTAGE][4];   // depth_sampled / bar_hazard binding-check memos (has_ubo_ind stages); rwmask: bar_hazard's R.cwrote/dwrote/swrote snapshot (Batch 9)
 static struct { uint64_t tick, sig0, sig1, tgen; uint32_t ntex; const vka_shader *sh; uint8_t valid; } g_tm_memo[VKA_NSTAGE][4];   // tex_masks memo
 static struct { uint64_t tick, sig0, sig1, tgen, fr; uint32_t ntex; uint8_t valid; } g_mi_memo[VKA_NSTAGE][4];   // make_images dry-run memo (no buffer textures, no BC dirty)
 enum { SWM_MAX = 128 };
@@ -653,6 +654,7 @@ static struct {
     int swrite;                                          // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim)
     int bar_pending;                                     // a game barrier came inside the pass and was taken there (vka_rp_game_barrier): the draws after it are checked (bar_hazard)
     int rt_cont, dread;                                  // SET_RT continued the pass; a draw of the pass sampled its depth attachment
+    uint8_t dwrote, swrote, cwrote;                      // Batch 9: the pass wrote/cleared depth, stencil, any colour attachment (live; a sample of a never-written target is RAR, no split)
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, w, h; } ms[8]; int nms;      // 1x colour targets drawn through MSAA shadows (msrt_upgrade) and resolved at pass end
 } R;
@@ -1102,6 +1104,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; g_rpe_setrt++; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
     if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();                             // clears of other targets: done before
     vka_clear_flush(g_cb);   // DM_VK_CLEAR_BAR_COALESCE: clears pc_flush just emitted (deferred) are barriered here, before the pass begins (second flush; the one at the top covers pendings from before this call — both are one load when idle)
+    vka_tbuf_flush_dirty_active(g_cb);   // Batch 9: one batched copy of the active dirty-in-flight buffer-texture copies before the pass opens (outside any pass, no g_tmu/g_mu held)
     VkRenderingAttachmentInfo ca[8], da = {0}, sa; uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 0;
     vka_img *fb_im[9]; uint32_t fb_lv[9]; int nfb = 0;   // the attachments' images and levels (vka_tex_feedback)
     vka_img *s_im[9] = {0}; uint32_t s_lv[9] = {0}, s_nl[9] = {0};   // per colour slot and the depth / stencil target (8): for a classic pass's framebuffer
@@ -1227,6 +1230,10 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         else vka_clear_outside(c);
     }
     if (sp) sp = &sa;
+    // Batch 9: a loadOp CLEAR writes its attachment when the pass begins (RAW for any later sample of it in this pass)
+    for (int i = 0; i < n; i++) if (ca[i].imageView && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) R.cwrote = 1;
+    if (R.df != VK_FORMAT_UNDEFINED && dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) R.dwrote = 1;
+    if (R.sf != VK_FORMAT_UNDEFINED && sp && sa.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) R.swrote = 1;
     {   // TBDR load/store optimizations (dynamic rendering, full render area, single-sample, non-aliased attachments only)
         vka_exec_tbdr_scan();
         vka_pass_hints ph = g_pass_hints;
@@ -1354,7 +1361,13 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
       g_zlog_pass = zl && dp && w >= (uint32_t)zmin && h >= (uint32_t)zmin;
       if (g_zlog_pass && zlog_room()) VLOG("zlog pass %llu begin %ux%ux%u depth serial %llu VkFormat %d %s, %d late clears, %d colour targets, stencil %d, %s", (unsigned long long)vka_n_rp, w, h, layers,
                                            (unsigned long long)rt->depth->serial, R.df, dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "CLEAR" : "LOAD", nlate, n, sp != NULL, R.classic ? "render pass" : "dynamic rendering"); }
-    for (int k = 0; k < nlate; k++) { VkClearAttachment c = {late[k]->asp, late[k]->ci >= 0 ? (uint32_t)late[k]->ci : 0, late[k]->in}; VkClearRect cr = {late[k]->rc, 0, layers}; vk.vkCmdClearAttachments(g_cb, 1, &c, 1, &cr); }
+    for (int k = 0; k < nlate; k++) {
+        VkClearAttachment c = {late[k]->asp, late[k]->ci >= 0 ? (uint32_t)late[k]->ci : 0, late[k]->in}; VkClearRect cr = {late[k]->rc, 0, layers};
+        vk.vkCmdClearAttachments(g_cb, 1, &c, 1, &cr);
+        if (late[k]->ci >= 0 || (late[k]->asp & VK_IMAGE_ASPECT_COLOR_BIT)) R.cwrote = 1;
+        if (late[k]->asp & VK_IMAGE_ASPECT_DEPTH_BIT) R.dwrote = 1;
+        if (late[k]->asp & VK_IMAGE_ASPECT_STENCIL_BIT) R.swrote = 1;
+    }
     PC.n = 0;
     vka_cr_pass_begin();
     return 1;
@@ -1485,6 +1498,9 @@ int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_
     VkClearAttachment ca = {c->asp, ci >= 0 ? (uint32_t)ci : 0, c->in}; VkClearRect cr = {rc, 0, nl};
     vka_oq_pass_end();   // a clear adds no samples on NVN: outside any occlusion query (the next draw begins another)
     vk.vkCmdClearAttachments(g_cb, 1, &ca, 1, &cr);
+    if (c->asp & VK_IMAGE_ASPECT_COLOR_BIT) R.cwrote = 1;
+    if (c->asp & VK_IMAGE_ASPECT_DEPTH_BIT) R.dwrote = 1;
+    if (c->asp & VK_IMAGE_ASPECT_STENCIL_BIT) R.swrote = 1;
     if (c->asp & VK_IMAGE_ASPECT_DEPTH_BIT) { g_zs.ncl++; if (g_zlog_pass && zlog_room()) VLOG("zlog depth clear inside pass %llu: %.6f at %d,%d %ux%u", (unsigned long long)vka_n_rp, c->in.depthStencil.depth, rc.offset.x, rc.offset.y, rc.extent.width, rc.extent.height); }
     return 1;
 }
@@ -3136,6 +3152,7 @@ static int draw_writes(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
 static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
     if (draw_writes(sh, d)) return 2;
     uint64_t tgen = vka_tex_tabpool_gen();
+    uint8_t rwmask = (uint8_t)((R.cwrote ? 1u : 0u) | (R.dwrote ? 2u : 0u) | (R.swrote ? 4u : 0u));   // Batch 9: the memo's pass-write key (a bh 0 cached before a write must not be reused after it)
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st] || (st == 1 && d->rast_discard)) continue;
         if (g_wk.pool[st] & VKA_POOL_READS) return 1;
@@ -3148,7 +3165,7 @@ static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
         int bh_hit = -1;
         for (int k = 0; k < 4; k++) {
             typeof(g_bh_memo[0][0]) *c = &g_bh_memo[st][k];
-            if (c->valid && c->ntex == g_wk_ntex[st] && c->sig0 == g_wk_tsig0[st] && c->sig1 == g_wk_tsig1[st] && c->rp == vka_n_rp && c->tgen == tgen) { bh_hit = k; break; }
+            if (c->valid && c->ntex == g_wk_ntex[st] && c->sig0 == g_wk_tsig0[st] && c->sig1 == g_wk_tsig1[st] && c->rp == vka_n_rp && c->tgen == tgen && c->rwmask == rwmask) { bh_hit = k; break; }
         }
         if (bh_hit >= 0) {
             for (int i = 0; i < g_wk.n[st]; i++) if (r[i].what == VKA_R_IMG || r[i].what == VKA_R_GMEM_MAP || r[i].what == VKA_R_GMEM_LOG) return 4;
@@ -3157,11 +3174,14 @@ static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
         }
         for (int i = 0; i < g_wk.n[st]; i++) {
             if (r[i].what == VKA_R_IMG || r[i].what == VKA_R_GMEM_MAP || r[i].what == VKA_R_GMEM_LOG) return 4;
-            if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass_rec(r[i].tid, r[i].dim)) return 5;
+            if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid) {
+                int ip = vka_tex_id_in_pass_rec(r[i].tid, r[i].dim);
+                if (ip && vka_pass_inpass_is_raw(ip, R.cwrote, R.dwrote, R.swrote)) return 5;
+            }
         }
         typeof(g_bh_memo[0][0]) *c = &g_bh_memo[st][0];
         for (int k = 1; k < 4; k++) if (g_bh_memo[st][k].tick < c->tick) c = &g_bh_memo[st][k];
-        *c = (typeof(*c)){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = tgen, .rp = vka_n_rp, .ntex = g_wk_ntex[st] };
+        *c = (typeof(*c)){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = tgen, .rp = vka_n_rp, .ntex = g_wk_ntex[st], .rwmask = rwmask };
     }
     return 0;
 }
@@ -4201,10 +4221,10 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     int ds_checked = 0, ds_val = 0;
     int same_rt = (R.on && (g_pass_keep || R.df || R.sf)) ? rt_same(rt, has_rt, &R.rt, R.has_rt) : 0;
     if (R.on && (R.df || R.sf) && same_rt) {   // SetRenderTargets of the same targets between a depth write and sampling depth (or sampling depth then writing it)
-        if (R.rt_cont || !R.dread) { ds_checked = 1; ds_val = depth_sampled(sh, d); }
+        if ((R.rt_cont && (R.dwrote || R.swrote)) || !R.dread) { ds_checked = 1; ds_val = depth_sampled(sh, d); }
         int hd_ = R.df != VK_FORMAT_UNDEFINED, hs_ = R.sf != VK_FORMAT_UNDEFINED;
         int dw_ = !d->rast_discard && ((hd_ && d->ds.dt && d->ds.dw) || (hs_ && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
-        if ((ds_val && R.rt_cont) || (dw_ && R.dread)) { g_rpe_depth++; vka_rp_end(); ds_checked = 0; }
+        if (vka_pass_depth_hazard(ds_val, R.rt_cont, dw_, R.dread, R.dwrote, R.swrote)) { g_rpe_depth++; vka_rp_end(); ds_checked = 0; }
         else if (ds_val) R.dread = 1;
     }
     uint64_t tstats = 0;   // DM_VK_TEX_STATS: this draw's fragment shader, its inputs' level 0 scanned and logged
@@ -4241,6 +4261,15 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if ((R.df || R.sf) && !R.dread && (ds_checked ? ds_val : depth_sampled(sh, d))) R.dread = 1;
     if (g_prof) { uint64_t ipk_n_ = cntvct(); g_ipk[2] += ipk_n_ - ipk_t_; ipk_t_ = ipk_n_; }   // pass bucket ends (hazards + rt_same/depth_sampled + rp_begin)
     if (!R.swrite && draw_writes(sh, d)) R.swrite = 1;   // (a game barrier in this pass from now on ends it: vka_rp_game_barrier)
+    // Batch 9: the live attachment writes of this draw (after any split above: R was zeroed when the pass reopened)
+    if (!d->rast_discard) {
+        if (R.df != VK_FORMAT_UNDEFINED && d->ds.dt && d->ds.dw) R.dwrote = 1;
+        if (R.sf != VK_FORMAT_UNDEFINED && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])) R.swrote = 1;
+        if (R.ncolor && !R.cwrote) {
+            uint32_t cmask = R.ncolor >= 8 ? ~0u : ((1u << (4u * R.ncolor)) - 1u);
+            if (d->chmask.mask & cmask) R.cwrote = 1;
+        }
+    }
     d->b.samples = R.samples;
     vka_gkey k; memset(&k, 0, V.vin_dyn ? offsetof(vka_gkey, va) : sizeof k);   // (va, vb: only without vertex input dynamic state, vin_build; the pipeline lookup reads no further then)
     k.ncolor = (uint8_t)R.ncolor; k.samples = (uint8_t)R.samples; k.dfmt = R.df; k.sfmt = R.sf;

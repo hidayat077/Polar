@@ -448,6 +448,13 @@ void vka_xp_ts(VkCommandBuffer cb, int site);   // DM_VK_XP_TS experiment (vka_t
 #define vka_barrier(cb) vka_barrier_at(cb, __FILE_NAME__, __LINE__)   // the site names the step that ends there in DM_VK_GPUPROF's report (vka_gprof.c)
 void vka_barrier_rp_at(VkCommandBuffer cb, int has_color, int has_ds, const char *file, int line);
 #define vka_barrier_rp(cb, has_color, has_ds) vka_barrier_rp_at(cb, has_color, has_ds, __FILE_NAME__, __LINE__)
+// Narrow buffer-texture copy barriers (Batch 9, vka_tbuf.c): order the work before a CopyBuffer* (pre) and the copies
+// before the shader reads after them (post) with TRANSFER scopes only. Under DM_VK_GPUPROF they delegate to the full
+// vka_barrier_at so the profiler's timestamps stay exact; they never settle deferred clears or pending dispatches.
+void vka_barrier_tbuf_pre_at(VkCommandBuffer cb, const char *file, int line);
+void vka_barrier_tbuf_post_at(VkCommandBuffer cb, const char *file, int line);
+#define vka_barrier_tbuf_pre(cb) vka_barrier_tbuf_pre_at(cb, __FILE_NAME__, __LINE__)
+#define vka_barrier_tbuf_post(cb) vka_barrier_tbuf_post_at(cb, __FILE_NAME__, __LINE__)
 // The barrier a dispatch leaves pending (vka_draw.c vka_dispatch, "Dispatch order"): NVN orders one dispatch against the next only through the game's own barriers, so the
 // replay records the barrier after a dispatch only before other GPU work in the same command buffer (vka_disp_settle). Any full barrier recorded into it meanwhile settles it
 extern _Atomic(VkCommandBuffer) vka_disp_pend;
@@ -516,6 +523,7 @@ void vka_tbuf_peek_info(int id, uint8_t dim, char *buf, size_t n);   // DM_VK_TE
 void vka_tbuf_wrote(uint64_t addr, uint64_t n);     // GPU work that writes guest memory [addr, addr+n) was recorded (vka_tex.c gw_add): images of buffer textures over it are copied again at their next use
 int vka_tbuf_pool_dirty(void);                      // 1 if an IMG_POOL write dirtied pool buffer copies since the last pool refresh (fast atomic check)
 void vka_tbuf_refresh_pool_dirty(VkCommandBuffer cb); // DM_VK_TBUF_POOL_SYNC: refreshes dirty sampled copies over binding-3 spans before a TEX_POOL reader (outside a render pass)
+void vka_tbuf_flush_dirty_active(VkCommandBuffer cb); // Batch 9: one batched copy of dirty-in-flight timgs in the active working set (vka_tbuf.c); call outside any render pass (rp_begin_impl)
 void vka_tbuf_pool_narrow_note(int fb_sbuf);      // dispatch narrow provenance for the 300-frame tbuf batch line (vka_tbuf.c)
 void vka_tbuf_sub_begin(void);                      // submission start: resets per-submission unaligned texel buffer scratch copy cache
 uint64_t vka_tbuf_wrote_gen(void);                  // monotonic generation bumped when a GPU write overlaps a cached buffer texture
