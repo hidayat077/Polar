@@ -50,7 +50,7 @@ final class Pack {
         }
         modules = one(rows, "modules").split(" ");
         for (String m : modules)
-            if (!new File(dir, m + ".patched.bin").isFile()) throw new IOException("the pack has no " + m + ".patched.bin");
+            if (!modulePresent(dir, m)) throw new IOException("the pack has no " + m + ".patched.bin or translated " + m + ".bin/.tr.bin/.tr.idx");
         builds = rows.getOrDefault("build", List.of());
         List<String> pk = rows.get("packer");
         packer = pk == null || pk.isEmpty() ? "" : pk.get(0);
@@ -95,6 +95,12 @@ final class Pack {
     static File libraryOf(File dir) {
         File f = new File(dir, "shaders/v-" + BuildConfig.NX_DMSH_VK_CHAIN + "/dmsh_vk.lib");
         return f.isFile() ? f : null;
+    }
+
+    /** A module's code in the pack: the rewriter's &lt;module&gt;.patched.bin, or a 32-bit ARM module's translation (scripts/pack_android.py arch 32: arm32_xlate writes &lt;module&gt;.bin, .tr.bin and .tr.idx) */
+    static boolean modulePresent(File dir, String m) {
+        if (new File(dir, m + ".patched.bin").isFile()) return true;
+        return new File(dir, m + ".bin").isFile() && new File(dir, m + ".tr.bin").isFile() && new File(dir, m + ".tr.idx").isFile();
     }
 
     /** This version's library made from an older one by its header alone, when the profile's manifest has a "stamp" row for it (ShaderLibs.restamp; seconds, no job) */

@@ -132,6 +132,7 @@ final class PackCheck {
         File gf = new File(p.dir, "game.tsv");
         try { if (gf.isFile()) packGt = Files.readAllBytes(gf.toPath()); } catch (IOException e) { packGt = null; }
         for (String m : p.modules) {
+            if (new File(p.dir, m + ".tr.bin").isFile()) return null;   // a 32-bit ARM module translated to AArch64 (arch 32, arm32_xlate): its key is the translator's formula, which RewriteKey does not compute
             File kf = new File(p.dir, m + ".android.key");
             BuildCheck.Mod nso = mod(game, p.gameVersion(game), m);
             if (!kf.isFile()) { android.util.Log.w("nxnative", p.titleId + ": the pack has no " + kf.getName() + ": its rewrite did not finish (or the pack is from before keys); ⋯ › Prepare again remakes it"); return null; }
