@@ -491,9 +491,9 @@ VkImageView vka_tex_id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage
 // (storage: 0 sampled, else VKA_VIEW_* of vka_wbfollow.h: VKA_VIEW_STORAGE a storage view the GPU writes, with VKA_VIEW_RO one the shader only reads)
 void vka_tex_id_desc(int id, char *b, size_t n);   // texture ID id described for a [RED] line
 void vka_tex_id_peek(int id, char *b, size_t n);   // the same with its storage address and its image's (DM_VK_TEX_PEEK)
-void vka_tex_feedback(vka_img *const *ims, const uint32_t *levels, int n);   // the open pass's attachments and their levels (n 0: none), for vka_tex_id_view
-int vka_tex_id_in_pass(int id);   // texture ID id's image is an attachment of the open pass (1 = colour, 2 = depth / stencil, 0 = neither)
-int vka_tex_id_in_pass_rec(int id, uint8_t dim);
+void vka_tex_feedback(vka_img *const *ims, const uint32_t *levels, const uint8_t *slots, int n);   // the open pass's attachments, their levels and colour slot (8 = DS; n 0: none), for vka_tex_id_view
+uint32_t vka_tex_id_in_pass(int id);   // bitmask of the open pass's attachments/slots/aspects texture ID id's view samples (vka_pass_rar.h; 0 = neither)
+uint32_t vka_tex_id_in_pass_rec(int id, uint8_t dim);   // the recording-thread memo version (exact pre-cut level range and view aspect)
 int vka_tex_id_target(int id);                      // the NVN target texture ID id stands for (its view's), -1 = not registered
 int vka_tex_id_buffer(int id, uint64_t *addr, uint32_t *elems, int *format);   // a buffer texture: its storage's guest address, elements and NVN format; 0 = not one
 int vka_tex_id_storage_info(int id, uint64_t *serial, uint64_t *addr, int *format, uint32_t *w, uint32_t *h, uint32_t *d);   // any registered texture: its serial, storage guest address, NVN format (view's if set) and storage dims; 0 = not registered
@@ -523,7 +523,8 @@ void vka_tbuf_peek_info(int id, uint8_t dim, char *buf, size_t n);   // DM_VK_TE
 void vka_tbuf_wrote(uint64_t addr, uint64_t n);     // GPU work that writes guest memory [addr, addr+n) was recorded (vka_tex.c gw_add): images of buffer textures over it are copied again at their next use
 int vka_tbuf_pool_dirty(void);                      // 1 if an IMG_POOL write dirtied pool buffer copies since the last pool refresh (fast atomic check)
 void vka_tbuf_refresh_pool_dirty(VkCommandBuffer cb); // DM_VK_TBUF_POOL_SYNC: refreshes dirty sampled copies over binding-3 spans before a TEX_POOL reader (outside a render pass)
-void vka_tbuf_flush_dirty_active(VkCommandBuffer cb); // Batch 9: one batched copy of dirty-in-flight timgs in the active working set (vka_tbuf.c); call outside any render pass (rp_begin_impl)
+void vka_tbuf_flush_dirty_active(VkCommandBuffer cb); // Batch 9: one batched copy of dirty-in-flight timgs that broke an open pass (vka_tbuf.c); call outside any render pass (rp_begin_impl)
+void vka_tbuf_mark_midpass(int id, uint8_t dim);  // mark the buffer texture's cached copy as a genuine mid-pass breaker (draw_body, before rp_end; resolves under g_tmu before g_mu)
 void vka_tbuf_pool_narrow_note(int fb_sbuf);      // dispatch narrow provenance for the 300-frame tbuf batch line (vka_tbuf.c)
 void vka_tbuf_sub_begin(void);                      // submission start: resets per-submission unaligned texel buffer scratch copy cache
 uint64_t vka_tbuf_wrote_gen(void);                  // monotonic generation bumped when a GPU write overlaps a cached buffer texture
@@ -787,6 +788,7 @@ void vka_gbar_install(void);                // vka_dev.c, after vka_enc_install:
 void vka_gbar_cb(VkCommandBuffer cb);       // the replay's command buffer (a submission's, or a part's)
 void vka_gbar_settle(VkCommandBuffer cb);   // before it ends: what is pending, recorded
 void vka_gbar_rp_settled(VkCommandBuffer cb);
+void vka_gbar_hold(VkCommandBuffer cb, int on);   // hold gbar's pending/settle state across a self-contained command sequence (vka_tbuf.c copy blocks)
 int vka_gbar_game(VkCommandBuffer cb, uint32_t bits);   // a game barrier outside a draw pass: 1 = taken, 0 = record the full barrier
 void vka_gbar_stats(char *b, size_t n, double frames);
 void vka_enc_start(VkCommandBuffer cb);     // after vkBeginCommandBuffer on the replay thread: its calls into cb are deferred (when DM_VK_ENC is on)

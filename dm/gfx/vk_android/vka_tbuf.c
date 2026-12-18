@@ -289,7 +289,7 @@ VkBufferView vka_tbuf_null_view(void) {
 }
 
 // ---------- Images of buffer textures ----------
-typedef struct { uint64_t addr, bytes, last, copied_frame, hash, last_copied, srefreshes, dirty_stamp; uint32_t elems, w, h, last_nruns; int id, format, is2d, laid, dirty, hash_ok, sparse, need_clear; VkFormat vfmt; VkImage img; VkDeviceMemory mem; VkImageView v; uint64_t serial, alloc_bytes; uint64_t head_hash, dirty_fence; uint8_t dyn_streak, dyn_cool, in_tex_pool, linear; uint64_t dyn_fr; vka_fmt f; uint8_t in_dirty; } timg;   // head_hash/dirty_fence: the last copy's head hash and the fence its dirtying write was recorded under (vka_tbuf_hash.h skip); dyn_*: adaptive hash-backoff state (vka_tbuf_hash.h, under g_mu); in_tex_pool: 1 once bound into Set 1 binding 0 (TEX_POOL); linear: 1 if VK_IMAGE_TILING_LINEAR; f: the NVN format (Batch 9: rebuilt into tb_t under g_mu without g_tmu); in_dirty: listed in g_dirty_list for the pre-pass flush
+typedef struct { uint64_t addr, bytes, last, copied_frame, hash, last_copied, srefreshes, dirty_stamp; uint32_t elems, w, h, last_nruns; int id, format, is2d, laid, dirty, hash_ok, sparse, need_clear; VkFormat vfmt; VkImage img; VkDeviceMemory mem; VkImageView v; uint64_t serial, alloc_bytes; uint64_t head_hash, dirty_fence; uint8_t dyn_streak, dyn_cool, in_tex_pool, linear; uint64_t dyn_fr; vka_fmt f; uint8_t in_dirty, broke_pass; } timg;   // head_hash/dirty_fence: the last copy's head hash and the fence its dirtying write was recorded under (vka_tbuf_hash.h skip); dyn_*: adaptive hash-backoff state (vka_tbuf_hash.h, under g_mu); in_tex_pool: 1 once bound into Set 1 binding 0 (TEX_POOL); linear: 1 if VK_IMAGE_TILING_LINEAR; f: the NVN format (Batch 9: rebuilt into tb_t under g_mu without g_tmu); in_dirty: listed in g_dirty_list for the pre-pass flush; broke_pass: a draw of an open pass had to end it for this copy (Batch 9B)
 static timg g_i[NIMG]; static _Atomic int g_ni, g_nsparse;
 static _Atomic uint64_t g_timg_serial = 1;      // next timg serial (tagged with the top bit when made: never a vka_img serial in the bindless slot record)
 static _Atomic uint64_t g_tbuf_cached_bytes;    // timg bytes live in g_i (drops at eviction enqueue, before the GPU fence: the budget loop must not over-evict)
@@ -863,7 +863,7 @@ static timg *img_make(const tb_t *t, int is2d, VkFormat vfmt) {   // (g_mu held)
         slot = v;
     }
     int use_lin = is2d && h < 32 && VKA_ENV("DM_VK_TBUF_LINEAR", 1) && tbuf_linear_ok_locked(t->f.vk, vfmt, w, h);
-    timg x = {t->addr, t->bytes, 0, 0, 0, 0, 0, 0, t->elems, w, h, 0, t->id, t->format, is2d, 0, 1, 0, 0, 0, vfmt, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0, 0, 0, 0, 0, 0, (uint8_t)(use_lin != 0), 0, t->f, 0};   // (head_hash, dirty_fence, dyn_streak, dyn_cool, in_tex_pool, linear, dyn_fr, f, in_dirty)
+    timg x = {t->addr, t->bytes, 0, 0, 0, 0, 0, 0, t->elems, w, h, 0, t->id, t->format, is2d, 0, 1, 0, 0, 0, vfmt, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0, 0, 0, 0, 0, 0, (uint8_t)(use_lin != 0), 0, t->f, 0, 0};   // (head_hash, dirty_fence, dyn_streak, dyn_cool, in_tex_pool, linear, dyn_fr, f, in_dirty, broke_pass)
     trec rec;
     if (tbuf_recycle_pop(t->format, vfmt, is2d, w, h, (uint8_t)(use_lin != 0), &rec)) {
         x.img = rec.img; x.mem = rec.mem; x.v = rec.v; x.laid = rec.laid; x.alloc_bytes = rec.alloc_bytes;
@@ -1154,6 +1154,8 @@ static void tbuf_emit_batch_locked(VkCommandBuffer cb, tbuf_bt_ent *e, int n) {
     int align64 = VKA_ENV("DM_VK_TBUF_ALIGN64", 1) != 0;
     uint64_t staged_bytes = 0;
     int any_staged = 0;
+    int gb_hold = !vka_gp_active;   // Batch 9B: keep the whole self-contained sequence out of gbar's pending/settle derivation
+    if (gb_hold) vka_gbar_hold(cb, 1);
     vka_barrier_tbuf_pre(cb);   // the work recorded before (stores into guest memory) before any copy reads it
     for (int i = 0; i < n; i++) {
         tbuf_bt_ent *b = &e[i];
@@ -1187,6 +1189,7 @@ static void tbuf_emit_batch_locked(VkCommandBuffer cb, tbuf_bt_ent *e, int n) {
         tbuf_emit_b2i_regions_locked(cb, e[i].sbuf, e[i].soff, x, &e[i].t, e[i].is2d);
     }
     vka_barrier_tbuf_post(cb);   // the copies before the reads that follow
+    if (gb_hold) vka_gbar_hold(cb, 0);
 }
 void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb) {
     tb_t t; int is2d;
@@ -1219,6 +1222,8 @@ void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb) {
                 VRED("buffer texture ID %d at %#llx: offset %#llx in its segment is not a multiple of its texel size (%u): not copied into its image", id, (unsigned long long)t.addr, (unsigned long long)off, t.f.bpb);
             return;
         }
+        int gb_hold = !vka_gp_active;   // Batch 9B: same hold as the batch path (pre + staging + layout + copy + post)
+        if (gb_hold) vka_gbar_hold(cb, 1);
         vka_barrier_tbuf_pre(cb);   // the work recorded before (stores into the memory) before the copy reads it
         if (!x->laid) {
             VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -1229,6 +1234,7 @@ void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb) {
         }
         tbuf_emit_b2i_locked(cb, id, buf, off, bytes, x, &t, is2d);
         vka_barrier_tbuf_post(cb);   // the copy before the reads
+        if (gb_hold) vka_gbar_hold(cb, 0);
         x->copied_frame = fr; x->dirty = 0; x->need_clear = 0; x->last = fr; x->hash = h; x->head_hash = hh; x->hash_ok = hok; g_tb_copied++; g_tref_gen++;   // any cached pending-1 memo is stale now
         static int noted; if (!noted++) VLOG("buffer textures: read as %s images, copied from guest memory on the GPU at their first use in a frame and after GPU writes (first: texture ID %d, %u elements, VkFormat %d)",
                                              is2d ? "2D (16384-texel rows)" : "1D", id, t.elems, t.f.vk);
@@ -1410,11 +1416,28 @@ void vka_tbuf_refresh_many(const int *ids, const uint8_t *dims, int n, VkCommand
     pthread_mutex_unlock(&g_mu);
     for (int i = 0; i < nfb; i++) vka_tbuf_refresh(fb_ids[i], fb_dims[i], cb);
 }
-// Batch 9: one batched copy of the active dirty-in-flight timgs, called before a render pass opens (rp_begin_impl, no pass
-// open, no g_tmu/g_mu held). Only dirty_inflight entries (done < dirty_fence: the hash skip cannot help them anyway) in the
-// active working set (last stamped this or the previous frame) are copied, so a later draw of the pass samples them clean
-// instead of splitting the pass. g_tmu is never taken here: tb_t is rebuilt from the timg's own stored fields (x->f), and
-// vka_addr_run takes vka_mem.c's lock only (as under g_mu in vka_tbuf_refresh). x->last is NOT bumped (only real binds do).
+// Batch 9B: mark the cached copy of a buffer texture that forced an open render pass to end. Called
+// from draw_body (make_images' MIR_TBUF break) while the pass is still open. tb_of / vka_fmt_of /
+// tbuf_view_fmt take g_tmu (vka_tex_id_buffer) and are resolved BEFORE g_mu is taken: g_tmu is never
+// nested inside g_mu (the same invariant as vka_tbuf_refresh / vka_tbuf_flush_dirty_active).
+void vka_tbuf_mark_midpass(int id, uint8_t dim) {
+    tb_t t; int is2d;
+    if (!vka_tbuf_pending(id, dim)) return;   // only a copy that really needs a refresh can break a pass
+    if (!shape(dim, &is2d) || !tb_of(id, &t)) return;
+    VkFormat vfmt = tbuf_view_fmt(t.f.view, dim);
+    pthread_mutex_lock(&g_mu);
+    timg *x = img_find(&t, is2d, vfmt);
+    if (x) x->broke_pass = 1;
+    pthread_mutex_unlock(&g_mu);
+}
+// Batch 9B: one batched copy of the dirty-in-flight timgs that actually broke an open pass, called
+// before a render pass opens (rp_begin_impl, no pass open, no g_tmu/g_mu held). Only dirty_inflight
+// entries (done < dirty_fence: the hash skip cannot help them anyway) with broke_pass set and still
+// in the active working set (last stamped this or the previous frame) are copied. broke_pass is
+// sticky while active (so a previously broken buffer does not oscillate break/preflush each other
+// frame) and cleared once a buffer stops being bound for 2+ frames. g_tmu is never taken here: tb_t
+// is rebuilt from the timg's own stored fields (x->f), and vka_addr_run takes vka_mem.c's lock only
+// (as under g_mu in vka_tbuf_refresh). x->last is NOT bumped (only real binds do).
 void vka_tbuf_flush_dirty_active(VkCommandBuffer cb) {
     if (!cb || !tbuf_mode() || !atomic_load_explicit(&g_tbuf_dirty_n, memory_order_acquire)) return;
     uint64_t fr = vka_frame() + 1;
@@ -1438,8 +1461,9 @@ void vka_tbuf_flush_dirty_active(VkCommandBuffer cb) {
         timg *x = &g_i[idx];
         if (x->serial != refs[k].serial) continue;   // slot reused since the write
         if (!x->dirty || !x->laid || x->sparse) continue;
+        if (!x->broke_pass) continue;                // Batch 9B: only a copy that really broke an open pass
         if (done >= x->dirty_fence) continue;        // only dirty_inflight (a landed write can still hash-skip later)
-        if (!(x->last > 0 && x->last + 1 >= fr)) continue;   // only the active working set (used this or the previous frame)
+        if (!(x->last > 0 && x->last + 1 >= fr)) { x->broke_pass = 0; continue; }   // stopped being bound: decay the sticky mark
         if (!x->f.bpb || x->bytes > TBUF_PREFLUSH_MAX_BYTES || total + x->bytes > TBUF_PREFLUSH_MAX_BYTES) continue;
         VkBuffer buf = VK_NULL_HANDLE; VkDeviceSize off = 0;
         if (vka_addr_run(x->addr, x->bytes, &buf, &off) != x->bytes) continue;

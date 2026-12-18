@@ -364,26 +364,43 @@ int main(void) {
         CHECK(c.n == 0 && c.bytes == 0, "oversize grant allocates nothing");
         free(c.segs);
     }
-    {   // Batch 9: live pass attachment-write predicates (vka_pass_rar.h)
-        // depth sample: RAR when nothing wrote depth/stencil, even with colour written (the 7-MRT BasePass case)
-        CHECK(vka_pass_inpass_is_raw(2, 1, 0, 0) == 0, "depth sample with only colour written is RAR (no split)");
-        CHECK(vka_pass_inpass_is_raw(2, 0, 0, 0) == 0, "depth sample with nothing written is RAR");
-        CHECK(vka_pass_inpass_is_raw(2, 0, 1, 0) == 1, "depth sample after depth write is RAW");
-        CHECK(vka_pass_inpass_is_raw(2, 0, 0, 1) == 1, "depth sample after stencil write is RAW");
-        CHECK(vka_pass_inpass_is_raw(2, 1, 1, 1) == 1, "depth sample after depth/stencil write is RAW");
-        // colour sample: RAW only when a colour target was written
-        CHECK(vka_pass_inpass_is_raw(1, 0, 0, 0) == 0, "colour sample with no colour write is RAR");
-        CHECK(vka_pass_inpass_is_raw(1, 0, 1, 1) == 0, "colour sample with only depth/stencil written is RAR");
-        CHECK(vka_pass_inpass_is_raw(1, 1, 0, 0) == 1, "colour sample after colour write is RAW");
-        CHECK(vka_pass_inpass_is_raw(0, 1, 1, 1) == 0, "not a pass attachment is never RAW");
+    {   // Batch 9B: exact aspect / colour-slot / pre-cut-level pass-split predicates (vka_pass_rar.h)
+        // D32_SFLOAT_S8_UINT: depth and stencil aspects are checked independently
+        CHECK(vka_pass_inpass_raw_mask(VKA_IP_DEPTH, vka_pass_rwmask(0, 0, 1)) == 0,
+              "depth sample with only stencil written is RAR (no split)");
+        CHECK(vka_pass_inpass_raw_mask(VKA_IP_DEPTH, vka_pass_rwmask(0, 1, 0)) == VKA_IP_DEPTH,
+              "depth sample after depth write is RAW");
+        CHECK(vka_pass_inpass_raw_mask(VKA_IP_STENCIL, vka_pass_rwmask(0, 1, 0)) == 0,
+              "stencil sample with only depth written is RAR (no split)");
+        CHECK(vka_pass_inpass_raw_mask(VKA_IP_STENCIL, vka_pass_rwmask(0, 0, 1)) == VKA_IP_STENCIL,
+              "stencil sample after stencil write is RAW");
+        CHECK(vka_pass_inpass_raw_mask(VKA_IP_DEPTH | VKA_IP_STENCIL, vka_pass_rwmask(0, 1, 0)) == VKA_IP_DEPTH,
+              "view naming both aspects writes only the depth subset");
+        // colour slots 0..7 are independent
+        CHECK(vka_pass_inpass_raw_mask(0x02u, vka_pass_rwmask(0x01u, 0, 0)) == 0,
+              "colour slot 1 sampled with only slot 0 written is RAR (no split)");
+        CHECK(vka_pass_inpass_raw_mask(0x04u, vka_pass_rwmask(0x04u, 0, 0)) == 0x04u,
+              "colour slot 2 sampled after slot 2 write is RAW");
+        CHECK(vka_pass_inpass_raw_mask(0x80u, vka_pass_rwmask(0x7Fu, 0, 0)) == 0,
+              "colour slot 7 sampled after slots 0..6 written is RAR");
+        CHECK(vka_pass_inpass_raw_mask(0, vka_pass_rwmask(0xFFu, 1, 1)) == 0,
+              "a view of another mip (empty in-pass mask) never splits");
 
-        // depth split predicate: false-positive RAR split removed, genuine RAW and WAR kept
-        CHECK(vka_pass_depth_hazard(1, 1, 0, 0, 0, 0) == 0, "ds sampled + rt_cont + no depth write is RAR (no split)");
-        CHECK(vka_pass_depth_hazard(1, 1, 0, 0, 1, 0) == 1, "ds sampled + rt_cont + depth wrote is RAW (split)");
-        CHECK(vka_pass_depth_hazard(1, 1, 0, 0, 0, 1) == 1, "ds sampled + rt_cont + stencil wrote is RAW (split)");
-        CHECK(vka_pass_depth_hazard(0, 0, 1, 1, 0, 0) == 1, "depth write after the pass sampled depth is WAR (split)");
-        CHECK(vka_pass_depth_hazard(1, 0, 0, 0, 1, 1) == 0, "ds sampled without rt_cont is not a split");
-        CHECK(vka_pass_depth_hazard(0, 1, 0, 1, 0, 0) == 0, "no sample and no write is not a split");
+        // depth/stencil RAW and WAR are kept separate
+        CHECK(vka_pass_depth_hazard_ex(VKA_IP_DEPTH, 1, 0, 0, 0, 0, 0, 1) == 0,
+              "depth sampled, only stencil written in the pass: no depth RAW");
+        CHECK(vka_pass_depth_hazard_ex(VKA_IP_DEPTH, 1, 0, 0, 0, 0, 1, 0) == VKA_DH_RAW,
+              "depth sampled after depth write: depth RAW");
+        CHECK(vka_pass_depth_hazard_ex(VKA_IP_STENCIL, 1, 0, 0, 0, 0, 0, 1) == VKA_DH_RAW,
+              "stencil sampled after stencil write: stencil RAW");
+        CHECK(vka_pass_depth_hazard_ex(VKA_IP_DEPTH, 0, 0, 1, 1, 0, 0, 0) == 0,
+              "stencil write after a depth-only sample: no depth WAR");
+        CHECK(vka_pass_depth_hazard_ex(VKA_IP_DEPTH, 0, 1, 0, 1, 0, 0, 0) == VKA_DH_WAR,
+              "depth write after depth-only sample: depth WAR");
+        CHECK(vka_pass_depth_hazard_ex(VKA_IP_STENCIL, 0, 0, 1, 0, 1, 0, 0) == VKA_DH_WAR,
+              "stencil write after stencil-only sample: stencil WAR");
+        CHECK(vka_pass_depth_hazard_ex(VKA_IP_DEPTH, 0, 0, 0, 0, 0, 1, 1) == 0,
+              "no sample and no this-draw write: no split");
     }
     printf("t_android_gw_opt: %d failures\n", fails);
     return fails != 0;

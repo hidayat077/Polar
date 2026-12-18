@@ -23,6 +23,7 @@
 #include "vka_famshare.h"
 #include "vka_gml.h"
 #include "vka_tbuf_hash.h"
+#include "vka_pass_rar.h"
 #include "vka_gw_opt.h"
 #include "vka_texlimit.h"
 #include "vka_lowram.h"
@@ -4045,7 +4046,7 @@ static VkComponentSwizzle swz1(int n) { return n >= 0 && n <= 5 ? (VkComponentSw
 // levels below (nvn_mtl.m fb_prepare, "Mip-chain pass sampling the level it renders" in docs/reference/rendering.md). DKB fills its environment cube's mip chain level by level,
 // each drawn from the one above through a view of the whole chain; sampling the attached level is a feedback loop Vulkan leaves undefined (on Adreno: NaN texels, which bloom
 // spread into white blotches and black speckles over the whole level)
-static vka_img *g_fb_im[9]; static uint32_t g_fb_lv[9]; static int g_nfb;
+static vka_img *g_fb_im[9]; static uint32_t g_fb_lv[9]; static uint8_t g_fb_slot[9]; static int g_nfb;   // Batch 9B: slot 0..7 = colour attachment, 8 = DS attachment
 static _Thread_local uint32_t t_fb_loop;
 static _Atomic int g_fb_loop_any;   // 1 once any thread may hold a non-zero t_fb_loop: lets vka_tex_fb_loop_take skip the thread-local when nothing was set
 uint32_t vka_tex_fb_loop_take(void) {
@@ -4058,7 +4059,7 @@ void vka_tex_fb_loop_or(uint32_t mask) {
     t_fb_loop |= mask;
     atomic_store_explicit(&g_fb_loop_any, 1, memory_order_relaxed);
 }
-void vka_tex_feedback(vka_img *const *ims, const uint32_t *levels, int n) { g_nfb = n > 9 ? 9 : n; for (int i = 0; i < g_nfb; i++) { g_fb_im[i] = ims[i]; g_fb_lv[i] = levels[i]; } }
+void vka_tex_feedback(vka_img *const *ims, const uint32_t *levels, const uint8_t *slots, int n) { g_nfb = n > 9 ? 9 : n; for (int i = 0; i < g_nfb; i++) { g_fb_im[i] = ims[i]; g_fb_lv[i] = levels[i]; g_fb_slot[i] = slots ? slots[i] : 8; } }
 // Level a sampler pins (counted from the view's base), or -1 if it samples across levels.
 static int fb_samp_pin(const samp_par *p) {
     if (p->minf < NVN_MIN_FILTER_NEAREST_MIPMAP_NEAREST || p->lod_min != p->lod_max || !(p->lod_min >= 0.0f && p->lod_min <= 15.0f) || p->lod_min != (float)(int)p->lod_min) return -1;
@@ -4078,13 +4079,33 @@ static int fb_pin_of(int sid) {
     pthread_mutex_lock(&g_tmu); int pin = sid < g_nsreg ? fb_samp_pin(&g_sreg[sid]) : -1; pthread_mutex_unlock(&g_tmu);
     return pin;
 }
+// The game-requested view's level range and aspect BEFORE any in_fb mip cut (Batch 9B): shared by
+// view_of (which then cuts the range) and vka_tex_id_in_pass (the hazard fallback), so both describe
+// the exact levels and aspect the shader asked for. Called under g_tmu by view_of's callers.
+static void view_key_of(const treg_ent *e, vka_img *im, int storage, uint32_t *l0, uint32_t *nl, VkImageAspectFlags *asp) {
+    const view_t *v = e->has_v ? &e->v : NULL;
+    uint32_t tl = im->base + im->levels - im->lvk;
+    *l0 = v && v->set_levels ? v->base_level : 0;
+    *nl = v && v->set_levels && v->nlevels ? v->nlevels : tl > *l0 ? tl - *l0 : 1;
+    if (im->vtrack && !storage && *l0 < im->vmin) { uint32_t cut = im->vmin - *l0; *nl = *nl > cut ? *nl - cut : 1; *l0 = im->vmin; }   // a sparse texture: from its wholly mapped levels
+    vksoft_view(im->base, l0, nl);   // texture levels → the image's (a sparse texture's left-out levels, a soft texture's level 0)
+    *l0 += im->lvk;   // (a level child: from its parent's level lvk)
+    if (*l0 >= im->levels) *nl = 0;
+    else if (*l0 + *nl > im->levels) *nl = im->levels - *l0;
+    *asp = im->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : e->t.stencil || (v && v->set_dsmode && v->dsmode) ? VK_IMAGE_ASPECT_STENCIL_BIT : im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT;
+}
+// The sampled view's pre-cut key, set by view_of for the recording thread's memo: id_view captures it
+// right after its own view_of call, before the pool slots' views (which also call view_of) overwrite it.
+static _Thread_local uint32_t t_view_orig_l0, t_view_orig_nl;
+static _Thread_local VkImageAspectFlags t_view_asp;
+static _Thread_local uint32_t t_idv_l0, t_idv_nl;   // the sampled view's key, captured by id_view before the pool slots' views
+static _Thread_local VkImageAspectFlags t_idv_asp;
 static VkImageView view_of(const treg_ent *e, vka_img *im, int vt_want, int storage, VkFormat ovr) {
     vka_fmt f; const view_t *v = e->has_v ? &e->v : NULL;
     if (!vka_fmt_of(v && v->set_format ? v->format : e->t.d.format, &f)) f = im->f;
-    uint32_t tl = im->base + im->levels - im->lvk, l0 = v && v->set_levels ? v->base_level : 0, nl = v && v->set_levels && v->nlevels ? v->nlevels : tl > l0 ? tl - l0 : 1;
-    if (im->vtrack && !storage && l0 < im->vmin) { uint32_t cut = im->vmin - l0; nl = nl > cut ? nl - cut : 1; l0 = im->vmin; }   // a sparse texture: from its wholly mapped levels
-    vksoft_view(im->base, &l0, &nl);   // texture levels → the image's (a sparse texture's left-out levels, a soft texture's level 0)
-    l0 += im->lvk;   // (a level child: from its parent's level lvk)
+    uint32_t l0, nl; VkImageAspectFlags asp;
+    view_key_of(e, im, storage, &l0, &nl, &asp);
+    t_view_orig_l0 = l0; t_view_orig_nl = nl; t_view_asp = asp;
     if (l0 >= im->levels) return VK_NULL_HANDLE;
     int img3d = im->d.target == NVN_TEXTURE_TARGET_3D;
     uint32_t dmax = img3d ? (l0 < 32 && (im->depth >> l0) ? im->depth >> l0 : 1) : im->layers;
@@ -4122,7 +4143,6 @@ static VkImageView view_of(const treg_ent *e, vka_img *im, int vt_want, int stor
         if (vt == VK_IMAGE_VIEW_TYPE_CUBE) na = 6; else na -= na % 6;
     } else if (vt == VK_IMAGE_VIEW_TYPE_1D || vt == VK_IMAGE_VIEW_TYPE_2D) na = 1;
     else if (vt == VK_IMAGE_VIEW_TYPE_3D) { a0 = 0; na = 1; }
-    VkImageAspectFlags asp = im->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : e->t.stencil || (v && v->set_dsmode && v->dsmode) ? VK_IMAGE_ASPECT_STENCIL_BIT : im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT;
     return vka_view(im, ovr ? ovr : e->img || storage ? f.vk : f.view, vt, asp, l0, nl, a0, na, storage ? NULL : &m);
 }
 
@@ -4452,18 +4472,40 @@ VkImageView vka_tex_id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage
     return id_view(id, cb, dim, storage, NULL, VK_FORMAT_UNDEFINED);
 }
 static int in_fb(const vka_img *im) { for (int i = 0; i < g_nfb; i++) if (g_fb_im[i] == im) return 1; return 0; }   // (a view of a pass's own target is cut to its other levels: view_of)
-// Texture ID id stands for an image the open pass draws into (any level): 1 = colour attachment, 2 = depth / stencil attachment, 0 = neither. A draw sampling it after a
-// game barrier inside the pass (or sampling depth after SetRenderTargets continued the pass) needs the pass ended first (vka_draw.c). An ID whose image is not made yet is
-// not one (the pass's attachments were made when it opened; make_images ends the pass for a new one anyway)
-int vka_tex_id_in_pass(int id) {
+// Batch 9B: exact attachment mask a sampled view [l0, l0+nl) with aspect asp reads of the open pass.
+// A colour slot is bit 0..7; a DS attachment contributes only the aspects the view actually names
+// (depth-only SceneDepth vs stencil-only view of the same D32_SFLOAT_S8_UINT image). A view whose
+// pre-cut range does not include the attached level reads another mip and is not a feedback hazard.
+static uint32_t in_fb_mask(const vka_img *im, VkImageAspectFlags asp, uint32_t l0, uint32_t nl) {
+    uint32_t m = 0;
+    for (int i = 0; i < g_nfb; i++) {
+        if (g_fb_im[i] != im) continue;
+        if (nl && (g_fb_lv[i] < l0 || g_fb_lv[i] >= l0 + nl)) continue;
+        if (g_fb_slot[i] < 8) m |= (1u << g_fb_slot[i]);
+        else {
+            if (asp & VK_IMAGE_ASPECT_DEPTH_BIT) m |= VKA_IP_DEPTH;
+            if (asp & VK_IMAGE_ASPECT_STENCIL_BIT) m |= VKA_IP_STENCIL;
+        }
+    }
+    return m;
+}
+// Texture ID id as a view of the open pass's attachments: bitmask of the exact slots / aspects it
+// samples (vka_pass_rar.h; 0 = neither). An ID whose image is not made yet is not one (the pass's
+// attachments were made when it opened; make_images ends the pass for a new one anyway).
+uint32_t vka_tex_id_in_pass(int id) {
     if (!g_nfb || id <= 0) return 0;
     pthread_mutex_lock(&g_tmu);
-    int r = 0;
-    if (id > 0 && id < (int)TREG_ID_LIMIT) { treg_ent *te = treg_ptr(id); if (te && te->t.serial) { smap_ent *e = map_get(te->t.serial); if (e && e->im && in_fb(e->im)) r = e->im->f.kind >= 3 ? 2 : 1; } }
+    uint32_t r = 0;
+    if (id > 0 && id < (int)TREG_ID_LIMIT) { treg_ent *te = treg_ptr(id); if (te && te->t.serial) { smap_ent *e = map_get(te->t.serial);
+        if (e && e->im && in_fb(e->im)) {
+            uint32_t l0, nl; VkImageAspectFlags asp;
+            view_key_of(te, e->im, 0, &l0, &nl, &asp);   // same pre-cut levels and aspect as view_of
+            r = in_fb_mask(e->im, asp, l0, nl);
+        } } }
     pthread_mutex_unlock(&g_tmu);
     return r;
 }
-typedef struct { int id; uint8_t dim; uint32_t ver, gen, stamp_sub; vka_img *im; VkImageView v; } vmemo;
+typedef struct { int id; uint8_t dim; uint32_t ver, gen, stamp_sub; vka_img *im; VkImageView v; uint16_t orig_l0, orig_nl; uint8_t asp; } vmemo;   // Batch 9B: the view's pre-cut level range and exact aspect, for in_fb_mask
 enum { VM_SETS = 2048 };
 static vmemo g_vm[VM_SETS][2]; static struct { int id; uint32_t ver; VkSampler s; } g_sm[512];   // g_vm: 2-way sets, way 0 the most recently used
 static uint64_t g_rec_frame, g_rec_fence;
@@ -4493,12 +4535,14 @@ static inline vmemo *vm_find_hit(int id, uint8_t dim, uint32_t ver, uint32_t gen
     }
     return NULL;
 }
-static inline void vm_store(int id, uint8_t dim, uint32_t ver, uint32_t gen, uint32_t stamp_sub, vka_img *im, VkImageView v) {
+static inline void vm_store(int id, uint8_t dim, uint32_t ver, uint32_t gen, uint32_t stamp_sub, vka_img *im, VkImageView v,
+                            uint32_t orig_l0, uint32_t orig_nl, VkImageAspectFlags asp) {
     vmemo *set = g_vm[vm_set_idx(id, dim)];
     if (!(set[0].id == id && set[0].dim == dim)) set[1] = set[0];
-    set[0] = (vmemo){id, dim, ver, gen, stamp_sub, im, v};
+    set[0] = (vmemo){id, dim, ver, gen, stamp_sub, im, v,
+                     (uint16_t)(orig_l0 > 65535u ? 65535u : orig_l0), (uint16_t)(orig_nl > 65535u ? 65535u : orig_nl), (uint8_t)asp};
 }
-int vka_tex_id_in_pass_rec(int id, uint8_t dim) {
+uint32_t vka_tex_id_in_pass_rec(int id, uint8_t dim) {
     if (!g_nfb || id <= 0) return 0;
     if (id < (int)TREG_ID_LIMIT && g_tex_memo) {
         const vmemo *set = g_vm[vm_set_idx(id, dim)];
@@ -4506,7 +4550,7 @@ int vka_tex_id_in_pass_rec(int id, uint8_t dim) {
         for (int w = 0; w < 2; w++) {
             const vmemo *m = &set[w];
             if (m->id == id && m->dim == dim && m->ver == ver && m->gen == gen && m->im)
-                return in_fb(m->im) ? (m->im->f.kind >= 3 ? 2 : 1) : 0;
+                return in_fb_mask(m->im, (VkImageAspectFlags)m->asp, m->orig_l0, m->orig_nl);
         }
     }
     return vka_tex_id_in_pass(id);
@@ -4535,7 +4579,7 @@ static VkImageView id_view_rec_impl(int id, int sid, int has_sid, VkCommandBuffe
         t_view_sid = prev;
     } else v = id_view(id, cb, dim, 0, &im, VK_FORMAT_UNDEFINED);
     tex_rec_stamp(im);
-    if (v && im && g_tver && !in_fb(im)) vm_store(id, dim, ver, gen, g_rec_sub, im, v);
+    if (v && im && g_tver && !in_fb(im)) vm_store(id, dim, ver, gen, g_rec_sub, im, v, t_idv_l0, t_idv_nl, t_idv_asp);
     return v;
 }
 VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout) {
@@ -4688,6 +4732,7 @@ static VkImageView id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage,
     // Strict (unbound rather than the image's own format) for a class reinterpretation, and for a shader image in another format than the image's: the shader declares
     // its image format, and the image's own bits in another one are not what it reads or writes
     VkImageView vw; t_view_strict = ovr != VK_FORMAT_UNDEFINED || (storage && vf.vk != im->f.vk); vw = view_of(&e, im, vt, storage, ovr); t_view_strict = 0;
+    t_idv_l0 = t_view_orig_l0; t_idv_nl = t_view_orig_nl; t_idv_asp = t_view_asp;   // before sv / sv2 overwrite the shared view_of key
     // The pool table's slot: the texture's own view ("What each slot of the pool tables holds"), written only when it changes
     VkImageView sv = VK_NULL_HANDLE; int bind_view = VKA_ENV("DM_VK_POOL_SLOT_BIND", 0) != 0;
     if (g_set && vw && !force && !aliased && id > 0 && id < (int)(e0.img ? g_nimg_slots : g_ntex_slots)) sv = bind_view ? vw : treg_dead(id, &e0) ? VK_NULL_HANDLE : view_of(&e0, im, -1, 0, VK_FORMAT_UNDEFINED);
