@@ -28,7 +28,9 @@ static PFN_vkCreateGraphicsPipelines compile_pipelines __attribute__((used));  /
 #define FP_OUT vka_fp_leave(fp_)
 static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) __attribute__((used));
 static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) {
-    FP_IN; VkResult r = compile_pipelines(d, c, n, ci, NULL, out); FP_OUT; return r;
+    FP_IN; VkResult r = compile_pipelines(d, c, n, ci, NULL, out); FP_OUT;
+    if (r != VK_SUCCESS) { static int fails; if (fails++ < 16) VRED("guest vkCreateGraphicsPipelines: %d (%u pipelines)", (int)r, n); }
+    return r;
 }
 GUEST_BIGSTACK(fp_vkCreateGraphicsPipelines)
 // The other calls the host FPCR matters for: (name, return, params, args)
@@ -42,7 +44,7 @@ GUEST_BIGSTACK(fp_vkCreateGraphicsPipelines)
 #define UNPAREN(...) __VA_ARGS__
 #define FP_WRAP(f, ret, params, args) static PFN_##f fpreal_##f;                                     \
     static ret fp_##f params __attribute__((used));                                                   \
-    static ret fp_##f params { FP_IN; ret r = fpreal_##f args; FP_OUT; return r; }                   \
+    static ret fp_##f params { FP_IN; ret r = fpreal_##f args; FP_OUT; if (r != VK_SUCCESS) { static int fails; if (fails++ < 16) VRED("guest " #f ": %d", (int)r); } return r; } \
     GUEST_BIGSTACK(fp_##f)
 GUEST_FP(FP_WRAP)
 #undef FP_WRAP
@@ -365,8 +367,9 @@ static int swap_window(GSwap *s) {
         if (!s->copied[i]) r = px_vkCreateSemaphore(s->dev, &sci, NULL, &s->copied[i]);
         if (r == VK_SUCCESS && !s->acq[i]) r = px_vkCreateSemaphore(s->dev, &sci, NULL, &s->acq[i]);
     }
-    VLOG("guest vkCreateSwapchainKHR: %d (%ux%u for guest %ux%u, format %d, %u images, transform 0x%x, present mode %d; Android swapchain under the guest's)", r, ci.imageExtent.width, ci.imageExtent.height,
-         s->ci.imageExtent.width, s->ci.imageExtent.height, ci.imageFormat, s->nreal, ci.preTransform, ci.presentMode);
+    VLOG("guest vkCreateSwapchainKHR: %d (%ux%u for guest %ux%u, format %d, %u images, transform 0x%x, present mode %d, window %dx%d fmt %d epoch %llu geom %ux%u@%llu; Android swapchain under the guest's)", r, ci.imageExtent.width, ci.imageExtent.height,
+         s->ci.imageExtent.width, s->ci.imageExtent.height, ci.imageFormat, s->nreal, ci.preTransform, ci.presentMode,
+         ANativeWindow_getWidth(win), ANativeWindow_getHeight(win), ANativeWindow_getFormat(win), (unsigned long long)e, geom_w, geom_h, (unsigned long long)geom_epoch);
     vka_guest_end_wsi();
     if (r != VK_SUCCESS) { if (s->real) swap_drop_real(s); s->real = VK_NULL_HANDLE; return 0; }
     s->want_min = ci.minImageCount; s->mode = ci.presentMode; s->epoch = e; s->rext = ci.imageExtent;
