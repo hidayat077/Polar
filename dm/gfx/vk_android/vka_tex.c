@@ -3599,6 +3599,14 @@ void mtl_tex_cpu_written(const tex_t *t) {
     else redo_add_locked(e->im);
     pthread_mutex_unlock(&g_tmu);
 }
+// A CPU write of a whole level (WriteTexels): it is newer than the GPU's content, so the image stops being GPU-owned and follows its
+// storage again (a movie writes every frame into a texture the GPU has already sampled or cleared)
+void mtl_tex_cpu_over(const tex_t *t) {
+    pthread_mutex_lock(&g_tmu);
+    smap_ent *e = map_get(t->serial);
+    if (e && e->im && !img_pool_dead(e->im)) e->im->gpu_owned = 0;
+    pthread_mutex_unlock(&g_tmu);
+}
 
 typedef struct {
     vka_img *im;

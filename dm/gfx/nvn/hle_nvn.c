@@ -3797,6 +3797,10 @@ static void write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r
     }
     unsigned level = v && v->set_levels ? (unsigned)v->base_level : 0, layer0 = v && v->set_layers ? (unsigned)v->min_layer : 0;
     int is3d = t->d.target == NVN_TEXTURE_TARGET_3D, nz = r->depth ? r->depth : 1;
+    // A write of a whole level replaces every texel: it is newer than whatever the GPU left in the image (a movie writes each frame into a
+    // texture the GPU has already used, and the image used to keep the GPU's zeros), so the image takes its content from storage again
+    { uint32_t lw = t->d.width >> level ? t->d.width >> level : 1, lh = t->d.height >> level ? t->d.height >> level : 1;
+      if (!is3d && nz == 1 && !r->xoffset && !r->yoffset && (uint32_t)r->width == lw && (uint32_t)r->height == lh) mtl_tex_cpu_over(t); }
     if (!is3d) {
         size_t wb0 = (size_t)((r->width + bw - 1) / bw) * bpb, row0 = row ? row : wb0, img0 = img ? img : row0 * (size_t)((r->height + bh - 1) / bh);
         uint64_t lo = nvn_tex_level_offset(&t->d, level), hi = level + 1 < t->d.levels ? nvn_tex_level_offset(&t->d, level + 1) : t->L.layer_size;
