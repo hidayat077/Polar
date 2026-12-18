@@ -64,13 +64,22 @@ final class Outputs {
 
     /** The rewrite step's outputs in the pack folder, per module: its rewritten code and its key, which pack_android.py writes last */
     static final String CODE = ".patched.bin", CODE_KEY = ".android.key";
+    /** A 32-bit ARM module's translation instead of CODE (arm32_xlate writes .bin, .tr.bin and .tr.idx: pack_android.py ARM32_OUTPUT_EXTS, as Pack.modulePresent) */
+    static final String[] TRANSLATED = {".bin", ".tr.bin", ".tr.idx"};
+
+    /** Whether the pack folder holds module m's rewritten code: the rewriter's CODE, or a 32-bit ARM module's whole translation */
+    static boolean moduleCode(File pack, String m) {
+        if (new File(pack, m + CODE).isFile()) return true;
+        for (String e : TRANSLATED) if (!new File(pack, m + e).isFile()) return false;
+        return true;
+    }
 
     /** The modules whose rewrite finished in the pack folder (each with its code and its key), sorted; empty when none */
     static java.util.List<String> codeModules(File pack) {
         java.util.List<String> out = new java.util.ArrayList<>();
         String[] l = pack.list();
         if (l != null) for (String f : l)
-            if (f.endsWith(CODE_KEY) && new File(pack, f.substring(0, f.length() - CODE_KEY.length()) + CODE).isFile()) out.add(f.substring(0, f.length() - CODE_KEY.length()));
+            if (f.endsWith(CODE_KEY) && moduleCode(pack, f.substring(0, f.length() - CODE_KEY.length()))) out.add(f.substring(0, f.length() - CODE_KEY.length()));
         java.util.Collections.sort(out);
         return out;
     }
@@ -78,7 +87,7 @@ final class Outputs {
     /** Whether the pack folder holds the rewritten code of every module named (pack_android.py --keep-code needs each one's code and key); false for none named */
     static boolean codeComplete(File pack, java.util.List<String> modules) {
         if (modules == null || modules.isEmpty()) return false;
-        for (String m : modules) if (!new File(pack, m + CODE).isFile() || !new File(pack, m + CODE_KEY).isFile()) return false;
+        for (String m : modules) if (!moduleCode(pack, m) || !new File(pack, m + CODE_KEY).isFile()) return false;
         return true;
     }
 
