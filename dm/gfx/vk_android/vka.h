@@ -523,8 +523,6 @@ void vka_tbuf_peek_info(int id, uint8_t dim, char *buf, size_t n);   // DM_VK_TE
 void vka_tbuf_wrote(uint64_t addr, uint64_t n);     // GPU work that writes guest memory [addr, addr+n) was recorded (vka_tex.c gw_add): images of buffer textures over it are copied again at their next use
 int vka_tbuf_pool_dirty(void);                      // 1 if an IMG_POOL write dirtied pool buffer copies since the last pool refresh (fast atomic check)
 void vka_tbuf_refresh_pool_dirty(VkCommandBuffer cb); // DM_VK_TBUF_POOL_SYNC: refreshes dirty sampled copies over binding-3 spans before a TEX_POOL reader (outside a render pass)
-void vka_tbuf_flush_dirty_active(VkCommandBuffer cb); // Batch 9: one batched copy of dirty-in-flight timgs that broke an open pass (vka_tbuf.c); call outside any render pass (rp_begin_impl)
-void vka_tbuf_mark_midpass(int id, uint8_t dim);  // mark the buffer texture's cached copy as a genuine mid-pass breaker (draw_body, before rp_end; resolves under g_tmu before g_mu)
 void vka_tbuf_pool_narrow_note(int fb_sbuf);      // dispatch narrow provenance for the 300-frame tbuf batch line (vka_tbuf.c)
 void vka_tbuf_sub_begin(void);                      // submission start: resets per-submission unaligned texel buffer scratch copy cache
 uint64_t vka_tbuf_wrote_gen(void);                  // monotonic generation bumped when a GPU write overlaps a cached buffer texture

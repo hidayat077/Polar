@@ -1108,7 +1108,6 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; g_rpe_setrt++; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
     if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();                             // clears of other targets: done before
     vka_clear_flush(g_cb);   // DM_VK_CLEAR_BAR_COALESCE: clears pc_flush just emitted (deferred) are barriered here, before the pass begins (second flush; the one at the top covers pendings from before this call — both are one load when idle)
-    vka_tbuf_flush_dirty_active(g_cb);   // Batch 9: one batched copy of the active dirty-in-flight buffer-texture copies before the pass opens (outside any pass, no g_tmu/g_mu held)
     VkRenderingAttachmentInfo ca[8], da = {0}, sa; uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 0;
     vka_img *fb_im[9]; uint32_t fb_lv[9]; uint8_t fb_slot[9]; int nfb = 0;   // the attachments' images, levels and colour slot (8 = DS), for vka_tex_feedback
     vka_img *s_im[9] = {0}; uint32_t s_lv[9] = {0}, s_nl[9] = {0};   // per colour slot and the depth / stencil target (8): for a classic pass's framebuffer
@@ -4236,17 +4235,6 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (R.on) {
             g_rpe_make++;
             switch (g_mi_reason) { case MIR_TEX: g_rpm_tex++; break; case MIR_TBUF: g_rpm_tbuf++; break; case MIR_BC: g_rpm_bc++; break; case MIR_PREMAKE: g_rpm_pre++; break; case MIR_POOL: g_rpm_pool++; break; default: break; }
-            if (g_mi_reason == MIR_TBUF) {   // Batch 9B: mark EVERY pending tbuf of this breaking draw (the dry run stops at the first), never compute-only ones
-                for (int st = 0; st < VKA_NSTAGE; st++) {
-                    if (!sh[st] || (st == 1 && d->rast_discard) || g_wk.n[st] <= 0) continue;
-                    const vka_res *rr = g_wk.r[st];
-                    for (int i = 0; i < g_wk.n[st]; i++) {
-                        const vka_res *x = &rr[i];
-                        if (x->what == VKA_R_TEX && x->tid && vka_tex_id_is_buffer(x->tid) && vka_tbuf_pending(x->tid, x->dim))
-                            vka_tbuf_mark_midpass(x->tid, x->dim);
-                    }
-                }
-            }
         }
         vka_rp_end(); make_images(d, sh, 0);
     }
