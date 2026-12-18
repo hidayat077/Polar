@@ -384,6 +384,21 @@ static void oot_patches_apply(void) {
 __attribute__((weak)) void dm_fps_step_fold(void) {}   // hle_fpslock.c; tests that link the loader alone have no limiter
 static int g_fps_cut_active;
 int dm_fps_cut_active(void) { return g_fps_cut_active; }
+// The 32-bit timing byte at runtime (the in-game panel's 60 / 30 choice, or DM_CTL "fps <n>"): 1 selects the engine's 60 fps interval, 0 its own 30 fps one.
+// The page may be write-protected by the dirty tracker, so the write is prepared like any host write into guest memory. Returns 1 when a module's byte was set
+int dm_fps_cut_set(int fps) {
+    if (!g_fps_cut_active) return 0;
+    int done = 0;
+    for (int i = 0; i < g_nmod; i++) {
+        module_t *m = &g_mod[i];
+        if (!m->fps_cut_mode || m->native_fps_blocked) continue;
+        uint8_t *p = m->base + m->fps_cut_mode;
+        dm_guest_write_prepare(p, 1);
+        *p = (uint8_t)(fps == 60);
+        done = 1;
+    }
+    return done;
+}
 void dm_fps_state_apply(void) {
     oot_patches_apply();
     // A 32-bit module's timing page (arm32_xlate's FPS_CUT_MODE, found at the Level-5 frame-interval load): its byte selects the engine's 60 fps interval (1) or its own 30 fps one (0).

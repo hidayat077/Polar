@@ -584,6 +584,8 @@ void dm_fps_target_set(int t, const char *src) {
         if (t == 0 || t == 30 || t == 60) dm_fps_step_fold();
         else LOG("[RED] frame rate cap %d: this game's frame step holds 30 or 60 only; its cap stays until the next start", t);
     }
+    // A 32-bit module's timing page (the ARM32 interval byte) holds 60 or 30 as well: the same choice, written into the game's own interval load live
+    if (dm_fps_cut_active() && (t == 0 || t == 30 || t == 60)) { int dm_fps_cut_set(int fps); if (dm_fps_cut_set(t)) LOG("the game's ARM32 interval set to %d fps", t == 60 ? 60 : 30); }
 }
 // The object a row's field is in, or 0 while the game has not made it yet
 static uint64_t row_obj(const lock_t *L) {
