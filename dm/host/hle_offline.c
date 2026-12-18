@@ -187,7 +187,16 @@ HLE_FORCE("_ZN2nn3web13ShowLobbyPageEPNS0_20LobbyPageReturnValueERKNS0_16ShowLob
 HLE_FORCE("_ZN2nn3web11ShowWebPageEPNS0_18WebPageReturnValueERKNS0_14ShowWebPageArgE", "web page applet (cut)", Result, h_web_Page, void *rv, const void *arg) { (void)rv; (void)arg; LOG("web::ShowWebPage (cut)"); return RES_FAIL; }
 // Octopath Traveler 0 imports the offline HTML page applet too (pages shipped in the game's HTML document NCA, which the host does not extract)
 HLE_FORCE("_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", "offline HTML page applet (cut)", Result, h_web_Offline, void *rv, const void *arg) {
-    (void)rv; (void)arg; LOG("web::ShowOfflineHtmlPage (cut)"); return RES_FAIL;
+    (void)arg;
+    // No web view on Android, so the page cannot be shown (the screen stays black while the game waits). For a translated 32-bit guest answer as a
+    // page closed at once (exit reason 0, no last URL: OfflineHtmlPageReturnValue { u64 reason; char url[0x1000]; u64 url size }) so the game can go on.
+    // A probe, not the console's consent flow: with the page the user's choice comes back in the last URL (exit reason 3).
+    if (g_is_arm32 && rv) {
+        memset(rv, 0, 8 + 0x1000 + 8);
+        LOG("web::ShowOfflineHtmlPage: no web view on Android; answered as a page closed at once (exit reason 0)");
+        return RES_OK;
+    }
+    (void)rv; LOG("web::ShowOfflineHtmlPage (cut)"); return RES_FAIL;
 }
 
 // ---------- C interface (nnsocket* / nnssl*): offline as well. The arguments are all in registers and the host does not look at them ----------
