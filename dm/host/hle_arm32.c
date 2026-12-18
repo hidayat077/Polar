@@ -21,6 +21,7 @@ static __thread arm32_ctx_t g_arm32_ctx;
 static __thread int g_arm32_ctx_init;
 
 uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr);   // hle_svc.c (this host's three-argument form; orig_addr = guest return address)
+void thr_arm32_svc(const uint32_t *r);   // hle_thread.c: keeps the 32-bit registers at SVC entry for the state dump
 uint64_t guest_ticks(void);
 
 void arm32_runtime_init(void) {
@@ -226,9 +227,38 @@ static int guest_read32(uint32_t a, uint32_t *w) {
     return a && process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)sizeof *w;
 }
 
+// The state dump's view of a translated 32-bit thread (hle_thread.c svc_thread_dump): the x29 chain thr_bt walks does not exist in AArch32 code, so print
+// its 32-bit registers at the last SVC (each address as a module+offset), the r11 (ARM) / r7 (Thumb) frame chain, and the nearest stack words that point into a module
+void dm_arm32_thread_dump(uint32_t h, const uint32_t *r) {
+    uint32_t po = 0, lo = 0;
+    const char *pm = arm32_pc_desc(r[15], &po), *lm = arm32_pc_desc(r[14], &lo);
+    fprintf(stderr, "[dm]   %#x arm32 at its last SVC: pc=%s+%#x lr=%s+%#x sp=%#x r0=%#x r1=%#x r2=%#x r3=%#x r7=%#x r11=%#x\n",
+            h, pm, po, lm, lo, r[13], r[0], r[1], r[2], r[3], r[7], r[11]);
+    uint32_t fp = (r[15] & 1) ? r[7] : r[11];   // Thumb frames chain through r7, ARM frames through r11: [fp] = previous fp, [fp+4] = return address
+    char fl[700]; int p = snprintf(fl, sizeof fl, "[dm]   %#x arm32 frames:", h);
+    for (int k = 0; k < 16 && fp && p < (int)sizeof fl - 40; k++) {
+        uint32_t prev = 0, ra = 0;
+        if (!guest_read32(fp, &prev) || !guest_read32(fp + 4, &ra)) break;
+        uint32_t fo = 0; p += snprintf(fl + p, sizeof fl - p, " %s+%#x", arm32_pc_desc(ra, &fo), fo);
+        if (prev <= fp) break;
+        fp = prev;
+    }
+    fprintf(stderr, "%s\n", fl);
+    char sl[900]; int s = snprintf(sl, sizeof sl, "[dm]   %#x arm32 stack:", h), n = 0;
+    for (int i = 0; i < 192 && n < 14 && s < (int)sizeof sl - 40; i++) {
+        uint32_t w = 0;
+        if (!guest_read32(r[13] + (uint32_t)i * 4, &w)) break;
+        uint32_t wo = 0; const char *wm = arm32_pc_desc(w, &wo);
+        if (wm[0] == '?') continue;
+        s += snprintf(sl + s, sizeof sl - s, " [%d]%s+%#x", i * 4, wm, wo); n++;
+    }
+    fprintf(stderr, "%s\n", sl);
+}
+
 void arm32_svc_dispatch(uint32_t num, arm32_ctx_t *ctx) {
     uint64_t r[32] = {0};
     uint32_t *g = ctx->r;
+    thr_arm32_svc(g);   // r15 = the SVC's pc, r14 = lr, r13 = sp: the state dump resolves them when a thread is stuck in a wait
     switch (num) {
     case 0x01: // SetHeapSize: in r1=size; out r0=res, r1=addr32
         r[1] = g[1];

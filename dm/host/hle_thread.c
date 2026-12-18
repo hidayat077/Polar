@@ -82,6 +82,7 @@ typedef struct thr {
     // when stopped in guest code the signal handler saves it into ctx_*; pcv lets the requester wait for "stopped" and the paused thread wait for "resume"
     _Atomic int pause_req; int paused;
     uint64_t *_Atomic svc_regs; uint64_t svc_pc, svc_x18;   // svc_x18: the guest's x18 at SVC entry (its thread slot; the gate frame holds the Apple platform register)
+    uint32_t a32_r[16]; int a32_ok;   // a translated 32-bit guest's r0-r15 at its last SVC (thr_arm32_svc): AArch32 code has no x29 chain for thr_bt to walk
     // SVC exit without G: bit 0 = inside an SVC, bit 1 = a pause was requested. The exit clears bit 0 with one compare-and-swap when bit 1 is clear, and takes G only otherwise;
     // the requester sets bit 1 and treats the thread as stopped only if bit 0 was set, so a thread it counts as stopped in an SVC cannot leave the SVC without G (svc_regs stays valid for GetThreadContext3)
     _Atomic int svc_state;
@@ -464,6 +465,12 @@ void thr_svc_leave(void) {
     t->paused = 0; atomic_fetch_and(&t->svc_state, ~1); atomic_store(&t->svc_regs, NULL);
     pthread_mutex_unlock(&G);
 }
+// A translated 32-bit guest's SVC (arm32_svc_dispatch in hle_arm32.c): keep r0-r15 for the state dump, which prints them with dm_arm32_thread_dump
+void thr_arm32_svc(const uint32_t *r) {
+    thr_t *t = pthread_getspecific(g_keythr); if (!t) return;
+    for (int i = 0; i < 16; i++) t->a32_r[i] = r[i];
+    t->a32_ok = 1;
+}
 static void pause_install(void) {
     struct sigaction sa = {.sa_sigaction = on_pause_sig, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART};
     sigemptyset(&sa.sa_mask);
@@ -722,10 +729,15 @@ static void thr_bt(thr_t *t) {
             if (sp > 0x100000000ull && !plat_mem_read(sp, stk, sizeof stk))
                 for (int r = 0; r < 128; r += 8) fprintf(stderr, "[dm]   %#x stack sp+%#05x: %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx\n", t->handle, r * 8,
                         stk[r], stk[r + 1], stk[r + 2], stk[r + 3], stk[r + 4], stk[r + 5], stk[r + 6], stk[r + 7]); }
-        char line[1024]; int p = snprintf(line, sizeof line, "[dm]   %#x backtrace:", t->handle), nf = 0;
-        for (int k = 0; k < 64 && fp && nf < 20 && p < (int)sizeof line - 40; k++) {
+        char line[1024]; int p = snprintf(line, sizeof line, "[dm]   %#x backtrace:", t->handle), nf = 0, nh = 0;
+        for (int k = 0; k < 64 && fp && nf < 20 && p < (int)sizeof line - 48; k++) {
             module_t *m = module_of((void *)lr);
             if (m) { p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, lr - (uint64_t)m->base); nf++; }
+            else if (nh < 8) { Dl_info di;   // host frames of the HLE call the thread is in (a thread parked inside an HLE wait has no guest frames at all): named where the build has symbols
+                if (dladdr((void *)lr, &di) && di.dli_fname && (strstr(di.dli_fname, "nxhost") || strstr(di.dli_fname, "dmhost"))) {
+                    if (di.dli_sname) p += snprintf(line + p, sizeof line - p, " %s+%#lx", di.dli_sname, (unsigned long)(lr - (uint64_t)di.dli_saddr));
+                    else { const char *b = strrchr(di.dli_fname, '/'); p += snprintf(line + p, sizeof line - p, " %s+%#lx", b ? b + 1 : di.dli_fname, (unsigned long)(lr - (uint64_t)di.dli_fbase)); }
+                    nh++; } }
             uint64_t fr[2];
             if (plat_mem_read(fp, fr, 16) || fr[0] <= fp) break;
             fp = fr[0]; lr = fr[1];
@@ -735,6 +747,7 @@ static void thr_bt(thr_t *t) {
     plat_thread_resume(t->mport);
 }
 __attribute__((weak)) void dm_audren_dump(void);   // hle_audren.c (a unit that links this file without it has none)
+__attribute__((weak)) void dm_arm32_thread_dump(uint32_t h, const uint32_t *r);   // hle_arm32.c: a translated 32-bit thread's registers at its last SVC, its frames and stack
 void svc_thread_dump(void) {
     static const char *kinds[] = {"running/not waiting", "mutex", "condvar", "address", "sync object"};
     int nh = 0; for (int i = 1; i < MAX_H; i++) nh += g_h[i].type != O_FREE;
@@ -787,6 +800,7 @@ void svc_thread_dump(void) {
                 if (t->hist[k].svc == 0x11 || t->hist[k].svc == 0x1B || t->hist[k].svc == 0x1C || t->hist[k].svc == 0x1D || t->hist[k].svc == 0x35 || t->hist[k].n) q += snprintf(ln + q, sizeof ln - q, " made %u", t->hist[k].n); }
             if (q) fprintf(stderr, "[dm]   %#x history (age, svc(x0, x1) = result; of %u):%s\n", t->handle, t->nhist, ln);
         }
+        if (t->a32_ok && dm_arm32_thread_dump) dm_arm32_thread_dump(t->handle, t->a32_r);
         // A thread in an SVC: the guest code that called it, from its stack. Engines built without frame pointers (Batman: Arkham Knight's Unreal Engine 3) leave the frame-pointer backtrace
         // at the SVC wrapper, so the words of its stack that point into a module are listed, nearest first, with x19-x28. The gate block's sp (regs[99]) holds the x29 / x30 the block
         // pushed (x30 = the return address into the wrapper's caller, which the backtrace skips: the wrappers are leaf functions), the guest stack at the SVC follows at +16.
