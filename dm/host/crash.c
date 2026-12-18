@@ -54,7 +54,9 @@ static void *watchdog_main(void *arg) {
         { static _Atomic int every = -2; static uint64_t thr_last; static int thr_n;
           int ev = atomic_load(&every);
           if (ev == -2) { const char *e = getenv("DM_THR_DUMP"); ev = e ? atoi(e) : -1; atomic_store(&every, ev); }
-          if (ev > 0 && thr_n < 5 && now - thr_last >= (uint64_t)ev * 1000000000ull && atomic_load(&g_watch_tick) > 0) { thr_last = now; thr_n++; crash_dump_now("DM_THR_DUMP"); } }
+          if (ev > 0 && thr_n < 5 && atomic_load(&g_watch_count) > 0) {
+              if (!thr_last) thr_last = now;
+              else if (now - thr_last >= (uint64_t)ev * 1000000000ull) { thr_last = now; thr_n++; crash_dump_now("DM_THR_DUMP"); } } }
         // Second-scale stall (progress has stopped for more than 1 second but has not yet reached the kill threshold): do not exit, dump what each thread is waiting on. When hitting a case of "only one frame every 2 seconds", the 15-second threshold cannot catch it and the log has nothing on what it is waiting for.
         // Dump only after entering a run; at most 3 dumps per process, at least 10 seconds between two dumps (the loading screen and the pause menu also stop ticks, do not let them flood the log)
         { static int dumps; static uint64_t last_dump, dumped_for;
@@ -325,10 +327,11 @@ void crash_install(void) {
     sigaction(SIGALRM, &sa, 0);
     // Both watchdogs are turned on only when a test explicitly sets DM_WATCH / DM_WATCH_STALL: the product (the player launches from the desktop, no environment variables) turns on neither.
     // Found by reading the code: iOS main.m did setenv DM_WATCH=30 by default → the player's launch was killed by SIGALRM at 30 s; the no-progress watchdog defaulted to 15 s → the pause menu (ticks stopped) was killed at 15 s
-    const char *watch = getenv("DM_WATCH"), *stall = getenv("DM_WATCH_STALL");
+    const char *watch = getenv("DM_WATCH"), *stall = getenv("DM_WATCH_STALL"), *thr = getenv("DM_THR_DUMP");
     if (watch) alarm(atoi(watch));
-    if (watch || stall) {
-        g_watch_stall = stall && atoi(stall) > 0 ? (unsigned)atoi(stall) : 15;
+    // DM_THR_DUMP needs the watchdog thread's periodic dump, but not the stall limit: with no DM_WATCH_STALL nothing is ever killed
+    if (watch || stall || (thr && atoi(thr) > 0)) {
+        g_watch_stall = stall && atoi(stall) > 0 ? (unsigned)atoi(stall) : watch ? 15 : 0;   // 0 when only DM_THR_DUMP asked for the thread: dumps, but no kill
         atomic_store(&g_watch_last_ns, watch_now_ns());
         pthread_t th; if (pthread_create(&th, NULL, watchdog_main, NULL)) die("watchdog thread");
         pthread_detach(th);
