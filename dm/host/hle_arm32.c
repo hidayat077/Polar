@@ -16,6 +16,7 @@ arm32_mod_desc_t *g_arm32_mod_dir[65536];
 
 static _Atomic uint32_t g_tls32_next = ARM32_TLS_START;
 static _Atomic uint32_t g_aux32_next = ARM32_AUX_START;
+static int arm32_fault_hook(void *addr, int is_write, void *ucp);
 static __thread arm32_ctx_t g_arm32_ctx;
 static __thread int g_arm32_ctx_init;
 
@@ -32,10 +33,38 @@ void arm32_runtime_init(void) {
     if (mprotect(g_guest32_base + ARM32_AUX_START, ARM32_AUX_SIZE, PROT_READ | PROT_WRITE))
         die("arm32: mprotect aux pool failed (errno %d)", errno);
     // Commit 4 MiB for the main thread's guest stack at the start of ARM32_STACK_START
+    dm_fault_hook_register(arm32_fault_hook);
     if (mprotect(g_guest32_base + ARM32_STACK_START, 0x00400000u, PROT_READ | PROT_WRITE))
         die("arm32: mprotect main stack failed (errno %d)", errno);
     LOG("arm32: reserved 4 GiB guest window at %p", g_guest32_base);
 }
+
+// A host pc in translated code → its module and the guest pc it came from (the dense index, the largest entry at or below the offset). NULL outside it
+const char *arm32_host_pc_desc(uintptr_t pc, uint32_t *guest_pc) {
+    for (uint32_t i = 0; i < 65536; i++) {
+        const arm32_mod_desc_t *d = g_arm32_mod_dir[i];
+        if (!d || (i && g_arm32_mod_dir[i - 1] == d)) continue;
+        uintptr_t base = (uintptr_t)d->tr_base;
+        if (pc < base || !d->text_size) continue;
+        uintptr_t off = pc - base;
+        uint32_t n = d->text_size / 4, lo = 0, hi = n;   // first index whose offset is above off
+        while (lo < hi) { uint32_t mid = lo + (hi - lo) / 2; if (d->tr_off[mid] <= off) lo = mid + 1; else hi = mid; }
+        if (!lo || (lo < n && off >= d->tr_off[lo])) continue;
+        *guest_pc = d->guest_base + (lo - 1) * 4;
+        return d->name;
+    }
+    return NULL;
+}
+// A fault in translated code would otherwise print host addresses only: this names the module and guest pc (it claims nothing, the crash report follows)
+static int arm32_fault_hook(void *addr, int is_write, void *ucp) {
+    ucontext_t *uc = ucp;
+    uint32_t gp = 0, gl = 0;
+    const char *pm = arm32_host_pc_desc((uintptr_t)PLAT_UC_PC(uc), &gp), *lm = arm32_host_pc_desc((uintptr_t)PLAT_UC_LR(uc), &gl);
+    if (!pm && !lm) return 0;
+    LOG("[RED] arm32 fault at %p (%s), in translated code: pc %s+%#x lr %s+%#x", addr, is_write ? "write" : "read", pm ? pm : "?", gp, lm ? lm : "?", gl);
+    return 0;
+}
+void dm_fault_hook_register(int (*fn)(void *addr, int is_write, void *uc));
 
 void arm32_register_module(arm32_mod_desc_t *desc) {
     uint32_t first = desc->guest_base >> 16;
@@ -1066,6 +1095,9 @@ uint32_t arm32_hle_register(const char *name) {
     }
     g_slots[id] = (arm32_hle_slot_t){ strdup(name), b, hfn, 0 };
     pthread_mutex_unlock(&g_slots_mu);
+    if (strstr(name, "Audio"))   // the audio take-overs this build bridges (each name once: slots are per name)
+        LOG("arm32 HLE: %s -> %s%s", name, b ? (b->custom ? "custom bridge" : b->sig ? "bridge" : "bridge, no signature") : "no bridge (host fn looked up by name)",
+            hfn ? "" : ", host function not found");
     return ARM32_HLE_BASE + id * 4;
 }
 

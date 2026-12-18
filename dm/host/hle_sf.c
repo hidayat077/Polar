@@ -173,7 +173,11 @@ Result sf_send_sync_request(uint32_t h, uint32_t *m, uint64_t size) {
         for (unsigned k = 0; k < nxa; k++) q.x[q.nx++] = xa[k];
         for (unsigned k = 0; k < naa; k++) q.a[q.na++] = aa[k];
         for (unsigned k = 0; k < nba; k++) q.b[q.nb++] = ba[k];
+        unsigned key = (obj & 0xff) << 16 | (cmd & 0xffff);   // log each object / command once
+        pthread_mutex_lock(&g_sf_mu); int first = g_sf[i].seen != key; g_sf[i].seen = key; pthread_mutex_unlock(&g_sf_mu);
+        char hx[8 * 5 + 1] = ""; if (first) for (unsigned k = 0; k < 8 && 16 + 4 * k < q.in_len; k++) snprintf(hx + 5 * k, 6, " %08x", *(const uint32_t *)(q.in + 4 * k));
         Result res = g_sf[i].full(&q);
+        if (first) LOG("sf: %s object %u command %u: in %zu bytes (a %u b %u x %u)%s, answer %#x, out %zu, copy %#x move %#x", g_sf[i].name, obj, cmd & 0xffff, q.in_len, q.na, q.nb, q.nx, hx, res, q.out_len, q.out_copy, q.out_move);
         unsigned nc = q.out_copy ? 1 : 0, nm = q.out_move ? 1 : 0;
         size_t end = size < 0x1000 ? size : 0x1000, dw = 8 + (nc + nm ? 4 + 4 * (nc + nm) : 0);
         memset(base, 0, end);
