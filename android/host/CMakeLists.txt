@@ -29,7 +29,7 @@ set(TP ${ROOT}/dm/third_party)
 set(GEN ${CMAKE_CURRENT_BINARY_DIR}/gen)
 
 # Mach-O assembly → ELF assembly (macho_asm_to_elf.py), so the Apple sources stay as they are
-set(ASM_IN ${HOST}/entry.S ${GFX}/nvn/nvn_entry.S ${GFX}/nvn/nvn_thunks.S)
+set(ASM_IN ${HOST}/entry.S ${HOST}/arm32_entry.S ${GFX}/nvn/nvn_entry.S ${GFX}/nvn/nvn_thunks.S)
 set(ASM_OUT)
 foreach(s ${ASM_IN})
   get_filename_component(n ${s} NAME_WE)
@@ -105,7 +105,7 @@ target_compile_definitions(dav1d PRIVATE _GNU_SOURCE)
 
 # Shared compile/link configuration for a libnxhost target
 function(_nxhost_configure tgt incdir)
-  target_include_directories(${tgt} PRIVATE ${incdir} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/dav1d/include ${TP}/stb_vorbis ${HOST} ${NX_COOP_VENDOR_DIR})
+  target_include_directories(${tgt} PRIVATE ${incdir} ${GEN} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/dav1d/include ${TP}/stb_vorbis ${HOST} ${NX_COOP_VENDOR_DIR})
   # DM_NUP_ZSTD: compressed files of a NUP container are decompressed with zstddec (dm/host/nup_image.h)
   target_compile_definitions(${tgt} PRIVATE _GNU_SOURCE DM_NUP_ZSTD NX_COOP_VENDOR=${NX_COOP_VENDOR} $<$<BOOL:${NX_LSFG}>:NX_LSFG>)
   # Hidden visibility: the assembly reaches C symbols with adrp, which a shared library allows only for symbols it binds itself.
@@ -116,6 +116,13 @@ function(_nxhost_configure tgt incdir)
   set_target_properties(${tgt} PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
   target_link_libraries(${tgt} PRIVATE vpx dav1d zstddec aaudio mediandk android log m dl z)   # libvulkan.so is opened at run time (vka_dev.c)
 endfunction()
+
+# The ARM32 bridges header (hle_arm32.c's generated AAPCS-VFP marshallers), generated from the HLE_FORCE/NVN declarations as dm/host/Makefile makes it
+set(ARM32_BRIDGES_H ${GEN}/arm32_bridges_gen.h)
+add_custom_command(OUTPUT ${ARM32_BRIDGES_H}
+  COMMAND ${Python3_EXECUTABLE} ${ROOT}/dm/tools/gen_arm32_bridges.py ${ARM32_BRIDGES_H}
+  DEPENDS ${ROOT}/dm/tools/gen_arm32_bridges.py ${HOST_C} ${GFX_C}
+  COMMENT "arm32 bridges header")
 
 # One host: target <tgt> with the profile of <game> compiled in. The game profile header, as dm/host/Makefile makes it (game.py header), goes into gen/<game>
 function(nxhost_add tgt game)
@@ -128,7 +135,7 @@ function(nxhost_add tgt game)
   # every build (a seed file added after CMake configured would not be seen by a DEPENDS list); game.py writes the header only when it changes
   set(SEED_H ${GEN}/${game}/vk_prewarm_seed.h)
   add_custom_target(${tgt}_seed COMMAND ${Python3_EXECUTABLE} ${ROOT}/dm/games/game.py seed ${game} ${SEED_H} BYPRODUCTS ${SEED_H} COMMENT "prewarm seed ${game}")
-  add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ASM_OUT} ${GAME_H} ${SEED_H})
+  add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ASM_OUT} ${GAME_H} ${SEED_H} ${ARM32_BRIDGES_H})
   add_dependencies(${tgt} ${tgt}_seed)
   _nxhost_configure(${tgt} ${GEN}/${game})
 endfunction()
@@ -143,7 +150,7 @@ function(nxhost_bundle tgt)
     COMMAND ${Python3_EXECUTABLE} ${ROOT}/dm/games/game.py bundle ${BDIR} ${ARGN}
     BYPRODUCTS ${GAME_H} ${SEED_H} ${DATA_C}
     COMMENT "game profiles bundle")
-  add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ASM_OUT} ${GAME_H} ${SEED_H} ${DATA_C})
+  add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ASM_OUT} ${GAME_H} ${SEED_H} ${DATA_C} ${ARM32_BRIDGES_H})
   add_dependencies(${tgt} ${tgt}_bundle_gen)
   _nxhost_configure(${tgt} ${BDIR})
 endfunction()

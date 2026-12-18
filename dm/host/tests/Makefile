@@ -149,6 +149,11 @@ run: $(B)/t_pack_modules
 run: $(B)/t_game_args
 run: $(B)/t_symbols
 run: $(B)/t_server_environment
+run: $(B)/t_arm32_xlate $(B)/arm32_xlate
+$(B)/arm32_xlate: ../../tools/arm32_xlate.c ../arm32.h | $(B)
+	$(CLANG) -O2 -Wall -Werror -Wno-unused-function -I.. -o $@ ../../tools/arm32_xlate.c
+$(B)/t_arm32_xlate: t_arm32_xlate.c ../arm32_entry.S ../arm32.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. -o $@ t_arm32_xlate.c ../arm32_entry.S
 $(B)/t_server_environment: t_server_environment.c ../hle_offline.c ../hle_net.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_server_environment.c
 .PHONY: server-environment
