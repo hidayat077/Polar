@@ -29,6 +29,13 @@ Nothing in `lib/` is edited. The changes are four small files in `zbic/` (MIT, a
 (`-Bsymbolic`), so a stock libzstd in the same process cannot stand in for the ZBIC reader. `android/ondevice/build.sh` builds the phone's `libzbicdec.so` with
 the NDK (16 KB pages); `dm/tools/tests/test_nso.py` builds a copy with the machine's `cc` for its tests.
 
+## The v0.4 decoder
+
+`lib/legacy/zstd_v04.c` and `zstd_v04.h` are from the same v1.5.7 archive, unmodified: zstd 0.4's decoder, for the pre-standard frames
+some games' archives hold (Ni no Kuni's VFS3 PACK assets). `build_legacy.sh <output> [compiler and flags]` builds `libzstdlegacy`,
+which exports `ZSTDv04_decompress` alone (`legacy.map`); `android/ondevice/build.sh` builds the phone's copy, and `shader_split.py`
+`vfs_pack` loads it by name before falling back to a system libzstd with legacy support or to the `zstd` tool.
+
 ## Thanks
 
 The format was discovered and documented by others: [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) and Yannik Marchand's

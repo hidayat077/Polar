@@ -67,6 +67,11 @@ if [[ $WHAT == all || $WHAT == python || $WHAT == zbic ]]; then
   sh $HERE/../../dm/third_party/zstd-zbic/build.sh $S/lib/libzbicdec.so $=CC -Wall
   $BIN/llvm-strip --strip-debug $S/lib/libzbicdec.so
   if grep -qaF "$HOME" $S/lib/libzbicdec.so; then echo "[RED] $S/lib/libzbicdec.so names this machine's home folder"; exit 1; fi
+  # libzstdlegacy.so (dm/third_party/zstd-zbic build_legacy.sh): zstd 0.4's decoder for the pre-standard frames some games' archives hold
+  # (Ni no Kuni's VFS3 PACK assets), which shader_split.py loads by name; a PC uses a system libzstd with legacy support or the zstd tool
+  sh $HERE/../../dm/third_party/zstd-zbic/build_legacy.sh $S/lib/libzstdlegacy.so $=CC -Wall
+  $BIN/llvm-strip --strip-debug $S/lib/libzstdlegacy.so
+  if grep -qaF "$HOME" $S/lib/libzstdlegacy.so; then echo "[RED] $S/lib/libzstdlegacy.so names this machine's home folder"; exit 1; fi
   # libcra.so (dm/gfx/tools/cra_unscramble.c): the unscramble of Camelot's archive (Mario Tennis Fever), which cra.py loads through ctypes by its bare name;
   # the phone's split runs in one process, where the Python loop was most of its time
   $=CC -shared -fPIC -O2 -Wall -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libcra.so -Wl,-z,max-page-size=16384 -o $S/lib/libcra.so $HERE/../../dm/gfx/tools/cra_unscramble.c

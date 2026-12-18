@@ -4208,11 +4208,11 @@ def vfs_pack(data, mode, label):
     if not 0 < size <= 128 << 20: red(f'{label}: invalid VFS pack length {size}')
     import ctypes
     import ctypes.util
-    try:
-        lib = ctypes.CDLL(ctypes.util.find_library('zstd') or 'libzstd.dylib')
-        decode = lib.ZSTDv04_decompress
-    except (OSError, AttributeError):
-        decode = None
+    decode = None
+    for name in ('libzstdlegacy.so', ctypes.util.find_library('zstd'), 'libzstd.dylib'):   # the APK's legacy decoder first: the phone has no zstd tool
+        if not name: continue
+        try: decode = ctypes.CDLL(name).ZSTDv04_decompress; break
+        except (OSError, AttributeError): pass
     if decode is not None:
         decode.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t)
         decode.restype = ctypes.c_size_t

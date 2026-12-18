@@ -1,0 +1,5 @@
+/* libzstdlegacy exports one entry: the packer's caller of zstd 0.4's decoder (shader_split.vfs_pack). */
+{
+  global: ZSTDv04_decompress;
+  local: *;
+};
