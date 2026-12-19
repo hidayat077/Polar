@@ -2,10 +2,11 @@
 # A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
 status	bring-up
 
-# The Android shader library's needs (dm/tools/library_caps.py on the built library, vk chain 072a365fd7ec):
-# every vertex module takes draw parameters, and 2 geometry shader modules remain in the library
-# (94 of the 96 geometry shaders fail spirv-val and are left out; see README.md).
+# The Android shader library's needs (dm/tools/library_caps.py on the built library, vk chain bf72d6cee886):
+# every vertex module takes draw parameters, all 96 geometry shader modules are in the library, and one compute
+# module writes storage images without a format (the light-list build; see README.md).
 required	feature.shaderDrawParameters	1	Shader draw parameters: every vertex shader of the game reads them
-degraded	feature.geometryShader	1	Geometry shaders: two of the game's geometry shaders are in the library; without the feature those draws are skipped
+degraded	feature.geometryShader	1	Geometry shaders: 96 of the game's geometry shader modules use them; without the feature those draws are skipped
+degraded	feature.shaderStorageImageWriteWithoutFormat	1	Storage image writes without a format: one compute module (the light-list build) uses them; without the feature the scene loses most of its lighting
 
 # No memory rows yet: they come from a measured run (the note).
