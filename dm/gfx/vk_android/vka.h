@@ -690,6 +690,7 @@ VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, uint64_t u
 VkPipeline vka_cs_pipeline_vp(vka_shader *cs, const vka_layout *lay, uint64_t umask, uint64_t smask, uint64_t *vp_ssbo);   // compute pipeline with integer image retype and/or BDA virtual-pool SSBO page table
 int vka_has_vmaps(void);   // vka_mem.c: 1 when any virtual-pool mapping is active (fast skip for ssbo_vp_masks)
 int vka_tbuf_has_any(void);   // vka_tex.c: 1 when any buffer texture has been registered (fast skip in make_images)
+int vka_tbuf_on(void);        // vka_tbuf.c: DM_VK_TBUF is enabled (the same live check vka_tex.c uses for buffer textures)
 void vka_pso_save(int force);         // the VkPipelineCache and the prewarm list to the app's files (DM_TEMP): due DM_VK_PCACHE_SAVE_S after the last save, on the saver thread; force 1 = now, on the caller's; 2 = after a slow pipeline (due DM_VK_PCACHE_SAVE_SLOW_S)
 void vka_pso_prepare(void);
 void vka_pso_pause(int on);

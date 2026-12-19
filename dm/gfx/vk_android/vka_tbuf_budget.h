@@ -10,10 +10,12 @@
 #define VKTB_MIB (1ull << 20)
 #define VKTB_8GB (8704ULL << 20)   // the 8 GB class (<= 8.5 GiB), as vka_texlimit.h's VKTL_8GB
 #define VKTB_6GB (6144ULL << 20)   // the low-RAM boundary below the 8 GB class
-enum { VKTB_MIN_AGE = 30 };        // entries used within this many frames are the working set: cur_frame - last < 30
+enum { VKTB_MIN_AGE = 30, VKTB_PRUNE_HIGH = 6144, VKTB_PRUNE_LOW = 5632, VKTB_PRUNE_MAX = 64 };        // entries used within this many frames are the working set: cur_frame - last < 30
 // (30, not 3: a live pool-sampled timg's PFB readback can lag its last-frame stamp by several frames, and a
 // working set over the soft budget must not be evicted-and-recopied every ~2 s; idle entries still go within
 // ~1 s at 30 fps, and vka_tex_prepare touches PFB-live ids before the prune regardless of age)
+// Slot-count prune (vka_tbuf_prune_idle): when the live slot count exceeds VKTB_PRUNE_HIGH, evict idle
+// (age >= VKTB_MIN_AGE) entries toward VKTB_PRUNE_LOW, at most VKTB_PRUNE_MAX per frame (no frame hitch).
 // The soft budget for the cached timg copies: 192 MiB at or below the 6 GB class (low-RAM devices unchanged),
 // 256 MiB on the 8 GB class (the working set it was measured at ~196 MiB thrashed at 192: evict-and-recopy
 // entries used every 2-3 frames), 384 MiB above it (0 = unknown: the larger)
@@ -44,5 +46,21 @@ static inline int vktb_pick_victim_min_age(const uint64_t *lasts, const uint64_t
 }
 static inline int vktb_pick_victim(const uint64_t *lasts, const uint64_t *bytes, int n, uint64_t cur_frame, int allow_ws) {
     return vktb_pick_victim_min_age(lasts, bytes, n, cur_frame, allow_ws ? 0 : (uint64_t)VKTB_MIN_AGE);
+}
+// Tiered victim at slot exhaustion (img_make, NIMG full): prefer an entry unused for at least 2 frames
+// (age >= 2, silent under the conditional generation bumps), then age >= 1, and only then the current
+// working set (age 0).
+static inline int vktb_pick_victim_tiered(const uint64_t *lasts, const uint64_t *bytes, int n, uint64_t cur_frame) {
+    int v = vktb_pick_victim_min_age(lasts, bytes, n, cur_frame, 2);
+    if (v < 0) v = vktb_pick_victim_min_age(lasts, bytes, n, cur_frame, 1);
+    if (v < 0) v = vktb_pick_victim_min_age(lasts, bytes, n, cur_frame, 0);
+    return v;
+}
+// Idle slot prune: 0 below the high-water mark, else the number of entries to evict this pass
+// (down toward VKTB_PRUNE_LOW, capped at VKTB_PRUNE_MAX per frame).
+static inline int vktb_prune_count(int live) {
+    if (live <= VKTB_PRUNE_HIGH) return 0;
+    int n = live - VKTB_PRUNE_LOW;
+    return n > VKTB_PRUNE_MAX ? VKTB_PRUNE_MAX : n;
 }
 #endif

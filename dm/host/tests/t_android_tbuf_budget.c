@@ -77,6 +77,26 @@ int main(void) {
     uint64_t lt2[] = {10, 10}, bt2[] = {4 * MIB, 4 * MIB};
     CHECK(vktb_pick_victim(lt2, bt2, 2, 100, 0) == 0, "tie on age and size: the lower index");
 
+    // Tiered victim at slot exhaustion: age >= 2 first, then age >= 1, then age 0
+    uint64_t tier_l[] = {100, 99, 98}, tier_b[] = {MIB, MIB, MIB};
+    CHECK(vktb_pick_victim_tiered(tier_l, tier_b, 3, 100) == 2, "tiered: age 2 preferred over age 0/1");
+    uint64_t tier1_l[] = {100, 99}, tier1_b[] = {MIB, 9 * MIB};
+    CHECK(vktb_pick_victim_tiered(tier1_l, tier1_b, 2, 100) == 1, "tiered: age 1 preferred over age 0");
+    uint64_t tier0_l[] = {100}, tier0_b[] = {MIB};
+    CHECK(vktb_pick_victim_tiered(tier0_l, tier0_b, 1, 100) == 0, "tiered: age 0 only as last resort");
+    uint64_t tier_old_l[] = {99, 50}, tier_old_b[] = {MIB, MIB};
+    CHECK(vktb_pick_victim_tiered(tier_old_l, tier_old_b, 2, 100) == 1, "tiered: oldest of the age >= 2 entries");
+    CHECK(vktb_pick_victim_tiered(tier_l, tier_b, 0, 100) == -1, "tiered: empty table");
+    uint64_t tier_none_b[] = {0, 0};
+    CHECK(vktb_pick_victim_tiered(tier_l, tier_none_b, 2, 100) == -1, "tiered: all slots empty");
+
+    // Slot-count prune: none at/below the high-water mark, capped at VKTB_PRUNE_MAX per frame above it
+    CHECK(VKTB_PRUNE_HIGH > VKTB_PRUNE_LOW && VKTB_PRUNE_LOW < 8192 && VKTB_PRUNE_MAX == 64, "prune marks: high %d low %d max %d", VKTB_PRUNE_HIGH, VKTB_PRUNE_LOW, VKTB_PRUNE_MAX);
+    CHECK(vktb_prune_count(0) == 0 && vktb_prune_count(VKTB_PRUNE_LOW) == 0, "prune count: empty/low -> 0");
+    CHECK(vktb_prune_count(VKTB_PRUNE_HIGH) == 0, "prune count: at high-water -> 0");
+    CHECK(vktb_prune_count(VKTB_PRUNE_HIGH + 1) == VKTB_PRUNE_MAX, "prune count: above high-water capped at max");
+    CHECK(vktb_prune_count(8192) == VKTB_PRUNE_MAX, "prune count: full slot table capped at max");
+
     if (g_fail) { printf("t_android_tbuf_budget: %d FAILED\n", g_fail); return 1; }
     printf("PASS: tbuf budget (vka_tbuf_budget.h): 192/256/384 MiB by RAM class (+ explicit MB override), working set (age < 30) protected, LRU with size tie-break\n");
     return 0;

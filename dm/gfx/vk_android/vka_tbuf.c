@@ -31,6 +31,7 @@ static uint64_t tbuf_hash_max(void) {
     int kb = VKA_ENV("DM_VK_TBUF_HASH_MAX_KB", 4096);
     return kb > 0 ? (uint64_t)kb << 10 : 0;
 }
+int vka_tbuf_on(void) { return VKA_ENV("DM_VK_TBUF", 1) != 0; }
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_twrote_gen;
@@ -291,8 +292,9 @@ VkBufferView vka_tbuf_null_view(void) {
 }
 
 // ---------- Images of buffer textures ----------
-typedef struct { uint64_t addr, bytes; _Atomic uint64_t last; uint64_t copied_frame, hash, last_copied, srefreshes, dirty_stamp; uint32_t elems, w, h, last_nruns; int id, format, is2d, laid, dirty, hash_ok, sparse, need_clear; VkFormat vfmt; VkImage img; VkDeviceMemory mem; VkImageView v; uint64_t serial, alloc_bytes; uint64_t head_hash, dirty_fence; uint8_t dyn_streak, dyn_cool; _Atomic uint8_t in_tex_pool; uint8_t linear; uint64_t dyn_fr; } timg;   // head_hash/dirty_fence: the last copy's head hash and the fence its dirtying write was recorded under (vka_tbuf_hash.h skip); dyn_*: adaptive hash-backoff state (vka_tbuf_hash.h, under g_mu); in_tex_pool: 1 once bound into Set 1 binding 0 (TEX_POOL); linear: 1 if VK_IMAGE_TILING_LINEAR. last/in_tex_pool atomic: vka_tbuf_image_view_ex's memo hit stamps them without g_mu
+typedef struct { uint64_t addr, bytes; _Atomic uint64_t last; uint64_t copied_frame, hash, last_copied, srefreshes, dirty_stamp; uint32_t elems, w, h, last_nruns; int id, format, is2d, laid, dirty, hash_ok, sparse, need_clear; VkFormat vfmt; VkImage img; VkDeviceMemory mem; VkImageView v; _Atomic uint64_t serial; uint64_t alloc_bytes; uint64_t head_hash, dirty_fence; uint8_t dyn_streak, dyn_cool; _Atomic uint8_t in_tex_pool; uint8_t linear; uint64_t dyn_fr; } timg;   // head_hash/dirty_fence: the last copy's head hash and the fence its dirtying write was recorded under (vka_tbuf_hash.h skip); dyn_*: adaptive hash-backoff state (vka_tbuf_hash.h, under g_mu); in_tex_pool: 1 once bound into Set 1 binding 0 (TEX_POOL); linear: 1 if VK_IMAGE_TILING_LINEAR. last/in_tex_pool/serial atomic: vka_tbuf_image_view_ex's memo hit validates serial without g_mu and stamps last/in_tex_pool
 static timg g_i[NIMG]; static _Atomic int g_ni, g_nsparse;
+static int g_live_slots;   // (under g_mu) live entries in g_i (img != NULL); the slot-count prune's high-water input
 static _Atomic uint64_t g_timg_serial = 1;      // next timg serial (tagged with the top bit when made: never a vka_img serial in the bindless slot record)
 static _Atomic uint64_t g_tbuf_cached_bytes;    // timg bytes live in g_i (drops at eviction enqueue, before the GPU fence: the budget loop must not over-evict)
 static _Atomic uint64_t g_tbuf_live_bytes;      // timg bytes whose VkDeviceMemory is allocated (drops in destroy_img)
@@ -667,13 +669,21 @@ static int tbuf_evict_locked(int slot) {   // (g_mu held): move g_i[slot] to the
     }
     timg *c = malloc(sizeof *c); if (!c) return 0;
     *c = g_i[slot];
+    uint64_t ser = atomic_load_explicit(&g_i[slot].serial, memory_order_relaxed);
+    uint64_t last = atomic_load_explicit(&g_i[slot].last, memory_order_relaxed);
+    uint64_t cur_fr = vka_frame() + 1;
+    int near = (last == 0) || (cur_fr <= last + 1);   // used in the current or immediately preceding frame (or never stamped)
     img_unlink(slot);
     if (c->alloc_bytes) atomic_fetch_sub_explicit(&g_tbuf_cached_bytes, c->alloc_bytes, memory_order_relaxed);   // (the budget stops over-evicting before the fence)
     if (c->sparse) atomic_fetch_sub_explicit(&g_nsparse, 1, memory_order_relaxed);   // (vka_tbuf_wrote stops scanning for sparse physical aliases once none are left)
-    g_retire[g_retire_n++] = (vka_tbuf_retire){c->v, c->serial, c};
+    atomic_store_explicit(&g_i[slot].serial, 0, memory_order_release);   // (the view memo's serial validation sees the slot go before it is retired)
+    g_retire[g_retire_n++] = (vka_tbuf_retire){c->v, ser, c};
     g_tb_evicted++;
-    atomic_fetch_add_explicit(&g_twrote_gen, 1, memory_order_release);   // (both memos key on it — vka_tbuf_pending's g_tpm and stage_writes' write memo: neither may serve the retired view)
-    atomic_fetch_add_explicit(&g_tbuf_view_gen, 1, memory_order_release);   // (vka_tbuf_image_view_ex's memo may not return the retired view; a reused slot gets a new timg)
+    if (g_live_slots > 0) g_live_slots--;
+    if (near) {   // (both memos key on them: g_tpm and stage_writes' write memo must not serve the retired view; an idle entry (age >= 2) is referenced by neither)
+        atomic_fetch_add_explicit(&g_twrote_gen, 1, memory_order_release);
+        atomic_fetch_add_explicit(&g_tbuf_view_gen, 1, memory_order_release);
+    }
     memset(&g_i[slot], 0, sizeof g_i[slot]);
     return 1;
 }
@@ -694,8 +704,10 @@ static int tbuf_pick_age_locked(uint64_t cur_frame, uint64_t min_age) {   // (g_
     for (int i = 0; i < ni; i++) { g_pick_last[i] = atomic_load_explicit(&g_i[i].last, memory_order_relaxed); g_pick_bytes[i] = g_i[i].alloc_bytes; }
     return vktb_pick_victim_min_age(g_pick_last, g_pick_bytes, ni, cur_frame, min_age);
 }
-static int tbuf_pick_locked(uint64_t cur_frame, int allow_ws) {   // (g_mu held)
-    return tbuf_pick_age_locked(cur_frame, allow_ws ? 0 : (uint64_t)VKTB_MIN_AGE);
+static int tbuf_pick_tiered_locked(uint64_t cur_frame) {   // (g_mu held): age >= 2, then >= 1, then the working set
+    int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
+    for (int i = 0; i < ni; i++) { g_pick_last[i] = atomic_load_explicit(&g_i[i].last, memory_order_relaxed); g_pick_bytes[i] = g_i[i].alloc_bytes; }
+    return vktb_pick_victim_tiered(g_pick_last, g_pick_bytes, ni, cur_frame);
 }
 static void tbuf_evict_until_age_locked(uint64_t cur_frame, uint64_t min_age, uint64_t target) {   // (g_mu held)
     int evicted = 0;
@@ -705,6 +717,36 @@ static void tbuf_evict_until_age_locked(uint64_t cur_frame, uint64_t min_age, ui
         evicted = 1;
     }
     if (evicted) tbuf_span_locked();
+}
+// Evict up to max_n idle entries (age >= min_age) in one pass (max-heap of the oldest candidates; no repeated full scans)
+static int tbuf_evict_idle_n_locked(uint64_t cur_frame, int max_n, uint64_t min_age) {   // (g_mu held)
+    if (max_n <= 0) return 0;
+    if (max_n > VKTB_PRUNE_MAX) max_n = VKTB_PRUNE_MAX;
+    int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
+    int hslot[VKTB_PRUNE_MAX]; uint64_t hlast[VKTB_PRUNE_MAX]; int hn = 0;
+    for (int i = 0; i < ni; i++) {
+        if (!g_i[i].alloc_bytes) continue;
+        uint64_t last = atomic_load_explicit(&g_i[i].last, memory_order_relaxed);
+        if (!last || last >= cur_frame || cur_frame - last < min_age) continue;   // only stamped entries of age >= min_age (silent eviction: no generation bumps)
+        if (hn < max_n) {   // insert into max-heap keyed by last (root = largest last = worst selected)
+            int p = hn++;
+            while (p > 0) { int q = (p - 1) >> 1; if (hlast[q] >= last) break; hlast[p] = hlast[q]; hslot[p] = hslot[q]; p = q; }
+            hlast[p] = last; hslot[p] = i;
+        } else if (last < hlast[0]) {   // older than the worst selected: replace root and sift down
+            int p = 0;
+            for (;;) {
+                int c = 2 * p + 1; if (c >= hn) break;
+                if (c + 1 < hn && hlast[c + 1] > hlast[c]) c++;
+                if (hlast[c] <= last) break;
+                hlast[p] = hlast[c]; hslot[p] = hslot[c]; p = c;
+            }
+            hlast[p] = last; hslot[p] = i;
+        }
+    }
+    int evicted = 0;
+    for (int k = 0; k < hn; k++) if (tbuf_evict_locked(hslot[k])) evicted++;
+    if (evicted) tbuf_span_locked();
+    return evicted;
 }
 static void tbuf_evict_until_locked(uint64_t cur_frame, int allow_ws, uint64_t target) {   // (g_mu held)
     tbuf_evict_until_age_locked(cur_frame, allow_ws ? 0 : (uint64_t)VKTB_MIN_AGE, target);
@@ -727,6 +769,10 @@ void vka_tbuf_prune_idle(uint64_t cur_frame, int urgent) {
     tbuf_evict_until_locked(cur_frame, 0, urgent ? 0 : budget);   // (idle only: the working set stays, as the image cache's policy keeps it)
     if (!urgent && atomic_load_explicit(&g_tbuf_cached_bytes, memory_order_relaxed) > hard_cap)
         tbuf_evict_until_age_locked(cur_frame, 2, hard_cap);   // hard cap (2x budget): reclaim transient 2..29-frame-old copies before tbuf can OOM, keeping active working set (age <= 1)
+    if (!urgent) {   // slot-count high-water: evict idle (age >= 30) entries toward the low mark, capped per frame (silent: age >= 2)
+        int n = vktb_prune_count(g_live_slots);
+        if (n > 0) tbuf_evict_idle_n_locked(cur_frame, n, (uint64_t)VKTB_MIN_AGE);
+    }
     pthread_mutex_unlock(&g_mu);
 }
 int vka_tbuf_take_retired(vka_tbuf_retire **out) {
@@ -842,7 +888,7 @@ static timg *img_make(const tb_t *t, int is2d, VkFormat vfmt) {   // (g_mu held)
     for (int i = 0; i < ni; i++) if (!g_i[i].img && !g_i[i].alloc_bytes) { slot = i; break; }   // a slot an eviction emptied
     if (slot < 0 && ni < NIMG) { slot = ni; fresh = 1; }
     if (slot < 0) {
-        int v = tbuf_pick_locked(cur, 1);
+        int v = tbuf_pick_tiered_locked(cur);
         if (v < 0 || !tbuf_evict_locked(v)) return NULL;   // (no slot to take: the caller leaves it unbound this submission)
         tbuf_span_locked();
         slot = v;
@@ -852,10 +898,12 @@ static timg *img_make(const tb_t *t, int is2d, VkFormat vfmt) {   // (g_mu held)
     trec rec;
     if (tbuf_recycle_pop(t->format, vfmt, is2d, w, h, (uint8_t)(use_lin != 0), &rec)) {
         x.img = rec.img; x.mem = rec.mem; x.v = rec.v; x.laid = rec.laid; x.alloc_bytes = rec.alloc_bytes;
-        x.serial = (1ULL << 63) | atomic_fetch_add_explicit(&g_timg_serial, 1, memory_order_relaxed);
+        uint64_t ser = (1ULL << 63) | atomic_fetch_add_explicit(&g_timg_serial, 1, memory_order_relaxed);
         if (fresh) atomic_store_explicit(&g_ni, ni + 1, memory_order_release);
         g_i[slot] = x;
         img_link(slot);
+        atomic_store_explicit(&g_i[slot].serial, ser, memory_order_release);
+        g_live_slots++;
         atomic_fetch_add_explicit(&g_tbuf_cached_bytes, rec.alloc_bytes, memory_order_relaxed);   // (g_tbuf_live_bytes/n already include recycled entries)
         g_tb_recycled++;
         return &g_i[slot];
@@ -892,11 +940,13 @@ static timg *img_make(const tb_t *t, int is2d, VkFormat vfmt) {   // (g_mu held)
         if (x.mem) vk.vkFreeMemory(V.dev, x.mem, NULL);
         return NULL;
     }
-    x.serial = (1ULL << 63) | atomic_fetch_add_explicit(&g_timg_serial, 1, memory_order_relaxed);
+    uint64_t ser = (1ULL << 63) | atomic_fetch_add_explicit(&g_timg_serial, 1, memory_order_relaxed);
     x.alloc_bytes = alloc_size;
     if (fresh) atomic_store_explicit(&g_ni, ni + 1, memory_order_release);
     g_i[slot] = x;
     img_link(slot);
+    atomic_store_explicit(&g_i[slot].serial, ser, memory_order_release);
+    g_live_slots++;
     atomic_fetch_add_explicit(&g_tbuf_cached_bytes, alloc_size, memory_order_relaxed);
     atomic_fetch_add_explicit(&g_tbuf_live_bytes, alloc_size, memory_order_relaxed);
     atomic_fetch_add_explicit(&g_tbuf_live_n, 1, memory_order_relaxed);
@@ -1473,7 +1523,9 @@ VkImageView vka_tbuf_image_view_ex(int id, uint8_t dim, uint64_t *serial_out) {
         tivm_ent *set = t_tivm[tivm_idx(id, dim)];
         for (int w = 0; w < 2; w++) {
             tivm_ent *m = &set[w];
-            if (m->id == id && m->dim == dim && m->mode == (uint8_t)mode && m->ver == ver && m->vgen == vgen && m->v != VK_NULL_HANDLE) {
+            if (m->id == id && m->dim == dim && m->mode == (uint8_t)mode && m->ver == ver && m->vgen == vgen &&
+                m->v != VK_NULL_HANDLE && m->slot < NIMG && m->serial != 0 &&
+                atomic_load_explicit(&g_i[m->slot].serial, memory_order_acquire) == m->serial) {   // (an idle eviction skips the vgen bump; its serial validation still invalidates)
                 if (w == 1) { tivm_ent tmp = set[0]; set[0] = set[1]; set[1] = tmp; m = &set[0]; }
                 if (m->slot < NIMG) {
                     _Atomic uint64_t *lp = &g_i[m->slot].last;
@@ -1493,13 +1545,14 @@ VkImageView vka_tbuf_image_view_ex(int id, uint8_t dim, uint64_t *serial_out) {
     if (x && x->copied_frame) {
         atomic_store_explicit(&x->last, vka_frame() + 1, memory_order_relaxed);
         v = x->v;
-        if (serial_out) { *serial_out = x->serial; atomic_store_explicit(&x->in_tex_pool, 1, memory_order_relaxed); }
+        uint64_t xser = atomic_load_explicit(&x->serial, memory_order_relaxed);
+        if (serial_out) { *serial_out = xser; atomic_store_explicit(&x->in_tex_pool, 1, memory_order_relaxed); }
         if (v != VK_NULL_HANDLE && id > 0 && mode) {
             if (!t_tivm) t_tivm = calloc(TIVM_SETS, sizeof *t_tivm);
             if (t_tivm) {
                 tivm_ent *set = t_tivm[tivm_idx(id, dim)];
                 if (!(set[0].id == id && set[0].dim == dim && set[0].mode == (uint8_t)mode)) set[1] = set[0];
-                set[0] = (tivm_ent){ id, ver, atomic_load_explicit(&g_tbuf_view_gen, memory_order_relaxed), v, x->serial,
+                set[0] = (tivm_ent){ id, ver, atomic_load_explicit(&g_tbuf_view_gen, memory_order_relaxed), v, xser,
                                      (uint16_t)(x - g_i), dim, (uint8_t)mode };
             }
         }
