@@ -4666,6 +4666,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             vk.vkCmdDrawMeshTasksEXT(g_cb, (uint32_t)dw->count, 1, 1);
         }
     } else if (expand) {   // quads or a line loop: the indices made here, 32-bit, in scratch memory
+        if (restart) { uint32_t all = di->itype == 0 ? 0xff : di->itype == 1 ? 0xffff : 0xffffffffu; if (d->restart.index != all) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at (expanded indices)", d->restart.index); }
         uint32_t count = (uint32_t)(dw ? dw->count : di->count), *src = NULL;
         if (di && !(src = read_indices(di->ibuf, di->itype, count))) SKIP("indices at %#llx are not readable: the draw is skipped", (unsigned long long)di->ibuf);
         uint32_t nout = expand == 1 ? count / 4 * 6 : count + 1; vka_span s;
@@ -4710,6 +4711,33 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (ind) { g_vpd.ib_vpool_ind++; vpd_note(VPD_IB, di->ibuf, 0, irun); }
             else if (di->count > 0 && irun < isz * (uint64_t)di->count) { g_vpd.ib_trunc++; vpd_note(VPD_IB, di->ibuf, isz * (uint64_t)di->count, irun); }
         }
+        // Primitive restart at an index Vulkan does not restart at (all-ones): the range is rewritten with it as all-ones in scratch memory. An 8-bit index
+        // cannot hold another restart value; an all-ones index already in the range as data keeps the warning (a rewrite would restart there wrongly). Before
+        // the bind, so an instancing run started from this draw reads the rewritten range too.
+        if (!ind && restart && !ib_vpool && di->itype != 0 && di->count > 0) {
+            uint32_t all = di->itype == 1 ? 0xffffu : 0xffffffffu;
+            if (d->restart.index != all) {
+                uint32_t *src = read_indices(di->ibuf, di->itype, (uint32_t)di->count);
+                int hit = 0, clash = 0;
+                if (src) for (uint32_t k = 0; k < (uint32_t)di->count; k++) { if (src[k] == d->restart.index) hit = 1; else if (src[k] == all) clash = 1; }
+                const char *why = NULL;
+                if (!src) why = "the indices are not readable";
+                else if (clash) why = "an all-ones index is in the range too";
+                else if (hit) {
+                    vka_span s;
+                    if (vka_scratch((VkDeviceSize)di->count * isz, isz, &s)) {
+                        for (uint32_t k = 0; k < (uint32_t)di->count; k++) {
+                            uint32_t v = src[k] == d->restart.index ? all : src[k];
+                            if (isz == 2) ((uint16_t *)s.ptr)[k] = (uint16_t)v; else ((uint32_t *)s.ptr)[k] = v;
+                        }
+                        ib = s.buf; io = s.off;
+                        static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("primitive restart index %#x rewritten to the all-ones index (%u indices)", d->restart.index, di->count);
+                    } else why = "no scratch room";
+                }
+                if (why) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at (%s)", d->restart.index, why);
+                free(src);
+            }
+        }
         ib_bind(ib, io, it);
         if (ind) { VkBuffer b, cb; VkDeviceSize o, co;
                    if (mdi_n) { if (mdi_gpu && mdi_ranges(ind, mdi, mdi_n, mdi_st, 20, &b, &o, &cb, &co)) vk.vkCmdDrawIndexedIndirectCount(g_cb, b, o, cb, co, mdi_n, mdi_st); else mdi_cpu(1, ind, mdi, mdi_n, mdi_st, mdi_gpu); }
@@ -4720,32 +4748,6 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             vk.vkCmdDrawIndexedIndirect(g_cb, i_aa.buf, i_aa.off, 1, 20); RUN.mark = vka_enc_total(); g_inst_runs++;
             inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 1);
         } else {
-            // Primitive restart at an index Vulkan does not restart at (all-ones): the range is rewritten with it as all-ones in scratch memory. An 8-bit index
-            // cannot hold another restart value; an all-ones index already in the range as data keeps the warning (a rewrite would restart there wrongly).
-            if (restart && !ib_vpool && di->itype != 0 && di->count > 0) {
-                uint32_t all = di->itype == 1 ? 0xffffu : 0xffffffffu;
-                if (d->restart.index != all) {
-                    uint32_t *src = read_indices(di->ibuf, di->itype, (uint32_t)di->count);
-                    int hit = 0, clash = 0;
-                    if (src) for (uint32_t k = 0; k < (uint32_t)di->count; k++) { if (src[k] == d->restart.index) hit = 1; else if (src[k] == all) clash = 1; }
-                    const char *why = NULL;
-                    if (!src) why = "the indices are not readable";
-                    else if (clash) why = "an all-ones index is in the range too";
-                    else if (hit) {
-                        vka_span s;
-                        if (vka_scratch((VkDeviceSize)di->count * isz, isz, &s)) {
-                            for (uint32_t k = 0; k < (uint32_t)di->count; k++) {
-                                uint32_t v = src[k] == d->restart.index ? all : src[k];
-                                if (isz == 2) ((uint16_t *)s.ptr)[k] = (uint16_t)v; else ((uint32_t *)s.ptr)[k] = v;
-                            }
-                            ib_bind(s.buf, s.off, it);
-                            static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("primitive restart index %#x rewritten to the all-ones index (%u indices)", d->restart.index, di->count);
-                        } else why = "no scratch room";
-                    }
-                    if (why) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at (%s)", d->restart.index, why);
-                    free(src);
-                }
-            }
             vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
         }
     }
