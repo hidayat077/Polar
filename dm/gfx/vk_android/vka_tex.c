@@ -596,6 +596,9 @@ static uint32_t dense_floor(const nvn_texdesc *d, const nvn_texlayout *L, uint32
 }
 // The image of texture t from level base: a sparse residency image when it is one (res_candidate). One that does not fit the sparse address space starts at a coarser level
 // (bfloor: its finer levels are left out, sampled from the coarser one; a platform limit, logged), down to where it is no candidate any more, then dense from there
+const char *g_tex_why;   // (diagnostic) what vka_tex_get's caller is doing, named in the buffer-texture refusal line
+void vka_tex_why(const char *why) { g_tex_why = why; }
+
 static vka_img *img_create(const tex_t *t, const vka_fmt *f, uint32_t base) {
     uint32_t b = base; uint64_t need = 0; int wlast = 0;   // (the address space the last finer level asked for and did not get: once that much is free, a finer start is tried again, sparse_refresh)
     for (; res_candidate(t, f, b); b++) {
@@ -650,7 +653,7 @@ static VkResult img_format_properties(VkFormat fmt, VkImageType type, VkImageTil
 // residency at this shape (a dense one may be made)
 static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int res, int *why, uint64_t *need) {
     const nvn_texdesc *d = &t->d;
-    if (d->target == NVN_TEXTURE_TARGET_BUFFER) { VRED_ONCE("texture buffers are not images yet (first: serial %llu)", (unsigned long long)t->serial); return NULL; }
+    if (d->target == NVN_TEXTURE_TARGET_BUFFER) { VRED_ONCE("texture buffers are not images yet (first: serial %llu, for %s)", (unsigned long long)t->serial, g_tex_why ? g_tex_why : "an unnamed use"); return NULL; }
     vka_img *im = calloc(1, sizeof *im);
     im->serial = t->serial; im->mem = t->mem; im->d = *d; im->L = t->L; im->f = *f; im->refs = 1;
     im->last_frame = vka_frame();
@@ -4737,7 +4740,7 @@ static VkImageView id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage,
     if (storage && VKA_ENV("DM_VK_IMG_UPGRADE", 1)) e.t.d.flags |= NVN_TEXTURE_FLAGS_IMAGE;   // bound to an image slot: image intent (img_storage_upgrade)
     int isimg0 = e0.img || (e0.t.d.flags & NVN_TEXTURE_FLAGS_IMAGE);   // shader-writable (write_tex): also owed its storage pool slot below
     pthread_mutex_unlock(&g_tmu);
-    nvn_pool_use(1); g_first_sampled = !storage; vka_img *im = treg_dead(id, &e) ? NULL : vka_tex_get(&e.t, cb); g_first_sampled = 0; nvn_pool_use(0);
+    nvn_pool_use(1); g_first_sampled = !storage; vka_tex_why("a sampled or image view"); vka_img *im = treg_dead(id, &e) ? NULL : vka_tex_get(&e.t, cb); g_first_sampled = 0; nvn_pool_use(0);
     if (!im) return VK_NULL_HANDLE;
     pthread_mutex_lock(&g_tmu); im->holds++; int need_lazy = (cb != VK_NULL_HANDLE && im->gw_lazy_seq > im->gw_seen); pthread_mutex_unlock(&g_tmu);
     if (need_lazy) { nvn_pool_use(1); pthread_mutex_lock(&g_tmu); gw_resolve_lazy_locked(im, cb, 1); pthread_mutex_unlock(&g_tmu); nvn_pool_use(0); }
@@ -5025,7 +5028,7 @@ vka_img *vka_tex_id_img(int id, VkCommandBuffer cb) {   // the image of texture 
     treg_ent *ep = treg_ptr(id); if (!ep || !ep->t.serial) { pthread_mutex_unlock(&g_tmu); return NULL; }
     treg_ent e = *ep;
     pthread_mutex_unlock(&g_tmu);
-    nvn_pool_use(1); vka_img *im = treg_dead(id, &e) ? NULL : vka_tex_get(&e.t, cb); nvn_pool_use(0);
+    nvn_pool_use(1); vka_tex_why("a texture ID image (diagnostic)"); vka_img *im = treg_dead(id, &e) ? NULL : vka_tex_get(&e.t, cb); nvn_pool_use(0);
     return im;
 }
 // DM_VK_NANSCAN_DUMP: level 0 of texture ID id as its storage holds it now (deswizzled), written to DM_TEMP as nan-now-<serial>.blk

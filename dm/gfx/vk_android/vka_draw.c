@@ -978,7 +978,7 @@ static vka_img *bcrt_shadow(int fmt, uint32_t w, uint32_t h, uint32_t nl) {
         g_bcsh[k].fmt = fmt; g_bcsh[k].w = w; g_bcsh[k].h = h; g_bcsh[k].nl = nl; g_nbcsh++;
         VLOG("block-compressed render target: a shadow of %ux%u x%u in NVN format %#x (serial %llu)", w, h, nl, (unsigned)fmt, (unsigned long long)t->serial);
     }
-    return vka_tex_get(&g_bcsh[k].t, g_cb);   // (looked up each time: the image may have been let go and made again)
+    vka_tex_why("a block-compressed shadow target"); return vka_tex_get(&g_bcsh[k].t, g_cb);   // (looked up each time: the image may have been let go and made again)
 }
 static VkImageCopy bcrt_region(const vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl, uint32_t bw, uint32_t bh, int back) {
     int is3d = im->d.target == NVN_TEXTURE_TARGET_3D;
@@ -1032,7 +1032,7 @@ static vka_img *msrt_shadow(int fmt, uint32_t w, uint32_t h, uint32_t nl, uint32
         nvn_tex_layout(&t->d, &t->L); t->serial = nvn_new_serial();
         g_mssh[k].fmt = fmt; g_mssh[k].w = w; g_mssh[k].h = h; g_mssh[k].nl = nl; g_mssh[k].samp = samp; g_nmssh++;
     }
-    return vka_tex_get(&g_mssh[k].t, g_cb);
+    vka_tex_why("a multisampled shadow target"); return vka_tex_get(&g_mssh[k].t, g_cb);
 }
 static void msrt_flush(void) {
     if (!R.nms) return;
@@ -1118,7 +1118,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         ca[i] = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
         R.cf[i] = VK_FORMAT_UNDEFINED;
         const tex_t *t = rt->color[i]; if (!t) continue;
-        vka_img *im = vka_tex_get(t, g_cb); vka_fmt f;
+        vka_tex_why("a colour render target"); vka_img *im = vka_tex_get(t, g_cb); vka_fmt f;
         if (!im || !vka_fmt_of(rt->has_cview[i] && rt->cview[i].set_format ? rt->cview[i].format : t->d.format, &f)) continue;
         if (!(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || f.kind >= 3) {
             uint32_t bw, bh, bnl; vka_img *sh = NULL; VkImageView bv = f.kind < 3 ? bcrt_attach(rt, i, im, &f, &bw, &bh, &bnl, &sh) : VK_NULL_HANDLE;
@@ -1150,7 +1150,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     R.ncolor = (uint32_t)n;
     VkRenderingAttachmentInfo *dp = NULL, *sp = NULL;
     if (has_rt && rt->depth) {
-        vka_img *im = vka_tex_get(rt->depth, g_cb);
+        vka_tex_why("a depth render target"); vka_img *im = vka_tex_get(rt->depth, g_cb);
         if (im && im->f.kind >= 3 && (im->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
             uint32_t lv, l0, nl; rt_range(im, &rt->dview, rt->has_dview, &lv, &l0, &nl);
             uint32_t lw = im->w >> lv ? im->w >> lv : 1, lh = im->h >> lv ? im->h >> lv : 1;
@@ -2237,7 +2237,7 @@ VkImageView placeholder(uint8_t dim, int storage) {
         tt->d.target = d == 2 ? NVN_TEXTURE_TARGET_3D : d == 0 ? NVN_TEXTURE_TARGET_1D_ARRAY : NVN_TEXTURE_TARGET_CUBEMAP_ARRAY; tt->d.format = formats[cls];
         tt->d.width = 1; tt->d.height = 1; tt->d.depth = d == 2 ? 1 : 6; tt->d.levels = 1; tt->d.flags = NVN_TEXTURE_FLAGS_IMAGE;
         nvn_tex_layout(&tt->d, &tt->L); tt->serial = nvn_new_serial();
-        *pim = vka_tex_get(tt, g_cb);
+        vka_tex_why("an unbound-image placeholder"); *pim = vka_tex_get(tt, g_cb);
         if (!*pim) return VK_NULL_HANDLE;
     }
     static const VkFormat f[3] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_UINT};

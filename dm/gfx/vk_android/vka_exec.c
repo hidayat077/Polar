@@ -1378,7 +1378,7 @@ static void clear_color(const p_clear_color *c) {
     if (!c->mask) return;
     const tex_t *t = S.rt.color[c->index]; const view_t *v = &S.rt.cview[c->index]; int hv = S.rt.has_cview[c->index];
     if (c->index == 0 && vka_pass_throttle_skip(t->serial)) return;
-    vka_img *im = vka_tex_get(t, g_cb); vka_fmt f;
+    vka_tex_why("a colour clear"); vka_img *im = vka_tex_get(t, g_cb); vka_fmt f;
     if (!im || !vka_fmt_of(hv && v->set_format ? v->format : t->d.format, &f)) return;
     if (f.kind >= 3) { VRED_ONCE("color clear of a depth texture (format %#x)", t->d.format); return; }
     unsigned chm = fmt_chmask(hv && v->set_format ? v->format : t->d.format);
@@ -1454,7 +1454,7 @@ static void clear_ds(const p_clear_ds *c) {
     vka_rp_prep_clear(&S.rt, S.has_rt);
     if (S.rc_skip || !S.has_rt || !S.rt.depth) return;
     if (S.rt.n > 0 && S.rt.color[0] && vka_pass_throttle_skip(S.rt.color[0]->serial)) return;
-    vka_img *im = vka_tex_get(S.rt.depth, g_cb);
+    vka_tex_why("a depth clear"); vka_img *im = vka_tex_get(S.rt.depth, g_cb);
     if (!im || im->f.kind < 3) return;
     vka_tex_own(im, g_cb);
     VkImageAspectFlags asp = 0; unsigned sm = (unsigned)c->stencil_mask & 0xff;
@@ -1477,7 +1477,7 @@ static void clear_ds(const p_clear_ds *c) {
 static void clear_tex(const p_clear_tex *c) {
     if (S.rc_skip || !c->tex) return;
     if (vka_pass_throttle_skip(c->tex->serial)) return;
-    vka_img *im = vka_tex_get(c->tex, g_cb); vka_fmt f;
+    vka_tex_why("a texture clear"); vka_img *im = vka_tex_get(c->tex, g_cb); vka_fmt f;
     if (!im || !vka_fmt_of(c->has_view && c->view.set_format ? c->view.format : c->tex->d.format, &f)) return;
     vka_clear_flush_img(g_cb, im->img);   // DM_VK_CLEAR_BAR_COALESCE: a deferred outside clear of this image orders before this clear
     if (f.kind >= 3) { VRED_ONCE("ClearTexture of a depth / stencil texture (format %#x)", c->tex->d.format); return; }
@@ -1511,7 +1511,7 @@ static VkImageAspectFlags copy_aspect(const vka_img *im, const char *what) {
 // Buffer ↔ texture: c->src is the buffer's guest address. Rows are SetCopyRowStride bytes apart (tightly packed without it), layers / slices SetCopyImageStride
 static void copy_bt(const p_copy_b2t *c, int to_tex) {
     if (!c->tex) return;
-    vka_img *im = vka_tex_get(c->tex, g_cb);
+    vka_tex_why("a buffer ↔ texture copy"); vka_img *im = vka_tex_get(c->tex, g_cb);
     if (!im) return;
     vka_clear_flush_img(g_cb, im->img);   // DM_VK_CLEAR_BAR_COALESCE: a deferred clear of this image orders before the copy reads/writes it
     if (to_tex) vka_tex_own(im, g_cb);
@@ -1712,7 +1712,7 @@ static int t2t_depth_draw(vka_img *s, vka_img *d, VkImageSubresourceLayers ss, V
 }
 static void copy_t2t(const p_copy_t2t *c) {
     if (!c->src || !c->dst) return;
-    vka_img *s = vka_tex_get(c->src, g_cb), *d = vka_tex_get(c->dst, g_cb);
+    vka_tex_why("a texture copy"); vka_img *s = vka_tex_get(c->src, g_cb), *d = vka_tex_get(c->dst, g_cb);
     if (!s || !d) return;
     vka_clear_flush_img(g_cb, s->img);   // DM_VK_CLEAR_BAR_COALESCE: deferred clears of either side order before the copy
     vka_clear_flush_img(g_cb, d->img);
@@ -1780,7 +1780,7 @@ static void dlss_eval(const p_dlss *o) {
     if (mode <= 0) return;
     const tex_t *ct = o->tex[DLSS_COLOR], *ot = o->tex[DLSS_OUTPUT];
     if (!ct || !ot) { VRED_ONCE("DLSS evaluation without an input colour or an output texture: skipped"); return; }
-    vka_img *s = vka_tex_get(ct, g_cb), *d = vka_tex_get(ot, g_cb);
+    vka_tex_why("a DLSS input or output"); vka_img *s = vka_tex_get(ct, g_cb), *d = vka_tex_get(ot, g_cb);
     if (!s || !d) return;
     if ((s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) == 0 || (d->aspect & VK_IMAGE_ASPECT_COLOR_BIT) == 0 || d->f.bw > 1 || d->samples > 1) {
         VRED_ONCE("DLSS stand-in: formats %#x → %#x: no colour input or an output a blit cannot write (compressed, depth or multisampled): the output stays unwritten", ct->d.format, ot->d.format); return; }
@@ -1816,7 +1816,7 @@ static void dlss_eval(const p_dlss *o) {
         p_dlss_t2t f = {0};
         f.c.src = ct; f.c.dst = ot; f.c.sr = (NVNcopyRegion){sx, sy, 0, iw, ih, 1}; f.c.dr = (NVNcopyRegion){dx, dy, 0, ow, oh, 1};
         f.depth = o->tex[DLSS_DEPTH]; f.motion = o->tex[DLSS_MOTION]; memcpy(f.jitter, o->jitter, sizeof f.jitter); memcpy(f.mv, o->mv, sizeof f.mv); f.reset = o->reset;
-        vka_img *z = f.depth ? vka_tex_get(f.depth, g_cb) : NULL, *m = f.motion ? vka_tex_get(f.motion, g_cb) : NULL;
+        vka_tex_why("a DLSS input"); vka_img *z = f.depth ? vka_tex_get(f.depth, g_cb) : NULL, *m = f.motion ? vka_tex_get(f.motion, g_cb) : NULL;
         if (!o->base[DLSS_DEPTH][0] && !o->base[DLSS_DEPTH][1] && !o->base[DLSS_MOTION][0] && !o->base[DLSS_MOTION][1] && vka_dlss_fsr3(g_cb, s, sfmt, d, enc, z, m, &f)) { vka_img_written(d); g_stat_ops++; return; }
         mode = 2;
     }
