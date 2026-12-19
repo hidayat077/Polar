@@ -4515,7 +4515,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     DY_SET(VKA_DYN_BC, bc, d->blend_color, vk.vkCmdSetBlendConstants(g_cb, d->blend_color));
     if (!DY.valid || vka_dyn_is_dirty(DY.dirty, VKA_DYN_LW) || !g_dyn_filter) { vka_dyn_clear(&DY.dirty, VKA_DYN_LW); vk.vkCmdSetLineWidth(g_cb, 1.0f); }
     int restart = di && d->restart.on;
-    if (restart) { uint32_t all = di->itype == 0 ? 0xff : di->itype == 1 ? 0xffff : 0xffffffffu; if (d->restart.index != all) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at", d->restart.index); }
+    // Primitive restart at an index Vulkan does not restart at (it restarts at all-ones): an indirect draw cannot be rewritten here (its count is the GPU's), so it
+    // keeps the warning; a plain indexed draw rewrites its range below.
+    if (restart && ind) { uint32_t all = di->itype == 0 ? 0xff : di->itype == 1 ? 0xffff : 0xffffffffu; if (d->restart.index != all) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at (indirect draw)", d->restart.index); }
     if (!mesh) DY_SET1(VKA_DYN_PR, pr, (uint32_t)(restart), vk.vkCmdSetPrimitiveRestartEnable(g_cb, DY.pr));
     if (V.fb_loop) {
         uint32_t fm = (fbl_seen & VK_IMAGE_ASPECT_COLOR_BIT) | ((fbl_seen & VK_IMAGE_ASPECT_DEPTH_BIT) && DY.dw ? VK_IMAGE_ASPECT_DEPTH_BIT : 0);
@@ -4684,7 +4686,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                           vk.vkCmdDrawIndirect(g_cb, b, o, 1, 16); } }
         else vk.vkCmdDraw(g_cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, binst);
     } else {
-        VkBuffer ib; VkDeviceSize io; VkIndexType it = di->itype == 0 ? VK_INDEX_TYPE_UINT8 : di->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+        VkBuffer ib; VkDeviceSize io; VkIndexType it = di->itype == 0 ? VK_INDEX_TYPE_UINT8 : di->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32; int ib_vpool = 0;
         size_t isz = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4;
         if (it == VK_INDEX_TYPE_UINT8 && !V.idx8) {   // 8-bit indices on a device without them: widened on the CPU
             if (ind) SKIPD(VKS_FEATURE, "an indirect draw of 8-bit indices on a device without them: skipped");
@@ -4701,7 +4703,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (!sets_push(&lay, VK_PIPELINE_BIND_POINT_GRAPHICS, 0)) { g_skipped++; return; }
             ijoin = 0; ib = i_ib; io = i_io; it = i_it;
         } else if (vpool_ib_get(di->ibuf, ind ? 0 : isz * (uint64_t)(di->count > 0 ? di->count : 1), &ib, &io)) {
-            // Mirrored virtual-pool IB (synced outside render pass above; a direct draw's range must fit the held span)
+            ib_vpool = 1;   // Mirrored virtual-pool IB (synced outside render pass above; a direct draw's range must fit the held span)
         } else if (!vka_addr(di->ibuf, ind ? isz : isz * (uint64_t)(di->count > 0 ? di->count : 1), &ib, &io, NULL) || io % isz) { g_vpd.sk_ib_addr++; SKIPD(VKS_GUESTMEM, "index buffer at %#llx is not in placed guest RAM: skipped", (unsigned long long)di->ibuf); }
         else if (vka_canon(di->ibuf) != di->ibuf) {
             VkBuffer tb; VkDeviceSize to; uint64_t irun = vka_addr_run(di->ibuf, 1ull << 30, &tb, &to);
@@ -4717,7 +4719,35 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             RUN.args[0] = (uint32_t)di->count; RUN.args[1] = 1; RUN.args[2] = 0; RUN.args[3] = (uint32_t)di->base_vertex; RUN.args[4] = 0;
             vk.vkCmdDrawIndexedIndirect(g_cb, i_aa.buf, i_aa.off, 1, 20); RUN.mark = vka_enc_total(); g_inst_runs++;
             inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 1);
-        } else vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
+        } else {
+            // Primitive restart at an index Vulkan does not restart at (all-ones): the range is rewritten with it as all-ones in scratch memory. An 8-bit index
+            // cannot hold another restart value; an all-ones index already in the range as data keeps the warning (a rewrite would restart there wrongly).
+            if (restart && !ib_vpool && di->itype != 0 && di->count > 0) {
+                uint32_t all = di->itype == 1 ? 0xffffu : 0xffffffffu;
+                if (d->restart.index != all) {
+                    uint32_t *src = read_indices(di->ibuf, di->itype, (uint32_t)di->count);
+                    int hit = 0, clash = 0;
+                    if (src) for (uint32_t k = 0; k < (uint32_t)di->count; k++) { if (src[k] == d->restart.index) hit = 1; else if (src[k] == all) clash = 1; }
+                    const char *why = NULL;
+                    if (!src) why = "the indices are not readable";
+                    else if (clash) why = "an all-ones index is in the range too";
+                    else if (hit) {
+                        vka_span s;
+                        if (vka_scratch((VkDeviceSize)di->count * isz, isz, &s)) {
+                            for (uint32_t k = 0; k < (uint32_t)di->count; k++) {
+                                uint32_t v = src[k] == d->restart.index ? all : src[k];
+                                if (isz == 2) ((uint16_t *)s.ptr)[k] = (uint16_t)v; else ((uint32_t *)s.ptr)[k] = v;
+                            }
+                            ib_bind(s.buf, s.off, it);
+                            static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("primitive restart index %#x rewritten to the all-ones index (%u indices)", d->restart.index, di->count);
+                        } else why = "no scratch room";
+                    }
+                    if (why) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at (%s)", d->restart.index, why);
+                    free(src);
+                }
+            }
+            vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
+        }
     }
     fault_dump_note(sh[0] ? sh[0]->key : sh[7] ? sh[7]->key : 0, sh[1] ? sh[1]->key : 0, dw, di);
     g_draws++;
