@@ -1508,9 +1508,60 @@ static VkImageAspectFlags copy_aspect(const vka_img *im, const char *what) {
     VRED_ONCE("%s of a packed depth-stencil texture (format %#x) is not on Vulkan yet: NVN's buffer layout interleaves what Vulkan copies by aspect", what, im->d.format);
     return 0;
 }
+// A row of guest memory copied to another address, on the GPU: one buffer copy per placed run when both sides are
+// 4-byte aligned, else through the frame's scratch buffer (as copy_bt's own bounce does)
+static int guest_copy(uint64_t a, uint64_t b, uint64_t n) {
+    if (!n) return 1;
+    VkBuffer ab, bb; VkDeviceSize ao, bo;
+    if (vka_addr(a, n, &ab, &ao, NULL) && vka_addr(b, n, &bb, &bo, NULL) && !(ao % 4) && !(bo % 4) && !(n % 4)) {
+        VkBufferCopy c = {ao, bo, n}; vk.vkCmdCopyBuffer(g_cb, ab, bb, 1, &c); return 1;
+    }
+    vka_span s;
+    if (!vka_scratch((VkDeviceSize)((n + 3) & ~3ull), 4, &s)) return 0;
+    for (uint64_t done = 0; done < n; ) {
+        VkBuffer sb; VkDeviceSize so; uint64_t k = vka_addr_run(a + done, n - done, &sb, &so);
+        if (!k) return 0;
+        VkBufferCopy c = {so, s.off + done, k}; vk.vkCmdCopyBuffer(g_cb, sb, s.buf, 1, &c);
+        done += k;
+    }
+    vka_barrier(g_cb);
+    for (uint64_t done = 0; done < n; ) {
+        VkBuffer db; VkDeviceSize dof; uint64_t k = vka_addr_run(b + done, n - done, &db, &dof);
+        if (!k) return 0;
+        VkBufferCopy c = {s.off + done, dof, k}; vk.vkCmdCopyBuffer(g_cb, s.buf, db, 1, &c);
+        done += k;
+    }
+    return 1;
+}
+// A copy to or from a buffer texture: unlike a tiled texture it has no image (img_create_ refuses it; vka_tbuf.c serves
+// its sampled reads as 2D rows over the same memory), so both sides are guest memory and the rows are copied buffer to
+// buffer. Its flat layout is width texels a row (nvn_tex.c shape: a BUFFER's size is bpb × width); the cached tbuf
+// copies over what was written are marked dirty. → 1 when the rows were recorded
+static int copy_bt_buffer(const p_copy_b2t *c, int to_tex) {
+    const nvn_texdesc *d = &c->tex->d; uint8_t *tm = (uint8_t *)c->tex->mem;
+    int bpb = nvn_fmt_bpb((int)d->format, NULL, NULL);
+    if (!tm || !bpb || c->r.width <= 0 || c->r.height <= 0) return 0;
+    uint32_t W = d->width ? d->width : 1, H = d->height ? d->height : 1;
+    size_t wb = (size_t)c->r.width * (size_t)bpb;
+    size_t row = S.copy_stride ? (size_t)S.copy_stride : wb, rows = (size_t)c->r.height;
+    size_t img = S.copy_img_stride ? (size_t)S.copy_img_stride : row * rows;
+    int nz = c->r.depth > 0 ? c->r.depth : 1;
+    for (int z = 0; z < nz; z++) for (size_t y = 0; y < rows; y++) {
+        uint64_t bo = c->src + (uint64_t)z * img + (uint64_t)y * row;
+        uint64_t to = ((((uint64_t)c->r.zoffset + z) * H + (uint64_t)c->r.yoffset + y) * W + (uint64_t)c->r.xoffset) * (uint64_t)bpb;
+        if (!guest_copy(to_tex ? bo : (uint64_t)(uintptr_t)tm + to, to_tex ? (uint64_t)(uintptr_t)tm + to : bo, wb)) {
+            static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("%s of a buffer texture: a row at %#llx (%zu bytes) is not in placed guest RAM: skipped",
+                to_tex ? "buffer → texture copy" : "texture → buffer copy", (unsigned long long)(to_tex ? bo : (uint64_t)(uintptr_t)tm + to), wb);
+            return 0;
+        }
+    }
+    if (to_tex) vka_tbuf_wrote((uint64_t)(uintptr_t)tm, c->tex->L.size);
+    return 1;
+}
 // Buffer ↔ texture: c->src is the buffer's guest address. Rows are SetCopyRowStride bytes apart (tightly packed without it), layers / slices SetCopyImageStride
 static void copy_bt(const p_copy_b2t *c, int to_tex) {
     if (!c->tex) return;
+    if (c->tex->d.target == NVN_TEXTURE_TARGET_BUFFER) { copy_bt_buffer(c, to_tex); return; }
     vka_tex_why("a buffer ↔ texture copy"); vka_img *im = vka_tex_get(c->tex, g_cb);
     if (!im) return;
     vka_clear_flush_img(g_cb, im->img);   // DM_VK_CLEAR_BAR_COALESCE: a deferred clear of this image orders before the copy reads/writes it
