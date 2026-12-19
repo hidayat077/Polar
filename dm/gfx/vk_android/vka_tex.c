@@ -3215,18 +3215,21 @@ void vka_img_written_at(vka_img *im, const char *file, int line) {
 // (260x260 RG8, 9 levels, MINIMAL_LAYOUT, CPU_CACHED | GPU_CACHED) on the GPU, then its defragmentation moves each tile with
 // memcpy and creates a new texture at the new address. Without writing drawn levels back into guest memory, the new texture
 // uploads zeros, grass blades get length 0, and ground loses lighting. DM_VK_RT_WB=0 turns this off.
-enum { BLWB_SLOTS = 32, BLWB_SLOT = 512u << 10 };
+enum { BLWB_SLOTS = 32, BLWB_SLOT = 512u << 10, BLWB_XMAX = 128 };
 typedef struct { vka_img *im; uint32_t lv, l0, nl, lw, lh, bpb; } blwb_req;
 typedef struct {
-    tex_t t; uint64_t pgen, fence;
+    tex_t t; uint64_t pgen, fence, seq;   // seq: the order the writebacks were queued in (done entries apply in it within a submission)
     NVNcopyRegion r;
     uint32_t lv_tex, l0, wb, hb, nz;
     uint8_t is_copy, has_dyn;
     int busy;
     VkBuffer dbuf; VkDeviceMemory dmem; void *dptr;
 } blwb_slot;
+typedef struct blwb_x { blwb_slot s; struct blwb_x *next; } blwb_x;
 static blwb_req *g_blq; static int g_nblq, g_blqcap;
 static blwb_slot g_bl[BLWB_SLOTS]; static vka_span g_blbuf; static int g_blbuf_init;
+static blwb_x *g_blx; static int g_blx_n;   // writebacks with a staging buffer of their own, when every ring slot was busy (freed when their copy is done)
+static uint64_t g_bl_seq;                  // the writeback queue order (under g_blmu)
 static pthread_mutex_t g_blmu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_bl_busy;
 static uint64_t g_bl_done_cnt, g_bl_drop_cnt, g_bl_coalesced;
@@ -3309,31 +3312,42 @@ int vka_tex_blwb_pending(void) {
     if (!r && atomic_load_explicit(&g_bl_busy, memory_order_relaxed)) {
         pthread_mutex_lock(&g_blmu);
         for (int k = 0; k < BLWB_SLOTS && !r; k++) if (g_bl[k].busy == 1 && !g_bl[k].fence) r = 1;
+        for (blwb_x *e = g_blx; e && !r; e = e->next) if (e->s.busy == 1 && !e->s.fence) r = 1;
         pthread_mutex_unlock(&g_blmu);
     }
     return r;
 }
+typedef struct { blwb_slot s; int idx; } blwb_done;   // idx -1: an overflow entry (its staging is its own, s.has_dyn)
+
 void vka_tex_blwb_done(uint64_t fence) {
     if (!atomic_load_explicit(&g_bl_busy, memory_order_relaxed)) return;
     nvn_pool_use(1);
-    int idx[BLWB_SLOTS], nd = 0;
-    blwb_slot done_s[BLWB_SLOTS];
+    blwb_done *done = NULL; int nd = 0, cap = 0;
     pthread_mutex_lock(&g_blmu);
     for (int k = 0; k < BLWB_SLOTS; k++) {
         if (g_bl[k].busy == 1 && g_bl[k].fence && g_bl[k].fence <= fence) {
             g_bl[k].busy = 2;   // claimed for swizzle; slot memory stays pinned until released below
-            idx[nd] = k; done_s[nd] = g_bl[k]; nd++;
+            if (nd == cap) { cap = cap ? 2 * cap : BLWB_SLOTS; done = realloc(done, (size_t)cap * sizeof *done); }
+            done[nd++] = (blwb_done){g_bl[k], k};
         }
     }
+    for (blwb_x **pp = &g_blx; *pp; ) {
+        blwb_x *e = *pp;
+        if (e->s.busy == 1 && e->s.fence && e->s.fence <= fence) {
+            e->s.busy = 2; *pp = e->next; g_blx_n--;
+            if (nd == cap) { cap = cap ? 2 * cap : BLWB_SLOTS; done = realloc(done, (size_t)cap * sizeof *done); }
+            done[nd++] = (blwb_done){e->s, -1}; free(e);
+        } else pp = &e->next;
+    }
     pthread_mutex_unlock(&g_blmu);
-    for (int i = 1; i < nd; i++) {   // apply in submission order so an older writeback never overwrites a newer one
-        blwb_slot ts = done_s[i]; int ti = idx[i], j = i - 1;
-        while (j >= 0 && done_s[j].fence > ts.fence) { done_s[j + 1] = done_s[j]; idx[j + 1] = idx[j]; j--; }
-        done_s[j + 1] = ts; idx[j + 1] = ti;
+    for (int i = 1; i < nd; i++) {   // apply in submission order so an older writeback never overwrites a newer one (the queue order within one submission)
+        blwb_done ts = done[i]; int j = i - 1;
+        while (j >= 0 && (done[j].s.fence > ts.s.fence || (done[j].s.fence == ts.s.fence && done[j].s.seq > ts.s.seq))) { done[j + 1] = done[j]; j--; }
+        done[j + 1] = ts;
     }
     for (int i = 0; i < nd; i++) {
-        const blwb_slot *s = &done_s[i];
-        const uint8_t *src = s->has_dyn ? (const uint8_t *)s->dptr : g_blbuf.ptr + (size_t)idx[i] * BLWB_SLOT;
+        const blwb_slot *s = &done[i].s;
+        const uint8_t *src = s->has_dyn ? (const uint8_t *)s->dptr : g_blbuf.ptr + (size_t)done[i].idx * BLWB_SLOT;
         if (src && (!s->t.pool || nvn_pool_live(s->t.pool, NULL, NULL) == s->pgen)) {
             int was_clean = 0;
             if (s->is_copy) {
@@ -3366,12 +3380,47 @@ void vka_tex_blwb_done(uint64_t fence) {
     }
     if (nd) {
         pthread_mutex_lock(&g_blmu);
-        for (int i = 0; i < nd; i++) g_bl[idx[i]] = (blwb_slot){0};
+        for (int i = 0; i < nd; i++) if (done[i].idx >= 0) g_bl[done[i].idx] = (blwb_slot){0};
         atomic_fetch_sub_explicit(&g_bl_busy, nd, memory_order_release);
         pthread_mutex_unlock(&g_blmu);
     }
+    free(done);
     nvn_pool_use(0);
 }
+// A writeback with no free ring slot (every slot's copy waits for the submission being recorded): its own host-visible staging, tracked in g_blx and
+// freed when its copy is done. → 1 when recorded
+static int blwb_overflow(VkCommandBuffer cb, vka_img *im, const blwb_req *q, uint64_t fence, int *any) {
+    VkDeviceSize need = (VkDeviceSize)q->lw * q->lh * q->nl * q->bpb;
+    VkBuffer dbuf = VK_NULL_HANDLE; VkDeviceMemory dmem = VK_NULL_HANDLE; void *dptr = NULL;
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = need, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    if (vk.vkCreateBuffer(V.dev, &bi, NULL, &dbuf)) return 0;
+    VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, dbuf, &mr);
+    uint32_t mt = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
+    if (mt == UINT32_MAX) mt = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = mt};
+    if (mt == UINT32_MAX || vk.vkAllocateMemory(V.dev, &ai, NULL, &dmem) || vk.vkBindBufferMemory(V.dev, dbuf, dmem, 0) || vk.vkMapMemory(V.dev, dmem, 0, VK_WHOLE_SIZE, 0, &dptr)) {
+        if (dmem) vk.vkFreeMemory(V.dev, dmem, NULL); if (dbuf) vk.vkDestroyBuffer(V.dev, dbuf, NULL); return 0;
+    }
+    blwb_x *e = malloc(sizeof *e);
+    if (!e) { vk.vkUnmapMemory(V.dev, dmem); vk.vkDestroyBuffer(V.dev, dbuf, NULL); vk.vkFreeMemory(V.dev, dmem, NULL); return 0; }
+    tex_t t = {0}; t.serial = im->serial; t.d = im->d; t.L = im->L; t.mem = (uint8_t *)im->mem; t.pool = (void *)im->pool;
+    pthread_mutex_lock(&g_blmu);
+    if (g_blx_n >= BLWB_XMAX) {   // another writeback took the last place in between
+        pthread_mutex_unlock(&g_blmu); free(e);
+        vk.vkUnmapMemory(V.dev, dmem); vk.vkDestroyBuffer(V.dev, dbuf, NULL); vk.vkFreeMemory(V.dev, dmem, NULL); return 0;
+    }
+    e->s = (blwb_slot){.t = t, .pgen = im->pgen, .fence = fence, .seq = ++g_bl_seq,
+                       .r = {0, 0, 0, (int)q->lw, (int)q->lh, (int)q->nl}, .lv_tex = q->lv, .l0 = q->l0, .wb = q->lw * q->bpb, .hb = q->lh, .nz = q->nl,
+                       .is_copy = 0, .has_dyn = 1, .busy = 1, .dbuf = dbuf, .dmem = dmem, .dptr = dptr};
+    e->next = g_blx; g_blx = e; g_blx_n++;
+    atomic_fetch_add_explicit(&g_bl_busy, 1, memory_order_release);
+    pthread_mutex_unlock(&g_blmu);
+    if (!*any) { vka_barrier(cb); *any = 1; }
+    VkBufferImageCopy c = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, q->lv, q->l0, q->nl}, {0, 0, 0}, {q->lw, q->lh, 1}};
+    vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, dbuf, 1, &c);
+    return 1;
+}
+
 void vka_tex_writeback(VkCommandBuffer cb, uint64_t fence) {
     if (atomic_load_explicit(&g_bl_busy, memory_order_relaxed)) vka_tex_blwb_done(vka_done());
     pthread_mutex_lock(&g_tmu);
@@ -3395,7 +3444,7 @@ void vka_tex_writeback(VkCommandBuffer cb, uint64_t fence) {
         for (int i = 0; i < g_nblq; i++) {
             blwb_req *q = &g_blq[i]; vka_img *im = q->im;
             if (g_blbuf_init == 1 && !img_pool_dead(im)) {
-                int slot = -1, coalesced = 0;
+                int slot = -1, coalesced = 0, over = 0;
                 pthread_mutex_lock(&g_blmu);
                 int same_inflight = 0, busy_now = atomic_load_explicit(&g_bl_busy, memory_order_relaxed);
                 for (int k = 0; k < BLWB_SLOTS; k++) {
@@ -3412,13 +3461,13 @@ void vka_tex_writeback(VkCommandBuffer cb, uint64_t fence) {
                     if (slot >= 0) {
                         tex_t t = {0}; t.serial = im->serial; t.d = im->d; t.L = im->L; t.mem = (uint8_t *)im->mem; t.pool = (void *)im->pool;
                         g_bl[slot] = (blwb_slot){
-                            .t = t, .pgen = im->pgen, .fence = fence,
+                            .t = t, .pgen = im->pgen, .fence = fence, .seq = ++g_bl_seq,
                             .r = {0, 0, 0, (int)q->lw, (int)q->lh, (int)q->nl},
                             .lv_tex = q->lv, .l0 = q->l0, .wb = q->lw * q->bpb, .hb = q->lh, .nz = q->nl,
                             .is_copy = 0, .has_dyn = 0, .busy = 1,
                         };
                         atomic_fetch_add_explicit(&g_bl_busy, 1, memory_order_release);
-                    }
+                    } else over = g_blx_n < BLWB_XMAX;   // every slot waits for this submission: stage it of its own (bounded)
                 }
                 pthread_mutex_unlock(&g_blmu);
                 if (coalesced) {
@@ -3426,6 +3475,7 @@ void vka_tex_writeback(VkCommandBuffer cb, uint64_t fence) {
                     if (!any) { vka_barrier(cb); any = 1; }
                     VkBufferImageCopy c = {g_blbuf.off + (VkDeviceSize)slot * BLWB_SLOT, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, q->lv, q->l0, q->nl}, {0, 0, 0}, {q->lw, q->lh, 1}};
                     vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, g_blbuf.buf, 1, &c);
+                } else if (over && blwb_overflow(cb, im, q, fence, &any)) {
                 } else if (++g_bl_drop_cnt <= 4) {
                     VLOG("block-linear target writeback ring full (%d slots busy, %llu coalesced): skipped serial %llu lv %u",
                          BLWB_SLOTS, (unsigned long long)g_bl_coalesced, (unsigned long long)im->serial, q->lv);
@@ -3437,6 +3487,7 @@ void vka_tex_writeback(VkCommandBuffer cb, uint64_t fence) {
     }
     pthread_mutex_lock(&g_blmu);
     for (int k = 0; k < BLWB_SLOTS; k++) if (g_bl[k].busy == 1 && !g_bl[k].fence) g_bl[k].fence = fence;
+    for (blwb_x *e = g_blx; e; e = e->next) if (e->s.busy == 1 && !e->s.fence) e->s.fence = fence;
     pthread_mutex_unlock(&g_blmu);
     pthread_mutex_unlock(&g_tmu);
 }
@@ -3476,7 +3527,7 @@ int vka_tex_copy_wb(vka_img *im, const tex_t *t, unsigned lv_tex, unsigned l0, c
         if (!copy_mirror_elig(root, t)) { pthread_mutex_unlock(&g_tmu); vk.vkUnmapMemory(V.dev, dmem); vk.vkDestroyBuffer(V.dev, dbuf, NULL); vk.vkFreeMemory(V.dev, dmem, NULL); return 0; }
         int slot = -1;
         pthread_mutex_lock(&g_blmu);
-        for (int k = 0; k < BLWB_SLOTS; k++) if (!g_bl[k].busy) { slot = k; g_bl[k] = (blwb_slot){.t = *t, .pgen = root->pgen, .fence = 0, .r = *r, .lv_tex = lv_tex, .l0 = l0, .wb = wb, .hb = by, .nz = nz, .is_copy = 1, .has_dyn = 1, .busy = 1, .dbuf = dbuf, .dmem = dmem, .dptr = dptr}; atomic_fetch_add_explicit(&g_bl_busy, 1, memory_order_release); break; }
+        for (int k = 0; k < BLWB_SLOTS; k++) if (!g_bl[k].busy) { slot = k; g_bl[k] = (blwb_slot){.t = *t, .pgen = root->pgen, .fence = 0, .r = *r, .lv_tex = lv_tex, .l0 = l0, .wb = wb, .hb = by, .nz = nz, .is_copy = 1, .has_dyn = 1, .busy = 1, .seq = ++g_bl_seq, .dbuf = dbuf, .dmem = dmem, .dptr = dptr}; atomic_fetch_add_explicit(&g_bl_busy, 1, memory_order_release); break; }
         pthread_mutex_unlock(&g_blmu);
         pthread_mutex_unlock(&g_tmu);
         if (slot < 0) { vk.vkUnmapMemory(V.dev, dmem); vk.vkDestroyBuffer(V.dev, dbuf, NULL); vk.vkFreeMemory(V.dev, dmem, NULL); return 0; }
@@ -3493,7 +3544,7 @@ int vka_tex_copy_wb(vka_img *im, const tex_t *t, unsigned lv_tex, unsigned l0, c
     int slot = -1;
     if (g_blbuf_init == 1) {
         pthread_mutex_lock(&g_blmu);
-        for (int k = 0; k < BLWB_SLOTS; k++) if (!g_bl[k].busy) { slot = k; g_bl[k] = (blwb_slot){.t = *t, .pgen = root->pgen, .fence = 0, .r = *r, .lv_tex = lv_tex, .l0 = l0, .wb = wb, .hb = by, .nz = nz, .is_copy = 1, .has_dyn = 0, .busy = 1}; atomic_fetch_add_explicit(&g_bl_busy, 1, memory_order_release); break; }
+        for (int k = 0; k < BLWB_SLOTS; k++) if (!g_bl[k].busy) { slot = k; g_bl[k] = (blwb_slot){.t = *t, .pgen = root->pgen, .fence = 0, .r = *r, .lv_tex = lv_tex, .l0 = l0, .wb = wb, .hb = by, .nz = nz, .is_copy = 1, .has_dyn = 0, .busy = 1, .seq = ++g_bl_seq}; atomic_fetch_add_explicit(&g_bl_busy, 1, memory_order_release); break; }
         pthread_mutex_unlock(&g_blmu);
     }
     pthread_mutex_unlock(&g_tmu);
