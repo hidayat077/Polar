@@ -1845,11 +1845,30 @@ static void copy_t2t(const p_copy_t2t *c) {
     if (ss.baseArrayLayer + ss.layerCount > s->layers || ds.baseArrayLayer + ds.layerCount > d->layers) { VRED_ONCE("texture copy layers out of range"); return; }
     int mr = vka_tex_copy_mirror_t2t(s, c->src, sl_tex, sz0, &c->sr, d, c->dst, dl_tex, dz0, &c->dr, c->flags, plan.mirror_ok);
     if (c->flags & DM_COPY_RESOLVE && s->samples > 1 && d->samples == 1) {
-        if (s->f.vk != sf.vk || d->f.vk != df.vk) {
-            VRED_ONCE("multisampled texture copy between shared-image formats (images VkFormat %d → %d, effective VkFormat %d → %d): not resolved", s->f.vk, d->f.vk, sf.vk, df.vk); return; }
-        VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
-        if (sa == VK_IMAGE_ASPECT_COLOR_BIT) vk.vkCmdResolveImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
-        else VRED_ONCE("depth resolve is not on Vulkan yet");
+        if (sa == VK_IMAGE_ASPECT_COLOR_BIT && s->f.vk == sf.vk && sf.vk == df.vk && d->f.vk != df.vk) {
+            if (d3 || d->f.bpb != df.bpb || d->f.bw != df.bw || d->f.bh != df.bh) {
+                VRED_ONCE("multisampled texture copy between shared-image formats (images VkFormat %d → %d, effective VkFormat %d → %d): a temporary-image bridge cannot bridge this shape; not resolved", s->f.vk, d->f.vk, sf.vk, df.vk); return; }
+            uint32_t lw_d = d->w >> dl ? d->w >> dl : 1, lh_d = d->h >> dl ? d->h >> dl : 1;
+            VkImage bdst = d->img; int dst_new = 0;
+            if (!t2t_bridge_get(1, df.vk, lw_d, lh_d, 1, ds.layerCount, VK_IMAGE_TYPE_2D, &bdst, &dst_new)) return;
+            static _Atomic int nlog;
+            if (!atomic_exchange(&nlog, 1))
+                VLOG("multisampled texture copy resolve bridge: effective VkFormat %d → %d over images VkFormat %d → %d: resolving through a temporary image", sf.vk, df.vk, s->f.vk, d->f.vk);
+            if (dst_new) vka_img_barrier(g_cb, bdst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            else vka_barrier(g_cb);   // reused bridge: order after a previous resolve/copy/blit using it (WAR)
+            VkImageSubresourceLayers bds = {sa, 0, 0, ds.layerCount};
+            VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, bds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
+            vk.vkCmdResolveImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, bdst, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+            vka_barrier(g_cb);
+            VkImageCopy cp = {bds, {c->dr.xoffset, c->dr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
+            vk.vkCmdCopyImage(g_cb, bdst, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+        } else if (s->f.vk != sf.vk || d->f.vk != df.vk || sf.vk != df.vk) {
+            VRED_ONCE("multisampled texture copy between mismatched formats (images VkFormat %d → %d, effective VkFormat %d → %d): not resolved", s->f.vk, d->f.vk, sf.vk, df.vk); return;
+        } else {
+            VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
+            if (sa == VK_IMAGE_ASPECT_COLOR_BIT) vk.vkCmdResolveImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+            else VRED_ONCE("depth resolve is not on Vulkan yet");
+        }
     } else if (plan.raw_copy) {
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, s3 ? c->sr.zoffset : 0}, ds, {c->dr.xoffset, c->dr.yoffset, d3 ? c->dr.zoffset : 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, s3 ? (uint32_t)nz : 1}};
         vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
