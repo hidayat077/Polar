@@ -22,7 +22,8 @@
 
 uint64_t vka_frame(void);
 void vka_mem_describe(uint64_t addr, char *out, size_t n);   // (vka_mem.c, diagnostics)
-enum { ROW = 16384, NVIEW = 4096, NIMG = 4096 };
+enum { ROW = 16384, NVIEW = 4096, NIMG = 8192 };
+_Static_assert(NIMG == 8192 && (NIMG & (NIMG - 1)) == 0, "img_h uses 13 bits for NIMG");
 // The content-hash cap for the unchanged-skip (DM_VK_TBUF_HASH_MAX_KB, live, default 4096 KiB;
 // 64 = the pre-Batch-1 cap, 0 = hashing off). Read per check, like DM_VK_TBUF_HASH below.
 static uint64_t tbuf_hash_max(void) {
@@ -33,6 +34,7 @@ static uint64_t tbuf_hash_max(void) {
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_twrote_gen;
+static _Atomic uint64_t g_tbuf_view_gen = 1;   // bumped under g_mu when a timg slot is evicted/replaced (the view memo in vka_tbuf_image_view_ex keys on it)
 static _Atomic uint32_t g_tv_retire_gen;
 static _Atomic uint8_t g_fmt_ok[256];   // bit 0: cached, bit 1: uniform texel supported, bit 2: storage texel supported
 typedef struct { uint8_t init, ok; uint32_t max_w, max_h; } tbuf_lin_cap;
@@ -46,7 +48,7 @@ static uint64_t g_tc_lo, g_tc_hi;
 typedef struct { uint32_t id, ver, sgen, rgen; int mode; uint8_t cls; VkBufferView v; uint64_t serial; } tbm_ent;
 static tbm_ent g_tbm[256];
 typedef struct { int id, mode; uint8_t dim; uint32_t ver; uint64_t fr, wgen; uint64_t ref_gen; int8_t res; uint64_t hash, head_hash; uint8_t hash_valid, skip_hash; } tpm_ent;   // hash/head_hash: the hash vka_tbuf_pending already computed this frame (refresh reuses it instead of hashing twice); skip_hash: pending decided no hash may run (dirty_inflight or dynamic cooldown)
-enum { NTPEM = 512 };   // (256 collided during refresh_many batches)
+enum { NTPEM = 4096 };   // (512 collided with ~313 active buffer textures a frame; 4096 keeps collisions rare)
 static tpm_ent g_tpm[NTPEM];
 static inline tpm_ent *tpm_slot(int id, uint8_t dim) { return &g_tpm[((uint32_t)id * 7u + dim) & (NTPEM - 1)]; }
 // Replay-thread only, like g_tpm: g_tref_gen bumps at every timg refresh completion, so a cached
@@ -289,7 +291,7 @@ VkBufferView vka_tbuf_null_view(void) {
 }
 
 // ---------- Images of buffer textures ----------
-typedef struct { uint64_t addr, bytes, last, copied_frame, hash, last_copied, srefreshes, dirty_stamp; uint32_t elems, w, h, last_nruns; int id, format, is2d, laid, dirty, hash_ok, sparse, need_clear; VkFormat vfmt; VkImage img; VkDeviceMemory mem; VkImageView v; uint64_t serial, alloc_bytes; uint64_t head_hash, dirty_fence; uint8_t dyn_streak, dyn_cool, in_tex_pool, linear; uint64_t dyn_fr; } timg;   // head_hash/dirty_fence: the last copy's head hash and the fence its dirtying write was recorded under (vka_tbuf_hash.h skip); dyn_*: adaptive hash-backoff state (vka_tbuf_hash.h, under g_mu); in_tex_pool: 1 once bound into Set 1 binding 0 (TEX_POOL); linear: 1 if VK_IMAGE_TILING_LINEAR
+typedef struct { uint64_t addr, bytes; _Atomic uint64_t last; uint64_t copied_frame, hash, last_copied, srefreshes, dirty_stamp; uint32_t elems, w, h, last_nruns; int id, format, is2d, laid, dirty, hash_ok, sparse, need_clear; VkFormat vfmt; VkImage img; VkDeviceMemory mem; VkImageView v; uint64_t serial, alloc_bytes; uint64_t head_hash, dirty_fence; uint8_t dyn_streak, dyn_cool; _Atomic uint8_t in_tex_pool; uint8_t linear; uint64_t dyn_fr; } timg;   // head_hash/dirty_fence: the last copy's head hash and the fence its dirtying write was recorded under (vka_tbuf_hash.h skip); dyn_*: adaptive hash-backoff state (vka_tbuf_hash.h, under g_mu); in_tex_pool: 1 once bound into Set 1 binding 0 (TEX_POOL); linear: 1 if VK_IMAGE_TILING_LINEAR. last/in_tex_pool atomic: vka_tbuf_image_view_ex's memo hit stamps them without g_mu
 static timg g_i[NIMG]; static _Atomic int g_ni, g_nsparse;
 static _Atomic uint64_t g_timg_serial = 1;      // next timg serial (tagged with the top bit when made: never a vka_img serial in the bindless slot record)
 static _Atomic uint64_t g_tbuf_cached_bytes;    // timg bytes live in g_i (drops at eviction enqueue, before the GPU fence: the budget loop must not over-evict)
@@ -334,7 +336,7 @@ static int16_t g_ihead[NIMG], g_inext[NIMG];   // 1-based slot indices (0 = empt
 static uint64_t g_i_lo, g_i_hi;                // address span of cached images, for fast rejection in vka_tbuf_wrote
 static uint32_t img_h(uint64_t addr, uint32_t elems, int format, int is2d, VkFormat vfmt) {
     uint64_t h = addr ^ ((uint64_t)elems << 32) ^ ((uint64_t)(uint32_t)format << 1) ^ (uint64_t)(is2d != 0) ^ ((uint64_t)(uint32_t)vfmt << 17);
-    return (uint32_t)((h * 0x9e3779b97f4a7c15ull) >> 52) & (NIMG - 1);
+    return (uint32_t)((h * 0x9e3779b97f4a7c15ull) >> 51) & (NIMG - 1);   // 13 bits: NIMG = 8192
 }
 static void img_unlink(int slot) {
     uint32_t b = img_h(g_i[slot].addr, g_i[slot].elems, g_i[slot].format, g_i[slot].is2d, g_i[slot].vfmt);
@@ -485,7 +487,7 @@ static void tbuf_wrote_pool_spans(const poolspan *spans, int n, int ovf) {
                 x->dirty = 1;
                 if (dfence > x->dirty_fence) x->dirty_fence = dfence;
                 hit = 1;
-                if (x->in_tex_pool && !x->sparse) pool_hit = 1;
+                if (atomic_load_explicit(&x->in_tex_pool, memory_order_relaxed) && !x->sparse) pool_hit = 1;
             }
         }
     }
@@ -671,6 +673,7 @@ static int tbuf_evict_locked(int slot) {   // (g_mu held): move g_i[slot] to the
     g_retire[g_retire_n++] = (vka_tbuf_retire){c->v, c->serial, c};
     g_tb_evicted++;
     atomic_fetch_add_explicit(&g_twrote_gen, 1, memory_order_release);   // (both memos key on it — vka_tbuf_pending's g_tpm and stage_writes' write memo: neither may serve the retired view)
+    atomic_fetch_add_explicit(&g_tbuf_view_gen, 1, memory_order_release);   // (vka_tbuf_image_view_ex's memo may not return the retired view; a reused slot gets a new timg)
     memset(&g_i[slot], 0, sizeof g_i[slot]);
     return 1;
 }
@@ -688,7 +691,7 @@ static void tbuf_span_locked(void) {   // (g_mu held): recompute g_i_lo/g_i_hi o
 static uint64_t g_pick_last[NIMG], g_pick_bytes[NIMG];   // (under g_mu: scratch arrays for vktb_pick_victim)
 static int tbuf_pick_age_locked(uint64_t cur_frame, uint64_t min_age) {   // (g_mu held)
     int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
-    for (int i = 0; i < ni; i++) { g_pick_last[i] = g_i[i].last; g_pick_bytes[i] = g_i[i].alloc_bytes; }
+    for (int i = 0; i < ni; i++) { g_pick_last[i] = atomic_load_explicit(&g_i[i].last, memory_order_relaxed); g_pick_bytes[i] = g_i[i].alloc_bytes; }
     return vktb_pick_victim_min_age(g_pick_last, g_pick_bytes, ni, cur_frame, min_age);
 }
 static int tbuf_pick_locked(uint64_t cur_frame, int allow_ws) {   // (g_mu held)
@@ -769,7 +772,7 @@ void vka_tbuf_touch_recs(const vka_tbuf_touch_rec *recs, int n, uint64_t cur_fra
         VkFormat vfmt = tbuf_view_fmt(f.view, dim);
         tb_t t = {.addr = recs[i].addr, .elems = recs[i].elems, .format = recs[i].format};
         timg *x = img_find(&t, 1, vfmt);
-        if (x && x->last < cur_frame) x->last = cur_frame;
+        if (x && atomic_load_explicit(&x->last, memory_order_relaxed) < cur_frame) atomic_store_explicit(&x->last, cur_frame, memory_order_relaxed);
     }
     pthread_mutex_unlock(&g_mu);
 }
@@ -792,7 +795,7 @@ void vka_tbuf_touch_ids(const int *ids, int n, uint64_t cur_frame) {
         pthread_mutex_lock(&g_mu);
         for (int i = 0; i < ne; i++) {
             timg *x = img_find(&ent[i].t, 1, ent[i].vfmt);
-            if (x && x->last < cur_frame) x->last = cur_frame;
+            if (x && atomic_load_explicit(&x->last, memory_order_relaxed) < cur_frame) atomic_store_explicit(&x->last, cur_frame, memory_order_relaxed);
         }
         pthread_mutex_unlock(&g_mu);
     }
@@ -982,7 +985,7 @@ int vka_tbuf_pending(int id, uint8_t dim) {
             }
             x->copied_frame = fr;
         }
-        x->last = fr;   // (a hit is a use: stage_writes may serve its write memo and skip vka_tbuf_image_view, which also stamps last — without this an active sparse copy looks idle to the prune)
+        atomic_store_explicit(&x->last, fr, memory_order_relaxed);   // (a hit is a use: stage_writes may serve its write memo and skip vka_tbuf_image_view, which also stamps last — without this an active sparse copy looks idle to the prune)
         pthread_mutex_unlock(&g_mu);
         tpm_store(pm, id, dim, mode, ver, fr, wgen, 0);
         return 0;
@@ -1020,7 +1023,7 @@ int vka_tbuf_pending(int id, uint8_t dim) {
             x = img_find(&t, is2d, vfmt);
             if (x && x->laid && x->hash_ok && x->hash == old_hash && atomic_load_explicit(&g_twrote_gen, memory_order_acquire) == wgen && (!x->dirty || vka_done() >= x->dirty_fence)) {
                 if (x->dirty) g_tb_skip_dirty++; else g_tb_skip_clean++;
-                x->dirty = 0; x->copied_frame = fr; x->last = fr;
+                x->dirty = 0; x->copied_frame = fr; atomic_store_explicit(&x->last, fr, memory_order_relaxed);
                 x->dyn_streak = 0; x->dyn_cool = 0;   // unchanged bytes end any dynamic streak (hash match)
                 pthread_mutex_unlock(&g_mu);
                 tpm_store(pm, id, dim, mode, ver, fr, wgen, 0);
@@ -1212,7 +1215,7 @@ void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb) {
         tbuf_emit_b2i_locked(cb, id, buf, off, bytes, x, &t, is2d);
         vka_barrier_tbuf_post(cb);   // the copy before the reads
         if (gb_hold) vka_gbar_hold(cb, 0);
-        x->copied_frame = fr; x->dirty = 0; x->need_clear = 0; x->last = fr; x->hash = h; x->head_hash = hh; x->hash_ok = hok; g_tb_copied++; g_tref_gen++;   // any cached pending-1 memo is stale now
+        x->copied_frame = fr; x->dirty = 0; x->need_clear = 0; atomic_store_explicit(&x->last, fr, memory_order_relaxed); x->hash = h; x->head_hash = hh; x->hash_ok = hok; g_tb_copied++; g_tref_gen++;   // any cached pending-1 memo is stale now
         static int noted; if (!noted++) VLOG("buffer textures: read as %s images, copied from guest memory on the GPU at their first use in a frame and after GPU writes (first: texture ID %d, %u elements, VkFormat %d)",
                                              is2d ? "2D (16384-texel rows)" : "1D", id, t.elems, t.f.vk);
         pthread_mutex_unlock(&g_mu);
@@ -1299,7 +1302,7 @@ void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb) {
         }
     }
     if (did_bar) vka_barrier(cb);   // all copies before shader reads
-    x->copied_frame = fr; x->dirty = 0; x->last = fr; x->hash = 0; x->head_hash = 0; x->hash_ok = 0; x->dirty_stamp = new_stamp;   // sparse copies carry no content hash (their dirty stamp is the proof)
+    x->copied_frame = fr; x->dirty = 0; atomic_store_explicit(&x->last, fr, memory_order_relaxed); x->hash = 0; x->head_hash = 0; x->hash_ok = 0; x->dirty_stamp = new_stamp;   // sparse copies carry no content hash (their dirty stamp is the proof)
     if (nruns) { x->last_nruns = nruns; x->last_copied = copied; x->srefreshes++; g_tb_copied++; g_tref_gen++; }
     static int snoted; if (nruns && !snoted++) VLOG("buffer textures: sparse/fragmented virtual-pool copy (%s image; first: texture ID %d, %u runs, %.1f / %.1f MiB mapped)",
                                                     is2d ? "2D" : "1D", id, nruns, copied / 1048576.0, bytes / 1048576.0);
@@ -1387,7 +1390,7 @@ void vka_tbuf_refresh_many(const int *ids, const uint8_t *dims, int n, VkCommand
         if (bt[j].fb) { fb_ids[nfb] = e->id; fb_dims[nfb] = e->dim; nfb++; continue; }   // could not stage in the batch: the single path below (reused align buffer) copies it
         timg *x = e->x;
         if (x->dirty && vka_done() < x->dirty_fence) { e->hok = 0; e->h = 0; e->hh = 0; }   // same in-flight guard as vka_tbuf_refresh: never store a hash that does not describe the image
-        x->copied_frame = fr; x->dirty = 0; x->need_clear = 0; x->last = fr; x->hash = e->h; x->head_hash = e->hh; x->hash_ok = e->hok;
+        x->copied_frame = fr; x->dirty = 0; x->need_clear = 0; atomic_store_explicit(&x->last, fr, memory_order_relaxed); x->hash = e->h; x->head_hash = e->hh; x->hash_ok = e->hok;
         g_tb_copied++; g_tref_gen++;
     }
     pthread_mutex_unlock(&g_mu);
@@ -1419,7 +1422,7 @@ void vka_tbuf_refresh_pool_dirty(VkCommandBuffer cb) {
     int ni = atomic_load_explicit(&g_ni, memory_order_relaxed);
     for (int i = 0; i < ni; i++) {
         timg *x = &g_i[i];
-        if (!x->img || !x->dirty || !x->in_tex_pool || x->sparse) continue;
+        if (!x->img || !x->dirty || !atomic_load_explicit(&x->in_tex_pool, memory_order_relaxed) || x->sparse) continue;
         int hit = ovf || (x->addr < s_hi && s_lo < x->addr + x->bytes && ps_overlaps(merged, nm, x->addr, x->addr + x->bytes));
         if (!hit) continue;
         vka_fmt f; if (!vka_fmt_of(x->format, &f) || !f.bpb) continue;
@@ -1436,7 +1439,7 @@ void vka_tbuf_refresh_pool_dirty(VkCommandBuffer cb) {
         }
         tb_t t = {.id = x->id, .format = x->format, .addr = x->addr, .bytes = bytes, .elems = x->elems, .f = f};
         tbuf_emit_b2i_locked(cb, x->id, buf, off, bytes, x, &t, x->is2d);
-        x->copied_frame = fr; x->dirty = 0; x->need_clear = 0; x->last = fr;
+        x->copied_frame = fr; x->dirty = 0; x->need_clear = 0; atomic_store_explicit(&x->last, fr, memory_order_relaxed);
         x->hash = 0; x->head_hash = 0; x->hash_ok = 0;   // GPU write is in flight: never stamp a CPU hash
         g_tb_copied++; g_tref_gen++;
         did++;
@@ -1449,14 +1452,58 @@ void vka_tbuf_refresh_pool_dirty(VkCommandBuffer cb) {
     pthread_mutex_unlock(&g_mu);
     free(merged);
 }
+// Replay-thread view memo for vka_tbuf_image_view_ex: 1024 x 2-way cache of (id, dim, registration version, tbuf view generation) -> the
+// timg's VkImageView and serial, so stage_writes' buffer-texture image bindings skip g_tmu (tb_of) and g_mu (img_find) on hits. Thread-local:
+// the recording thread populates it (both callers, stage_writes and write_tex in vka_tex_prepare, run there); any other thread gets its own
+// table and misses into the locked path. g_tbuf_view_gen (release, under g_mu in tbuf_evict_locked) invalidates every entry when a timg slot
+// is evicted/replaced; normal in-place content refreshes keep x->v unchanged and need no invalidation. Only valid hits are cached (a miss
+// never caches VK_NULL_HANDLE, so a later refresh becomes visible without a generation bump).
+enum { TIVM_SETS = 1024 };   // 2-way: 2048 entries
+typedef struct { int id; uint32_t ver; uint64_t vgen; VkImageView v; uint64_t serial; uint16_t slot; uint8_t dim, mode; } tivm_ent;
+static _Thread_local tivm_ent (*t_tivm)[2];
+static inline uint32_t tivm_idx(int id, uint8_t dim) {
+    return (((uint32_t)id * 2654435761u) ^ ((uint32_t)dim * 2246822519u)) >> 22;
+}
 VkImageView vka_tbuf_image_view_ex(int id, uint8_t dim, uint64_t *serial_out) {
     if (serial_out) *serial_out = 0;
+    int mode = tbuf_mode();
+    uint32_t ver = vka_tex_id_ver(id);
+    uint64_t vgen = atomic_load_explicit(&g_tbuf_view_gen, memory_order_acquire);
+    if (id > 0 && mode && t_tivm) {
+        tivm_ent *set = t_tivm[tivm_idx(id, dim)];
+        for (int w = 0; w < 2; w++) {
+            tivm_ent *m = &set[w];
+            if (m->id == id && m->dim == dim && m->mode == (uint8_t)mode && m->ver == ver && m->vgen == vgen && m->v != VK_NULL_HANDLE) {
+                if (w == 1) { tivm_ent tmp = set[0]; set[0] = set[1]; set[1] = tmp; m = &set[0]; }
+                if (m->slot < NIMG) {
+                    _Atomic uint64_t *lp = &g_i[m->slot].last;
+                    uint64_t fr = vka_frame() + 1;
+                    if (atomic_load_explicit(lp, memory_order_relaxed) < fr) atomic_store_explicit(lp, fr, memory_order_relaxed);
+                    if (serial_out) { *serial_out = m->serial; atomic_store_explicit(&g_i[m->slot].in_tex_pool, 1, memory_order_relaxed); }
+                }
+                return m->v;
+            }
+        }
+    }
     tb_t t; int is2d;
     if (!shape(dim, &is2d) || !tb_of(id, &t)) return VK_NULL_HANDLE;
     VkFormat vfmt = tbuf_view_fmt(t.f.view, dim);
     pthread_mutex_lock(&g_mu);
     timg *x = img_find(&t, is2d, vfmt); VkImageView v = VK_NULL_HANDLE;
-    if (x && x->copied_frame) { x->last = vka_frame() + 1; v = x->v; if (serial_out) { *serial_out = x->serial; x->in_tex_pool = 1; } }
+    if (x && x->copied_frame) {
+        atomic_store_explicit(&x->last, vka_frame() + 1, memory_order_relaxed);
+        v = x->v;
+        if (serial_out) { *serial_out = x->serial; atomic_store_explicit(&x->in_tex_pool, 1, memory_order_relaxed); }
+        if (v != VK_NULL_HANDLE && id > 0 && mode) {
+            if (!t_tivm) t_tivm = calloc(TIVM_SETS, sizeof *t_tivm);
+            if (t_tivm) {
+                tivm_ent *set = t_tivm[tivm_idx(id, dim)];
+                if (!(set[0].id == id && set[0].dim == dim && set[0].mode == (uint8_t)mode)) set[1] = set[0];
+                set[0] = (tivm_ent){ id, ver, atomic_load_explicit(&g_tbuf_view_gen, memory_order_relaxed), v, x->serial,
+                                     (uint16_t)(x - g_i), dim, (uint8_t)mode };
+            }
+        }
+    }
     pthread_mutex_unlock(&g_mu);
     return v;
 }
