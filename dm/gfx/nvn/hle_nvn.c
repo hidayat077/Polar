@@ -418,8 +418,71 @@ static plive *pl_find(const pool_t *p) {   // caller holds g_pl_mu
     for (uint32_t i = pl_hash(p) & (g_cpl - 1), k = 0; k < g_cpl; k++, i = (i + 1) & (g_cpl - 1)) { if (!g_pl[i].p) return NULL; if (g_pl[i].p == p) return &g_pl[i]; }
     return NULL;
 }
+// Lock-free pool-liveness map for the buffer-object cache below: pool pointer -> live Initialize serial (the same gen nvn_pool_live returns).
+// g_pl above resizes (a rehash moves its slots), so a cache hit cannot validate a pool through it without g_pl_mu; this fixed table never
+// moves a live entry and answers with two atomic loads. Slots are tombstoned on Finalize (p = PGL_DEAD, gen = 0) and reused by later inserts;
+// writers (pl_put / pl_del) are serialized by g_pl_mu. At least one slot always stays empty (g_pgen_used <= PGL_N - 1) so readers terminate;
+// a pool that finds no empty slot and no tombstone to reuse is simply not inserted and its buffers stay on the locked path.
+enum { PGL_BITS = 14, PGL_N = 1 << PGL_BITS, PGL_MASK = PGL_N - 1 };
+typedef struct { _Atomic(const pool_t *) p; _Atomic uint64_t gen; } pgen_slot;
+static pgen_slot g_pgen[PGL_N];
+static int g_pgen_used;   // under g_pl_mu: non-empty slots (live + tombstoned)
+static uint32_t pgen_hash(const pool_t *p) { uint64_t h = (uint64_t)(uintptr_t)p * 0x9E3779B97F4A7C15ull; return (uint32_t)(h >> 32) & PGL_MASK; }
+static uint32_t pgen_put(const pool_t *p, uint64_t gen) {   // caller holds g_pl_mu; slot index or PGL_N (not cached)
+    uint32_t i = pgen_hash(p), first_dead = PGL_N;
+    for (uint32_t k = 0; k < PGL_N; k++, i = (i + 1) & PGL_MASK) {
+        const pool_t *cur = atomic_load_explicit(&g_pgen[i].p, memory_order_relaxed);
+        if (cur == p) { atomic_store_explicit(&g_pgen[i].gen, gen, memory_order_release); return i; }
+        if (!cur) {
+            if (first_dead == PGL_N && g_pgen_used >= PGL_N - 1) return PGL_N;   // (keep the last empty slot so readers terminate)
+            uint32_t w = first_dead != PGL_N ? first_dead : i;
+            if (first_dead == PGL_N) g_pgen_used++;
+            atomic_store_explicit(&g_pgen[w].gen, gen, memory_order_relaxed);
+            atomic_store_explicit(&g_pgen[w].p, p, memory_order_release);
+            return w;
+        }
+        if (cur == (const pool_t *)1 && first_dead == PGL_N) first_dead = i;
+    }
+    if (first_dead != PGL_N) {   // (all slots occupied or tombstoned: reuse a tombstone, the empty-slot invariant holds)
+        atomic_store_explicit(&g_pgen[first_dead].gen, gen, memory_order_relaxed);
+        atomic_store_explicit(&g_pgen[first_dead].p, p, memory_order_release);
+        return first_dead;
+    }
+    return PGL_N;
+}
+static void pgen_del(const pool_t *p) {   // caller holds g_pl_mu
+    uint32_t i = pgen_hash(p);
+    for (uint32_t k = 0; k < PGL_N; k++, i = (i + 1) & PGL_MASK) {
+        const pool_t *cur = atomic_load_explicit(&g_pgen[i].p, memory_order_relaxed);
+        if (!cur) return;
+        if (cur == p) {
+            atomic_store_explicit(&g_pgen[i].gen, (uint64_t)0, memory_order_release);
+            atomic_store_explicit(&g_pgen[i].p, (const pool_t *)1, memory_order_release);
+            return;
+        }
+    }
+}
+// Lock-free lookup: 1 = pool live, its Initialize serial in *gen and its slot in *slot; 0 = not live / not in the map
+static int pgen_find(const pool_t *p, uint64_t *gen, uint32_t *slot) {
+    if (!p) return 0;
+    uint32_t i = pgen_hash(p);
+    for (uint32_t k = 0; k < PGL_N; k++, i = (i + 1) & PGL_MASK) {
+        const pool_t *cur = atomic_load_explicit(&g_pgen[i].p, memory_order_acquire);
+        if (!cur) return 0;
+        if (cur == p) {
+            uint64_t g = atomic_load_explicit(&g_pgen[i].gen, memory_order_acquire);
+            if (g && atomic_load_explicit(&g_pgen[i].p, memory_order_acquire) == p) { *gen = g; *slot = i; return 1; }
+            return 0;   // tombstoned or recycled between the two loads: let the slow path decide
+        }
+    }
+    return 0;
+}
+static int pgen_live(uint32_t slot, const pool_t *p, uint64_t gen) {
+    if (slot >= PGL_N || !gen) return 0;
+    return atomic_load_explicit(&g_pgen[slot].p, memory_order_acquire) == p && atomic_load_explicit(&g_pgen[slot].gen, memory_order_acquire) == gen;
+}
 static void pl_put(const pool_t *p, uint64_t gen) {   // caller holds g_pl_mu
-    plive *e = pl_find(p); if (e) { e->gen = gen; atomic_fetch_add(&g_plfin, 1); return; }
+    plive *e = pl_find(p); if (e) { e->gen = gen; pgen_put(p, gen); atomic_fetch_add(&g_plfin, 1); return; }
     if ((g_npl + 1) * 2 > g_cpl) {   // rehash, dropping the deleted slots: twice the size only when the live pools need it
         uint32_t oc = g_cpl, live = 0; for (uint32_t i = 0; i < oc; i++) live += g_pl[i].p && g_pl[i].p != (const pool_t *)1;
         uint32_t nc = !oc ? 1024 : (live + 1) * 4 > oc ? oc * 2 : oc; plive *o = g_pl, *n = calloc(nc, sizeof *n); if (!n) die("live pool table allocation failed");
@@ -430,9 +493,10 @@ static void pl_put(const pool_t *p, uint64_t gen) {   // caller holds g_pl_mu
     uint32_t i = pl_hash(p) & (g_cpl - 1); while (g_pl[i].p && g_pl[i].p != (const pool_t *)1) i = (i + 1) & (g_cpl - 1);
     if (!g_pl[i].p) g_npl++;   // (a deleted slot reused is counted already)
     g_pl[i] = (plive){p, gen};
+    pgen_put(p, gen);
 }
 void nvn_pool_note(const void *p) { pthread_mutex_lock(&g_pl_mu); pl_put((const pool_t *)p, ++g_plgen); pthread_mutex_unlock(&g_pl_mu); }   // a pool object the host made itself (the frame replayer)
-static void pl_del(const pool_t *p) { pthread_mutex_lock(&g_pl_mu); plive *e = pl_find(p); if (e) { e->p = (const pool_t *)1; e->gen = 0; atomic_fetch_add(&g_plfin, 1); } pthread_mutex_unlock(&g_pl_mu); }   // (the slot stays counted until a grow)
+static void pl_del(const pool_t *p) { pthread_mutex_lock(&g_pl_mu); plive *e = pl_find(p); if (e) { e->p = (const pool_t *)1; e->gen = 0; pgen_del(p); atomic_fetch_add(&g_plfin, 1); } pthread_mutex_unlock(&g_pl_mu); }   // (the slot stays counted until a grow)
 // Whether pool is live: its Initialize serial (0: not live, or no pool), and under the table's lock its flags and whether it reads through a page table (nvn_sparse_pool)
 uint64_t nvn_pool_live(const void *pool, unsigned *flags, int *sparse) {
     if (flags) *flags = 0;
@@ -479,6 +543,49 @@ static shp_info g_shp[SHP_MAX];                                  // (under g_shp
 static _Atomic int g_shp_n; static _Atomic uint32_t g_shp_seq; static pthread_mutex_t g_shp_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_shp_pend_n;   // entries with pend set (shp_place_pending's fast path; transitions under g_shp_mu only)
 static uint64_t g_shk_n[SHK_N], g_shk_b[SHK_N]; static int g_shp_over;   // (under g_shp_mu)
+// Lock-free coarse presence bitmap for shp_bind() / shp_skip(): 1 bit per 1 MiB chunk of a 64 GiB window based at the first registered
+// shader-code pool (aligned down to 1 MiB). A bind address whose chunks are all 0 lies in no live shader-code pool, so the seqlock and binary
+// search of shp_find() are skipped (South Park: 270 live pools, 4 MiB in total, none with a GPU data use; every UBO / vertex / index bind
+// otherwise paid a shp_find()). Bits are sticky while g_shp_n > 0: shp_add sets them (under g_shp_mu) before publishing the new count, and
+// only shp_del clears them once the last pool leaves the table. A pool outside the window sets g_shp_oob, which turns the reject off (the
+// exact shp_find() path runs); the same happens while no pool has been registered yet.
+enum { SHP_BM_BITS = 65536, SHP_BM_WORDS = SHP_BM_BITS / 64, SHP_BM_SHIFT = 20 };
+static _Atomic uint64_t g_shp_bm[SHP_BM_WORDS];
+static _Atomic uint64_t g_shp_bm_base;   // window base (valid when g_shp_bm_ready)
+static _Atomic int g_shp_bm_ready, g_shp_oob;   // oob: a live pool lies outside the window: no fast reject
+static void shp_bm_set(uint64_t lo, uint64_t hi) {   // caller holds g_shp_mu, [lo, hi) non-empty
+    uint64_t base = atomic_load_explicit(&g_shp_bm_base, memory_order_relaxed);
+    if (!atomic_load_explicit(&g_shp_bm_ready, memory_order_relaxed)) {
+        base = lo & ~0xFFFFFFFFull;   // 4 GiB aligned: later pools at lower addresses within the 64 GiB guest AS stay in the window
+        atomic_store_explicit(&g_shp_bm_base, base, memory_order_release);
+        atomic_store_explicit(&g_shp_bm_ready, 1, memory_order_release);
+    }
+    if (hi <= lo || lo < base || (hi - 1 - base) >> SHP_BM_SHIFT >= SHP_BM_BITS) { atomic_store_explicit(&g_shp_oob, 1, memory_order_release); return; }
+    uint64_t c0 = (lo - base) >> SHP_BM_SHIFT, c1 = (hi - 1 - base) >> SHP_BM_SHIFT;
+    for (uint64_t c = c0; c <= c1; c++) atomic_fetch_or_explicit(&g_shp_bm[c >> 6], (uint64_t)1 << (c & 63), memory_order_release);
+}
+static void shp_bm_clear(void) {   // caller holds g_shp_mu, the table is empty
+    atomic_store_explicit(&g_shp_bm_ready, 0, memory_order_release);   // first: no reader may see ready == 1 with a zeroed base
+    for (int i = 0; i < SHP_BM_WORDS; i++) atomic_store_explicit(&g_shp_bm[i], (uint64_t)0, memory_order_relaxed);
+    atomic_store_explicit(&g_shp_bm_base, (uint64_t)0, memory_order_relaxed);
+    atomic_store_explicit(&g_shp_oob, 0, memory_order_release);
+}
+// 1 = [a, a+n) (n 0: one byte) lies in no live shader-code pool of the table; 0 = may lie in one, or the window is incomplete
+static int shp_bm_absent(uint64_t a, uint64_t n) {
+    if (atomic_load_explicit(&g_shp_oob, memory_order_acquire)) return 0;
+    if (!atomic_load_explicit(&g_shp_bm_ready, memory_order_acquire)) return 0;
+    uint64_t base = atomic_load_explicit(&g_shp_bm_base, memory_order_acquire);
+    uint64_t e = a + (n ? n : 1); if (e < a) e = UINT64_MAX;
+    if (e <= base) return 1;   // the whole range lies below the window
+    uint64_t lo = a < base ? base : a;   // clamp a range that starts below the window
+    uint64_t c0 = (lo - base) >> SHP_BM_SHIFT;
+    if (c0 >= SHP_BM_BITS) return 1;   // the whole range lies above the window
+    uint64_t c1 = (e - 1 - base) >> SHP_BM_SHIFT;
+    if (c1 >= SHP_BM_BITS) c1 = SHP_BM_BITS - 1;
+    for (uint64_t c = c0; c <= c1; c++)
+        if (atomic_load_explicit(&g_shp_bm[c >> 6], memory_order_acquire) & ((uint64_t)1 << (c & 63))) return 0;
+    return 1;
+}
 static int g_shp_place = -1, g_shp_log;   // DM_VK_PLACE_SHADER_POOLS, DM_VK_SHPOOL_LOG
 static int shp_on(void) {
     if (g_shp_place < 0) {
@@ -520,18 +627,22 @@ static void shp_add(const pool_t *o, uint64_t gen) {   // nvnMemoryPoolInitializ
         shp_wend(); static int told; int first = !told++; pthread_mutex_unlock(&g_shp_mu);
         if (first) LOG("[nvn] shader-code pools: pool %p+%#llx overlaps one in the table: it and later such pools are placed as before (not in the table)", (const void *)o->mem, (unsigned long long)o->size);
         return; }
+    shp_bm_set(lo, lo + o->size);   // before g_shp_n is published: a reader that sees the new count also sees the bits
     for (int k = n; k > i; k--) { atomic_store_explicit(&g_shp_lo[k], atomic_load_explicit(&g_shp_lo[k - 1], memory_order_relaxed), memory_order_relaxed);
         atomic_store_explicit(&g_shp_hi[k], atomic_load_explicit(&g_shp_hi[k - 1], memory_order_relaxed), memory_order_relaxed); g_shp[k] = g_shp[k - 1]; }
     atomic_store_explicit(&g_shp_lo[i], lo, memory_order_relaxed); atomic_store_explicit(&g_shp_hi[i], lo + o->size, memory_order_relaxed);
     g_shp[i] = (shp_info){o, gen, o->size, 0, 0, (uint32_t)o->flags, 0, 0};
-    atomic_store_explicit(&g_shp_n, n + 1, memory_order_relaxed);
+    atomic_store_explicit(&g_shp_n, n + 1, memory_order_release);
     shp_wend(); pthread_mutex_unlock(&g_shp_mu);
 }
 static void shp_del(const pool_t *o) {   // nvnMemoryPoolFinalize
     if (!atomic_load_explicit(&g_shp_n, memory_order_relaxed)) return;
     pthread_mutex_lock(&g_shp_mu);
     int n = atomic_load_explicit(&g_shp_n, memory_order_relaxed);
-    for (int i = 0; i < n; i++) if (g_shp[i].p == o) { shp_wbegin(); shp_remove(i); shp_wend(); break; }
+    for (int i = 0; i < n; i++) if (g_shp[i].p == o) {
+        shp_wbegin(); shp_remove(i);
+        if (!atomic_load_explicit(&g_shp_n, memory_order_relaxed)) shp_bm_clear();   // last pool gone: a later run starts from a clean window
+        shp_wend(); break; }
     pthread_mutex_unlock(&g_shp_mu);
 }
 // The shader-code pool over [a, a+n) (n 0: one byte), its range in *lo, *hi: 1 = one. Without a lock: the sequence count says whether a writer changed the table meanwhile
@@ -555,7 +666,8 @@ int nvn_shader_code_readable(uint64_t a, uint64_t n) {
 // the table (placed as before), 1: a program-address use (the pool's address, a buffer object: not placed for it under DM_VK_PLACE_SHADER_POOLS=0), 2: a data use (the
 // range from *plo, *pn bytes, placed for it under DM_VK_PLACE_SHADER_POOLS=0; as before under 1)
 static int shp_use(int k, uint64_t a, uint64_t n, uint64_t *plo, uint64_t *pn) {
-    if (!a || !atomic_load_explicit(&g_shp_n, memory_order_relaxed)) return 0;
+    if (!a || !atomic_load_explicit(&g_shp_n, memory_order_acquire)) return 0;
+    if (shp_bm_absent(a, n)) return 0;
     uint64_t lo, hi; if (!shp_find(a, n, &lo, &hi)) return 0;
     if (a < lo) { n = n ? n - (lo - a) : 0; a = lo; }   // (a range from before the pool: its part in the pool)
     uint64_t len = n && a + n <= hi ? n : hi - a;
@@ -641,7 +753,7 @@ static void shp_bind_slow(int k, uint64_t a, uint64_t n) {
         }
     }
 }
-static inline void shp_bind(int k, uint64_t a, uint64_t n) { if (a && __builtin_expect(atomic_load_explicit(&g_shp_n, memory_order_relaxed) != 0, 0)) shp_bind_slow(k, a, n); }
+static inline void shp_bind(int k, uint64_t a, uint64_t n) { if (a && __builtin_expect(atomic_load_explicit(&g_shp_n, memory_order_acquire) != 0, 0) && !shp_bm_absent(a, n)) shp_bind_slow(k, a, n); }
 static void shp_report(uint64_t presents) {
     if (!(presents == 60 || presents == 300 || (presents && presents % 1800 == 0))) return;
     { char fb[420]; if (dm_gfx_fileback_line(fb, sizeof fb)) LOG("[nvn] file-backed pools at present %llu: %s", (unsigned long long)presents, fb); }   // (DM_MEM_FILEBACK; the per-pool lines stop at 8, then every 64th)
@@ -2073,6 +2185,29 @@ static const char *const g_nops[] = {
     "nvnCommandBufferShadingRateImagePalette",
     "nvnWindowFinalize",
 };
+// Pure leaf NVN functions that never call into the graphics driver, placement, file I/O or the logger, and use a tiny stack (< 1 KiB): they
+// run on the game thread's own stack and skip nvn_big_entry's stack switch (nvn_entry.S / hle_bigstack.c). Everything else keeps the big
+// host stack: Initialize / Finalize / QueueSubmit / Present / Acquire / SyncWait / ProgramSetShaders / BufferGetAddress (mtl_pool_need ->
+// place() -> Vulkan driver), and the few setters in these families that can LOG/ONCE_LOG (printf) are left out as well.
+// nvnBufferGetAddress is deliberately NOT here (it can place memory through the Vulkan driver); it benefits from the _Thread_local fast path
+// of dm_bigstack_top() instead.
+static int nvn_leaf_no_bigstack(const char *n) {
+    if (strstr(n, "StateSet") || strstr(n, "BuilderSet") || strstr(n, "ViewSet"))
+        return strcmp(n, "nvnVertexAttribStateSetFormat") && strcmp(n, "nvnWindowBuilderSetTextures") &&
+               strcmp(n, "nvnWindowBuilderSetNumActiveTextures") && strcmp(n, "nvnTextureBuilderSetSwizzle") && strcmp(n, "nvnTextureViewSetSwizzle");
+    if (!strcmp(n, "nvnDeviceGetTextureHandle") || !strcmp(n, "nvnQueueFlush")) return 1;
+    if (!strcmp(n, "nvnBufferGetSize") || !strcmp(n, "nvnBufferMap") || !strcmp(n, "nvnBufferGetMemoryPool")) return 1;
+    // ft_flush touches the texture table (g_tmu / mtl_tex_cpu_written) when the profile enables tex_flush_upload: keep the flushes on the big stack then.
+    // A bundle host (DM_SINGLE_HOST) has no profile yet when this constructor runs, so there they stay on the big stack too.
+#if defined(DM_SINGLE_HOST)
+    if (!strcmp(n, "nvnBufferFlushMappedRange") || !strcmp(n, "nvnMemoryPoolFlushMappedRange")) return 0;
+#else
+    if (!strcmp(n, "nvnBufferFlushMappedRange") || !strcmp(n, "nvnMemoryPoolFlushMappedRange")) return !DM_GAME_TEX_FLUSH_UPLOAD;
+#endif
+    if (!strcmp(n, "nvnCommandBufferGetCommandMemoryUsed") || !strcmp(n, "nvnCommandBufferGetCommandMemoryFree") || !strcmp(n, "nvnCommandBufferGetCommandMemorySize") ||
+        !strcmp(n, "nvnCommandBufferGetControlMemoryUsed") || !strcmp(n, "nvnCommandBufferGetControlMemoryFree") || !strcmp(n, "nvnCommandBufferGetControlMemorySize")) return 1;
+    return 0;
+}
 __attribute__((constructor)) static void nvn_nops_register(void) {
     // Empty implementations overwrite the unimplemented stubs after the slot table is initialized; a misspelled name (not in main's name table) reports a failure and aborts at startup
     nvn_init_slots();
@@ -2087,7 +2222,7 @@ __attribute__((constructor)) static void nvn_nops_register(void) {
     // Implemented functions other than command recording (nvnCommandBuffer*, tens of thousands per frame, where the host only appends records) run on the big host stack: submit / present / object creation do Metal work, and a game thread's stack may be too small (see nvn_entry.S nvn_big_entry)
     unsigned nbig = 0;
     for (unsigned i = 0; i < NVN_NFUNC; i++)
-        if (nvn_slot[i].fn != (void *)nvn_unimpl_entry && nvn_slot[i].fn != (void *)nvn_nop && strncmp(nvn_names[i], "nvnCommandBuffer", 16)) {
+        if (nvn_slot[i].fn != (void *)nvn_unimpl_entry && nvn_slot[i].fn != (void *)nvn_nop && strncmp(nvn_names[i], "nvnCommandBuffer", 16) && !nvn_leaf_no_bigstack(nvn_names[i])) {
             nvn_big_real[i] = nvn_slot[i].fn; nvn_slot[i].fn = (void *)nvn_big_entry; nbig++;
         }
     // DM_NVN_PROF=1: implemented functions (except unimplemented stubs and present: present includes the display-link wait and is counted separately) get a timing wrapper, used to break down the time spent in the "translation layer recording phase"
@@ -2922,6 +3057,155 @@ NVN(nvnBufferBuilderSetDefaults, void, NVNbufferBuilder *b) { NVNdevice *d = BB(
 NVN(nvnBufferBuilderSetDevice, void, NVNbufferBuilder *b, NVNdevice *d) { BB(b)->dev = d; }
 NVN(nvnBufferBuilderGetDevice, NVNdevice *, const NVNbufferBuilder *b) { return ((const buf_builder_t *)b)->dev; }
 NVN(nvnBufferBuilderSetStorage, void, NVNbufferBuilder *b, NVNmemoryPool *p, ptrdiff_t off, size_t n) { BB(b)->pool = (const pool_t *)p; BB(b)->off = off; BB(b)->size = n; }
+// ---------- Buffer-object cache (buf_pool / nvnBufferGetSize fast path) ----------
+// buf_pool() reads the object's pool word through the kernel (plat_mem_read: process_vm_readv on Android, a syscall per call) and validates
+// it under g_pl_mu on every call, because a game can hand these getters something that is not an NVNbuffer (Outlast's null, Outlast 2's
+// unreadable garbage, Unravel Two's Phyre wrapper). This cache remembers the NVNbuffer addresses the host initialized and their pool's
+// lock-free liveness slot (g_pgen above), so a hit validates the pool with two atomic loads and reads the object directly: no syscall, no
+// g_pl_mu. A miss (unknown address, evicted entry, finalized pool, rewritten pool word, unmapped page) falls back to the exact old
+// kernel-read + nvn_pool_live path, which also repopulates the entry.
+// off and size are ALWAYS read from the guest object: guest ring allocators write NVNbuffer +0x18 / +0x20 directly without calling
+// nvnBufferInitialize again (issue #723, t_nvn.c), so the cached copies are only a snapshot, never authoritative. The object's magic and
+// pool words are read fresh too: a raw store that rewrote the pool is revalidated lock-free, anything else takes the slow path.
+// Writers (Initialize, Finalize, slow-path populate) are serialized by g_bc_wmu; readers are lock-free through a per-set seqlock and never
+// spin: if a writer is updating the set, the read is a miss.
+enum { BC_SETS = 4096, BC_WAYS = 4, BC_WMASK = BC_SETS - 1 };
+typedef struct {
+    _Atomic(const void *) key;   // NVNbuffer * (0 = empty way)
+    _Atomic(const pool_t *) pool;
+    _Atomic uint64_t off, size;  // snapshot at Initialize / last slow path (not authoritative: see above)
+    _Atomic uint64_t pool_gen;   // the pool's Initialize serial (the gen nvn_pool_live returns)
+    _Atomic uint32_t pool_slot;  // its slot in g_pgen
+} bc_ent;
+typedef struct { _Atomic uint32_t seq; _Atomic uint32_t rr; bc_ent e[BC_WAYS]; } bset;
+typedef struct { const pool_t *pool; uint64_t off, size, pool_gen; uint32_t pool_slot; } bc_val;
+static bset g_bc[BC_SETS];
+static pthread_mutex_t g_bc_wmu = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t bc_h(const void *b) { uint64_t h = (uint64_t)(uintptr_t)b * 0x9E3779B97F4A7C15ull; return (uint32_t)(h >> 32) & BC_WMASK; }
+static int bc_get(const void *buf, bc_val *out) {
+    const bset *s = &g_bc[bc_h(buf)];
+    uint32_t q1 = atomic_load_explicit(&s->seq, memory_order_acquire);
+    if (q1 & 1) return 0;
+    for (int w = 0; w < BC_WAYS; w++) {
+        const bc_ent *e = &s->e[w];
+        if (atomic_load_explicit(&e->key, memory_order_relaxed) != buf) continue;
+        out->pool = atomic_load_explicit(&e->pool, memory_order_relaxed);
+        out->off = atomic_load_explicit(&e->off, memory_order_relaxed);
+        out->size = atomic_load_explicit(&e->size, memory_order_relaxed);
+        out->pool_gen = atomic_load_explicit(&e->pool_gen, memory_order_relaxed);
+        out->pool_slot = atomic_load_explicit(&e->pool_slot, memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load_explicit(&s->seq, memory_order_relaxed) == q1) return 1;
+        return 0;   // torn read: a miss is always safe (the slow path decides)
+    }
+    return 0;
+}
+static void bc_put(const void *buf, const pool_t *pool, uint64_t off, uint64_t size, uint64_t gen, uint32_t slot) {
+    pthread_mutex_lock(&g_bc_wmu);
+    bset *s = &g_bc[bc_h(buf)];
+    uint32_t q = atomic_load_explicit(&s->seq, memory_order_relaxed);
+    atomic_store_explicit(&s->seq, q + 1, memory_order_relaxed);   // odd: readers of this set miss meanwhile
+    atomic_thread_fence(memory_order_release);
+    int w = -1;
+    for (int i = 0; i < BC_WAYS; i++) if (atomic_load_explicit(&s->e[i].key, memory_order_relaxed) == buf) { w = i; break; }
+    if (w < 0) for (int i = 0; i < BC_WAYS; i++) if (!atomic_load_explicit(&s->e[i].key, memory_order_relaxed)) { w = i; break; }
+    if (w < 0) w = (int)(atomic_fetch_add_explicit(&s->rr, 1, memory_order_relaxed) & (BC_WAYS - 1));
+    bc_ent *e = &s->e[w];
+    atomic_store_explicit(&e->key, buf, memory_order_relaxed);
+    atomic_store_explicit(&e->pool, pool, memory_order_relaxed);
+    atomic_store_explicit(&e->off, off, memory_order_relaxed);
+    atomic_store_explicit(&e->size, size, memory_order_relaxed);
+    atomic_store_explicit(&e->pool_gen, gen, memory_order_relaxed);
+    atomic_store_explicit(&e->pool_slot, slot, memory_order_relaxed);
+    atomic_store_explicit(&s->seq, q + 2, memory_order_release);
+    pthread_mutex_unlock(&g_bc_wmu);
+}
+static void bc_del(const void *buf) {
+    pthread_mutex_lock(&g_bc_wmu);
+    bset *s = &g_bc[bc_h(buf)];
+    uint32_t q = atomic_load_explicit(&s->seq, memory_order_relaxed);
+    atomic_store_explicit(&s->seq, q + 1, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    for (int i = 0; i < BC_WAYS; i++) {
+        bc_ent *e = &s->e[i];
+        if (atomic_load_explicit(&e->key, memory_order_relaxed) == buf) {
+            atomic_store_explicit(&e->key, (const void *)0, memory_order_relaxed);
+            atomic_store_explicit(&e->pool, (const pool_t *)0, memory_order_relaxed);
+            atomic_store_explicit(&e->pool_gen, (uint64_t)0, memory_order_relaxed);
+            atomic_store_explicit(&e->pool_slot, (uint32_t)PGL_N, memory_order_relaxed);
+        }
+    }
+    atomic_store_explicit(&s->seq, q + 2, memory_order_release);
+    pthread_mutex_unlock(&g_bc_wmu);
+}
+typedef struct { const pool_t *pool; int64_t off; uint64_t size; } buf_info;
+// The buffer object's fields [0, size] lie in mapped guest memory: the whole object fits in the guest address block (including its last byte)
+// and none of its pages are unmapped. A direct read is safe only then (a heap shrink or alias unmap without Finalize takes the kernel path).
+static inline int buf_guest_mapped(uintptr_t a) {
+    return dm_guest_as_contains(a) && dm_guest_as_contains(a + offsetof(buf_t, size) + sizeof(uint64_t) - 1) &&
+           !dm_guest_unmapped(a, offsetof(buf_t, size) + sizeof(uint64_t));
+}
+// 1 = resolved without a kernel read or g_pl_mu; 0 = miss (the caller runs the exact old path)
+static int buf_lookup_fast(const NVNbuffer *buf, buf_info *o) {
+    uintptr_t a = (uintptr_t)buf;
+    if (a < 0x100) return 0;
+    bc_val v;
+    if (!bc_get(buf, &v)) return 0;
+    const pool_t *p = v.pool;
+    if (!pgen_live(v.pool_slot, p, v.pool_gen)) return 0;   // pool finalized / re-initialized: the slow path decides and logs
+    // Direct read of the guest object: only inside the guest address block and on pages the guest has mapped (heap shrink or alias
+    // unmap without Finalize take the kernel path, which reads them as no buffer instead of faulting).
+    if (!buf_guest_mapped(a)) return 0;
+    buf_t b = *(const buf_t *)buf;
+    if (b.magic != MAGIC('B', 'U', 'F', 0)) return 0;
+    if (b.pool != p) {   // the pool word was rewritten in place: resolve the new pool lock-free if live, else let the slow path validate
+        uint64_t g2; uint32_t s2;
+        if (!pgen_find(b.pool, &g2, &s2)) return 0;
+        p = b.pool;
+        bc_put(buf, p, (uint64_t)b.off, b.size, g2, s2);
+    }
+    o->pool = p; o->off = b.off; o->size = b.size;
+    return 1;
+}
+// The buffer's pool, if the object passed is a buffer over a live pool. A game can hand these getters something that is not the NVNbuffer it made
+// (Unravel Two passes its Phyre wrapper at frame ~2712: the field at +8 holds a GPU address, and GetAddress dereferenced it as the pool and segfaulted).
+// nvn_pool_live answers from the pool registry without touching the object, so an unregistered or finalized pool reads as no pool here.
+static const pool_t *buf_pool_slow(const NVNbuffer *buf) {
+    if ((uintptr_t)buf < 0x100) return NULL;   // workaround (open): Outlast still passes a null render object at its first frame; the cause is not known
+    const pool_t *p = NULL;
+    // The object itself may not even be readable memory (Outlast 2's first frame: a chunk whose buffer field is
+    // recycled garbage, 0x610000004f): reading [buf+8] directly faults the host. Read the pool word through the
+    // kernel instead and treat unreadable as no pool.
+    if (plat_mem_read((uint64_t)(uintptr_t)buf + offsetof(buf_t, pool), &p, sizeof p)) {
+        ONCE_LOG("[RED] nvnBuffer*: object %p is not readable memory (not a buffer): the call is ignored", (void *)buf);
+        return NULL;
+    }
+    if (p && nvn_pool_live(p, NULL, NULL)) {
+        // populate the cache once per buffer: only when the object is mapped guest memory and still names this pool
+        uint64_t gen; uint32_t slot; uintptr_t a = (uintptr_t)buf;
+        if (pgen_find(p, &gen, &slot) && buf_guest_mapped(a)) {
+            const buf_t *b = BF(buf);
+            if (b->magic == MAGIC('B', 'U', 'F', 0) && b->pool == p) bc_put(buf, p, (uint64_t)b->off, b->size, gen, slot);
+        }
+        return p;
+    }
+    ONCE_LOG("[RED] nvnBuffer*: object %p is not a buffer over a live pool (pool %p): the call is ignored", (void *)buf, (void *)p);
+    return NULL;
+}
+static const pool_t *buf_pool(const NVNbuffer *buf) {
+    buf_info fi;
+    if (buf_lookup_fast(buf, &fi)) return fi.pool;
+    return buf_pool_slow(buf);
+}
+// Resolve pool + the object's CURRENT offset and size (the ring allocators' raw stores are honored: read from the guest object on every call)
+static int buf_resolve(const NVNbuffer *buf, const pool_t **pp, int64_t *poff, uint64_t *psize) {
+    buf_info fi;
+    if (buf_lookup_fast(buf, &fi)) { *pp = fi.pool; *poff = fi.off; *psize = fi.size; return 1; }
+    const pool_t *p = buf_pool_slow(buf);
+    if (!p) return 0;
+    *pp = p; *poff = BF(buf)->off; *psize = BF(buf)->size;
+    return 1;
+}
 NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *buf, const NVNbufferBuilder *b) {
     const buf_builder_t *bb = (const buf_builder_t *)b;
     memset(buf, 0, sizeof(buf_t));
@@ -2934,42 +3218,48 @@ NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *buf, const NVNbufferBuilder *b) 
     if ((uint64_t)bb->off + bb->size > bb->pool->size) ONCE_LOG("BufferInitialize: a buffer reaches past the end of its pool (offset %#llx size %#llx pool %#llx); only an access that leaves the pool is an error, and it is reported where it happens", (unsigned long long)bb->off, (unsigned long long)bb->size, (unsigned long long)bb->pool->size);
     *(buf_t *)buf = (buf_t){.magic = MAGIC('B', 'U', 'F', 0), .pool = bb->pool, .off = bb->off, .size = bb->size};
     pc_use(bb->pool, 'b', bb->off, bb->size); if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(bb->pool->mem + bb->off), bb->size)) mtl_pool_need(bb->pool->mem + bb->off, bb->size, "a buffer");   // the GPU reaches a buffer by its address (Shader-code pools: by a command naming it)
+    { uint64_t gen; uint32_t slot; uintptr_t a = (uintptr_t)buf;
+      if (pgen_find(bb->pool, &gen, &slot) && buf_guest_mapped(a)) bc_put(buf, bb->pool, (uint64_t)bb->off, bb->size, gen, slot); }
     OLOG("BufferInitialize %p pool=%p off=%#llx size=%#llx", (void *)buf, (const void *)bb->pool, (unsigned long long)bb->off, (unsigned long long)bb->size);
     return 1;
 }
-NVN(nvnBufferFinalize, void, NVNbuffer *buf) { ((buf_t *)buf)->magic = 0; }
+NVN(nvnBufferFinalize, void, NVNbuffer *buf) { ((buf_t *)buf)->magic = 0; bc_del(buf); }
 NVN(nvnBufferSetDebugLabel, void, NVNbuffer *buf, const char *s) { (void)buf; (void)s; }
-// The buffer's pool, if the object passed is a buffer over a live pool. A game can hand these getters something that is not the NVNbuffer it made
-// (Unravel Two passes its Phyre wrapper at frame ~2712: the field at +8 holds a GPU address, and GetAddress dereferenced it as the pool and segfaulted).
-// nvn_pool_live answers from the pool registry without touching the object, so an unregistered or finalized pool reads as no pool here.
-static const pool_t *buf_pool(const NVNbuffer *buf) {
-    if ((uintptr_t)buf < 0x100) return NULL;   // workaround (open): Outlast still passes a null render object at its first frame; the cause is not known
-    const pool_t *p = NULL;
-    // The object itself may not even be readable memory (Outlast 2's first frame: a chunk whose buffer field is
-    // recycled garbage, 0x610000004f): reading [buf+8] directly faults the host. Read the pool word through the
-    // kernel instead and treat unreadable as no pool.
-    if (plat_mem_read((uint64_t)(uintptr_t)buf + offsetof(buf_t, pool), &p, sizeof p)) {
-        ONCE_LOG("[RED] nvnBuffer*: object %p is not readable memory (not a buffer): the call is ignored", (void *)buf);
-        return NULL;
-    }
-    if (p && nvn_pool_live(p, NULL, NULL)) return p;
-    ONCE_LOG("[RED] nvnBuffer*: object %p is not a buffer over a live pool (pool %p): the call is ignored", (void *)buf, (void *)p);
-    return NULL;
+NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) {
+    const pool_t *p; int64_t off; uint64_t sz;
+    if (!buf_resolve(buf, &p, &off, &sz)) return 0;
+    if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(p->mem + off), sz)) mtl_pool_need(p->mem + off, sz, "a buffer's address");   // (again here: a virtual pool's storage may have moved since the buffer was made)
+    return (NVNbufferAddress)(p->mem + off);
 }
-NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) { const pool_t *p = buf_pool(buf); if (!p) return 0;
-    if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(p->mem + BF(buf)->off), BF(buf)->size)) mtl_pool_need(p->mem + BF(buf)->off, BF(buf)->size, "a buffer's address"); return (NVNbufferAddress)(p->mem + BF(buf)->off); }   // (again here: a virtual pool's storage may have moved since the buffer was made)
 // A buffer or pool the CPU has no access to (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) maps to NULL, as in NVN, though the host's storage is CPU memory: EA SPORTS FC 27's Frostbite
 // renderer takes a buffer's GPU address as GetAddress + (its data pointer − Map), with a null data pointer for such a buffer (OpcodeCopySubresource), so a real pointer made the
 // copy's destination address 0 (FATAL buffer copy address is in no memory pool)
-NVN(nvnBufferMap, void *, const NVNbuffer *buf) { const pool_t *p = buf_pool(buf); uint8_t *base = p ? pool_cpu_map(p) : NULL; return base ? base + BF(buf)->off : NULL; }
+NVN(nvnBufferMap, void *, const NVNbuffer *buf) {
+    const pool_t *p; int64_t off; uint64_t sz;
+    if (!buf_resolve(buf, &p, &off, &sz)) return NULL;
+    uint8_t *base = pool_cpu_map(p);
+    return base ? base + off : NULL;
+}
 NVN(nvnBufferGetSize, size_t, const NVNbuffer *buf) { uint64_t sz = 0;   // unreadable object (see buf_pool): size 0, not a host fault
-    if ((uintptr_t)buf < 0x100 || plat_mem_read((uint64_t)(uintptr_t)buf + offsetof(buf_t, size), &sz, sizeof sz)) return 0;
+    uintptr_t a = (uintptr_t)buf;
+    if (a < 0x100) return 0;
+    bc_val v;
+    if (bc_get(buf, &v) && buf_guest_mapped(a)) return (size_t)BF(buf)->size;
+    if (plat_mem_read(a + offsetof(buf_t, size), &sz, sizeof sz)) return 0;
     return (size_t)sz; }
-NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *buf) { return (NVNmemoryPool *)buf_pool(buf); }
+NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *buf) {
+    buf_info fi;
+    if (buf_lookup_fast(buf, &fi)) return (NVNmemoryPool *)fi.pool;
+    return (NVNmemoryPool *)buf_pool_slow(buf);
+}
 NVN(nvnBufferGetMemoryOffset, ptrdiff_t, const NVNbuffer *buf) { return (ptrdiff_t)BF(buf)->off; }
 // Unified memory, but the host keeps its own copies of what the CPU wrote (textures mirrored from the storage), which learn of the write through the pool's flush tracking:
 // forwarded with the buffer's offset in its pool added
-NVN(nvnBufferFlushMappedRange, void, const NVNbuffer *buf, ptrdiff_t off, size_t n) { const pool_t *p = buf_pool(buf); if (p) h_nvnMemoryPoolFlushMappedRange((const NVNmemoryPool *)p, BF(buf)->off + off, n); }
+NVN(nvnBufferFlushMappedRange, void, const NVNbuffer *buf, ptrdiff_t off, size_t n) {
+    const pool_t *p; int64_t boff; uint64_t bsz;
+    if (!buf_resolve(buf, &p, &boff, &bsz)) return;
+    h_nvnMemoryPoolFlushMappedRange((const NVNmemoryPool *)p, boff + off, n);
+}
 NVN(nvnBufferInvalidateMappedRange, void, const NVNbuffer *buf, ptrdiff_t off, size_t n) { (void)buf; (void)off; (void)n; }
 
 // Memory pool queries
