@@ -75,5 +75,32 @@ class ShaderWork(unittest.TestCase):
             self.assertTrue(all(not p.exists() for p in files))
 
 
+class PackLibraryKept(unittest.TestCase):
+    """pack_library_to_keep: a current pack library that holds every shader of the new one and more is kept (the shaders no file of the dump holds)"""
+    def run_with(self, current, old, new):
+        with tempfile.TemporaryDirectory() as d:
+            dst, lib = Path(d) / 'pack', Path(d) / 'cache'
+            for p in (dst, lib): p.mkdir(); (p / 'dmsh_vk.lib').write_bytes(b'x')
+            g = argparse.Namespace(id='0100000000010000')
+            with patch.multiple(pack_android, library_current=lambda p, g: current,
+                                library_keys=lambda p: old if p == dst else new):
+                return pack_android.pack_library_to_keep(dst, lib, g)
+
+    def test_a_superset_of_the_same_version_is_kept(self):
+        self.assertIsNotNone(self.run_with(True, ('v1', {'a', 'b'}), ('v1', {'a'})))
+
+    def test_equal_sets_are_not(self):
+        self.assertIsNone(self.run_with(True, ('v1', {'a'}), ('v1', {'a'})))
+
+    def test_a_new_shader_in_the_new_library_is_not(self):
+        self.assertIsNone(self.run_with(True, ('v1', {'a'}), ('v1', {'a', 'c'})))
+
+    def test_another_version_is_not(self):
+        self.assertIsNone(self.run_with(True, ('v1', {'a', 'b'}), ('v2', {'a'})))
+
+    def test_a_pack_library_not_current_is_not(self):
+        self.assertIsNone(self.run_with(False, ('v1', {'a', 'b'}), ('v1', {'a'})))
+
+
 if __name__ == '__main__':
     unittest.main()

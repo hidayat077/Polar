@@ -714,6 +714,25 @@ def map_keys(path):
     with open(path) as f: return {c[3] for c in (l.rstrip('\n').split('\t') for l in f) if len(c) > 4 and c[0].endswith('.bin')}
 
 
+def library_keys(lib_dir):
+    """(version, keys) of a dmsh_vk.lib: its header's version and its entry table's shader keys (vk_android_delta.Library, as the replay reads it)"""
+    import vk_android_delta
+    L = vk_android_delta.Library(str(Path(lib_dir) / VK_LIB))
+    try: return L.version, set(L.index)
+    finally: L.close()
+
+
+def pack_library_to_keep(dst, lib, g):
+    """The pack's library path when it is current for this game and holds every shader of the newly built one, and more: a shader no file of the dump
+    holds (shader_optional.tsv: one saved from a run) is in it, and a rebuild of the dump's split cannot make that one again. None otherwise"""
+    if not (dst / VK_LIB).is_file() or not library_current(dst, g): return None
+    try: ov, old = library_keys(dst); nv, new = library_keys(lib)
+    except (OSError, ValueError) as e:
+        print(f'shaders: the pack\'s library cannot be compared with the new one ({e}): the new one is copied', flush=True)
+        return None
+    return dst / VK_LIB if ov == nv and old > new else None
+
+
 def table_lines(path):
     """A table's lines less its comment lines ('#'), as shader_split.py's targeted scan compares them"""
     with open(path, encoding='utf-8') as f: return [l for l in f.read().splitlines() if not l.startswith('#')]
@@ -912,6 +931,10 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
         if r.returncode: raise Error(f'vk_android_build.py exit code {r.returncode} (a package that lacks the profile\'s shaders stops it: delete {pkg} and the split runs again)')
         if not library_current(lib, g): raise Error(f'vk_android_build.py finished but {lib} is not a full library of {g.id} with the current inputs')
     else: print(f'shaders: {lib} is current (game {g.id}, inputs {dmsh_chain.inputs(g)})')
+    kept = pack_library_to_keep(dst, lib, g)
+    if kept:
+        print(f'shaders: keeping the pack\'s library {kept}: it has every shader of the new one and more (the shaders no file of the dump holds)', flush=True)
+        return kept
     dst.mkdir(parents=True, exist_ok=True)
     if not (lib / dmsh_chain.STAMP).is_file():   # a library copied without its stamp: written from its header (library_current took it from there)
         st = lib_stamp(lib); dmsh_chain.write_stamp(str(lib), st['game'], st['inputs'])
