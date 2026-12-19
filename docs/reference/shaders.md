@@ -2019,6 +2019,15 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Check:** `dm/gfx/tests/test_vk_query_image_loads.py` (the repaired module validates; other uses untouched) and a probe build of the game below (its three dispatched keys build, `--check` clean).
 - **Found on:** [Persona 3 Reload](../../dm/games/040091C0232EE000/README.md): 21 compute shaders (3 of them dispatched in its first Android run, from frame 4).
 
+### A geometry shader's ViewportIndex output has no capability (Android)
+
+- **Symptom:** the Vulkan library build fails geometry shaders with `spirv-val failed`: `error: line N: Operand 3 of Decorate requires one of these capabilities: MultiViewport ShaderViewportIndex ShaderViewportIndexLayerEXT MeshShadingNV MeshShadingEXT`; they stay out of the library and their draws are skipped ([A library with failed shaders passed as finished (Android)](#a-library-with-failed-shaders-passed-as-finished-android)), and with `DMSH_VK_REQUIRE_ALL` no library is written at all.
+- **Cause:** NVN's viewport index output (`a[0x068]`) becomes `OpDecorate %v BuiltIn ViewportIndex` (10) in the geometry shader. The SPIR-V codegen adds `ShaderViewportIndexLayerEXT` only for the vertex and tessellation stages (`SpirvGenerator.cs`), and never `MultiViewport`, so in a geometry shader the builtin has no capability that permits it. Vulkan requires one of the capabilities above.
+- **Fix:** `vk_android_spv.private_viewport_index` turns that Output variable into a Private variable of the same type (its decorations are dropped, its access chains point into the Private twin), as `private_viewport_mask` does for `ViewportMaskNV`. The replay draws with one viewport (`vka_pso.c` `viewportCount = 1`), so the index routes a primitive nowhere: the primitive draws as with index 0, where an index the one viewport does not have could discard it. Vulkan chain `bf72d6cee886`; ABI unchanged.
+- **Check:** `dm/tools/tests/test_vk_android_abi.py` (`test_viewport_index_private`), and a full build of the game below: 10,062 of 10,062 shaders, 11,463 modules, every one valid for `spirv-val --target-env vulkan1.3`.
+- **Limits:** not run on the phone. Multi-viewport fanout is not implemented (the index is dropped, not routed), and the rewrite refuses a use of the variable other than a load, store or access chain.
+- **Found on:** [Outlast 2](../../dm/games/0100DE70085E8000/README.md): 94 of its 96 geometry shaders.
+
 ### Bindless image atomics load their handle from memory (Android)
 
 - **Symptom:** the Android library build fails compute shaders with `Metal image atomics require a statically resolved image handle`; their dispatches are skipped ([A library with failed shaders passed as finished (Android)](#a-library-with-failed-shaders-passed-as-finished-android)).

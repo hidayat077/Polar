@@ -331,6 +331,30 @@ OpReturn
 OpFunctionEnd
 '''
 
+# A geometry shader writing NVN's ViewportIndex output (0x068): the translator declares no capability for it in a geometry shader
+GS_VIEWPORT = '''OpCapability Geometry
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Geometry %main "main" %vi
+OpExecutionMode %main Triangles
+OpExecutionMode %main Invocations 1
+OpExecutionMode %main OutputTriangleStrip
+OpExecutionMode %main OutputVertices 3
+OpDecorate %vi BuiltIn ViewportIndex
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%int = OpTypeInt 32 1
+%pvi = OpTypePointer Output %int
+%vi = OpVariable %pvi Output
+%c1 = OpConstant %int 1
+%main = OpFunction %void None %fn
+%l = OpLabel
+OpStore %vi %c1
+OpEmitVertex
+OpReturn
+OpFunctionEnd
+'''
+
 
 @unittest.skipUnless(shutil.which('spirv-as') and shutil.which('spirv-val'), 'SPIRV-Tools not installed')
 class Rewrites(unittest.TestCase):
@@ -415,6 +439,13 @@ class Rewrites(unittest.TestCase):
         self.assertNotIn(5255, m.caps)
         self.assertEqual(m.exts, [])
         if text: self.assertIn('Private', text); self.assertNotIn('ViewportMaskNV', text)
+
+    def test_viewport_index_private(self):
+        m = self.module(GS_VIEWPORT)
+        self.assertTrue(spv.private_viewport_index(m))
+        text = self.valid(m)
+        if text: self.assertIn('Private', text); self.assertNotIn('ViewportIndex', text)
+        self.assertFalse(spv.private_viewport_index(m))   # nothing left
 
 
 class Dominance(unittest.TestCase):

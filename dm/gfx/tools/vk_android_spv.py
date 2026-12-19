@@ -1,6 +1,6 @@
 """SPIR-V reading and the few rewrites the Android Vulkan library needs (vk_android_build.py): the descriptor set / binding renumbering into the Vulkan ABI
 (dm/gfx/nvn/dmsh_abi_vk.h), vertex outputs that start as (0, 0, 0, 1), the GL depth and alpha test constants, the integer-output and dual-source variants, the
-viewport mask of an emulated passthrough geometry shader, and the facts the reflection reads (resources, vertex inputs, colour outputs, capabilities). The translator's modules are taken as they come; every rewrite keeps the module valid for spirv-val --target-env vulkan1.3."""
+viewport mask and index of a geometry shader, and the facts the reflection reads (resources, vertex inputs, colour outputs, capabilities). The translator's modules are taken as they come; every rewrite keeps the module valid for spirv-val --target-env vulkan1.3."""
 import array, collections, itertools, struct, sys
 
 _LITTLE = sys.byteorder == 'little'
@@ -570,16 +570,16 @@ def maybe_ids(x):
 
 
 SC_PRIVATE = 6
+BUILTIN_VIEWPORT_INDEX = 10
 BUILTIN_VIEWPORT_MASK_NV = 5253
 CAP_VIEWPORT_MASK_NV, CAP_VIEWPORT_INDEX_LAYER = 5255, 5254
 
 
-def private_viewport_mask(m):
-    """A geometry shader whose passthrough Ryujinx emulates (Program.cs gs_passthrough false: the device has no SPV_NV_geometry_shader_passthrough) keeps NVN's viewport mask
-    output (0x3a0) for one use: it emits the primitive only when the mask is not 0 (EmitterContext.PrepareForReturn; a cull, as the hardware sends a primitive with an empty mask
-    to no viewport). Without SPV_NV_viewport_array2 (Adreno) the ViewportMaskNV output becomes a Private variable of the same type: the cull stays, the mask leaves the
-    shader. What is lost is the routing of a primitive to the viewports the mask names (a single-viewport draw sees no difference). → True when rewritten"""
-    var = next((v for v, d in m.decos.items() if d.get(DEC_BUILTIN) == [BUILTIN_VIEWPORT_MASK_NV] and m.vars.get(v, (0, None))[1] == SC_OUTPUT), None)
+def _private_output_builtin(m, builtin, what):
+    """The Output variable decorated with a builtin becomes a Private variable of the same type: its decorations (the builtin) are dropped and every access chain on it
+    points into the Private twin. The value written stays in the shader but leaves the pipeline. A use other than a load, store or access chain is not the shape this
+    rewrite knows (ValueError). → True when rewritten"""
+    var = next((v for v, d in m.decos.items() if d.get(DEC_BUILTIN) == [builtin] and m.vars.get(v, (0, None))[1] == SC_OUTPUT), None)
     if var is None: return False
     ptr, _ = m.vars[var]; t = m.pointee(ptr)[1]
     pptr = m.add_type(OP_TYPE_POINTER, SC_PRIVATE, t)
@@ -588,9 +588,9 @@ def private_viewport_mask(m):
         op = x[0] & 0xffff
         in_fn = (in_fn or op == OP_FUNCTION) and op != OP_FUNCTION_END
         if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and x[3] == var:
-            if m.pointee(x[1])[0] != SC_OUTPUT: raise ValueError('viewport mask access chain not in Output')
+            if m.pointee(x[1])[0] != SC_OUTPUT: raise ValueError(f'{what} access chain not in Output')
             chains.append(x)
-        elif in_fn and var in maybe_ids(x) and op not in (OP_LOAD, OP_STORE): raise ValueError(f'viewport mask used by opcode {op}')
+        elif in_fn and var in maybe_ids(x) and op not in (OP_LOAD, OP_STORE): raise ValueError(f'{what} used by opcode {op}')
     twins = {}   # Output pointer type of a chain → its Private twin (added after the scan: add_type inserts into m.ins)
     for x in chains:
         if x[1] not in twins: twins[x[1]] = m.add_type(OP_TYPE_POINTER, SC_PRIVATE, m.pointee(x[1])[1])
@@ -605,6 +605,15 @@ def private_viewport_mask(m):
             x = x[:k] + [v for v in x[k:] if v != var]; x[0] = len(x) << 16 | OP_ENTRY_POINT
         keep.append(x)
     m.ins = keep; m._insert_decl([4 << 16 | OP_VARIABLE, pptr, var, SC_PRIVATE]); m.index()
+    return True
+
+
+def private_viewport_mask(m):
+    """A geometry shader whose passthrough Ryujinx emulates (Program.cs gs_passthrough false: the device has no SPV_NV_geometry_shader_passthrough) keeps NVN's viewport mask
+    output (0x3a0) for one use: it emits the primitive only when the mask is not 0 (EmitterContext.PrepareForReturn; a cull, as the hardware sends a primitive with an empty mask
+    to no viewport). Without SPV_NV_viewport_array2 (Adreno) the ViewportMaskNV output becomes a Private variable of the same type: the cull stays, the mask leaves the
+    shader. What is lost is the routing of a primitive to the viewports the mask names (a single-viewport draw sees no difference). → True when rewritten"""
+    if not _private_output_builtin(m, BUILTIN_VIEWPORT_MASK_NV, 'viewport mask'): return False
     if not any(d.get(DEC_BUILTIN) == [BUILTIN_VIEWPORT_MASK_NV] for d in m.decos.values()) and \
             not any(x[0] & 0xffff == OP_MEMBER_DECORATE and x[3] == DEC_BUILTIN and x[4] == BUILTIN_VIEWPORT_MASK_NV for x in m.ins):
         layer = CAP_VIEWPORT_INDEX_LAYER in m.caps
@@ -612,6 +621,14 @@ def private_viewport_mask(m):
                  not (x[0] & 0xffff == OP_EXTENSION and not layer and string_at(x, 1)[0] == 'SPV_NV_viewport_array2')]
         m.index()
     return True
+
+
+def private_viewport_index(m):
+    """A geometry shader's ViewportIndex output (NVN 0x068) becomes a Private variable. The translator declares no capability for it in a geometry shader (SpirvGenerator
+    adds ShaderViewportIndexLayerEXT only for vertex and tessellation, and MultiViewport never), so spirv-val rejects OpDecorate BuiltIn ViewportIndex ('Operand 3 of
+    Decorate requires one of these capabilities: MultiViewport...'). The backend has one viewport (vka_pso.c), so the index routes a primitive nowhere: dropping it draws
+    the primitive as with index 0, where an index the one viewport does not have could discard it. → True when rewritten"""
+    return _private_output_builtin(m, BUILTIN_VIEWPORT_INDEX, 'viewport index')
 
 
 OP_CONSTANT_TRUE, OP_CONSTANT_FALSE, OP_SPEC_CONSTANT, OP_CONSTANT_NULL = 41, 42, 50, 46
