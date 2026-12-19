@@ -616,7 +616,7 @@ final class SidePanel extends FrameLayout {
     }
 
     /**
-     * Shaders, for a game the shader layer covers (a Switch 2 title: GameActivity.layerShown): one status line, the label's own state in words (LayerStatus.panelLine; "All shaders ready" when the
+     * Shaders, for a title the layer serves (Switch 2 or Switch 1: GameActivity.layerShown): one status line, the label's own state in words (LayerStatus.panelLine; "All shaders ready" when the
      * game has a prepared library and nothing waits), kept up to date while the tab shows (refresh), and the switch Shaders while playing (the same setting as Game settings). The host reads
      * the switch once, when the game starts, so the switch says so and does not pretend to be live
      */

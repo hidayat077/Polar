@@ -54,7 +54,7 @@ final class LayerStatus {
     static String label(int pending, String paused, boolean started) { return label(pending, paused, started, started, 0, null); }
 
     /**
-     * The panel's one line. on: the layer runs in this game (Shaders while playing was on at its start, a Switch 2 title); hasLibrary: the game started with a prepared library;
+     * The panel's one line. on: the layer runs in this game (Shaders while playing was on at its start, a title the layer serves); hasLibrary: the game started with a prepared library;
      * built: shaders built while playing (built.tsv's ok rows); pending: requests not settled; paused: as {@link #label}; gaveUp: the watcher stopped asking the packer
      */
     static String panelLine(boolean on, boolean hasLibrary, int built, int pending, String paused, boolean gaveUp) {

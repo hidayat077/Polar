@@ -238,7 +238,7 @@ final class GameSettings {
         b.addView(Ui.action(a, 0, Tx.s(R.string.game_import_a_library), dump ? Ui.Kind.QUIET : Ui.Kind.TONAL, v -> PackUi.importLibraryPick(a, g, again)), lp);
     }
 
-    /** Game settings › Shaders while playing (Prefs.layerBuild), for a Switch 2 title (the layer serves NVN2 programs only): the page is built again, Play's state changes with it */
+    /** Game settings › Shaders while playing (Prefs.layerBuild), for a title the layer serves (Switch 2 and Switch 1: the host copies NVN2 and Maxwell control sections): the page is built again, Play's state changes with it */
     private static Ui.Setting layerSwitch(MainActivity a, Game g, Runnable again) {
         return new Ui.Setting(a, "🔨", Tx.s(R.string.game_shaders_while_playing), null).toggle(a, Prefs.layerBuild(a, g.titleId), (x, on) -> { Prefs.layerBuild(a, g.titleId, on); again.run(); })
                 .says(Tx.s(R.string.game_shaders_the_game_lacks_are_2), Tx.s(R.string.game_off_a_game_without_a_2));
@@ -536,7 +536,7 @@ final class GameSettings {
                 .says(Tx.s(R.string.game_fp16_on_turnip_faster), Tx.s(R.string.game_fp16_default_precision)));
         advanced.add(new Ui.Setting(a, "🧵", Tx.s(R.string.game_background_pipelines), null).toggle(a, Prefs.psoAsync(a, id), (b, on) -> Prefs.psoAsync(a, id, on))
                 .says(Tx.s(R.string.game_a_short_pop_in_not), Tx.s(R.string.game_made_when_first_drawn_may)));
-        if (ShaderLibs.layerCovers(id, null)) advanced.add(layerSwitch(a, g, again));   // (a Switch 2 title: the layer serves NVN2 programs only)
+        if (ShaderLibs.layerServes(id)) advanced.add(layerSwitch(a, g, again));   // (a title the layer serves: Switch 2 or Switch 1)
         advanced.add(new Ui.Setting(a, "💾", Tx.s(R.string.game_ram_saver), null).toggle(a, Prefs.ramSaver(a, id), (b, on) -> Prefs.ramSaver(a, id, on))
                 .says(Tx.s(R.string.game_texture_data_in_a_file), Tx.s(R.string.game_texture_data_in_compressed_ram)));
         advanced.add(new Ui.Setting(a, "🪶", "Soft textures", null).toggle(a, Prefs.texSoft(a, id), (b, on) -> Prefs.texSoft(a, id, on))

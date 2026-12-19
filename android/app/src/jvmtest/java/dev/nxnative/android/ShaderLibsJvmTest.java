@@ -13,6 +13,7 @@ import java.util.List;
  * optional &lt;pack&gt; &lt;title ID&gt; &lt;current&gt; &lt;abi&gt; &lt;inputs&gt; [env]  → "optional &lt;the v-V folder's name&gt;" or "optional none" (ShaderLibs.optionalUpdate)
  * samplecand &lt;pack&gt; &lt;title ID&gt; &lt;current&gt; &lt;abi&gt; &lt;inputs&gt; [env]  → "samplecand &lt;v-V folder&gt;" or "samplecand none" (ShaderLibs.sampleCandidate); samplesize [env]; sampleresult &lt;pack&gt; &lt;current&gt;
  * layer &lt;title ID&gt; [env]                               → "layer true|false" (ShaderLibs.layerCovers)
+ * serves &lt;title ID&gt;                              → "serves true|false" (ShaderLibs.layerServes)
  * ondemand &lt;pack&gt; &lt;title ID&gt; &lt;current&gt; &lt;abi&gt; [compat|-] [env]  → "ondemand true|false" (ShaderLibs.onDemand)
  * legacy &lt;pack&gt; &lt;title ID&gt; &lt;current&gt;                   → "legacy &lt;the v-V folder's name&gt;" or "legacy none"
  * older &lt;pack&gt; &lt;title ID&gt; &lt;current&gt;                    → "older &lt;versions, sorted, comma-separated&gt;"
@@ -63,6 +64,9 @@ public final class ShaderLibsJvmTest {
                 break;
             case "layer":
                 System.out.println("layer " + ShaderLibs.layerCovers(a[1], a.length > 2 ? a[2] : null));
+                break;
+            case "serves":
+                System.out.println("serves " + ShaderLibs.layerServes(a[1]));
                 break;
             case "legacy": {
                 File f = ShaderLibs.legacy(new File(a[1]), a[2], a[3]);
