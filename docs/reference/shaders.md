@@ -487,6 +487,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Check:** `dm/tools/tests/test_ue_build_memory.py`.
 - **Found on:** [FINAL FANTASY RESONANCE](../../dm/games/0100606026F12000/README.md): peak 810 MB and 8 s instead of 15.7 GB and 40 s, with the package and the three tables byte for byte the same (measured on the Android port).
 
+### Unreal texture file caches in the split
+
+- **Symptom:** a phone's shader split is killed with no `[RED]` line and comes back to the same count every time: the card says `Interrupted at Finding the shaders … Tap Resume to go on`, and the split log shows `resuming the split: N file(s) already scanned` and then nothing. Resume does not get past N.
+- **Cause:** a UE3 texture file cache (`.tfc`) starts with the package tag, so `shader_split.py` read it whole and decoded its chunks like a package (`ue3_body`) before scanning it: Outlast 2's `Lighting.tfc` is 1.06 GB and peaked at 3.2 GB of resident memory, finding no shaders (`Textures.tfc`, 168 MB, peaked at 664 MB). On a phone the process is ended for memory, the file in hand is never recorded in the split's kept scan (ScanCache), and every Resume scans it again and is ended again.
+- **Fix:** `shader_split.py` skips a file that starts with the UE3 tag and is named `.tfc`, with a line saying which file and how big it was: a texture file cache holds texture mips, not shader code.
+- **Found on:** [Outlast 2](../../dm/games/0100DE70085E8000/README.md).
+
 ### A decoded Unreal archive larger than the device's memory
 
 - **Symptom:** a phone's UE shader decode dies while building a game's shader archives, with no error naming a file.

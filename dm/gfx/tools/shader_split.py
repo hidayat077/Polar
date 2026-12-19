@@ -4453,6 +4453,9 @@ def scan_file_in(args):
     if head[:4] == SPKG or head[:4] == b'\0\0\1\0' and path.endswith('.gz'):   # Three Houses' loose shader packages and chunked zlib files (kt_shaders)
         kt_shaders(open(path, 'rb').read(), '/' + rel, found)
         return rel, uniq_keys(found), var_pairs(found), trees
+    if head[:4] == UE3_TAG and path.lower().endswith('.tfc'):   # a UE3 texture file cache: texture mips, no shader code. Read whole and chunk-decoded it costs several times its size (Outlast 2's Lighting.tfc is 1.06 GB and peaked at 3.2 GB, which ended the split on a phone with no [RED] line)
+        print(f'skipped /{rel}: {os.path.getsize(path):,} bytes, an Unreal texture file cache (texture data, no shader code)', flush=True)
+        return rel, {}, set(), {}
     if head[:4] == b'BMSG' or ue3_package(head):   # an Unreal Engine 3 global shader cache or package (ue3_body, ue3_shaders)
         large = LARGE_LOCK is not None and os.path.getsize(path) >= LARGE_FILE // 8
         if large: LARGE_LOCK.acquire()
