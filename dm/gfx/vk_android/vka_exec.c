@@ -1290,6 +1290,7 @@ static void clear_rect(vka_img *im, VkFormat fmt, VkImageAspectFlags asp, uint32
     int color = asp == VK_IMAGE_ASPECT_COLOR_BIT;
     if (!(im->usage & (color ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))) {
         VRED_ONCE("partial clear of a texture that cannot be an attachment (serial %llu format %#x)", (unsigned long long)im->serial, im->d.format); return; }
+    vka_tex_ensure_fmt(im, g_cb, fmt);
     VkImageView view = vka_view(im, fmt, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, im->aspect, lv, 1, l0, nl, NULL);
     if (!view) return;
     uint32_t w, h; level_size(im, lv, &w, &h);
@@ -1730,19 +1731,19 @@ static VkPipeline dcp_pipeline(VkFormat f) {
     return p;
 }
 // ss, ds: the copy's subresources (image levels); x0..y1: the source rectangle (swapped for a mirror); dr: the destination rectangle. 0 = not done
-static int t2t_depth_draw(vka_img *s, vka_img *d, VkImageSubresourceLayers ss, VkImageSubresourceLayers ds, int x0, int y0, int x1, int y1, VkRect2D dr) {
+static int t2t_depth_draw(vka_img *s, vka_img *d, const vka_fmt *sf, const vka_fmt *df, VkImageSubresourceLayers ss, VkImageSubresourceLayers ds, int x0, int y0, int x1, int y1, VkRect2D dr) {
     if (!(s->usage & VK_IMAGE_USAGE_SAMPLED_BIT) || !(d->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) || s->depth > 1 || d->depth > 1) {
         VRED_ONCE("scaled depth copy (serial %llu → %llu): the source cannot be sampled or the destination cannot be a depth attachment: not done", (unsigned long long)s->serial, (unsigned long long)d->serial); return 0; }
     if (s->img == d->img && ss.mipLevel == ds.mipLevel) { VRED_ONCE("scaled depth copy within one level of one image: not done"); return 0; }
-    VkPipeline p = dcp_pipeline(d->f.vk);
-    if (!p) { VRED_ONCE("scaled depth copy (format %d): no pipeline (push descriptors: %d): not done", d->f.vk, V.push_desc); return 0; }
+    VkPipeline p = dcp_pipeline(df->vk);
+    if (!p) { VRED_ONCE("scaled depth copy (format %d): no pipeline (push descriptors: %d): not done", df->vk, V.push_desc); return 0; }
     uint32_t sw, sh; level_size(s, ss.mipLevel, &sw, &sh);
     float pc[6] = {(float)(x1 - x0) / sw, 0, 0, (float)(y1 - y0) / sh, (float)x0 / sw, (float)y0 / sh};   // uv = m * p + t, p = 0..1 over the viewport
     VkViewport v = {(float)dr.offset.x, (float)dr.offset.y, (float)dr.extent.width, (float)dr.extent.height, 0, 1};
     vka_barrier(g_cb);
     for (uint32_t i = 0; i < ds.layerCount; i++) {
-        VkImageView sv = vka_view(s, s->f.view ? s->f.view : s->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, ss.mipLevel, 1, ss.baseArrayLayer + i, 1, NULL);
-        VkImageView dv = vka_view(d, d->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, ds.mipLevel, 1, ds.baseArrayLayer + i, 1, NULL);
+        VkImageView sv = vka_view(s, sf->view ? sf->view : sf->vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, ss.mipLevel, 1, ss.baseArrayLayer + i, 1, NULL);
+        VkImageView dv = vka_view(d, df->vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, ds.mipLevel, 1, ds.baseArrayLayer + i, 1, NULL);
         if (!sv || !dv) return 0;
         VkRenderingAttachmentInfo a = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = dr, .layerCount = 1, .pDepthAttachment = &a};
@@ -1757,8 +1758,51 @@ static int t2t_depth_draw(vka_img *s, vka_img *d, VkImageSubresourceLayers ss, V
         vk.vkCmdEndRendering(g_cb);
     }
     vka_dyn_invalidate();   // its pipeline replaced the draws' state
-    static _Atomic int n; if (!atomic_exchange(&n, 1)) VLOG("scaled depth copy drawn (format %d has no BLIT_DST): serial %llu level %u → serial %llu level %u, %ux%u", d->f.vk,
+    static _Atomic int n; if (!atomic_exchange(&n, 1)) VLOG("scaled depth copy drawn (format %d has no BLIT_DST): serial %llu level %u → serial %llu level %u, %ux%u", df->vk,
                                                             (unsigned long long)s->serial, ss.mipLevel, (unsigned long long)d->serial, ds.mipLevel, dr.extent.width, dr.extent.height);
+    return 1;
+}
+// Reusable temporary images for copies whose effective format is a view over a differently formatted image (vka_t2tpath.h t2t_fmt_decide): slot 0 bridges the source,
+// slot 1 the destination. One image per slot is kept and remade only when the format/shape changes; the old one is retired once the GPU is past it.
+typedef struct { VkImage img; VkDeviceMemory mem; VkFormat fmt; uint32_t w, h, depth, layers; VkImageType type; } t2t_bridge_img;
+static t2t_bridge_img g_t2t_bridge[2];
+static void t2t_bridge_free(void *p) {
+    t2t_bridge_img *b = p;
+    if (b->img) vk.vkDestroyImage(V.dev, b->img, NULL);
+    if (b->mem) vk.vkFreeMemory(V.dev, b->mem, NULL);
+    free(b);
+}
+static int t2t_bridge_get(int slot, VkFormat fmt, uint32_t w, uint32_t h, uint32_t depth, uint32_t layers, VkImageType type, VkImage *out, int *is_new) {
+    t2t_bridge_img *b = &g_t2t_bridge[slot & 1];
+    *is_new = 0;
+    if (b->img && b->fmt == fmt && b->w == w && b->h == h && b->depth == depth && b->layers == layers && b->type == type) { *out = b->img; return 1; }
+    if (b->img) {
+        t2t_bridge_img *o = malloc(sizeof *o);
+        if (!o) { VRED_ONCE("texture copy bridge: cannot retire old %ux%u format %d image (out of memory)", b->w, b->h, (int)b->fmt); return 0; }
+        *o = *b;
+        vka_after(vka_fence_last() + 1, t2t_bridge_free, o);
+        memset(b, 0, sizeof *b);
+    }
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = type, .format = fmt, .extent = {w, h, depth}, .mipLevels = 1, .arrayLayers = layers,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &b->img);
+    VkMemoryRequirements mr = {0}; if (!r) vk.vkGetImageMemoryRequirements(V.dev, b->img, &mr);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
+    if (!r && ai.memoryTypeIndex == UINT32_MAX) ai.memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, 0, 0);
+    if (!r && ai.memoryTypeIndex == UINT32_MAX) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (!r) r = vk.vkAllocateMemory(V.dev, &ai, NULL, &b->mem);
+    if (!r) r = vk.vkBindImageMemory(V.dev, b->img, b->mem, 0);
+    if (r) {
+        VRED_ONCE("texture copy bridge: temporary %ux%u x%u image (format %d, type %d, %u layers): %d", w, h, depth, (int)fmt, (int)type, layers, (int)r);
+        if (b->img) vk.vkDestroyImage(V.dev, b->img, NULL);
+        if (b->mem) vk.vkFreeMemory(V.dev, b->mem, NULL);
+        memset(b, 0, sizeof *b);
+        return 0;
+    }
+    b->fmt = fmt; b->w = w; b->h = h; b->depth = depth; b->layers = layers; b->type = type;
+    *out = b->img;
+    *is_new = 1;
     return 1;
 }
 static void copy_t2t(const p_copy_t2t *c) {
@@ -1775,39 +1819,95 @@ static void copy_t2t(const p_copy_t2t *c) {
     unsigned sz0 = c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0, dz0 = c->has_dv && c->dv.set_layers ? c->dv.min_layer : 0;
     vka_tex_soft_copy(s, -1, g_cb); vka_tex_soft_copy(d, (int)dl, g_cb);   // (a soft texture copied from, or into at level 0: made whole first)
     if (!vka_img_lv(s, &sl) || !vka_img_lv(d, &dl)) return;
-    VkImageAspectFlags sa = s->aspect & (s->f.kind >= 3 ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT), da = d->aspect;
+    vka_fmt sf = s->f, df = d->f, svf, dvf, stex, dtex;
+    int s_vset = c->has_sv && c->sv.set_format && vka_fmt_of(c->sv.format, &svf);
+    int d_vset = c->has_dv && c->dv.set_format && vka_fmt_of(c->dv.format, &dvf);
+    if (s_vset) sf = svf; else { vka_fmt t; if (vka_fmt_of(c->src->d.format, &t)) sf = t; }
+    if (d_vset) df = dvf; else { vka_fmt t; if (vka_fmt_of(c->dst->d.format, &t)) df = t; }
+    int stex_ok = vka_fmt_of(c->src->d.format, &stex), dtex_ok = vka_fmt_of(c->dst->d.format, &dtex);
+    t2t_fmt_in fi = {
+        .sf_vk = sf.vk, .sf_bpb = sf.bpb, .sf_bw = sf.bw, .sf_bh = sf.bh,
+        .df_vk = df.vk, .df_bpb = df.bpb, .df_bw = df.bw, .df_bh = df.bh,
+        .simg_vk = s->f.vk, .simg_bpb = s->f.bpb, .simg_bw = s->f.bw, .simg_bh = s->f.bh,
+        .dimg_vk = d->f.vk, .dimg_bpb = d->f.bpb, .dimg_bw = d->f.bw, .dimg_bh = d->f.bh,
+        .same_size = c->sr.width == c->dr.width && c->sr.height == c->dr.height && (c->sr.depth ? c->sr.depth : 1) == (c->dr.depth ? c->dr.depth : 1),
+        .no_mirror = !(c->flags & (NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT | NVN_COPY_FLAGS_MIRROR_Z_BIT)),
+        .same_samples = s->samples == d->samples,
+        .src_view_overrides = s_vset && (!stex_ok || svf.vk != stex.vk),
+        .dst_view_overrides = d_vset && (!dtex_ok || dvf.vk != dtex.vk),
+    };
+    t2t_fmt_plan plan = t2t_fmt_decide(&fi);
+    VkImageAspectFlags sa = s->aspect & (sf.kind >= 3 ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT), da = d->aspect & (df.kind >= 3 ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
     if ((sa == VK_IMAGE_ASPECT_COLOR_BIT) != (da == VK_IMAGE_ASPECT_COLOR_BIT)) { VRED_ONCE("texture copy between a color and a depth texture (formats %#x → %#x)", c->src->d.format, c->dst->d.format); return; }
     sa &= da;
     int s3 = s->depth > 1, d3 = d->depth > 1, nz = c->sr.depth > 0 ? c->sr.depth : 1;
     VkImageSubresourceLayers ss = {sa, sl, s3 ? 0 : sz0 + (uint32_t)c->sr.zoffset, s3 ? 1 : (uint32_t)nz}, ds = {sa, dl, d3 ? 0 : dz0 + (uint32_t)c->dr.zoffset, d3 ? 1 : (uint32_t)nz};
     if (ss.baseArrayLayer + ss.layerCount > s->layers || ds.baseArrayLayer + ds.layerCount > d->layers) { VRED_ONCE("texture copy layers out of range"); return; }
-    int mr = vka_tex_copy_mirror_t2t(s, c->src, sl_tex, sz0, &c->sr, d, c->dst, dl_tex, dz0, &c->dr, c->flags);
+    int mr = vka_tex_copy_mirror_t2t(s, c->src, sl_tex, sz0, &c->sr, d, c->dst, dl_tex, dz0, &c->dr, c->flags, plan.mirror_ok);
     if (c->flags & DM_COPY_RESOLVE && s->samples > 1 && d->samples == 1) {
+        if (s->f.vk != sf.vk || d->f.vk != df.vk) {
+            VRED_ONCE("multisampled texture copy between shared-image formats (images VkFormat %d → %d, effective VkFormat %d → %d): not resolved", s->f.vk, d->f.vk, sf.vk, df.vk); return; }
         VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
         if (sa == VK_IMAGE_ASPECT_COLOR_BIT) vk.vkCmdResolveImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
         else VRED_ONCE("depth resolve is not on Vulkan yet");
-    } else if (c->sr.width == c->dr.width && c->sr.height == c->dr.height && !(c->flags & (NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT | NVN_COPY_FLAGS_MIRROR_Z_BIT))
-               && s->samples == d->samples && s->f.vk == d->f.vk && s->f.bpb == d->f.bpb && s->f.bw == d->f.bw && s->f.bh == d->f.bh) {
+    } else if (plan.raw_copy) {
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, s3 ? c->sr.zoffset : 0}, ds, {c->dr.xoffset, c->dr.yoffset, d3 ? c->dr.zoffset : 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, s3 ? (uint32_t)nz : 1}};
         vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     } else {   // a scaled, mirrored or format-changing copy: a blit (filtered with LINEAR_FILTER), or a draw into a depth format that is no blit destination (vka_t2tpath.h)
-        VkFormatProperties dp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, d->f.vk, &dp);
-        int sk = c->src->d.format == NVN_FORMAT_DEPTH24 && c->dst->d.format != NVN_FORMAT_DEPTH24_STENCIL8 ? 3 : s->f.kind;
-        int dk = c->dst->d.format == NVN_FORMAT_DEPTH24 && c->src->d.format != NVN_FORMAT_DEPTH24_STENCIL8 ? 3 : d->f.kind;
-        int path = t2t_path(0, sk, dk, s->f.bw > 1 || d->f.bw > 1, s->samples > 1 || d->samples > 1, (dp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0);
+        VkFormatProperties dp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, df.vk, &dp);
+        int sk = c->src->d.format == NVN_FORMAT_DEPTH24 && c->dst->d.format != NVN_FORMAT_DEPTH24_STENCIL8 ? 3 : sf.kind;
+        int dk = c->dst->d.format == NVN_FORMAT_DEPTH24 && c->src->d.format != NVN_FORMAT_DEPTH24_STENCIL8 ? 3 : df.kind;
+        int path = t2t_path(0, sk, dk, sf.bw > 1 || df.bw > 1, s->samples > 1 || d->samples > 1, (dp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0);
         if (path == T2T_NONE) {
-            VRED_ONCE("texture copy %#x → %#x needs a draw (integer, compressed, multisampled, stencil, or into a format that is no blit destination, VkFormat %d)", c->src->d.format, c->dst->d.format, d->f.vk); return; }
+            VRED_ONCE("texture copy %#x → %#x needs a draw (integer, compressed, multisampled, stencil, or into a format that is no blit destination, VkFormat %d)", c->src->d.format, c->dst->d.format, df.vk); return; }
         int x0 = c->sr.xoffset, x1 = x0 + c->sr.width, y0 = c->sr.yoffset, y1 = y0 + c->sr.height, t;
         if (c->flags & NVN_COPY_FLAGS_MIRROR_X_BIT) { t = x0; x0 = x1; x1 = t; }
         if (c->flags & NVN_COPY_FLAGS_MIRROR_Y_BIT) { t = y0; y0 = y1; y1 = t; }
         if (path == T2T_DEPTH_DRAW) {
-            if (!t2t_depth_draw(s, d, ss, ds, x0, y0, x1, y1, (VkRect2D){{c->dr.xoffset, c->dr.yoffset}, {(uint32_t)c->dr.width, (uint32_t)c->dr.height}})) return;
+            if (!t2t_depth_draw(s, d, &sf, &df, ss, ds, x0, y0, x1, y1, (VkRect2D){{c->dr.xoffset, c->dr.yoffset}, {(uint32_t)c->dr.width, (uint32_t)c->dr.height}})) return;
             vka_img_written(d); g_stat_ops++; vka_barrier(g_cb); return;
         }
-        VkImageBlit r = {ss, {{x0, y0, 0}, {x1, y1, 1}}, ds, {{c->dr.xoffset, c->dr.yoffset, 0}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + c->dr.height, 1}}};
-        VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, s->f.vk, &fp);
+        VkImage bsrc = s->img, bdst = d->img;
+        VkImageSubresourceLayers bss = ss, bds = ds;
+        int need_src = plan.src_bridge, need_dst = plan.dst_bridge;
+        if (need_src || need_dst) {
+            int bridge_ok = sa == VK_IMAGE_ASPECT_COLOR_BIT && s->samples == 1 && d->samples == 1 && !s3 && !d3
+                && s->f.bpb == sf.bpb && s->f.bw == sf.bw && s->f.bh == sf.bh
+                && d->f.bpb == df.bpb && d->f.bw == df.bw && d->f.bh == df.bh;
+            if (!bridge_ok) {
+                VRED_ONCE("texture copy %#x → %#x between shared-image formats (images VkFormat %d → %d, effective VkFormat %d → %d): a temporary-image bridge cannot bridge this shape; skipped",
+                          c->src->d.format, c->dst->d.format, s->f.vk, d->f.vk, sf.vk, df.vk); return; }
+            uint32_t lw_s = s->w >> sl ? s->w >> sl : 1, lh_s = s->h >> sl ? s->h >> sl : 1;
+            uint32_t lw_d = d->w >> dl ? d->w >> dl : 1, lh_d = d->h >> dl ? d->h >> dl : 1;
+            int src_new = 0, dst_new = 0;
+            if (need_src && !t2t_bridge_get(0, sf.vk, lw_s, lh_s, 1, ss.layerCount, VK_IMAGE_TYPE_2D, &bsrc, &src_new)) return;
+            if (need_dst && !t2t_bridge_get(1, df.vk, lw_d, lh_d, 1, ds.layerCount, VK_IMAGE_TYPE_2D, &bdst, &dst_new)) return;
+            static _Atomic int nlog;
+            if (!atomic_exchange(&nlog, 1))
+                VLOG("texture copy bridge: %#x → %#x effective VkFormat %d → %d over images VkFormat %d → %d: bridging through temporary image(s)", c->src->d.format, c->dst->d.format, sf.vk, df.vk, s->f.vk, d->f.vk);
+            if (need_src) {
+                if (src_new) vka_img_barrier(g_cb, bsrc, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+                else vka_barrier(g_cb);   // reused bridge: order after a previous blit reading it (WAR)
+                VkImageCopy cp = {ss, {0, 0, 0}, {sa, 0, 0, ss.layerCount}, {0, 0, 0}, {lw_s, lh_s, 1}};
+                vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, bsrc, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+                vka_barrier(g_cb);
+                bss = (VkImageSubresourceLayers){sa, 0, 0, ss.layerCount};
+            }
+            if (need_dst) {
+                if (dst_new) vka_img_barrier(g_cb, bdst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+                else vka_barrier(g_cb);   // reused bridge: order after a previous copy/blit using it (WAR)
+                bds = (VkImageSubresourceLayers){sa, 0, 0, ds.layerCount};
+            }
+        }
+        VkImageBlit r = {bss, {{x0, y0, 0}, {x1, y1, 1}}, bds, {{c->dr.xoffset, c->dr.yoffset, 0}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + c->dr.height, 1}}};
+        VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, sf.vk, &fp);
         VkFilter fl = (c->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) && sa == VK_IMAGE_ASPECT_COLOR_BIT && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-        vk.vkCmdBlitImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r, fl);
+        vk.vkCmdBlitImage(g_cb, bsrc, VK_IMAGE_LAYOUT_GENERAL, bdst, VK_IMAGE_LAYOUT_GENERAL, 1, &r, fl);
+        if (need_dst) {
+            vka_barrier(g_cb);
+            VkImageCopy cp = {{sa, 0, 0, ds.layerCount}, {c->dr.xoffset, c->dr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->dr.width, (uint32_t)c->dr.height, 1}};
+            vk.vkCmdCopyImage(g_cb, bdst, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+        }
     }
     if (mr < 0) {
         if (!vka_tex_copy_wb(d, c->dst, dl_tex, dz0, &c->dr, g_cb)) vka_img_written(d);

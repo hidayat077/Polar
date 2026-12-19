@@ -921,7 +921,8 @@ static int present_one(const pq_item *it) {
     static VkFormat s_last_fmt; static VkFormatProperties s_last_fp;
     VkFormatProperties fp = {0};
     if (im) {
-        if (im->f.vk != s_last_fmt) { vk.vkGetPhysicalDeviceFormatProperties(V.pd, im->f.vk, &s_last_fp); s_last_fmt = im->f.vk; }
+        VkFormat pf = g_pfmt ? g_pfmt : raw_unorm_twin(im->f.vk);
+        if (pf != s_last_fmt) { vk.vkGetPhysicalDeviceFormatProperties(V.pd, pf, &s_last_fp); s_last_fmt = pf; }
         fp = s_last_fp;
     }
     int blit = im && im->inited && im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && im->f.kind == 0 && im->samples == 1 && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT);

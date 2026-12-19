@@ -3594,7 +3594,7 @@ int vka_tex_copy_mirror_b2t(vka_img *im, const tex_t *t, unsigned lv_tex, unsign
              (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format, lv_tex);
     return 1;
 }
-int vka_tex_copy_mirror_t2t(vka_img *s, const tex_t *st, unsigned sl_tex, unsigned ss, const NVNcopyRegion *sr, vka_img *d, const tex_t *dt, unsigned dl_tex, unsigned ds, const NVNcopyRegion *dr, uint32_t flags) {
+int vka_tex_copy_mirror_t2t(vka_img *s, const tex_t *st, unsigned sl_tex, unsigned ss, const NVNcopyRegion *sr, vka_img *d, const tex_t *dt, unsigned dl_tex, unsigned ds, const NVNcopyRegion *dr, uint32_t flags, int mirror_fmt_ok) {
     if (!s || !st || !d || !dt || !dt->mem) return 0;
     nvn_pool_use(1);
     pthread_mutex_lock(&g_tmu);
@@ -3602,7 +3602,7 @@ int vka_tex_copy_mirror_t2t(vka_img *s, const tex_t *st, unsigned sl_tex, unsign
     int elig = copy_mirror_elig(droot, dt);
     int plain = elig && !(flags & (DM_COPY_RESOLVE | NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT | NVN_COPY_FLAGS_MIRROR_Z_BIT))
         && sr->width == dr->width && sr->height == dr->height && (sr->depth ? sr->depth : 1) == (dr->depth ? dr->depth : 1)
-        && s->f.vk == d->f.vk && s->samples == d->samples && st->mem && !sroot->gpu_owned && sroot->from_mem && !sroot->vpool && !sroot->is_video
+        && mirror_fmt_ok && s->samples == d->samples && st->mem && !sroot->gpu_owned && sroot->from_mem && !sroot->vpool && !sroot->is_video
         && !img_pool_dead(sroot) && !dm_guest_unmapped((uintptr_t)st->mem, st->L.size);
     int was_clean = plain && droot->track && droot->span && !nvn_dirty_since_span(droot->span, droot->mem, droot->L.size, droot->stamp);
     uint64_t sser = sroot->serial, dser = droot->serial;
