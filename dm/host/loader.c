@@ -1135,6 +1135,23 @@ static void mew_perf_apply(module_t *m) {
 #endif
 }
 
+// Super Mario Galaxy 1.3.1 (build 9d08cadcbcc1cea428381745291f8bc2): JASDriver::updateDSP() (main+0x374f0) checks
+// subframe_ticks[0] / subframe_ticks[k] < 1.1f (main+0x37570..0x37574) and jumps to JASDsp::killChannel() (main+0x375d8 -> 0x37e40).
+// Whenever the 3-slot AI ring is not yet full at block end (boot, post-underrun, or any brief stall), main+0x373c0 chains the next
+// block immediately, collapsing subframe_ticks[0] to < 0.66 ms; normal 0.6-2.4 ms subframes then trip the watchdog in bursts and
+// permanently kill SFX and Peach's opening letter voiceover. Build-ID and instruction-word gated.
+static void galaxy_audio_watchdog_apply(module_t *m) {
+#ifdef __ANDROID__
+    if (strcmp(m->name, "main") || strcmp(m->build_id, "9d08cadcbcc1cea428381745291f8bc2") || m->text_end <= 0x37578) return;
+    uint32_t *w = (uint32_t *)m->base;
+    if (w[0x37570 / 4] != 0x1e212000u || w[0x37574 / 4] != 0x54000324u) return;
+    w[0x37574 / 4] = 0xd503201fu;   // nop (disables b.mi 0x375d8 -> kill DSP channel)
+    LOG("%s: Galaxy 1.3.1 audio watchdog disabled (main+0x37574 b.mi -> nop)", m->name);
+#else
+    (void)m;
+#endif
+}
+
 // The dense ARM index may be followed by sparse Thumb entries. Both platforms consume the same file, including older images with no Thumb entries.
 static void arm32_index(module_t *m, uint32_t gbase, size_t imgsz, uint8_t *code, size_t code_size,
                         const uint8_t *data, size_t size) {
@@ -1220,7 +1237,7 @@ static void map_image(module_t *m, const char *dir) {
         if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + m->size));
         m->base = a + pre;
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
-        free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); mew_perf_apply(m);
+        free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); mew_perf_apply(m); galaxy_audio_watchdog_apply(m);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
         if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
@@ -1231,7 +1248,7 @@ static void map_image(module_t *m, const char *dir) {
     m->size = (sz + 0x3FFF) & ~0x3FFFull;
     m->base = module_mmap(m->name, m->size, m->nro);   // the module arena (see above)
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
-    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); mew_perf_apply(m);
+    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); mew_perf_apply(m); galaxy_audio_watchdog_apply(m);
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;
