@@ -75,6 +75,11 @@ static int has_member_deco(const uint32_t *w, size_t n, uint32_t dec) {
         if (op == 72 && len >= 4 && w[i + 3] == dec) return 1; i += len; }
     return 0;
 }
+static int has_member_deco_at(const uint32_t *w, size_t n, uint32_t sid, uint32_t mid, uint32_t dec) {
+    for (size_t i = 5; i < n;) { uint32_t inst = w[i], op = inst & 0xffff, len = inst >> 16; if (!len || i + len > n) break;
+        if (op == 72 && len >= 4 && w[i + 1] == sid && w[i + 2] == mid && w[i + 3] == dec) return 1; i += len; }
+    return 0;
+}
 static int validate11(const uint32_t *w, size_t n, const char *tag) {
     char path[256]; snprintf(path, sizeof path, "/tmp/t_spvpatch_%d_v11.spv", (int)getpid());
     FILE *f = fopen(path, "wb"); if (!f) return 0; fwrite(w, 4, n, f); fclose(f);
@@ -128,6 +133,85 @@ static size_t build_stride_module(uint32_t *m, int kind) {
     m[k++] = (4u << 16) | 59; m[k++] = 9; m[k++] = 10; m[k++] = sc;           // OpVariable %ptr %var storage class
     m[k++] = (5u << 16) | 54; m[k++] = 2; m[k++] = 1; m[k++] = 0; m[k++] = 3; // OpFunction
     m[k++] = (2u << 16) | 248; m[k++] = 11;                                   // OpLabel
+    m[k++] = (1u << 16) | 253;                                                // OpReturn
+    m[k++] = (1u << 16) | 56;                                                 // OpFunctionEnd
+    return k;
+}
+enum { MXM_BASE, MXM_EXISTING_COL, MXM_EXISTING_ROW, MXM_BOTH, MXM_ARRAY, MXM_NON_MATRIX };
+// Minimal compute module with a PushConstant Block { mat4 } (or array of mat4 / vec4 for variants) and MatrixStride 16, no major decoration.
+static size_t build_matrix_module(uint32_t *m, int kind) {
+    size_t k = 0;
+    m[k++] = 0x07230203; m[k++] = 0x00010300; m[k++] = 0; m[k++] = 14; m[k++] = 0;
+    m[k++] = (2u << 16) | 17; m[k++] = 1;                                      // OpCapability Shader
+    m[k++] = (3u << 16) | 14; m[k++] = 0; m[k++] = 1;                         // OpMemoryModel Logical GLSL450
+    m[k++] = (5u << 16) | 15; m[k++] = 5; m[k++] = 1; m[k++] = 0x6e69616du; m[k++] = 0;   // OpEntryPoint GLCompute %1 "main"
+    m[k++] = (6u << 16) | 16; m[k++] = 1; m[k++] = 17; m[k++] = 1; m[k++] = 1; m[k++] = 1; // LocalSize 1 1 1
+    m[k++] = (3u << 16) | 71; m[k++] = 8; m[k++] = 2;                         // OpDecorate %8 Block
+    if (kind == MXM_ARRAY) { m[k++] = (4u << 16) | 71; m[k++] = 10; m[k++] = 6; m[k++] = 64; } // OpDecorate %10 ArrayStride 64
+    m[k++] = (5u << 16) | 72; m[k++] = 8; m[k++] = 0; m[k++] = 35; m[k++] = 0; // member 0 Offset 0
+    if (kind == MXM_EXISTING_COL) { m[k++] = (4u << 16) | 72; m[k++] = 8; m[k++] = 0; m[k++] = 5; }
+    if (kind == MXM_EXISTING_ROW) { m[k++] = (4u << 16) | 72; m[k++] = 8; m[k++] = 0; m[k++] = 4; }
+    if (kind == MXM_BOTH) {
+        m[k++] = (4u << 16) | 72; m[k++] = 8; m[k++] = 0; m[k++] = 5;
+        m[k++] = (4u << 16) | 72; m[k++] = 8; m[k++] = 0; m[k++] = 4;
+    }
+    m[k++] = (5u << 16) | 72; m[k++] = 8; m[k++] = 0; m[k++] = 7; m[k++] = 16; // member 0 MatrixStride 16
+    m[k++] = (2u << 16) | 19; m[k++] = 2;                                      // OpTypeVoid
+    m[k++] = (3u << 16) | 33; m[k++] = 3; m[k++] = 2;                         // OpTypeFunction
+    m[k++] = (3u << 16) | 22; m[k++] = 4; m[k++] = 32;                        // OpTypeFloat 32
+    m[k++] = (4u << 16) | 23; m[k++] = 5; m[k++] = 4; m[k++] = 4;             // OpTypeVector %float 4
+    m[k++] = (4u << 16) | 24; m[k++] = 6; m[k++] = 5; m[k++] = 4;             // OpTypeMatrix %v4float 4
+    uint32_t member_type = 6;
+    if (kind == MXM_ARRAY) {
+        m[k++] = (4u << 16) | 21; m[k++] = 7; m[k++] = 32; m[k++] = 0;        // OpTypeInt 32 0
+        m[k++] = (4u << 16) | 43; m[k++] = 7; m[k++] = 9; m[k++] = 2;         // OpConstant %uint 2
+        m[k++] = (4u << 16) | 28; m[k++] = 10; m[k++] = 6; m[k++] = 9;        // OpTypeArray %mat4 2
+        member_type = 10;
+    }
+    if (kind == MXM_NON_MATRIX) member_type = 5;
+    m[k++] = (3u << 16) | 30; m[k++] = 8; m[k++] = member_type;               // OpTypeStruct %member_type
+    m[k++] = (4u << 16) | 32; m[k++] = 11; m[k++] = 9; m[k++] = 8;            // OpTypePointer PushConstant %8
+    m[k++] = (4u << 16) | 59; m[k++] = 11; m[k++] = 12; m[k++] = 9;           // OpVariable %11 %12 PushConstant
+    m[k++] = (5u << 16) | 54; m[k++] = 2; m[k++] = 1; m[k++] = 0; m[k++] = 3; // OpFunction
+    m[k++] = (2u << 16) | 248; m[k++] = 13;                                   // OpLabel
+    m[k++] = (1u << 16) | 253;                                                // OpReturn
+    m[k++] = (1u << 16) | 56;                                                 // OpFunctionEnd
+    return k;
+}
+enum { DSM_FRAG_BASIC, DSM_FRAG_DEPTH, DSM_VERTEX, DSM_FRAG_COMPONENT, DSM_FRAG_INDEX, DSM_FRAG_NO_LOC1 };
+// Minimal shader with outputs at Location 0 and 1 (and variants for BuiltIn depth, Vertex, Component, Index, or no Location 1).
+static size_t build_dual_module(uint32_t *m, int kind) {
+    size_t k = 0;
+    int frag = kind != DSM_VERTEX;
+    int has_out1 = kind != DSM_FRAG_NO_LOC1;
+    int depth = kind == DSM_FRAG_DEPTH;
+    m[k++] = 0x07230203; m[k++] = 0x00010300; m[k++] = 0; m[k++] = 16; m[k++] = 0;
+    m[k++] = (2u << 16) | 17; m[k++] = 1;                                      // OpCapability Shader
+    m[k++] = (3u << 16) | 14; m[k++] = 0; m[k++] = 1;                         // OpMemoryModel Logical GLSL450
+    if (frag) {
+        uint32_t nintf = (has_out1 ? 2u : 1u) + (depth ? 1u : 0u);
+        m[k++] = ((5u + nintf) << 16) | 15; m[k++] = 4; m[k++] = 1; m[k++] = 0x6e69616du; m[k++] = 0;
+        m[k++] = 7; if (has_out1) m[k++] = 8; if (depth) m[k++] = 11;   // OpEntryPoint Fragment %1 "main" <outputs>
+        m[k++] = (3u << 16) | 16; m[k++] = 1; m[k++] = 7;                     // OpExecutionMode OriginUpperLeft
+    } else {
+        m[k++] = (7u << 16) | 15; m[k++] = 0; m[k++] = 1; m[k++] = 0x6e69616du; m[k++] = 0; m[k++] = 7; m[k++] = 8;   // OpEntryPoint Vertex
+    }
+    m[k++] = (4u << 16) | 71; m[k++] = 7; m[k++] = 30; m[k++] = 0;            // out0 Location 0
+    if (has_out1) m[k++] = (4u << 16) | 71; m[k++] = 8; m[k++] = 30; m[k++] = 1; // out1 Location 1
+    if (kind == DSM_FRAG_COMPONENT) { m[k++] = (4u << 16) | 71; m[k++] = 8; m[k++] = 31; m[k++] = 0; } // Component 0
+    if (kind == DSM_FRAG_INDEX) { m[k++] = (4u << 16) | 71; m[k++] = 8; m[k++] = 32; m[k++] = 1; }     // Index 1
+    if (depth) { m[k++] = (4u << 16) | 71; m[k++] = 11; m[k++] = 11; m[k++] = 22; } // BuiltIn FragDepth
+    m[k++] = (2u << 16) | 19; m[k++] = 2;                                      // OpTypeVoid
+    m[k++] = (3u << 16) | 33; m[k++] = 3; m[k++] = 2;                         // OpTypeFunction
+    m[k++] = (3u << 16) | 22; m[k++] = 4; m[k++] = 32;                        // OpTypeFloat 32
+    m[k++] = (4u << 16) | 23; m[k++] = 5; m[k++] = 4; m[k++] = 4;             // OpTypeVector %float 4
+    m[k++] = (4u << 16) | 32; m[k++] = 6; m[k++] = 3; m[k++] = 5;             // OpTypePointer Output %v4float
+    if (depth) { m[k++] = (4u << 16) | 32; m[k++] = 10; m[k++] = 3; m[k++] = 4; } // OpTypePointer Output %float
+    m[k++] = (4u << 16) | 59; m[k++] = 6; m[k++] = 7; m[k++] = 3;             // out0 Output
+    if (has_out1) { m[k++] = (4u << 16) | 59; m[k++] = 6; m[k++] = 8; m[k++] = 3; } // out1 Output
+    if (depth) { m[k++] = (4u << 16) | 59; m[k++] = 10; m[k++] = 11; m[k++] = 3; }  // gl_FragDepth Output
+    m[k++] = (5u << 16) | 54; m[k++] = 2; m[k++] = 1; m[k++] = 0; m[k++] = 3; // OpFunction
+    m[k++] = (2u << 16) | 248; m[k++] = 9;                                    // OpLabel
     m[k++] = (1u << 16) | 253;                                                // OpReturn
     m[k++] = (1u << 16) | 56;                                                 // OpFunctionEnd
     return k;
@@ -1380,6 +1464,188 @@ static const uint32_t SPV_POOL_REFUSAL[215] = {
         err[0] = 0;
         p = vka_spv_fix_member_strides(NULL, mn, &out_nw, &moved, &stripped, err, sizeof err);
         CHECK(!p && err[0], "fix_strides null module refused (%s)", err);
+    }
+    {   // vka_spv_entry_model
+        uint32_t m[256];
+        size_t mn;
+        CHECK(vka_spv_entry_model(SPV_TRI_VERT, sizeof SPV_TRI_VERT / 4) == 0, "entry_model vertex = 0");
+        CHECK(vka_spv_entry_model(SPV_TRI_FRAG, sizeof SPV_TRI_FRAG / 4) == 4, "entry_model fragment = 4");
+        mn = build_stride_module(m, MSM_VALID_NO_MEMBER);
+        CHECK(vka_spv_entry_model(m, mn) == 5, "entry_model GLCompute = 5");
+        mn = build_matrix_module(m, MXM_BASE);
+        CHECK(vka_spv_entry_model(m, mn) == 5, "entry_model matrix module GLCompute = 5");
+        CHECK(vka_spv_entry_model(NULL, mn) == -1, "entry_model NULL = -1");
+        CHECK(vka_spv_entry_model(m, 4) == -1, "entry_model short = -1");
+        m[0] = 0;
+        CHECK(vka_spv_entry_model(m, mn) == -1, "entry_model bad magic = -1");
+        m[0] = 0x07230203;
+        m[5] = 0;
+        CHECK(vka_spv_entry_model(m, mn) == -1, "entry_model zero wordCount = -1");
+        m[5] = (0xffffu << 16) | (m[5] & 0xffffu);
+        CHECK(vka_spv_entry_model(m, mn) == -1, "entry_model out-of-bounds wordCount = -1");
+    }
+    {   // vka_spv_fix_matrix_layout
+        uint32_t m[256], tmp[256];
+        size_t mn, out_nw = 99;
+        uint32_t fixed = 7, *p;
+        char err[200];
+        // no MatrixStride: allocation-free fast path, NULL with empty err
+        mn = build_stride_module(m, MSM_VALID_NO_MEMBER);
+        err[0] = 'x'; out_nw = 99; fixed = 7;
+        p = vka_spv_fix_matrix_layout(m, mn, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(!p && err[0] == '\0' && out_nw == 0 && fixed == 0, "matrix no-op: NULL empty err (%s, %zu, %u)", err, out_nw, fixed);
+        free(p);
+        // ColMajor insert
+        mn = build_matrix_module(m, MXM_BASE);
+        err[0] = 0; out_nw = 99; fixed = 7;
+        p = vka_spv_fix_matrix_layout(m, mn, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(p && fixed == 1 && out_nw == mn + 4, "matrix ColMajor patched %p fixed %u words %zu of %zu (%s)", (void *)p, fixed, out_nw, mn, err);
+        if (p) {
+            CHECK(has_member_deco_at(p, out_nw, 8, 0, 5), "matrix ColMajor member decoration added");
+            CHECK(!has_member_deco_at(p, out_nw, 8, 0, 4), "matrix ColMajor: no RowMajor added");
+            if (val) CHECK(validate11(p, out_nw, "matrix ColMajor"), "matrix ColMajor module valid under vulkan1.1");
+            free(p);
+        }
+        // RowMajor insert
+        mn = build_matrix_module(m, MXM_BASE);
+        err[0] = 0; out_nw = 99; fixed = 7;
+        p = vka_spv_fix_matrix_layout(m, mn, 1, &out_nw, &fixed, err, sizeof err);
+        CHECK(p && fixed == 1 && out_nw == mn + 4, "matrix RowMajor patched %p fixed %u words %zu of %zu (%s)", (void *)p, fixed, out_nw, mn, err);
+        if (p) {
+            CHECK(has_member_deco_at(p, out_nw, 8, 0, 4), "matrix RowMajor member decoration added");
+            CHECK(!has_member_deco_at(p, out_nw, 8, 0, 5), "matrix RowMajor: no ColMajor added");
+            if (val) CHECK(validate11(p, out_nw, "matrix RowMajor"), "matrix RowMajor module valid under vulkan1.1");
+            free(p);
+        }
+        // already decorated ColMajor / RowMajor: no copy, empty err
+        for (int kind = MXM_EXISTING_COL; kind <= MXM_EXISTING_ROW; kind++) {
+            mn = build_matrix_module(m, kind);
+            err[0] = 'x'; out_nw = 99; fixed = 7;
+            p = vka_spv_fix_matrix_layout(m, mn, 0, &out_nw, &fixed, err, sizeof err);
+            CHECK(!p && err[0] == '\0' && out_nw == 0 && fixed == 0, "matrix existing major (%d): NULL empty err (%s, %zu, %u)", kind, err, out_nw, fixed);
+            free(p);
+            if (val) CHECK(validate11(m, mn, "matrix existing major baseline"), "matrix existing major baseline valid under vulkan1.1");
+        }
+        // array of matrices
+        mn = build_matrix_module(m, MXM_ARRAY);
+        err[0] = 0; out_nw = 99; fixed = 7;
+        p = vka_spv_fix_matrix_layout(m, mn, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(p && fixed == 1 && out_nw == mn + 4, "matrix array patched %p fixed %u words %zu of %zu (%s)", (void *)p, fixed, out_nw, mn, err);
+        if (p) {
+            CHECK(has_member_deco_at(p, out_nw, 8, 0, 5), "matrix array ColMajor added");
+            if (val) CHECK(validate11(p, out_nw, "matrix array"), "matrix array module valid under vulkan1.1");
+            free(p);
+        }
+        // non-matrix member refused
+        mn = build_matrix_module(m, MXM_NON_MATRIX);
+        err[0] = 0;
+        p = vka_spv_fix_matrix_layout(m, mn, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(!p && err[0], "matrix non-matrix member refused (%s)", err);
+        free(p);
+        // both ColMajor and RowMajor refused
+        mn = build_matrix_module(m, MXM_BOTH);
+        err[0] = 0;
+        p = vka_spv_fix_matrix_layout(m, mn, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(!p && err[0], "matrix both major decorations refused (%s)", err);
+        free(p);
+        // malformed inputs
+        mn = build_matrix_module(m, MXM_BASE);
+        err[0] = 0; out_nw = 99; fixed = 7;
+        p = vka_spv_fix_matrix_layout(m, 4, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(!p && err[0] && out_nw == 0 && fixed == 0, "matrix short header refused (%s)", err);
+        err[0] = 0;
+        p = vka_spv_fix_matrix_layout(m, mn, 0, NULL, &fixed, err, sizeof err);
+        CHECK(!p && err[0], "matrix null out_nw refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[0] = 0;
+        err[0] = 0;
+        p = vka_spv_fix_matrix_layout(tmp, mn, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(!p && err[0], "matrix bad magic refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[5] = 0;
+        err[0] = 0;
+        p = vka_spv_fix_matrix_layout(tmp, mn, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(!p && err[0], "matrix zero wordCount refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[5] = (0xffffu << 16) | (tmp[5] & 0xffffu);
+        err[0] = 0;
+        p = vka_spv_fix_matrix_layout(tmp, mn, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(!p && err[0], "matrix out-of-bounds wordCount refused (%s)", err);
+        err[0] = 0;
+        p = vka_spv_fix_matrix_layout(NULL, mn, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(!p && err[0], "matrix null module refused (%s)", err);
+        uint32_t bad[16];
+        size_t bk = 0;
+        bad[bk++] = 0x07230203; bad[bk++] = 0x00010300; bad[bk++] = 0; bad[bk++] = 14; bad[bk++] = 0;
+        bad[bk++] = (4u << 16) | 72; bad[bk++] = 8; bad[bk++] = 0; bad[bk++] = 7;   // MatrixStride with wrong length (no value)
+        err[0] = 0;
+        p = vka_spv_fix_matrix_layout(bad, bk, 0, &out_nw, &fixed, err, sizeof err);
+        CHECK(!p && err[0], "matrix MatrixStride wrong length refused (%s)", err);
+    }
+    {   // vka_spv_dual_src
+        uint32_t m[256], tmp[256];
+        size_t mn, out_nw = 0;
+        uint32_t *p;
+        char err[200];
+        // Fragment Loc 0 + Loc 1 -> Loc 0 + Index 1
+        mn = build_dual_module(m, DSM_FRAG_BASIC);
+        err[0] = 0; out_nw = 0;
+        p = vka_spv_dual_src(m, mn, &out_nw, err, sizeof err);
+        CHECK(p && out_nw == mn + 4, "dual basic patched %p words %zu of %zu (%s)", (void *)p, out_nw, mn, err);
+        if (p) {
+            CHECK(has_deco(p, out_nw, 8, 30, 0), "dual basic: out1 Location 0");
+            CHECK(has_deco(p, out_nw, 8, 32, 1), "dual basic: out1 Index 1");
+            CHECK(!has_deco(p, out_nw, 8, 30, 1), "dual basic: Location 1 removed");
+            if (val) CHECK(validate11(p, out_nw, "dual basic"), "dual basic module valid under vulkan1.1");
+            free(p);
+        }
+        // Fragment with BuiltIn gl_FragDepth
+        mn = build_dual_module(m, DSM_FRAG_DEPTH);
+        err[0] = 0; out_nw = 0;
+        p = vka_spv_dual_src(m, mn, &out_nw, err, sizeof err);
+        CHECK(p && out_nw == mn + 4, "dual BuiltIn depth patched %p words %zu of %zu (%s)", (void *)p, out_nw, mn, err);
+        if (p) {
+            if (val) CHECK(validate11(p, out_nw, "dual BuiltIn depth"), "dual BuiltIn depth module valid under vulkan1.1");
+            free(p);
+        }
+        // Vertex with Loc 0 + Loc 1 left untouched: NULL, empty err
+        mn = build_dual_module(m, DSM_VERTEX);
+        err[0] = 'x'; out_nw = 99;
+        p = vka_spv_dual_src(m, mn, &out_nw, err, sizeof err);
+        CHECK(!p && err[0] == '\0', "dual vertex left untouched (%s)", err);
+        free(p);
+        // Component on Location 1 refused
+        mn = build_dual_module(m, DSM_FRAG_COMPONENT);
+        err[0] = 0;
+        p = vka_spv_dual_src(m, mn, &out_nw, err, sizeof err);
+        CHECK(!p && err[0], "dual Component on Location 1 refused (%s)", err);
+        free(p);
+        // Existing Index refused
+        mn = build_dual_module(m, DSM_FRAG_INDEX);
+        err[0] = 0;
+        p = vka_spv_dual_src(m, mn, &out_nw, err, sizeof err);
+        CHECK(!p && err[0], "dual existing Index refused (%s)", err);
+        free(p);
+        // Missing Location 1 refused
+        mn = build_dual_module(m, DSM_FRAG_NO_LOC1);
+        err[0] = 0;
+        p = vka_spv_dual_src(m, mn, &out_nw, err, sizeof err);
+        CHECK(!p && err[0], "dual missing Location 1 refused (%s)", err);
+        free(p);
+        // Malformed inputs
+        mn = build_dual_module(m, DSM_FRAG_BASIC);
+        err[0] = 0;
+        p = vka_spv_dual_src(NULL, mn, &out_nw, err, sizeof err);
+        CHECK(!p && err[0], "dual null module refused (%s)", err);
+        err[0] = 0;
+        p = vka_spv_dual_src(m, 4, &out_nw, err, sizeof err);
+        CHECK(!p && err[0], "dual short header refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[0] = 0;
+        err[0] = 0;
+        p = vka_spv_dual_src(tmp, mn, &out_nw, err, sizeof err);
+        CHECK(!p && err[0], "dual bad magic refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[5] = 0;
+        err[0] = 'x';
+        p = vka_spv_dual_src(tmp, mn, &out_nw, err, sizeof err);
+        CHECK(!p, "dual malformed instruction returned NULL");
+        free(p);
     }
 
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");

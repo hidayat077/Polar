@@ -140,6 +140,54 @@ int main(void) {
             self.assertIn(f'GUEST_BIGSTACK(guest_{fn})', src)
             self.assertIn(f'if (diag_on > 0 && {ptr} && !strcmp(name, "{fn}")) return (void *)guest_{fn}_bs;', body)
 
+    def test_matrix_and_dual_src_wiring(self):
+        # Batch 2: matrix layout and dual-source toggles, chained SPIR-V passes, and module table.
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        op = src[src.index('static void open_loader(void) {'):]
+        op = op[:op.index('\n}\n')]
+        self.assertIn('getenv("DM_GUEST_VK_FIX_MATRIX")', op)
+        self.assertIn('getenv("DM_GUEST_VK_DUAL_SRC")', op)
+        sm = src[src.index('static VkResult fp_vkCreateShaderModule('):]
+        sm = sm[:sm.index('\n}\n')]
+        self.assertIn('vka_spv_fix_member_strides', sm)
+        self.assertIn('vka_spv_fix_matrix_layout', sm)
+        self.assertIn('vka_spv_dual_src', sm)
+        self.assertIn('fix_matrix_mode', sm)
+        self.assertIn('dual_src_on', sm)
+        self.assertIn('mod_insert', sm)
+        self.assertIn('mod_copy_dual', src[src.index('static VkResult fp_vkCreateGraphicsPipelines('):])
+        self.assertIn('pthread_mutex_t mod_mu', src)
+        self.assertIn('GUEST_BIGSTACK(guest_vkDestroyShaderModule)', src)
+        ds = src[src.index('static void guest_vkDestroyShaderModule(VkDevice d'):]
+        ds = ds[:ds.index('\n}\n')]
+        self.assertIn('real_destroy_shader_module(d, m, NULL)', ds)
+        body = src[src.index('static void *wrapped(const char *name) {'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('if (real_destroy_shader_module && !strcmp(name, "vkDestroyShaderModule")) return (void *)guest_vkDestroyShaderModule_bs;', body)
+        self.assertLess(body.index('vkDestroyShaderModule'), body.index('NA_DESTROY(NA_W)'))
+
+    def test_render_pass_diag_and_swapchain_floor(self):
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        rp = src[src.index('static VkResult guest_vkCreateRenderPass('):]
+        rp = rp[:rp.index('\n}\n')]
+        self.assertIn('real_create_render_pass(d, ci, NULL, out)', rp)
+        self.assertIn('GUEST_BIGSTACK(guest_vkCreateRenderPass)', src)
+        body = src[src.index('static void *wrapped(const char *name) {'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('if (diag_on > 0 && real_create_render_pass && !strcmp(name, "vkCreateRenderPass")) return (void *)guest_vkCreateRenderPass_bs;', body)
+        self.assertLess(body.index('real_create_render_pass'), body.index('NA_CREATE(NA_W)'))
+        sw = src[src.index('static int swap_window('):]
+        sw = sw[:sw.index('\n}\n')]
+        self.assertIn('caps.minImageCount', sw)
+        self.assertIn('ci.minImageCount < floor ? floor : ci.minImageCount', sw)
+        rc = src[src.index('static VkResult swap_real_create('):]
+        rc = rc[:rc.index('\n}\n')]
+        self.assertIn('uint32_t floor', rc)
+        self.assertIn('ci->minImageCount <= floor', rc)
+        self.assertIn('if (want < floor) want = floor;', rc)
+
 
 if __name__ == '__main__':
     unittest.main()

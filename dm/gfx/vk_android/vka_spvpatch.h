@@ -20,6 +20,8 @@ int vka_spv_gs_claim(const uint32_t *w, size_t nw, uint32_t binding, uint32_t **
 // A pixel shader's float colour outputs at the locations of umask / smask as unsigned / signed integers of their bits (each store bit-cast), for integer attachments: malloc'd
 // (*out_nw words), NULL with the reason in err (vka_spvpatch.c)
 uint32_t *vka_spv_fout_retype(const uint32_t *w, size_t nw, uint32_t umask, uint32_t smask, size_t *out_nw, char *err, size_t errn);
+// The module's OpEntryPoint execution model (0 Vertex, 3 Geometry, 4 Fragment, 5 GLCompute, ...), or -1 when not SPIR-V / malformed / no OpEntryPoint.
+int vka_spv_entry_model(const uint32_t *w, size_t nw);
 // A pixel shader writing outputs at Location 0 and Location 1 rewritten for dual-source blending: Location 1 -> Location 0, Index 1. Malloc'd (*out_nw words), or NULL with err.
 uint32_t *vka_spv_dual_src(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn);
 // Virtual-pool SSBO software page table (BDA): rewrites BufferBlock uint[] SSBOs at set 0 bindings base + b (bit b in ssbo_mask) to look up a 64 KiB-page
@@ -127,3 +129,7 @@ uint32_t *vka_spv_lower_barycentric_fallback(const uint32_t *w, size_t nw, size_
 // decorations removed). NULL with err empty when the module has no such member decoration; NULL with the reason in err when
 // malformed, conflicting or otherwise unsafe (the module is then used as it is).
 uint32_t *vka_spv_fix_member_strides(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *moved, uint32_t *stripped, char *err, size_t errn);
+// Add ColMajor (row_major == 0) or RowMajor (row_major != 0) to every struct member that has MatrixStride but no ColMajor/RowMajor.
+// A malloc'd copy (*out_nw words; *fixed decorations inserted), NULL with err empty when nothing needs changing, NULL with err when
+// malformed or the MatrixStride member is not a matrix (directly or through an array).
+uint32_t *vka_spv_fix_matrix_layout(const uint32_t *w, size_t nw, int row_major, size_t *out_nw, uint32_t *fixed, char *err, size_t errn);

@@ -17,6 +17,8 @@ static PFN_vkCreateInstance create_instance;
 static PFN_vkEnumerateInstanceExtensionProperties enumerate_extensions;
 static PFN_vkCreateGraphicsPipelines compile_pipelines __attribute__((used));  // read by the entry below
 static int fix_strides_on = 1;
+static int fix_matrix_mode = 1;
+static int dual_src_on = 1;
 
 // DM_GUEST_VK_DIAG=1: one-shot deduplicated render diagnostics; =2 also dumps the first 64 post-ArrayStride-fix SPIR-V modules.
 static int diag_on;
@@ -25,31 +27,345 @@ static PFN_vkGetPhysicalDeviceProperties diag_get_props;
 static PFN_vkGetPhysicalDeviceFormatProperties diag_get_fmt_props;
 static pthread_mutex_t diag_mu = PTHREAD_MUTEX_INITIALIZER;
 static VkFormat seen_vfmt[128]; static unsigned seen_vfmt_n;
+static VkFormat seen_int_vfmt[64]; static unsigned seen_int_vfmt_n;
 typedef struct { VkPrimitiveTopology topo; VkBool32 restart; VkShaderStageFlags stages; } diag_ia_t;
 static diag_ia_t seen_ia[64]; static unsigned seen_ia_n;
-static struct { VkCommandBuffer cb; int in_rp; } diag_rp[64];
+static struct { VkCommandBuffer cb; int in_rp; VkRenderPass rp; } diag_rp[64];
 static uint64_t seen_spv[64]; static unsigned seen_spv_n;
 static uint32_t diag_max_vb_bindings, diag_max_vb_attrs, diag_max_vb_stride, diag_max_attr_offset;
 static _Atomic unsigned in_rp_copies;
 static _Atomic unsigned diag_bc_shim_events;
 static _Atomic unsigned diag_bad_vi;
+static _Atomic unsigned diag_src1_unwritten;
+static _Atomic unsigned diag_copy_img_details;
+static _Atomic unsigned diag_num_mismatch;
 static VkPhysicalDevice last_physical; static VkDevice last_device;
 
 static int diag_is_src1(VkBlendFactor f) { return f >= VK_BLEND_FACTOR_SRC1_COLOR && f <= VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA; }
 
-static void diag_rp_set(VkCommandBuffer cb, int in_rp) {
+static int blend_reads_src1(const VkPipelineColorBlendStateCreateInfo *cb) {
+    if (!cb) return 0;
+    for (uint32_t a = 0; a < cb->attachmentCount; a++) {
+        const VkPipelineColorBlendAttachmentState *b = &cb->pAttachments[a];
+        if (!b->blendEnable) continue;
+        if (diag_is_src1(b->srcColorBlendFactor) || diag_is_src1(b->dstColorBlendFactor) ||
+            diag_is_src1(b->srcAlphaBlendFactor) || diag_is_src1(b->dstAlphaBlendFactor)) return 1;
+    }
+    return 0;
+}
+
+static int diag_fmt_is_int(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT:
+    case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:
+    case VK_FORMAT_R8G8B8_UINT: case VK_FORMAT_R8G8B8_SINT:
+    case VK_FORMAT_B8G8R8_UINT: case VK_FORMAT_B8G8R8_SINT:
+    case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT:
+    case VK_FORMAT_B8G8R8A8_UINT: case VK_FORMAT_B8G8R8A8_SINT:
+    case VK_FORMAT_A8B8G8R8_UINT_PACK32: case VK_FORMAT_A8B8G8R8_SINT_PACK32:
+    case VK_FORMAT_A2R10G10B10_UINT_PACK32: case VK_FORMAT_A2R10G10B10_SINT_PACK32:
+    case VK_FORMAT_A2B10G10R10_UINT_PACK32: case VK_FORMAT_A2B10G10R10_SINT_PACK32:
+    case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT:
+    case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT:
+    case VK_FORMAT_R16G16B16_UINT: case VK_FORMAT_R16G16B16_SINT:
+    case VK_FORMAT_R16G16B16A16_UINT: case VK_FORMAT_R16G16B16A16_SINT:
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT:
+    case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT:
+    case VK_FORMAT_R32G32B32_UINT: case VK_FORMAT_R32G32B32_SINT:
+    case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT:
+    case VK_FORMAT_R64_UINT: case VK_FORMAT_R64_SINT:
+    case VK_FORMAT_R64G64_UINT: case VK_FORMAT_R64G64_SINT:
+    case VK_FORMAT_R64G64B64_UINT: case VK_FORMAT_R64G64B64_SINT:
+    case VK_FORMAT_R64G64B64A64_UINT: case VK_FORMAT_R64G64B64A64_SINT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+static const char *diag_vtype_name(uint8_t t) { return t == 1 ? "float" : t == 2 ? "sint" : t == 3 ? "uint" : "unk"; }
+
+// Module table: shader module handle -> dual-source SPIR-V / fragment output metadata / vertex input numeric types.
+typedef struct {
+    uint64_t key;
+    uint8_t state;                 // 0 empty, 1 live, 2 tombstone
+    uint32_t *dual_words;
+    size_t dual_nw;
+    uint8_t exec_model, has_loc1, dual_ok, dual_reason;
+    uint8_t vin_type[32];
+} guest_mod_t;
+static guest_mod_t *mod_tab;
+static size_t mod_cap, mod_used, mod_tombs;
+static pthread_mutex_t mod_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static size_t mod_slot(uint64_t key, size_t cap) {
+    return (size_t)((key * 11400714819323198485ull) >> 32) & (cap - 1);
+}
+static int mod_rehash_locked(size_t ncap) {
+    guest_mod_t *nt = calloc(ncap, sizeof *nt);
+    if (!nt) return 0;
+    for (size_t i = 0; i < mod_cap; i++) {
+        if (mod_tab[i].state != 1) continue;
+        size_t j = mod_slot(mod_tab[i].key, ncap);
+        while (nt[j].state == 1) j = (j + 1) & (ncap - 1);
+        nt[j] = mod_tab[i];
+    }
+    free(mod_tab);
+    mod_tab = nt; mod_cap = ncap; mod_tombs = 0;
+    return 1;
+}
+static int mod_ensure_locked(void) {
+    if (!mod_tab) {
+        mod_tab = calloc(512, sizeof *mod_tab);
+        if (!mod_tab) return 0;
+        mod_cap = 512; mod_used = 0; mod_tombs = 0;
+    }
+    if ((mod_used + mod_tombs) * 100 >= mod_cap * 65) {
+        size_t ncap = mod_cap * 2;
+        if (ncap < mod_cap || !mod_rehash_locked(ncap)) return 0;
+    }
+    return 1;
+}
+static guest_mod_t *mod_find_locked(uint64_t key) {
+    if (!mod_tab || !mod_cap) return NULL;
+    size_t mask = mod_cap - 1, i = mod_slot(key, mod_cap);
+    for (size_t n = 0; n < mod_cap; n++, i = (i + 1) & mask) {
+        if (mod_tab[i].state == 0) return NULL;
+        if (mod_tab[i].state == 1 && mod_tab[i].key == key) return &mod_tab[i];
+    }
+    return NULL;
+}
+static int mod_insert(uint64_t key, uint8_t exec_model, uint8_t has_loc1, uint8_t dual_ok, uint8_t dual_reason,
+                      const uint8_t vin_type[32], uint32_t *dual_words, size_t dual_nw) {
+    // takes ownership of dual_words on success
+    pthread_mutex_lock(&mod_mu);
+    if (!mod_ensure_locked()) { pthread_mutex_unlock(&mod_mu); return 0; }
+    size_t mask = mod_cap - 1, i = mod_slot(key, mod_cap), first_tomb = (size_t)-1;
+    for (size_t n = 0; n < mod_cap; n++, i = (i + 1) & mask) {
+        if (mod_tab[i].state == 0) {
+            size_t dst = first_tomb != (size_t)-1 ? first_tomb : i;
+            if (mod_tab[dst].state == 2) mod_tombs--;
+            mod_tab[dst].key = key; mod_tab[dst].state = 1;
+            mod_tab[dst].dual_words = dual_words; mod_tab[dst].dual_nw = dual_nw;
+            mod_tab[dst].exec_model = exec_model; mod_tab[dst].has_loc1 = has_loc1;
+            mod_tab[dst].dual_ok = dual_ok; mod_tab[dst].dual_reason = dual_reason;
+            memcpy(mod_tab[dst].vin_type, vin_type, 32);
+            mod_used++;
+            pthread_mutex_unlock(&mod_mu);
+            return 1;
+        }
+        if (mod_tab[i].state == 2) { if (first_tomb == (size_t)-1) first_tomb = i; continue; }
+        if (mod_tab[i].key == key) {
+            free(mod_tab[i].dual_words);
+            mod_tab[i].dual_words = dual_words; mod_tab[i].dual_nw = dual_nw;
+            mod_tab[i].exec_model = exec_model; mod_tab[i].has_loc1 = has_loc1;
+            mod_tab[i].dual_ok = dual_ok; mod_tab[i].dual_reason = dual_reason;
+            memcpy(mod_tab[i].vin_type, vin_type, 32);
+            pthread_mutex_unlock(&mod_mu);
+            return 1;
+        }
+    }
+    pthread_mutex_unlock(&mod_mu);
+    return 0;
+}
+static int mod_get_info(uint64_t key, uint8_t *exec_model, uint8_t *has_loc1, uint8_t *dual_ok, uint8_t *dual_reason, uint8_t vin[32]) {
+    int found = 0;
+    pthread_mutex_lock(&mod_mu);
+    guest_mod_t *e = mod_find_locked(key);
+    if (e) {
+        if (exec_model) *exec_model = e->exec_model;
+        if (has_loc1) *has_loc1 = e->has_loc1;
+        if (dual_ok) *dual_ok = e->dual_ok;
+        if (dual_reason) *dual_reason = e->dual_reason;
+        if (vin) memcpy(vin, e->vin_type, 32);
+        found = 1;
+    }
+    pthread_mutex_unlock(&mod_mu);
+    return found;
+}
+static int mod_has_dual(uint64_t key) {
+    int ok = 0;
+    pthread_mutex_lock(&mod_mu);
+    guest_mod_t *e = mod_find_locked(key);
+    if (e && e->dual_ok && e->dual_words && e->dual_nw) ok = 1;
+    pthread_mutex_unlock(&mod_mu);
+    return ok;
+}
+static uint32_t *mod_copy_dual(uint64_t key, size_t *out_nw) {
+    uint32_t *copy = NULL; size_t nw = 0;
+    pthread_mutex_lock(&mod_mu);
+    guest_mod_t *e = mod_find_locked(key);
+    if (e && e->dual_ok && e->dual_words && e->dual_nw) {
+        copy = malloc(e->dual_nw * sizeof *copy);
+        if (copy) { memcpy(copy, e->dual_words, e->dual_nw * sizeof *copy); nw = e->dual_nw; }
+    }
+    pthread_mutex_unlock(&mod_mu);
+    if (out_nw) *out_nw = nw;
+    return copy;
+}
+static uint32_t *mod_remove(uint64_t key) {
+    uint32_t *dw = NULL;
+    pthread_mutex_lock(&mod_mu);
+    guest_mod_t *e = mod_find_locked(key);
+    if (e) {
+        dw = e->dual_words;
+        e->dual_words = NULL; e->dual_nw = 0;
+        e->state = 2;
+        if (mod_used) mod_used--;
+        mod_tombs++;
+    }
+    pthread_mutex_unlock(&mod_mu);
+    return dw;
+}
+
+static int spv_out_has_loc1(const uint32_t *w, size_t nw) {
+    if (!w || nw < 5 || w[0] != 0x07230203u) return 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (n == 0 || (size_t)n > nw - i) return 0;
+        if (op == 54) break;   // OpFunction
+        if (op == 59 && n >= 4 && w[i + 3] == 3) {   // OpVariable Output
+            uint32_t vid = w[i + 2];
+            for (size_t j = 5; j < nw;) {
+                uint32_t jinst = w[j], jop = jinst & 0xffffu, jn = jinst >> 16;
+                if (jn == 0 || (size_t)jn > nw - j) break;
+                if (jop == 54) break;
+                if (jop == 71 && jn == 4 && w[j + 1] == vid && w[j + 2] == 30 && w[j + 3] == 1) return 1;
+                j += jn;
+            }
+        }
+        i += n;
+    }
+    return 0;
+}
+
+static void spv_vertex_input_types(const uint32_t *w, size_t nw, uint8_t out[32]) {
+    memset(out, 0, 32);
+    if (!w || nw < 5 || w[0] != 0x07230203u) return;
+    uint32_t bound = w[3];
+    if (!bound || bound > (1u << 20)) return;
+    uint32_t *ptr = calloc(bound, sizeof *ptr);
+    uint8_t *cls = calloc(bound, 1), *loc = calloc(bound, 1);
+    if (!ptr || !cls || !loc) { free(ptr); free(cls); free(loc); return; }
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (n == 0 || (size_t)n > nw - i) break;
+        if (op == 54) break;   // OpFunction
+        if (op == 71 && n >= 4 && w[i + 2] == 30 && w[i + 1] < bound) {   // OpDecorate Location
+            uint32_t v = w[i + 3];
+            loc[w[i + 1]] = v <= 31 ? (uint8_t)(v + 1) : 0xff;
+        } else if (op == 22 && n >= 3 && w[i + 2] == 32 && w[i + 1] < bound) {   // OpTypeFloat 32
+            cls[w[i + 1]] = 1;
+        } else if (op == 21 && n >= 4 && w[i + 2] == 32 && w[i + 1] < bound) {   // OpTypeInt 32
+            cls[w[i + 1]] = w[i + 3] ? 2 : 3;
+        } else if (op == 23 && n >= 4 && w[i + 1] < bound && w[i + 2] < bound) {  // OpTypeVector
+            cls[w[i + 1]] = cls[w[i + 2]];
+        } else if (op == 32 && n >= 4 && w[i + 2] == 1 && w[i + 1] < bound) {    // OpTypePointer Input
+            ptr[w[i + 1]] = w[i + 3];
+        } else if (op == 59 && n >= 4 && w[i + 3] == 1 && w[i + 1] < bound && w[i + 2] < bound) {   // OpVariable Input
+            uint32_t pointee = ptr[w[i + 1]], vid = w[i + 2];
+            if (pointee < bound && loc[vid] >= 1 && loc[vid] <= 32) out[loc[vid] - 1] = cls[pointee];
+        }
+        i += n;
+    }
+    free(ptr); free(cls); free(loc);
+}
+
+typedef struct {
+    VkRenderPass rp;
+    uint32_t natt, subpassCount;
+    struct { VkFormat fmt; VkSampleCountFlagBits samples; VkAttachmentLoadOp loadOp; VkAttachmentStoreOp storeOp; VkImageLayout initialLayout, finalLayout; } att[8];
+} diag_rp_info_t;
+static diag_rp_info_t diag_rp_info[64];
+static unsigned diag_rp_info_n, diag_rp_logged;
+
+static void diag_rp_record(VkRenderPass rp, const VkRenderPassCreateInfo *ci) {
+    if (!diag_on || !rp || !ci) return;
+    diag_rp_info_t rec;
+    memset(&rec, 0, sizeof rec);
+    rec.rp = rp;
+    rec.natt = ci->attachmentCount > 8 ? 8 : ci->attachmentCount;
+    rec.subpassCount = ci->subpassCount;
+    for (uint32_t i = 0; i < rec.natt; i++) {
+        const VkAttachmentDescription *a = &ci->pAttachments[i];
+        rec.att[i].fmt = a->format; rec.att[i].samples = a->samples;
+        rec.att[i].loadOp = a->loadOp; rec.att[i].storeOp = a->storeOp;
+        rec.att[i].initialLayout = a->initialLayout; rec.att[i].finalLayout = a->finalLayout;
+    }
+    int log = 0;
+    pthread_mutex_lock(&diag_mu);
+    unsigned slot = 0; int found = 0;
+    for (unsigned i = 0; i < diag_rp_info_n; i++) if (diag_rp_info[i].rp == rp) { slot = i; found = 1; break; }
+    if (!found) { if (diag_rp_info_n < 64) slot = diag_rp_info_n++; else slot = 0; }
+    diag_rp_info[slot] = rec;
+    if (!found && diag_rp_logged < 16) { diag_rp_logged++; log = 1; }
+    pthread_mutex_unlock(&diag_mu);
+    if (log) {
+        VLOG("guest diag: renderpass %p subpasses %u att %u", (void *)(uintptr_t)rp, rec.subpassCount, rec.natt);
+        for (uint32_t i = 0; i < rec.natt; i++)
+            VLOG("guest diag:   rp %p att[%u] fmt %d samples %d load %d store %d init %d final %d", (void *)(uintptr_t)rp, i,
+                 (int)rec.att[i].fmt, (int)rec.att[i].samples, (int)rec.att[i].loadOp, (int)rec.att[i].storeOp,
+                 (int)rec.att[i].initialLayout, (int)rec.att[i].finalLayout);
+    }
+}
+
+typedef struct { uint64_t key; uint8_t state; VkFormat fmt; uint8_t tiling; uint32_t width, height, mipLevels, usage; } diag_img_t;
+enum { DIAG_IMG_N = 4096 };
+static diag_img_t diag_img[DIAG_IMG_N];
+static unsigned diag_img_hash(uint64_t k) { return (unsigned)((k * 11400714819323198485ull) >> 52) & (DIAG_IMG_N - 1); }
+static void diag_img_put_locked(VkImage img, const VkImageCreateInfo *ci) {
+    uint64_t k = (uint64_t)(uintptr_t)img;
+    if (!k || !ci) return;
+    unsigned i = diag_img_hash(k), first_tomb = DIAG_IMG_N;
+    for (unsigned n = 0; n < DIAG_IMG_N; n++, i = (i + 1) & (DIAG_IMG_N - 1)) {
+        if (diag_img[i].state == 0 || (diag_img[i].state == 1 && diag_img[i].key == k)) {
+            diag_img[i].key = k; diag_img[i].state = 1; diag_img[i].fmt = ci->format; diag_img[i].tiling = (uint8_t)ci->tiling;
+            diag_img[i].width = ci->extent.width; diag_img[i].height = ci->extent.height;
+            diag_img[i].mipLevels = ci->mipLevels; diag_img[i].usage = ci->usage;
+            return;
+        }
+        if (diag_img[i].state == 2 && first_tomb == DIAG_IMG_N) first_tomb = i;
+    }
+    if (first_tomb != DIAG_IMG_N) {
+        diag_img[first_tomb].key = k; diag_img[first_tomb].state = 1; diag_img[first_tomb].fmt = ci->format;
+        diag_img[first_tomb].tiling = (uint8_t)ci->tiling; diag_img[first_tomb].width = ci->extent.width;
+        diag_img[first_tomb].height = ci->extent.height; diag_img[first_tomb].mipLevels = ci->mipLevels;
+        diag_img[first_tomb].usage = ci->usage;
+    }
+}
+static int diag_img_get_locked(VkImage img, diag_img_t *out) {
+    uint64_t k = (uint64_t)(uintptr_t)img;
+    if (!k) return 0;
+    unsigned i = diag_img_hash(k);
+    for (unsigned n = 0; n < DIAG_IMG_N; n++, i = (i + 1) & (DIAG_IMG_N - 1)) {
+        if (diag_img[i].state == 0) return 0;
+        if (diag_img[i].state == 1 && diag_img[i].key == k) { if (out) *out = diag_img[i]; return 1; }
+    }
+    return 0;
+}
+static void diag_img_del_locked(VkImage img) {
+    uint64_t k = (uint64_t)(uintptr_t)img;
+    if (!k) return;
+    unsigned i = diag_img_hash(k);
+    for (unsigned n = 0; n < DIAG_IMG_N; n++, i = (i + 1) & (DIAG_IMG_N - 1)) {
+        if (diag_img[i].state == 0) return;
+        if (diag_img[i].state == 1 && diag_img[i].key == k) { diag_img[i].state = 2; return; }
+    }
+}
+
+static void diag_rp_set(VkCommandBuffer cb, int in_rp, VkRenderPass rp) {
     if (!diag_on) return;
     pthread_mutex_lock(&diag_mu);
-    for (unsigned i = 0; i < 64; i++) if (diag_rp[i].cb == cb) { diag_rp[i].in_rp = in_rp; pthread_mutex_unlock(&diag_mu); return; }
-    for (unsigned i = 0; i < 64; i++) if (!diag_rp[i].cb) { diag_rp[i].cb = cb; diag_rp[i].in_rp = in_rp; pthread_mutex_unlock(&diag_mu); return; }
-    diag_rp[0].cb = cb; diag_rp[0].in_rp = in_rp;
+    for (unsigned i = 0; i < 64; i++) if (diag_rp[i].cb == cb) { diag_rp[i].in_rp = in_rp; diag_rp[i].rp = rp; pthread_mutex_unlock(&diag_mu); return; }
+    for (unsigned i = 0; i < 64; i++) if (!diag_rp[i].cb) { diag_rp[i].cb = cb; diag_rp[i].in_rp = in_rp; diag_rp[i].rp = rp; pthread_mutex_unlock(&diag_mu); return; }
+    diag_rp[0].cb = cb; diag_rp[0].in_rp = in_rp; diag_rp[0].rp = rp;
     pthread_mutex_unlock(&diag_mu);
 }
-static int diag_rp_get(VkCommandBuffer cb) {
+static int diag_rp_get(VkCommandBuffer cb, VkRenderPass *rp_out) {
     int in_rp = 0;
+    if (rp_out) *rp_out = VK_NULL_HANDLE;
     if (!diag_on) return 0;
     pthread_mutex_lock(&diag_mu);
-    for (unsigned i = 0; i < 64; i++) if (diag_rp[i].cb == cb) { in_rp = diag_rp[i].in_rp; break; }
+    for (unsigned i = 0; i < 64; i++) if (diag_rp[i].cb == cb) { in_rp = diag_rp[i].in_rp; if (rp_out) *rp_out = diag_rp[i].rp; break; }
     pthread_mutex_unlock(&diag_mu);
     return in_rp;
 }
@@ -144,6 +460,47 @@ static void diag_pipeline(const VkGraphicsPipelineCreateInfo *ci) {
             if (diag_max_attr_offset && at->offset > diag_max_attr_offset) diag_bad_vi_log("offset", at->location, at->offset, diag_max_attr_offset);
             if (diag_max_vb_bindings && at->binding >= diag_max_vb_bindings) diag_bad_vi_log("attr-binding", at->location, at->binding, diag_max_vb_bindings);
         }
+        int has_int = 0;
+        for (uint32_t i = 0; i < vi->vertexAttributeDescriptionCount; i++)
+            if (diag_fmt_is_int(vi->pVertexAttributeDescriptions[i].format)) { has_int = 1; break; }
+        if (has_int) {
+            for (uint32_t i = 0; i < vi->vertexAttributeDescriptionCount; i++) {
+                const VkVertexInputAttributeDescription *at = &vi->pVertexAttributeDescriptions[i];
+                if (!diag_fmt_is_int(at->format)) continue;
+                int newly = 0;
+                pthread_mutex_lock(&diag_mu);
+                unsigned j = 0;
+                while (j < seen_int_vfmt_n && seen_int_vfmt[j] != at->format) j++;
+                if (j == seen_int_vfmt_n && seen_int_vfmt_n < 64) { seen_int_vfmt[seen_int_vfmt_n++] = at->format; newly = 1; }
+                pthread_mutex_unlock(&diag_mu);
+                if (!newly) continue;
+                uint8_t vtypes[32]; memset(vtypes, 0, sizeof vtypes); int have_vs = 0;
+                for (uint32_t s = 0; s < ci->stageCount; s++) {
+                    if (!(ci->pStages[s].stage & VK_SHADER_STAGE_VERTEX_BIT)) continue;
+                    have_vs = mod_get_info((uint64_t)(uintptr_t)ci->pStages[s].module, NULL, NULL, NULL, NULL, vtypes);
+                    break;
+                }
+                VLOG("guest diag: int vertex format %d pipeline (attrs %u binds %u vertex_meta=%d)", (int)at->format,
+                     vi->vertexAttributeDescriptionCount, vi->vertexBindingDescriptionCount, have_vs);
+                for (uint32_t a = 0; a < vi->vertexAttributeDescriptionCount; a++) {
+                    const VkVertexInputAttributeDescription *a2 = &vi->pVertexAttributeDescriptions[a];
+                    int fmt_int = diag_fmt_is_int(a2->format);
+                    uint8_t st = a2->location < 32 ? vtypes[a2->location] : 0;
+                    VLOG("guest diag:   attr[%u] loc %u bind %u off %u fmt %d int=%d shader_in=%s", a, a2->location, a2->binding,
+                         a2->offset, (int)a2->format, fmt_int, diag_vtype_name(st));
+                    if ((fmt_int && st == 1) || (!fmt_int && (st == 2 || st == 3))) {
+                        unsigned k = atomic_fetch_add(&diag_num_mismatch, 1) + 1;
+                        if (k <= 8) VRED("guest diag: vertex numeric-type mismatch loc %u fmt %d shader_in %s",
+                                          a2->location, (int)a2->format, diag_vtype_name(st));
+                    }
+                }
+                for (uint32_t b = 0; b < vi->vertexBindingDescriptionCount; b++) {
+                    const VkVertexInputBindingDescription *bd = &vi->pVertexBindingDescriptions[b];
+                    VLOG("guest diag:   bind[%u] bind %u stride %llu rate %u", b, bd->binding,
+                         (unsigned long long)bd->stride, (unsigned)bd->inputRate);
+                }
+            }
+        }
     }
     VkPrimitiveTopology topo = ci->pInputAssemblyState ? ci->pInputAssemblyState->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkBool32 restart = ci->pInputAssemblyState ? ci->pInputAssemblyState->primitiveRestartEnable : VK_FALSE;
@@ -174,9 +531,23 @@ static void diag_pipeline(const VkGraphicsPipelineCreateInfo *ci) {
                 diag_is_src1(b->srcAlphaBlendFactor) || diag_is_src1(b->dstAlphaBlendFactor)) {
                 static _Atomic unsigned diag_dual_pipes;
                 unsigned d = atomic_fetch_add(&diag_dual_pipes, 1) + 1;
+                uint8_t has_loc1 = 0, dual_ok = 0, dual_reason = 0;
+                int have = 0;
+                for (uint32_t s = 0; s < ci->stageCount; s++) {
+                    if (!(ci->pStages[s].stage & VK_SHADER_STAGE_FRAGMENT_BIT)) continue;
+                    have = mod_get_info((uint64_t)(uintptr_t)ci->pStages[s].module, NULL, &has_loc1, &dual_ok, &dual_reason, NULL);
+                    break;
+                }
+                if (!have) { has_loc1 = 0; dual_ok = 0; dual_reason = 0; }
+                if (!dual_ok) {
+                    unsigned u = atomic_fetch_add(&diag_src1_unwritten, 1) + 1;
+                    if (u <= 8) VLOG("guest diag: SRC1 pipeline #%u fragment has no dual-source output (has_loc1=%u reason=%u)",
+                                     d, (unsigned)has_loc1, (unsigned)dual_reason);
+                }
                 if (d == 1 || d % 256 == 0)
-                    VLOG("guest diag: dual-source blend pipelines %u (attachment %u: srcC %d dstC %d srcA %d dstA %d)",
-                         d, a, (int)b->srcColorBlendFactor, (int)b->dstColorBlendFactor, (int)b->srcAlphaBlendFactor, (int)b->dstAlphaBlendFactor);
+                    VLOG("guest diag: dual-source blend pipelines %u (attachment %u: srcC %d dstC %d srcA %d dstA %d; unwritten %u)",
+                         d, a, (int)b->srcColorBlendFactor, (int)b->dstColorBlendFactor, (int)b->srcAlphaBlendFactor,
+                         (int)b->dstAlphaBlendFactor, atomic_load(&diag_src1_unwritten));
                 break;
             }
         }
@@ -194,11 +565,81 @@ static void diag_pipeline(const VkGraphicsPipelineCreateInfo *ci) {
             "    adrp x16, " #fn "\n    add x16, x16, :lo12:" #fn "\n    b dm_bigstack_enter\n");
 #define FP_IN uint64_t fp_ = vka_fp_enter(vka_fp_guest())
 #define FP_OUT vka_fp_leave(fp_)
+static PFN_vkCreateShaderModule fpreal_vkCreateShaderModule;
+static PFN_vkDestroyShaderModule real_destroy_shader_module;
+static int frag_stage_index(const VkGraphicsPipelineCreateInfo *p) {
+    if (!p || !p->pStages) return -1;
+    for (uint32_t s = 0; s < p->stageCount; s++)
+        if (p->pStages[s].stage & VK_SHADER_STAGE_FRAGMENT_BIT) return (int)s;
+    return -1;
+}
 static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) __attribute__((used));
 static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) {
     FP_IN;
     if (diag_on > 0 && ci) for (uint32_t i = 0; i < n; i++) diag_pipeline(&ci[i]);
-    VkResult r = compile_pipelines(d, c, n, ci, NULL, out);
+    VkResult r;
+    if (!dual_src_on || !ci || n == 0) {
+        r = compile_pipelines(d, c, n, ci, NULL, out);
+    } else {
+        int any = 0;
+        for (uint32_t i = 0; i < n && !any; i++) {
+            if (!blend_reads_src1(ci[i].pColorBlendState)) continue;
+            int fi = frag_stage_index(&ci[i]);
+            if (fi < 0) continue;
+            if (mod_has_dual((uint64_t)(uintptr_t)ci[i].pStages[fi].module)) any = 1;
+        }
+        if (!any) {
+            r = compile_pipelines(d, c, n, ci, NULL, out);
+        } else {
+            VkGraphicsPipelineCreateInfo *local_ci = calloc(n, sizeof *local_ci);
+            VkPipelineShaderStageCreateInfo **local_stages = calloc(n, sizeof *local_stages);
+            VkShaderModule *temp_mods = calloc(n, sizeof *temp_mods);
+            if (!local_ci || !local_stages || !temp_mods) {
+                free(local_ci); free(local_stages); free(temp_mods);
+                r = compile_pipelines(d, c, n, ci, NULL, out);
+            } else {
+                for (uint32_t i = 0; i < n; i++) {
+                    local_ci[i] = ci[i];
+                    if (!blend_reads_src1(ci[i].pColorBlendState)) continue;
+                    int fi = frag_stage_index(&ci[i]);
+                    if (fi < 0) continue;
+                    size_t words_nw = 0;
+                    uint32_t *words = mod_copy_dual((uint64_t)(uintptr_t)ci[i].pStages[fi].module, &words_nw);
+                    if (!words) continue;
+                    VkShaderModuleCreateInfo mci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                        .codeSize = words_nw * sizeof(uint32_t), .pCode = words};
+                    VkShaderModule tm = VK_NULL_HANDLE;
+                    VkResult mr = fpreal_vkCreateShaderModule(d, &mci, NULL, &tm);
+                    free(words);
+                    if (mr != VK_SUCCESS || tm == VK_NULL_HANDLE) {
+                        if (tm != VK_NULL_HANDLE && real_destroy_shader_module) real_destroy_shader_module(d, tm, NULL);
+                        continue;
+                    }
+                    VkPipelineShaderStageCreateInfo *sc = malloc(ci[i].stageCount * sizeof *sc);
+                    if (!sc) {
+                        if (real_destroy_shader_module) real_destroy_shader_module(d, tm, NULL);
+                        continue;
+                    }
+                    memcpy(sc, ci[i].pStages, ci[i].stageCount * sizeof *sc);
+                    sc[fi].module = tm;
+                    local_stages[i] = sc;
+                    local_ci[i].pStages = sc;
+                    temp_mods[i] = tm;
+                    static _Atomic unsigned swapped;
+                    unsigned k = atomic_fetch_add(&swapped, 1) + 1;
+                    if (k == 1 || k % 256 == 0)
+                        VLOG("guest vkCreateGraphicsPipelines: dual-source shader module swapped in %u pipeline(s) (module %p)",
+                             k, (void *)(uintptr_t)ci[i].pStages[fi].module);
+                }
+                r = compile_pipelines(d, c, n, local_ci, NULL, out);
+                for (uint32_t i = 0; i < n; i++)
+                    if (temp_mods[i] != VK_NULL_HANDLE && real_destroy_shader_module)
+                        real_destroy_shader_module(d, temp_mods[i], NULL);
+                for (uint32_t i = 0; i < n; i++) free(local_stages[i]);
+                free(local_stages); free(temp_mods); free(local_ci);
+            }
+        }
+    }
     FP_OUT;
     if (r != VK_SUCCESS) { static int fails; if (fails++ < 16) VRED("guest vkCreateGraphicsPipelines: %d (%u pipelines)", (int)r, n); }
     return r;
@@ -218,41 +659,113 @@ GUEST_BIGSTACK(fp_vkCreateGraphicsPipelines)
     GUEST_BIGSTACK(fp_##f)
 GUEST_FP(FP_WRAP)
 #undef FP_WRAP
-// vkCreateShaderModule: move Hagi's OpMemberDecorate ArrayStride onto the array type and strip the invalid member decoration.
-static PFN_vkCreateShaderModule fpreal_vkCreateShaderModule;
+// vkCreateShaderModule: normalize Hagi's ArrayStride/MatrixStride SPIR-V, prepare dual-source modules, and track module metadata.
 static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out) __attribute__((used));
 static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out) {
     (void)a; FP_IN;
     const VkShaderModuleCreateInfo *use = ci;
     VkShaderModuleCreateInfo copy;
-    uint32_t *patched = NULL;
-    if (fix_strides_on && ci && ci->pCode && ci->codeSize >= 20 && (ci->codeSize & 3u) == 0 && (((uintptr_t)ci->pCode) & 3u) == 0) {
-        size_t out_nw = 0;
-        uint32_t moved = 0, stripped = 0;
-        char err[160]; err[0] = 0;
-        patched = vka_spv_fix_member_strides(ci->pCode, ci->codeSize / 4, &out_nw, &moved, &stripped, err, sizeof err);
-        if (patched) {
-            copy = *ci; copy.pCode = patched; copy.codeSize = out_nw * 4; use = &copy;
-            static _Atomic unsigned patched_mods, total_moved, total_stripped;
-            unsigned n = atomic_fetch_add(&patched_mods, 1) + 1;
-            atomic_fetch_add(&total_moved, moved);
-            atomic_fetch_add(&total_stripped, stripped);
-            if (n == 1 || n % 512 == 0)
-                VLOG("guest vkCreateShaderModule: ArrayStride fixed in %u module(s) (%u moved, %u stripped total; this module %u moved, %u stripped)", n,
-                     atomic_load(&total_moved), atomic_load(&total_stripped), moved, stripped);
-        } else if (err[0]) {
-            static _Atomic unsigned refused;
-            unsigned n = atomic_fetch_add(&refused, 1) + 1;
-            if (n <= 8) VRED("guest vkCreateShaderModule: ArrayStride fix skipped: %s", err);
+    uint32_t *p_stride = NULL, *p_matrix = NULL;
+    int aligned = ci && ci->pCode && ci->codeSize >= 20 && (ci->codeSize & 3u) == 0 && (((uintptr_t)ci->pCode) & 3u) == 0;
+    const uint32_t *code = aligned ? ci->pCode : NULL;
+    size_t nw = aligned ? ci->codeSize / 4 : 0;
+    if (aligned) {
+        if (fix_strides_on) {
+            size_t out_nw = 0;
+            uint32_t moved = 0, stripped = 0;
+            char err[160]; err[0] = 0;
+            p_stride = vka_spv_fix_member_strides(code, nw, &out_nw, &moved, &stripped, err, sizeof err);
+            if (p_stride) {
+                code = p_stride; nw = out_nw;
+                static _Atomic unsigned patched_mods, total_moved, total_stripped;
+                unsigned n = atomic_fetch_add(&patched_mods, 1) + 1;
+                atomic_fetch_add(&total_moved, moved);
+                atomic_fetch_add(&total_stripped, stripped);
+                if (n == 1 || n % 512 == 0)
+                    VLOG("guest vkCreateShaderModule: ArrayStride fixed in %u module(s) (%u moved, %u stripped total; this module %u moved, %u stripped)", n,
+                         atomic_load(&total_moved), atomic_load(&total_stripped), moved, stripped);
+            } else if (err[0]) {
+                static _Atomic unsigned refused;
+                unsigned n = atomic_fetch_add(&refused, 1) + 1;
+                if (n <= 8) VRED("guest vkCreateShaderModule: ArrayStride fix skipped: %s", err);
+            }
+        }
+        if (fix_matrix_mode) {
+            size_t out_nw = 0;
+            uint32_t fixed = 0;
+            char err[160]; err[0] = 0;
+            p_matrix = vka_spv_fix_matrix_layout(code, nw, fix_matrix_mode == 2, &out_nw, &fixed, err, sizeof err);
+            if (p_matrix) {
+                code = p_matrix; nw = out_nw;
+                static _Atomic unsigned fixed_mods, total_fixed;
+                unsigned n = atomic_fetch_add(&fixed_mods, 1) + 1;
+                atomic_fetch_add(&total_fixed, fixed);
+                if (n == 1 || n % 512 == 0)
+                    VLOG("guest vkCreateShaderModule: matrix layout fixed in %u module(s) (%u decorations total; this module %u)",
+                         n, atomic_load(&total_fixed), fixed);
+            } else if (err[0]) {
+                static _Atomic unsigned refused;
+                unsigned n = atomic_fetch_add(&refused, 1) + 1;
+                if (n <= 8) VRED("guest vkCreateShaderModule: matrix layout fix skipped: %s", err);
+            }
+        }
+        if (code != ci->pCode) {
+            copy = *ci; copy.pCode = code; copy.codeSize = nw * 4; use = &copy;
+        }
+    }
+    uint32_t *dual_words = NULL;
+    size_t dual_nw = 0;
+    uint8_t exec_model = 0xff, has_loc1 = 0, dual_ok = 0, dual_reason = 0;
+    uint8_t vin_type[32]; memset(vin_type, 0, sizeof vin_type);
+    int track_mod = (dual_src_on || diag_on > 0) && use && use->pCode && use->codeSize >= 20 &&
+                    (use->codeSize & 3u) == 0 && (((uintptr_t)use->pCode) & 3u) == 0;
+    if (track_mod) {
+        const uint32_t *mw = use->pCode;
+        size_t mnw = use->codeSize / 4;
+        int model = vka_spv_entry_model(mw, mnw);
+        if (model >= 0) exec_model = (uint8_t)model;
+        if (exec_model == 4) {
+            has_loc1 = (uint8_t)spv_out_has_loc1(mw, mnw);
+            if (dual_src_on) {
+                char err[160]; err[0] = 0;
+                dual_words = vka_spv_dual_src(mw, mnw, &dual_nw, err, sizeof err);
+                if (dual_words) { dual_ok = 1; dual_reason = 0; }
+                else {
+                    dual_reason = has_loc1 ? 2 : 1;
+                    if (has_loc1 && err[0]) {
+                        static _Atomic unsigned refused;
+                        unsigned n = atomic_fetch_add(&refused, 1) + 1;
+                        if (n <= 8) VRED("guest vkCreateShaderModule: dual-source fix skipped: %s", err);
+                    }
+                }
+            }
+        } else if (exec_model == 0 && diag_on > 0) {
+            spv_vertex_input_types(mw, mnw, vin_type);
         }
     }
     if (diag_on >= 2 && use && use->pCode && use->codeSize >= 20) diag_dump_spv(use->pCode, use->codeSize);
     VkResult r = fpreal_vkCreateShaderModule(d, use, NULL, out);
-    free(patched); FP_OUT;
+    if (r == VK_SUCCESS && out && *out != VK_NULL_HANDLE && track_mod) {
+        if (!mod_insert((uint64_t)(uintptr_t)*out, exec_model, has_loc1, dual_ok, dual_reason, vin_type, dual_words, dual_nw))
+            free(dual_words);
+    } else {
+        free(dual_words);
+    }
+    free(p_stride); free(p_matrix); FP_OUT;
     if (r != VK_SUCCESS) { static _Atomic int fails; if (atomic_fetch_add(&fails, 1) < 16) VRED("guest vkCreateShaderModule: %d", (int)r); }
     return r;
 }
 GUEST_BIGSTACK(fp_vkCreateShaderModule)
+static void guest_vkDestroyShaderModule(VkDevice d, VkShaderModule m, const VkAllocationCallbacks *a) __attribute__((used));
+static void guest_vkDestroyShaderModule(VkDevice d, VkShaderModule m, const VkAllocationCallbacks *a) {
+    (void)a;
+    if (m != VK_NULL_HANDLE) {
+        uint32_t *dw = mod_remove((uint64_t)(uintptr_t)m);
+        free(dw);
+    }
+    if (real_destroy_shader_module) real_destroy_shader_module(d, m, NULL);
+}
+GUEST_BIGSTACK(guest_vkDestroyShaderModule)
 // submissions and queue waits hold their queue's lock (queue_lock below): the host's present copy may go on another queue than the
 // present's (Hades presents on Turnip's queue family 1, which runs no commands), one the game may be submitting to from another thread
 static pthread_mutex_t *queue_lock(VkQueue q);
@@ -364,6 +877,17 @@ static void open_loader(void) {
     const char *fs_env = getenv("DM_GUEST_VK_FIX_STRIDES");
     fix_strides_on = (!fs_env || !*fs_env || atoi(fs_env) != 0);
     if (!fix_strides_on) VLOG("guest vkCreateShaderModule: DM_GUEST_VK_FIX_STRIDES=0 (disabled)");
+    fix_matrix_mode = 1;
+    const char *fm_env = getenv("DM_GUEST_VK_FIX_MATRIX");
+    if (fm_env && *fm_env) {
+        int v = atoi(fm_env);
+        if (v == 0 || v == 1 || v == 2) fix_matrix_mode = v;
+    }
+    if (fix_matrix_mode == 0) VLOG("guest vkCreateShaderModule: DM_GUEST_VK_FIX_MATRIX=0 (disabled)");
+    else if (fix_matrix_mode == 2) VLOG("guest vkCreateShaderModule: DM_GUEST_VK_FIX_MATRIX=2 (RowMajor)");
+    const char *ds_env = getenv("DM_GUEST_VK_DUAL_SRC");
+    dual_src_on = (!ds_env || !*ds_env || atoi(ds_env) != 0);
+    if (!dual_src_on) VLOG("guest vkCreateShaderModule: DM_GUEST_VK_DUAL_SRC=0 (disabled)");
     const char *diag_env = getenv("DM_GUEST_VK_DIAG");
     diag_on = diag_env ? atoi(diag_env) : 0;
     if (diag_on > 0) VLOG("guest vk diag: DM_GUEST_VK_DIAG=%d", diag_on);
@@ -566,14 +1090,18 @@ static int surf_window(GSurf *g) {
 // One attempt at the real swapchain in ci (s->real out), lowering minImageCount until the count matches what the guest asked for
 // (the Switch gives exactly that; Android's WSI adds the compositor's undequeued buffers: crash with a 4th image, 2026-11-30).
 // *n_out receives the image count of the last creation. Under present_mu.
-static VkResult swap_real_create(GSwap *s, VkSwapchainCreateInfoKHR *ci, uint32_t *n_out) {
+static VkResult swap_real_create(GSwap *s, VkSwapchainCreateInfoKHR *ci, uint32_t floor, uint32_t *n_out) {
+    uint32_t target = s->asked > floor ? s->asked : floor;
     FP_IN; VkResult r = real_vkCreateSwapchainKHR(s->dev, ci, NULL, &s->real); FP_OUT;
     uint32_t n = 0;
     for (int tries = 0; r == VK_SUCCESS && tries < 4; tries++) {
         n = 0; real_vkGetSwapchainImagesKHR(s->dev, s->real, &n, NULL);
-        VLOG("guest swapchain: %u images for minImageCount %u (game asked %u)", n, ci->minImageCount, s->asked);
-        if (n <= s->asked || ci->minImageCount <= 1) break;
-        uint32_t want = ci->minImageCount > n - s->asked ? ci->minImageCount - (n - s->asked) : 1;
+        VLOG("guest swapchain: %u images for minImageCount %u (game asked %u, floor %u)", n, ci->minImageCount, s->asked, floor);
+        if (n <= target || ci->minImageCount <= floor) break;
+        uint32_t diff = n - target;
+        uint32_t want = ci->minImageCount > diff ? ci->minImageCount - diff : floor;
+        if (want < floor) want = floor;
+        if (want == ci->minImageCount) break;
         real_vkDestroySwapchainKHR(s->dev, s->real, NULL); s->real = VK_NULL_HANDLE;
         ci->minImageCount = want;
         FP_IN; r = real_vkCreateSwapchainKHR(s->dev, ci, NULL, &s->real); FP_OUT;
@@ -611,9 +1139,13 @@ static int swap_window(GSwap *s) {
     }
     ci.surface = s->surf->real; ci.oldSwapchain = VK_NULL_HANDLE; ci.minImageCount = s->want_min; ci.presentMode = s->mode;
     ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    uint32_t floor = 1;
+    int have_caps = 0;
+    VkSurfaceCapabilitiesKHR caps;
+    memset(&caps, 0, sizeof caps);
     if (last_physical) {   // Android lists IDENTITY / rotations and OPAQUE / INHERIT; a Switch game may ask for a transform or alpha the Android surface lacks
-        VkSurfaceCapabilitiesKHR caps;
         if (real_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(last_physical, ci.surface, &caps) == VK_SUCCESS) {
+            have_caps = 1;
             // IDENTITY for the real swapchain: the proxy content is upright (the guest is told IDENTITY too, below at caps), and the
             // copy/blit draws it upright into the window-sized image. Taking the guest's or the panel's quarter-turn instead made
             // SurfaceFlinger rotate the already-upright landscape frame (Mewgenics: 1920x1080 at ROTATE_270 shown rotated+stretched).
@@ -626,17 +1158,22 @@ static int swap_window(GSwap *s) {
                  caps.currentTransform, caps.supportedTransforms, caps.supportedCompositeAlpha, caps.minImageCount, caps.maxImageCount);
         }
     }
+    floor = (have_caps && caps.minImageCount) ? caps.minImageCount : 1;
+    if (floor > GMAX) floor = GMAX;
+    uint32_t target = s->asked > floor ? s->asked : floor;
+    ci.minImageCount = s->want_min < floor ? floor : s->want_min;
     uint32_t n = 0;
-    VkResult r = swap_real_create(s, &ci, &n);
-    if (r == VK_SUCCESS && n > s->asked && ci.presentMode == VK_PRESENT_MODE_MAILBOX_KHR) {
+    VkResult r = swap_real_create(s, &ci, floor, &n);
+    if (r == VK_SUCCESS && n > target && ci.presentMode == VK_PRESENT_MODE_MAILBOX_KHR) {
         // MAILBOX comes with a spare image the count retry cannot lower away (Mewgenics on Turnip: 5 real images at minImageCount 1..3
         // for the guest's 3; its FIFO probe swapchain reached exactly 3). Downgrade only the real swapchain -- the guest keeps asking
         // for MAILBOX and never sees the difference -- and keep the mode for every recreation (s->mode below). real_of tracking in
         // acquire/present keeps any remaining count mismatch harmless if a driver adds buffers in FIFO too.
         VLOG("guest swapchain: %u Android images for the guest's %u in MAILBOX: the Android swapchain is FIFO", n, s->asked);
         real_vkDestroySwapchainKHR(s->dev, s->real, NULL); s->real = VK_NULL_HANDLE;
-        ci.presentMode = VK_PRESENT_MODE_FIFO_KHR; ci.minImageCount = s->want_min;
-        r = swap_real_create(s, &ci, &n);
+        ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        ci.minImageCount = s->asked > floor ? s->asked : floor;
+        r = swap_real_create(s, &ci, floor, &n);
     }
     if (r == VK_SUCCESS && (!n || n > GMAX)) { real_vkDestroySwapchainKHR(s->dev, s->real, NULL); r = VK_ERROR_INITIALIZATION_FAILED; }
     if (r == VK_SUCCESS) { s->nreal = n; real_vkGetSwapchainImagesKHR(s->dev, s->real, &s->nreal, s->img); }
@@ -650,8 +1187,13 @@ static int swap_window(GSwap *s) {
          ANativeWindow_getWidth(win), ANativeWindow_getHeight(win), ANativeWindow_getFormat(win), (unsigned long long)e, geom_w, geom_h, (unsigned long long)geom_epoch);
     vka_guest_end_wsi();
     if (r != VK_SUCCESS) { if (s->real) swap_drop_real(s); s->real = VK_NULL_HANDLE; return 0; }
-    s->want_min = ci.minImageCount; s->mode = ci.presentMode; s->epoch = e; s->rext = ci.imageExtent;
-    if (s->nreal != s->n) VRED("guest swapchain: %u Android images for the guest's %u", s->nreal, s->n);
+    s->want_min = ci.minImageCount < floor ? floor : ci.minImageCount;
+    s->mode = ci.presentMode; s->epoch = e; s->rext = ci.imageExtent;
+    if (s->nreal < s->n) VRED("guest swapchain: %u Android images for the guest's %u", s->nreal, s->n);
+    else if (s->nreal > s->n) {
+        static int told;
+        if (told++ == 0) VLOG("guest swapchain: %u Android images for the guest's %u (surface floor %u)", s->nreal, s->n, floor);
+    }
     return 1;
 }
 
@@ -1171,12 +1713,22 @@ static VkResult na_vkCreateImage(void *d, const void *ci_, const void *a, void *
         pthread_mutex_unlock(&bc_mu);
         if (unorm && guest_dump_images()) VLOG("guest image %p: BC format%d made as UNORM%d", (void *)(uintptr_t)h, (int)ci->format, unorm);
     }
+    if (r == VK_SUCCESS && diag_on > 0 && o) {
+        pthread_mutex_lock(&diag_mu);
+        diag_img_put_locked(*(VkImage *)o, ci);
+        pthread_mutex_unlock(&diag_mu);
+    }
     if (guest_dump_images()) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 160) VLOG("guest image %p: %ux%ux%u mip%u layers%u samples%d format%d tiling%d usage0x%x flags0x%x: %d", r == VK_SUCCESS ? (void *)*(VkImage *)o : NULL, ci->extent.width, ci->extent.height, ci->extent.depth, ci->mipLevels, ci->arrayLayers, (int)ci->samples, (int)ci->format, (int)ci->tiling, ci->usage, ci->flags, r); }
     return r;
 }
 static na_destroy_fn na_real_vkDestroyImage, na_real_vkDestroyBuffer, na_real_vkFreeMemory;
 static void na_vkDestroyImage(void *d, uint64_t h, const void *a) {
     (void)a;
+    if (diag_on > 0 && h) {
+        pthread_mutex_lock(&diag_mu);
+        diag_img_del_locked((VkImage)(uintptr_t)h);
+        pthread_mutex_unlock(&diag_mu);
+    }
     if (h && atomic_load_explicit(&bc_img_count, memory_order_acquire)) {
         pthread_mutex_lock(&bc_mu);
         for (unsigned i = 0; i < bc_nimg; i++) if (bc_imgs[i].h == h) { bc_imgs[i] = bc_imgs[--bc_nimg]; atomic_store_explicit(&bc_img_count, bc_nimg, memory_order_release); break; }
@@ -1757,7 +2309,8 @@ static PFN_vkCmdCopyBufferToImage real_copy_buffer_image;
 static void guest_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage dst, VkImageLayout dl, uint32_t n, const VkBufferImageCopy *regs) __attribute__((used));   // named only from the big-stack entry below
 static void guest_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage dst, VkImageLayout dl, uint32_t n, const VkBufferImageCopy *regs) {
     if (diag_on > 0) {
-        if (diag_rp_get(cb)) {
+        VkRenderPass active_rp = VK_NULL_HANDLE;
+        if (diag_rp_get(cb, &active_rp)) {
             unsigned k = atomic_fetch_add(&in_rp_copies, 1) + 1;
             if (k <= 8 || k % 1024 == 0)
                 VLOG("guest diag: vkCmdCopyBufferToImage inside render pass #%u (cb %p regions %u)", k, (void *)cb, n);
@@ -1793,24 +2346,61 @@ static PFN_vkCmdBeginRenderPass real_cmd_begin_rp;
 static PFN_vkCmdEndRenderPass real_cmd_end_rp;
 static PFN_vkCmdCopyImage real_cmd_copy_image;
 static PFN_vkCmdCopyImageToBuffer real_cmd_copy_image_to_buffer;
+static PFN_vkCreateRenderPass real_create_render_pass;
+static VkResult guest_vkCreateRenderPass(VkDevice d, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *a, VkRenderPass *out) __attribute__((used));
+static VkResult guest_vkCreateRenderPass(VkDevice d, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *a, VkRenderPass *out) {
+    (void)a;
+    VkResult r = real_create_render_pass(d, ci, NULL, out);
+    if (r == VK_SUCCESS && out && diag_on > 0) diag_rp_record(*out, ci);
+    return r;
+}
+GUEST_BIGSTACK(guest_vkCreateRenderPass)
 static void guest_vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *bi, VkSubpassContents sc) __attribute__((used));
 static void guest_vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *bi, VkSubpassContents sc) {
-    diag_rp_set(cb, 1);
+    diag_rp_set(cb, 1, bi ? bi->renderPass : VK_NULL_HANDLE);
     real_cmd_begin_rp(cb, bi, sc);
 }
 GUEST_BIGSTACK(guest_vkCmdBeginRenderPass)
 static void guest_vkCmdEndRenderPass(VkCommandBuffer cb) __attribute__((used));
 static void guest_vkCmdEndRenderPass(VkCommandBuffer cb) {
-    diag_rp_set(cb, 0);
+    diag_rp_set(cb, 0, VK_NULL_HANDLE);
     real_cmd_end_rp(cb);
 }
 GUEST_BIGSTACK(guest_vkCmdEndRenderPass)
 static void guest_vkCmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageCopy *regs) __attribute__((used));
 static void guest_vkCmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageCopy *regs) {
-    if (diag_rp_get(cb)) {
-        unsigned k = atomic_fetch_add(&in_rp_copies, 1) + 1;
-        if (k <= 8 || k % 1024 == 0)
-            VLOG("guest diag: vkCmdCopyImage inside render pass #%u (cb %p regions %u)", k, (void *)cb, n);
+    if (diag_on > 0) {
+        VkRenderPass active_rp = VK_NULL_HANDLE;
+        if (diag_rp_get(cb, &active_rp)) {
+            unsigned k = atomic_fetch_add(&in_rp_copies, 1) + 1;
+            if (k <= 8 || k % 1024 == 0)
+                VLOG("guest diag: vkCmdCopyImage inside render pass #%u (cb %p regions %u)", k, (void *)cb, n);
+            unsigned dk = atomic_fetch_add(&diag_copy_img_details, 1) + 1;
+            if (dk <= 8) {
+                diag_rp_info_t rpi; memset(&rpi, 0, sizeof rpi); int have_rp = 0;
+                diag_img_t si, di; memset(&si, 0, sizeof si); memset(&di, 0, sizeof di); int have_s = 0, have_d = 0;
+                pthread_mutex_lock(&diag_mu);
+                if (active_rp) {
+                    for (unsigned r = 0; r < diag_rp_info_n; r++)
+                        if (diag_rp_info[r].rp == active_rp) { rpi = diag_rp_info[r]; have_rp = 1; break; }
+                }
+                have_s = diag_img_get_locked(src, &si);
+                have_d = diag_img_get_locked(dst, &di);
+                pthread_mutex_unlock(&diag_mu);
+                VLOG("guest diag: in-pass copy #%u cb %p rp %p subpasses %u att %u src %p fmt %d tiling %d %ux%u mips %u usage 0x%x layout %d dst %p fmt %d tiling %d %ux%u mips %u usage 0x%x layout %d regions %u",
+                     dk, (void *)cb, (void *)(uintptr_t)active_rp, have_rp ? rpi.subpassCount : 0u, have_rp ? rpi.natt : 0u,
+                     (void *)(uintptr_t)src, have_s ? (int)si.fmt : -1, have_s ? (int)si.tiling : -1,
+                     have_s ? si.width : 0u, have_s ? si.height : 0u, have_s ? si.mipLevels : 0u,
+                     have_s ? si.usage : 0u, (int)sl,
+                     (void *)(uintptr_t)dst, have_d ? (int)di.fmt : -1, have_d ? (int)di.tiling : -1,
+                     have_d ? di.width : 0u, have_d ? di.height : 0u, have_d ? di.mipLevels : 0u,
+                     have_d ? di.usage : 0u, (int)dl, n);
+                if (have_rp) for (uint32_t a = 0; a < rpi.natt; a++)
+                    VLOG("guest diag:   rp att[%u] fmt %d samples %d load %d store %d init %d final %d", a,
+                         (int)rpi.att[a].fmt, (int)rpi.att[a].samples, (int)rpi.att[a].loadOp, (int)rpi.att[a].storeOp,
+                         (int)rpi.att[a].initialLayout, (int)rpi.att[a].finalLayout);
+            }
+        }
     }
     int src_bc = bc_img_unorm(src), dst_bc = bc_img_unorm(dst);
     if (src_bc || dst_bc) {
@@ -1823,10 +2413,13 @@ static void guest_vkCmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout 
 GUEST_BIGSTACK(guest_vkCmdCopyImage)
 static void guest_vkCmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLayout lay, VkBuffer dst, uint32_t n, const VkBufferImageCopy *regs) __attribute__((used));
 static void guest_vkCmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLayout lay, VkBuffer dst, uint32_t n, const VkBufferImageCopy *regs) {
-    if (diag_rp_get(cb)) {
-        unsigned k = atomic_fetch_add(&in_rp_copies, 1) + 1;
-        if (k <= 8 || k % 1024 == 0)
-            VLOG("guest diag: vkCmdCopyImageToBuffer inside render pass #%u (cb %p regions %u)", k, (void *)cb, n);
+    if (diag_on > 0) {
+        VkRenderPass active_rp = VK_NULL_HANDLE;
+        if (diag_rp_get(cb, &active_rp)) {
+            unsigned k = atomic_fetch_add(&in_rp_copies, 1) + 1;
+            if (k <= 8 || k % 1024 == 0)
+                VLOG("guest diag: vkCmdCopyImageToBuffer inside render pass #%u (cb %p regions %u)", k, (void *)cb, n);
+        }
     }
     real_cmd_copy_image_to_buffer(cb, src, lay, dst, n, regs);
 }
@@ -1848,6 +2441,8 @@ static void load_noalloc(void) {
     real_cmd_end_rp = (PFN_vkCmdEndRenderPass)dlsym(loader, "vkCmdEndRenderPass");
     real_cmd_copy_image = (PFN_vkCmdCopyImage)dlsym(loader, "vkCmdCopyImage");
     real_cmd_copy_image_to_buffer = (PFN_vkCmdCopyImageToBuffer)dlsym(loader, "vkCmdCopyImageToBuffer");
+    real_destroy_shader_module = (PFN_vkDestroyShaderModule)dlsym(loader, "vkDestroyShaderModule");
+    real_create_render_pass = (PFN_vkCreateRenderPass)dlsym(loader, "vkCreateRenderPass");
     real_bind_buffer = (PFN_vkBindBufferMemory)dlsym(loader, "vkBindBufferMemory");
     real_map_memory = (PFN_vkMapMemory)dlsym(loader, "vkMapMemory");
     real_unmap_memory = (PFN_vkUnmapMemory)dlsym(loader, "vkUnmapMemory");
@@ -1944,6 +2539,8 @@ static void *wrapped(const char *name) {
     if (diag_on > 0 && real_cmd_end_rp && !strcmp(name, "vkCmdEndRenderPass")) return (void *)guest_vkCmdEndRenderPass_bs;
     if (diag_on > 0 && real_cmd_copy_image && !strcmp(name, "vkCmdCopyImage")) return (void *)guest_vkCmdCopyImage_bs;
     if (diag_on > 0 && real_cmd_copy_image_to_buffer && !strcmp(name, "vkCmdCopyImageToBuffer")) return (void *)guest_vkCmdCopyImageToBuffer_bs;
+    if (real_destroy_shader_module && !strcmp(name, "vkDestroyShaderModule")) return (void *)guest_vkDestroyShaderModule_bs;
+    if (diag_on > 0 && real_create_render_pass && !strcmp(name, "vkCreateRenderPass")) return (void *)guest_vkCreateRenderPass_bs;
 #define NA_W(f) if (!strcmp(name, #f)) return na_real_##f ? (void *)na_##f : NULL;
     NA_CREATE(NA_W) NA_DESTROY(NA_W) NA_DESTROY_SELF(NA_W)
 #undef NA_W

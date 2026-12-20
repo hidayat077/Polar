@@ -108,6 +108,8 @@ DM_GRAPHICS_SIZE	developer	Game			text			both
 DM_GUEST_BASE	developer	Diagnostics			text			both							
 DM_GUEST_SPAWN_TEST	developer	Diagnostics			text			both							
 DM_GUEST_VK_DIAG	developer	Diagnostics			text			both							
+DM_GUEST_VK_DUAL_SRC	developer	Diagnostics			text			both							
+DM_GUEST_VK_FIX_MATRIX	developer	Diagnostics			text			both							
 DM_GUEST_VK_FIX_STRIDES	developer	Diagnostics			text			both							
 DM_HID_LOG	developer	Diagnostics			text			both							
 DM_HID_MAP	internal	Input			text			both						Mac or iOS only	
