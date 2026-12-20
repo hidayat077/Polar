@@ -1,10 +1,10 @@
 # Game profile of Luigi's Mansion 2 HD (Switch, base game v0 = 1.0.0), SDK 16.2.4.
 # Format: see dm/games/README.md
-# Tantalus Media's engine on NVN (main imports nvnBootstrapLoader, nothing of Vulkan, EGL or OpenGL), Wwise sound, NPLN online.
+# Next Level Games' engine (the remaster is Tantalus Media's) on NVN (main imports nvnBootstrapLoader, nothing of Vulkan, EGL or OpenGL), Wwise sound, NPLN online.
 # main is a 32-bit ARM program (main.npdm META +0xc bit 0 clear; its dynamic entries are ELF32-sized): `arch 32` has
 # scripts/pack_android.py translate it with arm32_xlate instead of rewriting it, as Ni no Kuni Wrath of the White Witch's
-# profile does. The survey (dm/tools/nso_syms.py) still reads only ELF64 dynamic entries. README.md beside this file.
-# The RomFS is the engine's own archive format: '<name>.dict' indexes zlib chunks in '<name>.data', as Luigi's Mansion 3's.
+# profile does. dm/tools/nso_syms.py reads ELF32 and ELF64 dynamic entries. README.md beside this file.
+# The RomFS is the engine's own archive format, revision 1: '<name>.dict' indexes the chunks of '<name>.data' (shader_split.py nlg1_shaders).
 
 # ---- Identity ----
 title_id	010048701995E000
@@ -26,7 +26,8 @@ shader_versions	v0
 
 # ---- Graphics ----
 # NVN: main imports nvnBootstrapLoader; the sdk holds NintendoSDK_NVN 16.2.4.
-# No shader tables yet: the shaders are inside the .data archives, which have not been split.
+# 985 HSOG stages (491 vertex/pixel pairs, 3 geometry shaders) in materials/material_new.dict, read by shader_split.py.
+shader_groups	/=romfs
 shader_note	Luigi's Mansion 2 HD shaders
 
 # ---- Files ----

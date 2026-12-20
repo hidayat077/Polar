@@ -1,6 +1,6 @@
 # Luigi's Mansion 2 HD (`010048701995E000`)
 
-Base game v0 (1.0.0; no update), SDK 16.2.4. Tantalus Media's engine, rendering with **NVN** (`nvnBootstrapLoader`), Wwise sound and NPLN online. Modules `main`, `subsdk0` (GLSLC), `subsdk1` (multimedia) and `sdk`; `rtld` is replaced by the host. `main` is a **32-bit ARM program**, so the profile sets `arch 32`: on Android the modules are translated ahead of time to AArch64 (as Ni no Kuni Wrath of the White Witch's are). The survey cannot read them.
+Base game v0 (1.0.0; no update), SDK 16.2.4. Next Level Games' engine, rendering with **NVN** (`nvnBootstrapLoader`), Wwise sound and NPLN online; the remaster is Tantalus Media's. Modules `main`, `subsdk0` (GLSLC), `subsdk1` (multimedia) and `sdk`; `rtld` is replaced by the host. `main` is a **32-bit ARM program**, so the profile sets `arch 32`: on Android the modules are translated ahead of time to AArch64 (as Ni no Kuni Wrath of the White Witch's are).
 
 **Status (current): provisional profile.** Written from an in-place survey of the `.nup` (nothing extracted), with its memory keys guessed by rule, not measured. It has not been booted anywhere.
 
@@ -15,7 +15,8 @@ Base game v0 (1.0.0; no update), SDK 16.2.4. Tantalus Media's engine, rendering 
 - **Network.** `main` carries NPLN (`NintendoSDK_NPLN-1_19_0`, with its Google APIs, gRPC, OpenSSL, WebRTC and ngtcp2 builds) and imports `nn::socket` (35), `nn::ldn` (22), `nn::account` (17), `nn::nifm` (8), `nn::ssl` (4) and `nn::friends` (3).
 - **Sound.** Wwise (`main`'s bank strings, 338 `.bnk` and 1,038 `.wem`), output through `nn::audio` (22 imports).
 - **RomFS.** 2,964 files, 6.51 GB. `art/` is 2,935 files (6.06 GiB): 766 `.data` + `.dict` pairs (5,029 MiB of `.data`), `.wem` (596 MiB), `.bnk` (363 MiB), 24 `.mp4` (89 MiB); also `materials/material_new.data` (8.2 MiB), 25 `.config` files in `gameplayconfigfiles/`, `ini/buildinfo.ini` (CL 128620, built 2024-03-01) and `filemap.txt`, which lists every RomFS path.
-- **Archives.** The engine's own: `<name>.dict` indexes the chunks of `<name>.data`, the scheme Luigi's Mansion 3's profile describes.
+- **Archives.** Next Level Games' own, beside the Wwise banks: `materials/material_new.dict` and the `art/` pairs are **revision 1** (the header starts `58 24 f3 a9 01 01`), not the revision 4 of Luigi's Mansion 3's that `nlg_dict` was written for. Each bundle/variant names its entry table by chunk, and the material records hold the programs' code and controls.
+- **Shaders.** `materials/material_new.dict` indexes 491 programs in `material_new.data`, each an **HSOG** chunk (a 128-byte header, all code areas, then their control sections in matching order). `shader_split.py` reads them (`nlg1_shaders`, `nlg_hsog`, ported from upstream's revision-1 reader): **985 stages**, 491 vertex/pixel pairs and 3 geometry shaders. Upstream's GLSLC boot probe captured no run-time compilations, so the archive holds them all. The Android shader library was built from the split (985 shaders, 1,077 modules, every one valid for `spirv-val --target-env vulkan1.3`, 7.4 MB).
 
 ## What is guessed
 
@@ -25,13 +26,14 @@ Base game v0 (1.0.0; no update), SDK 16.2.4. Tantalus Media's engine, rendering 
 | No `mem_used` | the modules without bss are about 51 MB; whether the rewrite's patch areas go over the default 64 MB was not computed |
 | `modules main subsdk0 subsdk1 sdk` | the host's hooks and the imports: `main` takes GLSLC and movie functions the host does not supply |
 | `zip_store`, `romfs_marker` | the rule (big or compressed file types; `filemap.txt` at the root) |
-| No `pad_layout`, no `op_mode` | no file decides either: the default 2D layout, docked |
-| No `shader_groups`, no shader tables | the shaders are inside the `.data` archives, which have not been scanned or split |
+| No `pad_layout`, no `op_mode` | no file decides either: the default 2D layout, docked (upstream's verified profile sets `pad_layout full`) |
+| `shader_groups /=romfs` | one group: all the shaders are in `materials/material_new.dict` (upstream names its group `root`) |
+| No `fps_target`, no `present_interval` | upstream's verified profile sets `fps_target 60` and `present_interval display` (the game asks for interval 2); neither was checked on Android here |
 
 ## Open
 
 - **32-bit ARM.** The AOT translation path (`arch 32`, `arm32_xlate` + `hle_arm32.c`) has not been run on these modules: whether the Tantalus engine's ARM/Thumb code translates and runs was not tried. The survey tools cannot read them.
 - Not booted anywhere. The run-time keys (`render_cond`, `tex_flush_upload`, `tex_dirty_upload`, `core_preempt`, `present_interval`, …) keep their defaults.
-- The shaders: which archive holds them, and how many, is not known. `main` imports GLSLC, so some may be compiled at run time.
+- The shader library is built but not played: no frame of the game has drawn with it (the 985 stages all translate and validate, which is not that they are the right programs for every draw).
 - Online play (NPLN, `nn::ldn`) and the movie player (`subsdk1`) were not tried.
 - No readiness rows (`readiness.tsv`): the game is not marked as supported on Android, and it is not in `nxGames`.
