@@ -138,7 +138,7 @@ int main(void) {
         for fn, ptr in (('vkCmdBeginRenderPass', 'real_cmd_begin_rp'), ('vkCmdEndRenderPass', 'real_cmd_end_rp'),
                         ('vkCmdCopyImage', 'real_cmd_copy_image'), ('vkCmdCopyImageToBuffer', 'real_cmd_copy_image_to_buffer')):
             self.assertIn(f'GUEST_BIGSTACK(guest_{fn})', src)
-            self.assertIn(f'if (diag_on > 0 && {ptr} && !strcmp(name, "{fn}")) return (void *)guest_{fn}_bs;', body)
+            self.assertIn(f'if ((diag_on > 0 || split_inpass_on) && {ptr} && !strcmp(name, "{fn}")) return (void *)guest_{fn}_bs;', body)
 
     def test_matrix_and_dual_src_wiring(self):
         # Batch 2: matrix layout and dual-source toggles, chained SPIR-V passes, and module table.
@@ -176,7 +176,7 @@ int main(void) {
         self.assertIn('GUEST_BIGSTACK(guest_vkCreateRenderPass)', src)
         body = src[src.index('static void *wrapped(const char *name) {'):]
         body = body[:body.index('\n}\n')]
-        self.assertIn('if (diag_on > 0 && real_create_render_pass && !strcmp(name, "vkCreateRenderPass")) return (void *)guest_vkCreateRenderPass_bs;', body)
+        self.assertIn('if ((split_inpass_on || diag_on > 0) && real_create_render_pass && !strcmp(name, "vkCreateRenderPass")) return (void *)guest_vkCreateRenderPass_bs;', body)
         self.assertLess(body.index('real_create_render_pass'), body.index('NA_CREATE(NA_W)'))
         sw = src[src.index('static int swap_window('):]
         sw = sw[:sw.index('\n}\n')]
@@ -187,6 +187,115 @@ int main(void) {
         self.assertIn('uint32_t floor', rc)
         self.assertIn('ci->minImageCount <= floor', rc)
         self.assertIn('if (want < floor) want = floor;', rc)
+
+    def test_split_inpass_env_and_title_gating(self):
+        # DM_GUEST_VK_SPLIT_INPASS_RP defaults on only for Galaxy and can be forced/disabled by env.
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        op = src[src.index('static void open_loader(void) {'):]
+        op = op[:op.index('\n}\n')]
+        self.assertIn('getenv("DM_GUEST_VK_SPLIT_INPASS_RP")', op)
+        self.assertIn('DM_GAME_PROGRAM_ID == 0x010099C022B96000ull', op)
+        self.assertIn('split_inpass_on = (atoi(sp_env) != 0);', op)
+        self.assertIn('diag_get_mem_props = (PFN_vkGetPhysicalDeviceMemoryProperties)dlsym', op)
+
+    def test_split_wrapper_wiring_and_bigstack(self):
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        body = src[src.index('static void *wrapped(const char *name) {'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('if (split_inpass_on) {', body)
+        self.assertIn('GUEST_BIGSTACK(call_end_rp)', src)
+        self.assertNotIn('GUEST_BIGSTACK(guest_vkCmdPipelineBarrier)', src)
+        for fn in ('vkCmdCopyBuffer', 'vkCmdUpdateBuffer', 'vkCmdFillBuffer'):
+            self.assertIn(f'GUEST_BIGSTACK(guest_{fn})', src)
+            self.assertIn(f'!strcmp(name, "{fn}")', body)
+        for fn in ('vkCmdDraw', 'vkCmdDrawIndexed', 'vkCmdDrawIndirect', 'vkCmdDrawIndexedIndirect',
+                   'vkCmdClearAttachments', 'vkCmdNextSubpass', 'vkCmdExecuteCommands',
+                   'vkCmdBeginQuery', 'vkCmdEndQuery', 'vkCmdResetQueryPool', 'vkCmdCopyQueryPoolResults',
+                   'vkCmdSetEvent', 'vkCmdResetEvent', 'vkCmdDispatch', 'vkCmdDispatchIndirect', 'vkCmdDispatchBase',
+                   'vkCmdClearColorImage', 'vkCmdClearDepthStencilImage', 'vkCmdResolveImage',
+                   'vkBeginCommandBuffer', 'vkEndCommandBuffer', 'vkResetCommandBuffer'):
+            self.assertIn(f'GUEST_BIGSTACK(guest_{fn})', src)
+            self.assertIn(f'!strcmp(name, "{fn}")', body)
+
+    def test_render_pass_twins_and_cleanup(self):
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        rp = src[src.index('static VkResult guest_vkCreateRenderPass('):]
+        rp = rp[:rp.index('\n}\n')]
+        self.assertIn('real_create_render_pass(d, ci, NULL, out)', rp)
+        self.assertIn('rp_record(*out, d, ci)', rp)
+        dr = src[src.index('static void guest_vkDestroyRenderPass('):]
+        dr = dr[:dr.index('\n}\n')]
+        self.assertIn('real_destroy_render_pass(d, rp, NULL)', dr)
+        self.assertIn('GUEST_BIGSTACK(guest_vkDestroyRenderPass)', src)
+        body = src[src.index('static void *wrapped(const char *name) {'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('if ((split_inpass_on || diag_on > 0) && real_destroy_render_pass && !strcmp(name, "vkDestroyRenderPass")) return (void *)guest_vkDestroyRenderPass_bs;', body)
+        self.assertLess(body.index('real_destroy_render_pass'), body.index('NA_DESTROY(NA_W)'))
+        ent = src[src.index('static void guest_vkCmdEndRenderPass('):]
+        ent = ent[:ent.index('\n}\n')]
+        self.assertIn('if (was_cut) return;', ent)
+        self.assertIn('real_cmd_end_rp(cb);', ent)
+        twin = src[src.index('static int rp_ensure_twins('):]
+        twin = twin[:twin.index('\n}\n')]
+        self.assertIn('VK_ATTACHMENT_LOAD_OP_LOAD', twin)
+        self.assertIn('VK_ATTACHMENT_STORE_OP_STORE', twin)
+        self.assertIn('att[i].initialLayout = snap.att[i].finalLayout;', twin)
+        self.assertIn('real_create_render_pass(dev, &tci, NULL,', twin)
+        self.assertIn('if (need_b && !have_b)', twin)
+        res = src[src.index('static void resume_if_cut(VkCommandBuffer cb) {'):]
+        res = res[:res.index('\n}\n')]
+        self.assertIn('real_cmd_begin_rp(cb, &bi,', res)
+        self.assertIn('resume_rp', res)
+        tr = src[src.index('static void tr_vkDestroyCommandPool('):]
+        tr = tr[:tr.index('\n}\n')]
+        self.assertIn('cb_tab[i].state = 2', tr)
+
+    def test_split_command_classification(self):
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        for fn in ('vkCmdCopyImage', 'vkCmdCopyImageToBuffer', 'vkCmdCopyBufferToImage', 'vkCmdBlitImage',
+                   'vkCmdCopyBuffer', 'vkCmdUpdateBuffer', 'vkCmdFillBuffer', 'vkCmdClearColorImage',
+                   'vkCmdClearDepthStencilImage', 'vkCmdResolveImage', 'vkCmdResetQueryPool',
+                   'vkCmdCopyQueryPoolResults', 'vkCmdSetEvent', 'vkCmdResetEvent', 'vkCmdDispatch',
+                   'vkCmdDispatchIndirect', 'vkCmdDispatchBase', 'vkCmdPipelineBarrier'):
+            body = src[src.index(f'guest_{fn}('):]
+            body = body[:body.index('\n}\n')]
+            self.assertIn(f'split_cut(cb, "{fn}")', body)
+        for fn in ('vkCmdDraw', 'vkCmdDrawIndexed', 'vkCmdDrawIndirect', 'vkCmdDrawIndexedIndirect',
+                   'vkCmdClearAttachments', 'vkCmdNextSubpass', 'vkCmdExecuteCommands',
+                   'vkCmdBeginQuery', 'vkCmdEndQuery'):
+            body = src[src.index(f'guest_{fn}('):]
+            body = body[:body.index('\n}\n')]
+            self.assertIn('resume_if_cut(cb)', body)
+        c2i = src[src.index('static void guest_vkCmdCopyBufferToImage('):]
+        c2i = c2i[:c2i.index('\n}\n')]
+        self.assertLess(c2i.index('split_cut(cb, "vkCmdCopyBufferToImage")'), c2i.index('bc_stage_copy'))
+        self.assertIn('guest diag: vkCmdPipelineBarrier inside render pass', src)
+
+    def test_diag_inpass_and_vertex_capture(self):
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        self.assertIn('static void diag_dump_int_spv(', src)
+        self.assertIn('seen_int_spv[16]', src)
+        self.assertIn('"%s/int_%016llx.spv"', src)
+        self.assertIn('shaderUniformBufferArrayDynamicIndexing', src)
+        self.assertIn('guest diag: vkCmdCopyBuffer inside render pass', src)
+        self.assertIn('guest diag: vkCmdUpdateBuffer inside render pass', src)
+        self.assertIn('guest diag: vkCmdFillBuffer inside render pass', src)
+        body = src[src.index('static void *wrapped(const char *name) {'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('if (diag_on > 0 && real_alloc_mem && !strcmp(name, "vkAllocateMemory")) return (void *)guest_vkAllocateMemory_bs;', body)
+        self.assertIn('if (diag_on > 0 && real_flush_mem && !strcmp(name, "vkFlushMappedMemoryRanges")) return (void *)guest_vkFlushMappedMemoryRanges_bs;', body)
+        am = src[src.index('static VkResult guest_vkAllocateMemory('):]
+        am = am[:am.index('\n}\n')]
+        self.assertIn('real_alloc_mem(d, ai, NULL, out)', am)
+        self.assertIn('diag_get_mem_props(last_physical, &mp)', am)
+        fm = src[src.index('static VkResult guest_vkFlushMappedMemoryRanges('):]
+        fm = fm[:fm.index('\n}\n')]
+        self.assertIn('real_flush_mem ? real_flush_mem(d, n, ranges)', fm)
 
 
 if __name__ == '__main__':

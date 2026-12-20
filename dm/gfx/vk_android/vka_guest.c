@@ -19,27 +19,38 @@ static PFN_vkCreateGraphicsPipelines compile_pipelines __attribute__((used));  /
 static int fix_strides_on = 1;
 static int fix_matrix_mode = 1;
 static int dual_src_on = 1;
+static int split_inpass_on;
 
 // DM_GUEST_VK_DIAG=1: one-shot deduplicated render diagnostics; =2 also dumps the first 64 post-ArrayStride-fix SPIR-V modules.
 static int diag_on;
 static PFN_vkGetPhysicalDeviceFeatures diag_get_feats;
 static PFN_vkGetPhysicalDeviceProperties diag_get_props;
 static PFN_vkGetPhysicalDeviceFormatProperties diag_get_fmt_props;
+static PFN_vkGetPhysicalDeviceMemoryProperties diag_get_mem_props;
 static pthread_mutex_t diag_mu = PTHREAD_MUTEX_INITIALIZER;
 static VkFormat seen_vfmt[128]; static unsigned seen_vfmt_n;
-static VkFormat seen_int_vfmt[64]; static unsigned seen_int_vfmt_n;
+static uint64_t seen_int_vs[32]; static unsigned seen_int_vs_n;
 typedef struct { VkPrimitiveTopology topo; VkBool32 restart; VkShaderStageFlags stages; } diag_ia_t;
 static diag_ia_t seen_ia[64]; static unsigned seen_ia_n;
 static struct { VkCommandBuffer cb; int in_rp; VkRenderPass rp; } diag_rp[64];
 static uint64_t seen_spv[64]; static unsigned seen_spv_n;
+static uint64_t seen_int_spv[16]; static unsigned seen_int_spv_n;
 static uint32_t diag_max_vb_bindings, diag_max_vb_attrs, diag_max_vb_stride, diag_max_attr_offset;
 static _Atomic unsigned in_rp_copies;
+static _Atomic unsigned in_rp_barriers;
+static _Atomic unsigned in_rp_buf_cmds;
+static _Atomic unsigned split_cuts, split_resumes, split_skips;
+static _Atomic unsigned diag_flushes;
+static _Atomic uint32_t diag_seen_mem_types;
 static _Atomic unsigned diag_bc_shim_events;
 static _Atomic unsigned diag_bad_vi;
 static _Atomic unsigned diag_src1_unwritten;
 static _Atomic unsigned diag_copy_img_details;
 static _Atomic unsigned diag_num_mismatch;
 static VkPhysicalDevice last_physical; static VkDevice last_device;
+
+static void split_cut(VkCommandBuffer cb, const char *why);
+static void resume_if_cut(VkCommandBuffer cb);
 
 static int diag_is_src1(VkBlendFactor f) { return f >= VK_BLEND_FACTOR_SRC1_COLOR && f <= VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA; }
 
@@ -419,6 +430,48 @@ static void diag_dump_spv(const void *code, size_t bytes) {
         if (n <= 4 || n == 64) VLOG("guest diag: dumped SPIR-V %u/64 %s (%lu bytes)", n, path, (unsigned long)bytes);
     }
 }
+static void diag_dump_int_spv(const void *code, size_t bytes) {
+    if (diag_on < 2 || !code || bytes < 20) return;
+    const char *tmp = getenv("DM_TEMP");
+    if (!tmp || !*tmp) return;
+    const uint8_t *p = code;
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < bytes; i++) { h ^= p[i]; h *= 1099511628211ull; }
+    int slot = -1, cap = 0;
+    pthread_mutex_lock(&diag_mu);
+    unsigned i = 0;
+    while (i < seen_int_spv_n && seen_int_spv[i] != h) i++;
+    if (i < seen_int_spv_n) slot = -2;
+    else if (seen_int_spv_n < 16) { slot = (int)seen_int_spv_n; seen_int_spv[seen_int_spv_n++] = h; }
+    else cap = 1;
+    pthread_mutex_unlock(&diag_mu);
+    if (slot == -2) return;
+    if (cap) {
+        static _Atomic int cap_told;
+        if (atomic_exchange(&cap_told, 1) == 0) VLOG("guest diag: integer SPIR-V dump cap 16 reached");
+        return;
+    }
+    char dir[512], path[640];
+    snprintf(dir, sizeof dir, "%s/guest_spv", tmp);
+    static _Atomic int mk_told;
+    if (atomic_exchange(&mk_told, 1) == 0) {
+        if (mkdir(dir, 0755) != 0 && errno != EEXIST) VLOG("guest diag: mkdir %s: %s", dir, strerror(errno));
+    }
+    snprintf(path, sizeof path, "%s/int_%016llx.spv", dir, (unsigned long long)h);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        static _Atomic int fail_told;
+        if (atomic_exchange(&fail_told, 1) == 0) VLOG("guest diag: cannot write %s: %s", path, strerror(errno));
+        return;
+    }
+    size_t wr = fwrite(code, 1, bytes, f);
+    fclose(f);
+    if (wr == bytes) {
+        static _Atomic unsigned dumped;
+        unsigned n = atomic_fetch_add(&dumped, 1) + 1;
+        if (n <= 4 || n == 16) VLOG("guest diag: dumped integer vertex SPIR-V %u/16 %s (%lu bytes)", n, path, (unsigned long)bytes);
+    }
+}
 static void diag_pipeline(const VkGraphicsPipelineCreateInfo *ci) {
     if (!diag_on || !ci) return;
     const VkPipelineVertexInputStateCreateInfo *vi = ci->pVertexInputState;
@@ -463,25 +516,28 @@ static void diag_pipeline(const VkGraphicsPipelineCreateInfo *ci) {
         int has_int = 0;
         for (uint32_t i = 0; i < vi->vertexAttributeDescriptionCount; i++)
             if (diag_fmt_is_int(vi->pVertexAttributeDescriptions[i].format)) { has_int = 1; break; }
-        if (has_int) {
-            for (uint32_t i = 0; i < vi->vertexAttributeDescriptionCount; i++) {
-                const VkVertexInputAttributeDescription *at = &vi->pVertexAttributeDescriptions[i];
-                if (!diag_fmt_is_int(at->format)) continue;
-                int newly = 0;
-                pthread_mutex_lock(&diag_mu);
-                unsigned j = 0;
-                while (j < seen_int_vfmt_n && seen_int_vfmt[j] != at->format) j++;
-                if (j == seen_int_vfmt_n && seen_int_vfmt_n < 64) { seen_int_vfmt[seen_int_vfmt_n++] = at->format; newly = 1; }
-                pthread_mutex_unlock(&diag_mu);
-                if (!newly) continue;
-                uint8_t vtypes[32]; memset(vtypes, 0, sizeof vtypes); int have_vs = 0;
-                for (uint32_t s = 0; s < ci->stageCount; s++) {
-                    if (!(ci->pStages[s].stage & VK_SHADER_STAGE_VERTEX_BIT)) continue;
-                    have_vs = mod_get_info((uint64_t)(uintptr_t)ci->pStages[s].module, NULL, NULL, NULL, NULL, vtypes);
-                    break;
-                }
-                VLOG("guest diag: int vertex format %d pipeline (attrs %u binds %u vertex_meta=%d)", (int)at->format,
-                     vi->vertexAttributeDescriptionCount, vi->vertexBindingDescriptionCount, have_vs);
+        VkShaderModule vs_mod = VK_NULL_HANDLE;
+        uint8_t vtypes[32]; memset(vtypes, 0, sizeof vtypes); int have_vs = 0;
+        for (uint32_t s = 0; s < ci->stageCount; s++) {
+            if (!(ci->pStages[s].stage & VK_SHADER_STAGE_VERTEX_BIT)) continue;
+            vs_mod = ci->pStages[s].module;
+            have_vs = mod_get_info((uint64_t)(uintptr_t)vs_mod, NULL, NULL, NULL, NULL, vtypes);
+            break;
+        }
+        int has_int_input = 0;
+        for (unsigned i = 0; i < 32; i++) if (vtypes[i] == 2 || vtypes[i] == 3) { has_int_input = 1; break; }
+        if (has_int || has_int_input) {
+            int newly = 0, log_it = 0;
+            pthread_mutex_lock(&diag_mu);
+            uint64_t vkey = (uint64_t)(uintptr_t)vs_mod;
+            unsigned j = 0;
+            while (j < seen_int_vs_n && seen_int_vs[j] != vkey) j++;
+            if (j == seen_int_vs_n && seen_int_vs_n < 32) { seen_int_vs[seen_int_vs_n++] = vkey; newly = 1; }
+            log_it = newly && seen_int_vs_n <= 16;
+            pthread_mutex_unlock(&diag_mu);
+            if (log_it) {
+                VLOG("guest diag: int vertex pipeline vertex_module %p (attrs %u binds %u vertex_meta=%d)",
+                     (void *)(uintptr_t)vs_mod, vi->vertexAttributeDescriptionCount, vi->vertexBindingDescriptionCount, have_vs);
                 for (uint32_t a = 0; a < vi->vertexAttributeDescriptionCount; a++) {
                     const VkVertexInputAttributeDescription *a2 = &vi->pVertexAttributeDescriptions[a];
                     int fmt_int = diag_fmt_is_int(a2->format);
@@ -553,6 +609,55 @@ static void diag_pipeline(const VkGraphicsPipelineCreateInfo *ci) {
         }
     }
 }
+
+// Per-command-buffer state for the lazy in-pass render-pass split (DM_GUEST_VK_SPLIT_INPASS_RP).
+enum { CB_TAB_N = 256 };
+typedef struct {
+    uint64_t cb;
+    uint8_t state;                 // 0 empty, 1 live, 2 tombstone
+    VkCommandPool pool;
+    uint8_t active, cut, split_ok, subpass, subpassCount, query_depth;
+    uint8_t sc[8];                 // VkSubpassContents per subpass
+    VkRenderPass rp, begin_rp, resume_rp;
+    VkFramebuffer fb;
+    VkRect2D area;
+} cb_rp_t;
+static cb_rp_t cb_tab[CB_TAB_N];
+static pthread_mutex_t cb_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned cb_slot(uint64_t k) { return (unsigned)((k * 11400714819323198485ull) >> 56) & (CB_TAB_N - 1); }
+static cb_rp_t *cb_find_locked(uint64_t k) {
+    if (!k) return NULL;
+    unsigned i = cb_slot(k);
+    for (unsigned n = 0; n < CB_TAB_N; n++, i = (i + 1) & (CB_TAB_N - 1)) {
+        cb_rp_t *e = &cb_tab[i];
+        if (e->state == 0) return NULL;
+        if (e->state == 1 && e->cb == k) return e;
+    }
+    return NULL;
+}
+static cb_rp_t *cb_get_locked(uint64_t k) {
+    if (!k) return NULL;
+    unsigned i = cb_slot(k), first_tomb = CB_TAB_N;
+    for (unsigned n = 0; n < CB_TAB_N; n++, i = (i + 1) & (CB_TAB_N - 1)) {
+        cb_rp_t *e = &cb_tab[i];
+        if (e->state == 0) {
+            unsigned dst = first_tomb != CB_TAB_N ? first_tomb : i;
+            cb_rp_t *ne = &cb_tab[dst];
+            memset(ne, 0, sizeof *ne); ne->cb = k; ne->state = 1;
+            return ne;
+        }
+        if (e->state == 2) { if (first_tomb == CB_TAB_N) first_tomb = i; continue; }
+        if (e->cb == k) return e;
+    }
+    if (first_tomb != CB_TAB_N) {
+        cb_rp_t *ne = &cb_tab[first_tomb];
+        memset(ne, 0, sizeof *ne); ne->cb = k; ne->state = 1;
+        return ne;
+    }
+    return NULL;
+}
+static void cb_remove_locked(uint64_t k) { cb_rp_t *e = cb_find_locked(k); if (e) e->state = 2; }
+static void cb_clear_pass_locked(cb_rp_t *e) { if (!e) return; e->active = 0; e->cut = 0; e->query_depth = 0; }
 
 // KH2 draws on a 72 KiB nn::os fiber. A cold Android pipeline compile may use
 // more stack than the entire fiber. All six Vulkan arguments are in x0-x5;
@@ -741,6 +846,23 @@ static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateIn
             }
         } else if (exec_model == 0 && diag_on > 0) {
             spv_vertex_input_types(mw, mnw, vin_type);
+            int has_int_in = 0;
+            for (unsigned i = 0; i < 32; i++) if (vin_type[i] == 2 || vin_type[i] == 3) { has_int_in = 1; break; }
+            if (has_int_in) {
+                static _Atomic unsigned logged_int_vs;
+                unsigned k = atomic_fetch_add(&logged_int_vs, 1) + 1;
+                if (k <= 16) {
+                    char locs[384]; size_t off = 0; locs[0] = 0;
+                    for (unsigned i = 0; i < 32; i++) {
+                        if (vin_type[i] != 2 && vin_type[i] != 3) continue;
+                        int w = snprintf(locs + off, sizeof locs - off, "%sloc%u=%s", off ? " " : "", i, diag_vtype_name(vin_type[i]));
+                        if (w < 0 || (size_t)w >= sizeof locs - off) break;
+                        off += (size_t)w;
+                    }
+                    VLOG("guest diag: integer-input vertex shader (%zu bytes): %s", (size_t)use->codeSize, locs);
+                }
+                if (diag_on >= 2) diag_dump_int_spv(use->pCode, use->codeSize);
+            }
         }
     }
     if (diag_on >= 2 && use && use->pCode && use->codeSize >= 20) diag_dump_spv(use->pCode, use->codeSize);
@@ -821,10 +943,12 @@ static VkResult fp_vkCreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *
             int have_sup = 0;
             if (diag_get_feats) { diag_get_feats(p, &sup); have_sup = 1; }
 #define DF(f) (unsigned)(rp->f), (unsigned)(have_sup ? sup.f : 0)
-            VLOG("guest diag: features req/sup geom %u/%u dualSrc %u/%u indep %u/%u fullDraw %u/%u depthClamp %u/%u depthBiasClamp %u/%u fillNonSolid %u/%u largePts %u/%u wideLines %u/%u multiVP %u/%u logicOp %u/%u clipDist %u/%u fragStores %u/%u vtxStores %u/%u%s",
+            VLOG("guest diag: features req/sup geom %u/%u dualSrc %u/%u indep %u/%u fullDraw %u/%u depthClamp %u/%u depthBiasClamp %u/%u fillNonSolid %u/%u largePts %u/%u wideLines %u/%u multiVP %u/%u logicOp %u/%u clipDist %u/%u fragStores %u/%u vtxStores %u/%u dynUBO %u/%u dynSSBO %u/%u dynSamp %u/%u%s",
                  DF(geometryShader), DF(dualSrcBlend), DF(independentBlend), DF(fullDrawIndexUint32), DF(depthClamp), DF(depthBiasClamp),
                  DF(fillModeNonSolid), DF(largePoints), DF(wideLines), DF(multiViewport), DF(logicOp), DF(shaderClipDistance),
-                 DF(fragmentStoresAndAtomics), DF(vertexPipelineStoresAndAtomics), have_sup ? "" : " (supported query unavailable)");
+                 DF(fragmentStoresAndAtomics), DF(vertexPipelineStoresAndAtomics),
+                 DF(shaderUniformBufferArrayDynamicIndexing), DF(shaderStorageBufferArrayDynamicIndexing),
+                 DF(shaderSampledImageArrayDynamicIndexing), have_sup ? "" : " (supported query unavailable)");
 #undef DF
             if (have_sup) {
                 const VkBool32 *rq = (const VkBool32 *)&req, *sp = (const VkBool32 *)&sup;
@@ -888,12 +1012,18 @@ static void open_loader(void) {
     const char *ds_env = getenv("DM_GUEST_VK_DUAL_SRC");
     dual_src_on = (!ds_env || !*ds_env || atoi(ds_env) != 0);
     if (!dual_src_on) VLOG("guest vkCreateShaderModule: DM_GUEST_VK_DUAL_SRC=0 (disabled)");
+    split_inpass_on = (DM_GAME_PROGRAM_ID == 0x010099C022B96000ull) ? 1 : 0;
+    const char *sp_env = getenv("DM_GUEST_VK_SPLIT_INPASS_RP");
+    if (sp_env && *sp_env) split_inpass_on = (atoi(sp_env) != 0);
+    if (split_inpass_on || (sp_env && *sp_env))
+        VLOG("guest vk: DM_GUEST_VK_SPLIT_INPASS_RP=%d (in-pass render pass split %s)", split_inpass_on, split_inpass_on ? "on" : "off");
     const char *diag_env = getenv("DM_GUEST_VK_DIAG");
     diag_on = diag_env ? atoi(diag_env) : 0;
     if (diag_on > 0) VLOG("guest vk diag: DM_GUEST_VK_DIAG=%d", diag_on);
     diag_get_feats = (PFN_vkGetPhysicalDeviceFeatures)dlsym(loader, "vkGetPhysicalDeviceFeatures");
     diag_get_props = (PFN_vkGetPhysicalDeviceProperties)dlsym(loader, "vkGetPhysicalDeviceProperties");
     diag_get_fmt_props = (PFN_vkGetPhysicalDeviceFormatProperties)dlsym(loader, "vkGetPhysicalDeviceFormatProperties");
+    diag_get_mem_props = (PFN_vkGetPhysicalDeviceMemoryProperties)dlsym(loader, "vkGetPhysicalDeviceMemoryProperties");
     gipa = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
     create_instance = (PFN_vkCreateInstance)dlsym(loader, "vkCreateInstance");
     enumerate_extensions = (PFN_vkEnumerateInstanceExtensionProperties)dlsym(loader, "vkEnumerateInstanceExtensionProperties");
@@ -1865,19 +1995,50 @@ static VkResult tr_vkCreateCommandPool(VkDevice d, const VkCommandPoolCreateInfo
     return r;
 }
 static void tr_vkDestroyCommandPool(VkDevice d, VkCommandPool p, const VkAllocationCallbacks *a) {
-    (void)a; if (p) track_del((uint64_t)p); tr_destroy_pool(d, p, NULL);   // (its command buffers stay in the table: a later lookup of a freed one is ignored by the driver's reuse only)
+    (void)a;
+    if (p && split_inpass_on) {
+        pthread_mutex_lock(&cb_mu);
+        for (unsigned i = 0; i < CB_TAB_N; i++) if (cb_tab[i].state == 1 && cb_tab[i].pool == p) cb_tab[i].state = 2;
+        pthread_mutex_unlock(&cb_mu);
+    }
+    if (p) track_del((uint64_t)p);
+    tr_destroy_pool(d, p, NULL);   // (its command buffers stay in the table: a later lookup of a freed one is ignored by the driver's reuse only)
 }
 static VkResult tr_vkAllocateCommandBuffers(VkDevice d, const VkCommandBufferAllocateInfo *ai, VkCommandBuffer *out) {
     VkResult r = tr_alloc_cbs(d, ai, out);
-    if (r == VK_SUCCESS) for (uint32_t i = 0; i < ai->commandBufferCount; i++) track_put((uint64_t)(uintptr_t)out[i], 2);
+    if (r == VK_SUCCESS) {
+        for (uint32_t i = 0; i < ai->commandBufferCount; i++) track_put((uint64_t)(uintptr_t)out[i], 2);
+        if (split_inpass_on) {
+            pthread_mutex_lock(&cb_mu);
+            for (uint32_t i = 0; i < ai->commandBufferCount; i++) {
+                cb_rp_t *e = cb_get_locked((uint64_t)(uintptr_t)out[i]);
+                if (e) { cb_clear_pass_locked(e); e->pool = ai->commandPool; }
+            }
+            pthread_mutex_unlock(&cb_mu);
+        }
+    }
     return r;
 }
 static void tr_vkFreeCommandBuffers(VkDevice d, VkCommandPool p, uint32_t n, const VkCommandBuffer *cbs) {
     for (uint32_t i = 0; i < n; i++) if (cbs[i]) track_del((uint64_t)(uintptr_t)cbs[i]);
+    if (split_inpass_on) {
+        pthread_mutex_lock(&cb_mu);
+        for (uint32_t i = 0; i < n; i++) if (cbs[i]) cb_remove_locked((uint64_t)(uintptr_t)cbs[i]);
+        pthread_mutex_unlock(&cb_mu);
+    }
     tr_free_cbs(d, p, n, cbs);
 }
 static VkResult tr_vkResetCommandPool(VkDevice d, VkCommandPool p, VkCommandPoolResetFlags f) {
     int kind = track_get((uint64_t)p);
+    if (split_inpass_on) {
+        pthread_mutex_lock(&cb_mu);
+        if (kind == 1) {
+            for (unsigned i = 0; i < CB_TAB_N; i++) if (cb_tab[i].state == 1 && cb_tab[i].pool == p) cb_clear_pass_locked(&cb_tab[i]);
+        } else if (kind == 2) {
+            cb_clear_pass_locked(cb_find_locked((uint64_t)p));
+        }
+        pthread_mutex_unlock(&cb_mu);
+    }
     if (kind == 1) return tr_reset_pool(d, p, f);
     static int told[3];
     if (kind == 2) {
@@ -2277,6 +2438,27 @@ static PFN_vkCmdPipelineBarrier real_pipeline_barrier;
 static void guest_vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage, VkDependencyFlags flags,
                                        uint32_t nm, const VkMemoryBarrier *mb, uint32_t nb, const VkBufferMemoryBarrier *bb,
                                        uint32_t ni, const VkImageMemoryBarrier *ib) {
+    if (diag_on > 0) {
+        VkRenderPass active_rp = VK_NULL_HANDLE;
+        if (diag_rp_get(cb, &active_rp)) {
+            unsigned k = atomic_fetch_add(&in_rp_barriers, 1) + 1;
+            if (k <= 8 || k % 1024 == 0) {
+                int oldl = (ni && ib) ? (int)ib[0].oldLayout : -1;
+                int newl = (ni && ib) ? (int)ib[0].newLayout : -1;
+                VLOG("guest diag: vkCmdPipelineBarrier inside render pass #%u (cb %p nm %u nb %u ni %u src 0x%x dst 0x%x img %d->%d)",
+                     k, (void *)cb, nm, nb, ni, (unsigned)srcStage, (unsigned)dstStage, oldl, newl);
+            }
+        }
+    }
+    if (split_inpass_on) {
+        int bad = (nb > 0) ||
+                  (((srcStage | dstStage) & (VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                            VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)) != 0);
+        if (!bad && ni && ib) {
+            for (uint32_t k = 0; k < ni; k++) if (ib[k].oldLayout != ib[k].newLayout) { bad = 1; break; }
+        }
+        if (bad) split_cut(cb, "vkCmdPipelineBarrier");
+    }
     if (ni && ib && atomic_load_explicit(&bc_img_count, memory_order_acquire)) {
         pthread_mutex_lock(&bc_mu);
         for (uint32_t k = 0; k < ni; k++) {
@@ -2302,6 +2484,7 @@ static void guest_vkCmdBlitImage(VkCommandBuffer cb, VkImage src, VkImageLayout 
     if (guest_dump_images() && n) { static _Atomic unsigned nb; if (atomic_fetch_add(&nb, 1) < 48) VLOG("guest blit: %u regions filter%d src[%d,%d..%d,%d]mip%uL%u dst[%d,%d..%d,%d]mip%uL%u", n, (int)f,
         regs[0].srcOffsets[0].x, regs[0].srcOffsets[0].y, regs[0].srcOffsets[1].x, regs[0].srcOffsets[1].y, regs[0].srcSubresource.mipLevel, regs[0].srcSubresource.baseArrayLayer,
         regs[0].dstOffsets[0].x, regs[0].dstOffsets[0].y, regs[0].dstOffsets[1].x, regs[0].dstOffsets[1].y, regs[0].dstSubresource.mipLevel, regs[0].dstSubresource.baseArrayLayer); }
+    if (split_inpass_on) split_cut(cb, "vkCmdBlitImage");
     real_blit_image(cb, src, sl, dst, dl, n, regs, f);
 }
 GUEST_BIGSTACK(guest_vkCmdBlitImage)
@@ -2320,6 +2503,7 @@ static void guest_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkIma
             if (k <= 8) VLOG("guest diag: BC upload decompress path #%u (dst %p regions %u)", k, (void *)(uintptr_t)dst, n);
         }
     }
+    if (split_inpass_on) split_cut(cb, "vkCmdCopyBufferToImage");
     if (guest_dump_images()) { static _Atomic unsigned nc; unsigned k = atomic_fetch_add(&nc, 1); if (k < 320) for (uint32_t i = 0; i < n; i++) VLOG("guest upload %p: mip%u L%u+%u %ux%ux%u @%d,%d off0x%llx row%u h%u", (void *)dst,
         regs[i].imageSubresource.mipLevel, regs[i].imageSubresource.baseArrayLayer, regs[i].imageSubresource.layerCount, regs[i].imageExtent.width, regs[i].imageExtent.height, regs[i].imageExtent.depth,
         regs[i].imageOffset.x, regs[i].imageOffset.y, (unsigned long long)regs[i].bufferOffset, regs[i].bufferRowLength, regs[i].bufferImageHeight); }
@@ -2344,26 +2528,447 @@ static void guest_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkIma
 GUEST_BIGSTACK(guest_vkCmdCopyBufferToImage)
 static PFN_vkCmdBeginRenderPass real_cmd_begin_rp;
 static PFN_vkCmdEndRenderPass real_cmd_end_rp;
+static PFN_vkCmdNextSubpass real_cmd_next_subpass;
 static PFN_vkCmdCopyImage real_cmd_copy_image;
 static PFN_vkCmdCopyImageToBuffer real_cmd_copy_image_to_buffer;
 static PFN_vkCreateRenderPass real_create_render_pass;
+static PFN_vkDestroyRenderPass real_destroy_render_pass;
+static PFN_vkCmdCopyBuffer real_cmd_copy_buffer;
+static PFN_vkCmdUpdateBuffer real_cmd_update_buffer;
+static PFN_vkCmdFillBuffer real_cmd_fill_buffer;
+static PFN_vkCmdClearColorImage real_cmd_clear_color_image;
+static PFN_vkCmdClearDepthStencilImage real_cmd_clear_depth_image;
+static PFN_vkCmdResolveImage real_cmd_resolve_image;
+static PFN_vkCmdResetQueryPool real_cmd_reset_query_pool;
+static PFN_vkCmdCopyQueryPoolResults real_cmd_copy_query_pool_results;
+static PFN_vkCmdSetEvent real_cmd_set_event;
+static PFN_vkCmdResetEvent real_cmd_reset_event;
+static PFN_vkCmdDispatch real_cmd_dispatch;
+static PFN_vkCmdDispatchIndirect real_cmd_dispatch_indirect;
+static PFN_vkCmdDispatchBase real_cmd_dispatch_base;
+static PFN_vkCmdDraw real_cmd_draw;
+static PFN_vkCmdDrawIndexed real_cmd_draw_indexed;
+static PFN_vkCmdDrawIndirect real_cmd_draw_indirect;
+static PFN_vkCmdDrawIndexedIndirect real_cmd_draw_indexed_indirect;
+static PFN_vkCmdClearAttachments real_cmd_clear_attachments;
+static PFN_vkCmdExecuteCommands real_cmd_execute_commands;
+static PFN_vkCmdBeginQuery real_cmd_begin_query;
+static PFN_vkCmdEndQuery real_cmd_end_query;
+static PFN_vkBeginCommandBuffer real_begin_cb;
+static PFN_vkEndCommandBuffer real_end_cb;
+static PFN_vkAllocateMemory real_alloc_mem;
+static PFN_vkFlushMappedMemoryRanges real_flush_mem;
+
+// Render-pass metadata for lazy resume twins (rp_mu is never held across a driver call).
+enum { RP_TAB_N = 256, RP_MAX_ATT = 16, RP_MAX_SUB = 8, RP_MAX_REFS = 16, RP_MAX_PRES = 16 };
+typedef struct {
+    VkAttachmentDescription att[RP_MAX_ATT];
+    VkSubpassDescription sub[RP_MAX_SUB];
+    VkAttachmentReference in_ref[RP_MAX_SUB][RP_MAX_REFS];
+    VkAttachmentReference col_ref[RP_MAX_SUB][RP_MAX_REFS];
+    VkAttachmentReference res_ref[RP_MAX_SUB][RP_MAX_REFS];
+    VkAttachmentReference depth_ref[RP_MAX_SUB];
+    uint32_t pres[RP_MAX_SUB][RP_MAX_PRES];
+    VkSubpassDependency *deps;
+    uint32_t dep_count;
+    VkRenderPassCreateInfo ci;
+} rp_desc_copy_t;
+typedef struct {
+    uint64_t key;
+    uint8_t state;                 // 0 empty, 1 live, 2 tombstone
+    uint8_t split_ok, already_safe, needs_begin_twin;
+    uint32_t subpassCount;
+    VkDevice dev;
+    VkRenderPass begin_twin, resume_twin;
+    rp_desc_copy_t d;
+} rp_meta_t;
+static rp_meta_t rp_tab[RP_TAB_N];
+static pthread_mutex_t rp_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned rp_slot(uint64_t k) { return (unsigned)((k * 11400714819323198485ull) >> 56) & (RP_TAB_N - 1); }
+static rp_meta_t *rp_find_locked(uint64_t k) {
+    if (!k) return NULL;
+    unsigned i = rp_slot(k);
+    for (unsigned n = 0; n < RP_TAB_N; n++, i = (i + 1) & (RP_TAB_N - 1)) {
+        rp_meta_t *e = &rp_tab[i];
+        if (e->state == 0) return NULL;
+        if (e->state == 1 && e->key == k) return e;
+    }
+    return NULL;
+}
+static rp_meta_t *rp_get_locked(uint64_t k) {
+    if (!k) return NULL;
+    unsigned i = rp_slot(k), first_tomb = RP_TAB_N;
+    for (unsigned n = 0; n < RP_TAB_N; n++, i = (i + 1) & (RP_TAB_N - 1)) {
+        rp_meta_t *e = &rp_tab[i];
+        if (e->state == 0) {
+            unsigned dst = first_tomb != RP_TAB_N ? first_tomb : i;
+            return &rp_tab[dst];
+        }
+        if (e->state == 2) { if (first_tomb == RP_TAB_N) first_tomb = i; continue; }
+        if (e->key == k) return e;
+    }
+    return first_tomb != RP_TAB_N ? &rp_tab[first_tomb] : NULL;
+}
+static int rp_fmt_has_stencil(VkFormat f) {
+    return f == VK_FORMAT_S8_UINT || f == VK_FORMAT_D16_UNORM_S8_UINT ||
+           f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT;
+}
+static void rp_desc_set_ptrs(rp_desc_copy_t *d) {
+    d->ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    d->ci.pNext = NULL;
+    d->ci.pAttachments = d->att;
+    d->ci.pSubpasses = d->sub;
+    d->ci.pDependencies = d->deps;
+    for (uint32_t i = 0; i < d->ci.subpassCount; i++) {
+        VkSubpassDescription *s = &d->sub[i];
+        int has_res = s->pResolveAttachments != NULL;
+        int has_depth = s->pDepthStencilAttachment != NULL;
+        s->pInputAttachments = s->inputAttachmentCount ? d->in_ref[i] : NULL;
+        s->pColorAttachments = s->colorAttachmentCount ? d->col_ref[i] : NULL;
+        s->pResolveAttachments = has_res ? d->res_ref[i] : NULL;
+        s->pDepthStencilAttachment = has_depth ? &d->depth_ref[i] : NULL;
+        s->pPreserveAttachments = s->preserveAttachmentCount ? d->pres[i] : NULL;
+    }
+}
+static int rp_desc_copy_from_ci(rp_desc_copy_t *d, const VkRenderPassCreateInfo *ci) {
+    memset(d, 0, sizeof *d);
+    if (!ci || ci->attachmentCount > RP_MAX_ATT || ci->subpassCount > RP_MAX_SUB) return 0;
+    d->ci = *ci;
+    d->ci.pNext = NULL;
+    for (uint32_t i = 0; i < ci->attachmentCount; i++) d->att[i] = ci->pAttachments[i];
+    for (uint32_t i = 0; i < ci->subpassCount; i++) {
+        const VkSubpassDescription *s = &ci->pSubpasses[i];
+        if (s->inputAttachmentCount > RP_MAX_REFS || s->colorAttachmentCount > RP_MAX_REFS ||
+            s->preserveAttachmentCount > RP_MAX_PRES) return 0;
+        d->sub[i] = *s;
+        if (s->inputAttachmentCount && s->pInputAttachments)
+            memcpy(d->in_ref[i], s->pInputAttachments, s->inputAttachmentCount * sizeof(VkAttachmentReference));
+        if (s->colorAttachmentCount && s->pColorAttachments)
+            memcpy(d->col_ref[i], s->pColorAttachments, s->colorAttachmentCount * sizeof(VkAttachmentReference));
+        if (s->pResolveAttachments && s->colorAttachmentCount)
+            memcpy(d->res_ref[i], s->pResolveAttachments, s->colorAttachmentCount * sizeof(VkAttachmentReference));
+        if (s->pDepthStencilAttachment) d->depth_ref[i] = *s->pDepthStencilAttachment;
+        if (s->preserveAttachmentCount && s->pPreserveAttachments)
+            memcpy(d->pres[i], s->pPreserveAttachments, s->preserveAttachmentCount * sizeof(uint32_t));
+    }
+    if (ci->dependencyCount) {
+        d->deps = malloc(ci->dependencyCount * sizeof *d->deps);
+        if (!d->deps) return 0;
+        memcpy(d->deps, ci->pDependencies, ci->dependencyCount * sizeof *d->deps);
+        d->dep_count = ci->dependencyCount;
+    }
+    rp_desc_set_ptrs(d);
+    return 1;
+}
+static int rp_desc_snapshot(const rp_desc_copy_t *src, rp_desc_copy_t *dst) {
+    *dst = *src;
+    dst->deps = NULL;
+    if (src->dep_count) {
+        dst->deps = malloc(src->dep_count * sizeof *dst->deps);
+        if (!dst->deps) return 0;
+        memcpy(dst->deps, src->deps, src->dep_count * sizeof *dst->deps);
+    }
+    rp_desc_set_ptrs(dst);
+    return 1;
+}
+static void rp_record(VkRenderPass rp, VkDevice dev, const VkRenderPassCreateInfo *ci) {
+    if (!split_inpass_on || !rp || !ci) return;
+    rp_desc_copy_t copy;
+    int copied = rp_desc_copy_from_ci(&copy, ci);
+    int split_ok = copied && ci->pNext == NULL && ci->subpassCount <= RP_MAX_SUB && ci->attachmentCount <= RP_MAX_ATT;
+    int already_safe = split_ok, needs_begin = 0;
+    if (split_ok) {
+        for (uint32_t i = 0; i < ci->attachmentCount; i++) {
+            const VkAttachmentDescription *a = &ci->pAttachments[i];
+            if (a->finalLayout == VK_IMAGE_LAYOUT_UNDEFINED) split_ok = 0;
+            if (a->loadOp != VK_ATTACHMENT_LOAD_OP_LOAD || a->storeOp != VK_ATTACHMENT_STORE_OP_STORE ||
+                a->initialLayout != a->finalLayout) already_safe = 0;
+            if (rp_fmt_has_stencil(a->format) &&
+                (a->stencilLoadOp != VK_ATTACHMENT_LOAD_OP_LOAD || a->stencilStoreOp != VK_ATTACHMENT_STORE_OP_STORE))
+                already_safe = 0;
+            if (a->storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE || a->stencilStoreOp == VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                needs_begin = 1;
+        }
+    }
+    if (!split_ok) { already_safe = 0; needs_begin = 0; }
+    if (already_safe) needs_begin = 0;
+    if (!split_ok && copied) { /* keep the copy for state, but no twins */ }
+    VkDevice old_dev = dev; VkRenderPass old_b = VK_NULL_HANDLE, old_r = VK_NULL_HANDLE;
+    VkSubpassDependency *old_deps = NULL;
+    pthread_mutex_lock(&rp_mu);
+    rp_meta_t *e = rp_get_locked((uint64_t)(uintptr_t)rp);
+    if (!e) {
+        pthread_mutex_unlock(&rp_mu);
+        if (copied) free(copy.deps);
+        return;
+    }
+    if (e->state == 1) {
+        old_dev = e->dev; old_b = e->begin_twin; old_r = e->resume_twin; old_deps = e->d.deps;
+    } else {
+        memset(e, 0, sizeof *e);
+    }
+    e->key = (uint64_t)(uintptr_t)rp; e->state = 1; e->dev = dev;
+    e->split_ok = (uint8_t)split_ok; e->already_safe = (uint8_t)already_safe; e->needs_begin_twin = (uint8_t)needs_begin;
+    e->subpassCount = ci->subpassCount;
+    e->begin_twin = needs_begin ? VK_NULL_HANDLE : rp;
+    e->resume_twin = already_safe ? rp : VK_NULL_HANDLE;
+    e->d = copy;
+    pthread_mutex_unlock(&rp_mu);
+    free(old_deps);
+    if (real_destroy_render_pass) {
+        if (old_b && old_b != rp) real_destroy_render_pass(old_dev, old_b, NULL);
+        if (old_r && old_r != rp && old_r != old_b) real_destroy_render_pass(old_dev, old_r, NULL);
+    }
+}
+static int rp_meta_flags(VkRenderPass rp, uint8_t *split_ok, uint8_t *already_safe, uint8_t *needs_begin, uint32_t *subpassCount) {
+    int found = 0;
+    if (split_ok) *split_ok = 0;
+    if (already_safe) *already_safe = 0;
+    if (needs_begin) *needs_begin = 0;
+    if (subpassCount) *subpassCount = 0;
+    if (!rp) return 0;
+    pthread_mutex_lock(&rp_mu);
+    rp_meta_t *e = rp_find_locked((uint64_t)(uintptr_t)rp);
+    if (e && e->state == 1) {
+        found = e->split_ok != 0;
+        if (split_ok) *split_ok = e->split_ok;
+        if (already_safe) *already_safe = e->already_safe;
+        if (needs_begin) *needs_begin = e->needs_begin_twin;
+        if (subpassCount) *subpassCount = e->subpassCount;
+    }
+    pthread_mutex_unlock(&rp_mu);
+    return found;
+}
+static int rp_ensure_twins(VkRenderPass rp, int need_begin, int need_resume, VkRenderPass *out_begin, VkRenderPass *out_resume) {
+    if (out_begin) *out_begin = VK_NULL_HANDLE;
+    if (out_resume) *out_resume = VK_NULL_HANDLE;
+    if (!rp || !real_create_render_pass) return 0;
+    uint64_t key = (uint64_t)(uintptr_t)rp;
+    VkDevice dev = VK_NULL_HANDLE;
+    VkRenderPass have_b = VK_NULL_HANDLE, have_r = VK_NULL_HANDLE;
+    int already_safe = 0, needs_begin = 0, split_ok = 0;
+    rp_desc_copy_t snap; memset(&snap, 0, sizeof snap);
+    pthread_mutex_lock(&rp_mu);
+    rp_meta_t *e = rp_find_locked(key);
+    if (!e || e->state != 1 || !e->split_ok) { pthread_mutex_unlock(&rp_mu); return 0; }
+    dev = e->dev; split_ok = e->split_ok; already_safe = e->already_safe; needs_begin = e->needs_begin_twin;
+    have_b = e->begin_twin; have_r = e->resume_twin;
+    if (already_safe) {
+        if (out_begin) *out_begin = rp;
+        if (out_resume) *out_resume = rp;
+        pthread_mutex_unlock(&rp_mu);
+        return 1;
+    }
+    int need_b = need_begin && needs_begin;
+    int need_r = need_resume;
+    if ((!need_b || have_b) && (!need_r || have_r)) {
+        if (out_begin) *out_begin = have_b ? have_b : rp;
+        if (out_resume) *out_resume = have_r;
+        pthread_mutex_unlock(&rp_mu);
+        return 1;
+    }
+    if (!rp_desc_snapshot(&e->d, &snap)) { pthread_mutex_unlock(&rp_mu); return 0; }
+    pthread_mutex_unlock(&rp_mu);
+
+    VkRenderPass new_b = VK_NULL_HANDLE, new_r = VK_NULL_HANDLE;
+    if (need_b && !have_b) {
+        VkAttachmentDescription att[RP_MAX_ATT];
+        for (uint32_t i = 0; i < snap.ci.attachmentCount; i++) {
+            att[i] = snap.att[i];
+            att[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            att[i].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        VkRenderPassCreateInfo tci = snap.ci; tci.pAttachments = att;
+        VkResult r = real_create_render_pass(dev, &tci, NULL, &new_b);
+        if (r != VK_SUCCESS) new_b = VK_NULL_HANDLE;
+    }
+    if (need_r && !have_r) {
+        VkAttachmentDescription att[RP_MAX_ATT];
+        for (uint32_t i = 0; i < snap.ci.attachmentCount; i++) {
+            att[i] = snap.att[i];
+            att[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            att[i].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            att[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            att[i].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+            att[i].initialLayout = snap.att[i].finalLayout;
+            att[i].finalLayout = snap.att[i].finalLayout;
+        }
+        VkRenderPassCreateInfo tci = snap.ci; tci.pAttachments = att;
+        VkResult r = real_create_render_pass(dev, &tci, NULL, &new_r);
+        if (r != VK_SUCCESS) new_r = VK_NULL_HANDLE;
+    }
+    free(snap.deps);
+    VkRenderPass dup_b = VK_NULL_HANDLE, dup_r = VK_NULL_HANDLE;
+    pthread_mutex_lock(&rp_mu);
+    e = rp_find_locked(key);
+    if (e && e->state == 1) {
+        if (new_b) {
+            if (!e->begin_twin) { e->begin_twin = new_b; new_b = VK_NULL_HANDLE; }
+            else dup_b = new_b;
+        }
+        if (new_r) {
+            if (!e->resume_twin) { e->resume_twin = new_r; new_r = VK_NULL_HANDLE; }
+            else dup_r = new_r;
+        }
+        if (out_begin) *out_begin = need_b ? e->begin_twin : (e->begin_twin ? e->begin_twin : rp);
+        if (out_resume) *out_resume = e->resume_twin;
+    } else {
+        dup_b = new_b; dup_r = new_r;
+    }
+    pthread_mutex_unlock(&rp_mu);
+    if (real_destroy_render_pass) {
+        if (dup_b && dup_b != rp) real_destroy_render_pass(dev, dup_b, NULL);
+        if (dup_r && dup_r != rp && dup_r != dup_b) real_destroy_render_pass(dev, dup_r, NULL);
+    }
+    int ok = split_ok;
+    if (need_b && !(out_begin && *out_begin)) ok = 0;
+    if (need_r && !(out_resume && *out_resume)) ok = 0;
+    return ok;
+}
+static void call_end_rp(VkCommandBuffer cb) __attribute__((used));
+static void call_end_rp(VkCommandBuffer cb) { if (real_cmd_end_rp) real_cmd_end_rp(cb); }
+GUEST_BIGSTACK(call_end_rp)
+static void split_cut(VkCommandBuffer cb, const char *why) {
+    if (!split_inpass_on) return;
+    uint8_t skip = 0, split_ok = 0, query_depth = 0, subpass = 0, subpass_count = 0;
+    pthread_mutex_lock(&cb_mu);
+    cb_rp_t *e = cb_find_locked((uint64_t)(uintptr_t)cb);
+    if (!e || !e->active || e->cut) { pthread_mutex_unlock(&cb_mu); return; }
+    split_ok = e->split_ok; query_depth = e->query_depth; subpass = e->subpass; subpass_count = e->subpassCount;
+    if (!split_ok || query_depth > 0 || (subpass_count > 0 && subpass != (uint8_t)(subpass_count - 1))) skip = 1;
+    else e->cut = 1;
+    pthread_mutex_unlock(&cb_mu);
+    if (skip) {
+        unsigned k = atomic_fetch_add(&split_skips, 1) + 1;
+        if (k <= 8) VRED("guest split: skipped before %s (cb %p split_ok %u query %u subpass %u/%u)", why, (void *)cb,
+                         (unsigned)split_ok, (unsigned)query_depth, (unsigned)subpass, (unsigned)subpass_count);
+        return;
+    }
+    ((void (*)(VkCommandBuffer))(uintptr_t)call_end_rp_bs)(cb);
+    unsigned k = atomic_fetch_add(&split_cuts, 1) + 1;
+    if (k <= 8 || k % 1024 == 0) VLOG("guest split: ended active render pass before %s (#%u cb %p)", why, k, (void *)cb);
+}
+static void resume_if_cut(VkCommandBuffer cb) {
+    if (!split_inpass_on) return;
+    VkRenderPass rp = VK_NULL_HANDLE, resume_rp = VK_NULL_HANDLE;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    VkRect2D area = {{0, 0}, {0, 0}};
+    uint8_t subpass = 0, subpass_count = 0, sc[8];
+    memset(sc, 0, sizeof sc);
+    pthread_mutex_lock(&cb_mu);
+    cb_rp_t *e = cb_find_locked((uint64_t)(uintptr_t)cb);
+    if (!e || !e->active || !e->cut) { pthread_mutex_unlock(&cb_mu); return; }
+    rp = e->rp; resume_rp = e->resume_rp; fb = e->fb; area = e->area;
+    subpass = e->subpass; subpass_count = e->subpassCount;
+    memcpy(sc, e->sc, sizeof sc);
+    pthread_mutex_unlock(&cb_mu);
+    if (resume_rp == VK_NULL_HANDLE) {
+        VkRenderPass got = VK_NULL_HANDLE;
+        if (!rp_ensure_twins(rp, 0, 1, NULL, &got) || !got) {
+            unsigned k = atomic_fetch_add(&split_skips, 1) + 1;
+            if (k <= 8) VRED("guest split: cannot build resume pass for cb %p rp %p", (void *)cb, (void *)(uintptr_t)rp);
+            return;
+        }
+        resume_rp = got;
+        pthread_mutex_lock(&cb_mu);
+        cb_rp_t *e2 = cb_find_locked((uint64_t)(uintptr_t)cb);
+        if (e2 && e2->active && e2->rp == rp) e2->resume_rp = got;
+        pthread_mutex_unlock(&cb_mu);
+    }
+    VkRenderPassBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .pNext = NULL,
+        .renderPass = resume_rp, .framebuffer = fb, .renderArea = area, .clearValueCount = 0, .pClearValues = NULL};
+    if (real_cmd_begin_rp) real_cmd_begin_rp(cb, &bi, (VkSubpassContents)sc[0]);
+    if (real_cmd_next_subpass) for (uint8_t s = 1; s <= subpass && s < 8; s++) real_cmd_next_subpass(cb, (VkSubpassContents)sc[s]);
+    pthread_mutex_lock(&cb_mu);
+    cb_rp_t *e3 = cb_find_locked((uint64_t)(uintptr_t)cb);
+    if (e3 && e3->active && e3->rp == rp) e3->cut = 0;
+    pthread_mutex_unlock(&cb_mu);
+    (void)subpass_count;
+    unsigned k = atomic_fetch_add(&split_resumes, 1) + 1;
+    if (k <= 4 || k % 1024 == 0) VLOG("guest split: resumed render pass (#%u cb %p rp %p)", k, (void *)cb, (void *)(uintptr_t)rp);
+}
 static VkResult guest_vkCreateRenderPass(VkDevice d, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *a, VkRenderPass *out) __attribute__((used));
 static VkResult guest_vkCreateRenderPass(VkDevice d, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *a, VkRenderPass *out) {
     (void)a;
     VkResult r = real_create_render_pass(d, ci, NULL, out);
-    if (r == VK_SUCCESS && out && diag_on > 0) diag_rp_record(*out, ci);
+    if (r == VK_SUCCESS && out) {
+        if (split_inpass_on) rp_record(*out, d, ci);
+        if (diag_on > 0) diag_rp_record(*out, ci);
+    }
     return r;
 }
 GUEST_BIGSTACK(guest_vkCreateRenderPass)
+static void guest_vkDestroyRenderPass(VkDevice d, VkRenderPass rp, const VkAllocationCallbacks *a) __attribute__((used));
+static void guest_vkDestroyRenderPass(VkDevice d, VkRenderPass rp, const VkAllocationCallbacks *a) {
+    (void)a;
+    if (rp && split_inpass_on) {
+        VkDevice mdev = d; VkRenderPass bt = VK_NULL_HANDLE, rt = VK_NULL_HANDLE;
+        VkSubpassDependency *deps = NULL;
+        pthread_mutex_lock(&rp_mu);
+        rp_meta_t *e = rp_find_locked((uint64_t)(uintptr_t)rp);
+        if (e) {
+            mdev = e->dev; bt = e->begin_twin; rt = e->resume_twin; deps = e->d.deps;
+            e->begin_twin = e->resume_twin = VK_NULL_HANDLE;
+            e->d.deps = NULL; e->d.dep_count = 0; e->state = 2;
+        }
+        pthread_mutex_unlock(&rp_mu);
+        free(deps);
+        if (real_destroy_render_pass) {
+            if (bt && bt != rp) real_destroy_render_pass(mdev, bt, NULL);
+            if (rt && rt != rp && rt != bt) real_destroy_render_pass(mdev, rt, NULL);
+        }
+    }
+    if (real_destroy_render_pass) real_destroy_render_pass(d, rp, NULL);
+}
+GUEST_BIGSTACK(guest_vkDestroyRenderPass)
 static void guest_vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *bi, VkSubpassContents sc) __attribute__((used));
 static void guest_vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *bi, VkSubpassContents sc) {
-    diag_rp_set(cb, 1, bi ? bi->renderPass : VK_NULL_HANDLE);
+    if (diag_on > 0) diag_rp_set(cb, 1, bi ? bi->renderPass : VK_NULL_HANDLE);
+    if (split_inpass_on && bi) {
+        uint8_t split_ok = 0, already_safe = 0, needs_begin = 0; uint32_t sub_count = 0;
+        int have_meta = rp_meta_flags(bi->renderPass, &split_ok, &already_safe, &needs_begin, &sub_count);
+        if (!have_meta || bi->pNext != NULL) split_ok = 0;
+        VkRenderPass begin_rp = bi->renderPass, resume_rp = VK_NULL_HANDLE;
+        if (split_ok) {
+            if (already_safe) {
+                begin_rp = bi->renderPass; resume_rp = bi->renderPass;
+            } else if (needs_begin) {
+                if (!rp_ensure_twins(bi->renderPass, 1, 0, &begin_rp, NULL) || !begin_rp) {
+                    begin_rp = bi->renderPass; split_ok = 0;
+                } else resume_rp = VK_NULL_HANDLE;
+            } else begin_rp = bi->renderPass;
+        }
+        pthread_mutex_lock(&cb_mu);
+        cb_rp_t *e = cb_get_locked((uint64_t)(uintptr_t)cb);
+        if (e) {
+            cb_clear_pass_locked(e);
+            e->active = 1; e->cut = 0; e->split_ok = split_ok;
+            e->subpass = 0; e->subpassCount = (uint8_t)(sub_count > 255 ? 255 : sub_count);
+            e->sc[0] = (uint8_t)sc;
+            e->rp = bi->renderPass; e->begin_rp = begin_rp; e->resume_rp = resume_rp;
+            e->fb = bi->framebuffer; e->area = bi->renderArea;
+        } else split_ok = 0;
+        pthread_mutex_unlock(&cb_mu);
+        if (split_ok && begin_rp && begin_rp != bi->renderPass) {
+            VkRenderPassBeginInfo bi2 = *bi; bi2.renderPass = begin_rp;
+            real_cmd_begin_rp(cb, &bi2, sc);
+        } else real_cmd_begin_rp(cb, bi, sc);
+        return;
+    }
     real_cmd_begin_rp(cb, bi, sc);
 }
 GUEST_BIGSTACK(guest_vkCmdBeginRenderPass)
 static void guest_vkCmdEndRenderPass(VkCommandBuffer cb) __attribute__((used));
 static void guest_vkCmdEndRenderPass(VkCommandBuffer cb) {
-    diag_rp_set(cb, 0, VK_NULL_HANDLE);
+    if (diag_on > 0) diag_rp_set(cb, 0, VK_NULL_HANDLE);
+    if (split_inpass_on) {
+        int was_cut = 0;
+        pthread_mutex_lock(&cb_mu);
+        cb_rp_t *e = cb_find_locked((uint64_t)(uintptr_t)cb);
+        if (e) { was_cut = (e->active && e->cut); e->active = 0; e->cut = 0; e->query_depth = 0; }
+        pthread_mutex_unlock(&cb_mu);
+        if (was_cut) return;
+    }
     real_cmd_end_rp(cb);
 }
 GUEST_BIGSTACK(guest_vkCmdEndRenderPass)
@@ -2402,6 +3007,7 @@ static void guest_vkCmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout 
             }
         }
     }
+    if (split_inpass_on) split_cut(cb, "vkCmdCopyImage");
     int src_bc = bc_img_unorm(src), dst_bc = bc_img_unorm(dst);
     if (src_bc || dst_bc) {
         static _Atomic unsigned nbc;
@@ -2421,9 +3027,247 @@ static void guest_vkCmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImag
                 VLOG("guest diag: vkCmdCopyImageToBuffer inside render pass #%u (cb %p regions %u)", k, (void *)cb, n);
         }
     }
+    if (split_inpass_on) split_cut(cb, "vkCmdCopyImageToBuffer");
     real_cmd_copy_image_to_buffer(cb, src, lay, dst, n, regs);
 }
 GUEST_BIGSTACK(guest_vkCmdCopyImageToBuffer)
+// Split/resume command wrappers. Every wrapper except guest_vkCmdPipelineBarrier has <= 8 integer arguments and runs on the big stack.
+static void guest_vkCmdCopyBuffer(VkCommandBuffer cb, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy *regs) __attribute__((used));
+static void guest_vkCmdCopyBuffer(VkCommandBuffer cb, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy *regs) {
+    if (diag_on > 0 && diag_rp_get(cb, NULL)) {
+        unsigned k = atomic_fetch_add(&in_rp_buf_cmds, 1) + 1;
+        if (k <= 8 || k % 1024 == 0) VLOG("guest diag: vkCmdCopyBuffer inside render pass #%u (cb %p regions %u)", k, (void *)cb, n);
+    }
+    if (split_inpass_on) split_cut(cb, "vkCmdCopyBuffer");
+    real_cmd_copy_buffer(cb, src, dst, n, regs);
+}
+GUEST_BIGSTACK(guest_vkCmdCopyBuffer)
+static void guest_vkCmdUpdateBuffer(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize off, VkDeviceSize size, const void *data) __attribute__((used));
+static void guest_vkCmdUpdateBuffer(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize off, VkDeviceSize size, const void *data) {
+    if (diag_on > 0 && diag_rp_get(cb, NULL)) {
+        unsigned k = atomic_fetch_add(&in_rp_buf_cmds, 1) + 1;
+        if (k <= 8 || k % 1024 == 0)
+            VLOG("guest diag: vkCmdUpdateBuffer inside render pass #%u (cb %p off %llu size %llu)", k, (void *)cb,
+                 (unsigned long long)off, (unsigned long long)size);
+    }
+    if (split_inpass_on) split_cut(cb, "vkCmdUpdateBuffer");
+    real_cmd_update_buffer(cb, dst, off, size, data);
+}
+GUEST_BIGSTACK(guest_vkCmdUpdateBuffer)
+static void guest_vkCmdFillBuffer(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize off, VkDeviceSize size, uint32_t value) __attribute__((used));
+static void guest_vkCmdFillBuffer(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize off, VkDeviceSize size, uint32_t value) {
+    if (diag_on > 0 && diag_rp_get(cb, NULL)) {
+        unsigned k = atomic_fetch_add(&in_rp_buf_cmds, 1) + 1;
+        if (k <= 8 || k % 1024 == 0)
+            VLOG("guest diag: vkCmdFillBuffer inside render pass #%u (cb %p off %llu size %llu)", k, (void *)cb,
+                 (unsigned long long)off, (unsigned long long)size);
+    }
+    if (split_inpass_on) split_cut(cb, "vkCmdFillBuffer");
+    real_cmd_fill_buffer(cb, dst, off, size, value);
+}
+GUEST_BIGSTACK(guest_vkCmdFillBuffer)
+static void guest_vkCmdClearColorImage(VkCommandBuffer cb, VkImage img, VkImageLayout layout, const VkClearColorValue *color, uint32_t n, const VkImageSubresourceRange *ranges) __attribute__((used));
+static void guest_vkCmdClearColorImage(VkCommandBuffer cb, VkImage img, VkImageLayout layout, const VkClearColorValue *color, uint32_t n, const VkImageSubresourceRange *ranges) {
+    if (split_inpass_on) split_cut(cb, "vkCmdClearColorImage");
+    real_cmd_clear_color_image(cb, img, layout, color, n, ranges);
+}
+GUEST_BIGSTACK(guest_vkCmdClearColorImage)
+static void guest_vkCmdClearDepthStencilImage(VkCommandBuffer cb, VkImage img, VkImageLayout layout, const VkClearDepthStencilValue *val, uint32_t n, const VkImageSubresourceRange *ranges) __attribute__((used));
+static void guest_vkCmdClearDepthStencilImage(VkCommandBuffer cb, VkImage img, VkImageLayout layout, const VkClearDepthStencilValue *val, uint32_t n, const VkImageSubresourceRange *ranges) {
+    if (split_inpass_on) split_cut(cb, "vkCmdClearDepthStencilImage");
+    real_cmd_clear_depth_image(cb, img, layout, val, n, ranges);
+}
+GUEST_BIGSTACK(guest_vkCmdClearDepthStencilImage)
+static void guest_vkCmdResolveImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageResolve *regs) __attribute__((used));
+static void guest_vkCmdResolveImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageResolve *regs) {
+    if (split_inpass_on) split_cut(cb, "vkCmdResolveImage");
+    real_cmd_resolve_image(cb, src, sl, dst, dl, n, regs);
+}
+GUEST_BIGSTACK(guest_vkCmdResolveImage)
+static void guest_vkCmdResetQueryPool(VkCommandBuffer cb, VkQueryPool q, uint32_t first, uint32_t n) __attribute__((used));
+static void guest_vkCmdResetQueryPool(VkCommandBuffer cb, VkQueryPool q, uint32_t first, uint32_t n) {
+    if (split_inpass_on) split_cut(cb, "vkCmdResetQueryPool");
+    real_cmd_reset_query_pool(cb, q, first, n);
+}
+GUEST_BIGSTACK(guest_vkCmdResetQueryPool)
+static void guest_vkCmdCopyQueryPoolResults(VkCommandBuffer cb, VkQueryPool q, uint32_t first, uint32_t n, VkBuffer dst, VkDeviceSize off, VkDeviceSize stride, VkQueryResultFlags flags) __attribute__((used));
+static void guest_vkCmdCopyQueryPoolResults(VkCommandBuffer cb, VkQueryPool q, uint32_t first, uint32_t n, VkBuffer dst, VkDeviceSize off, VkDeviceSize stride, VkQueryResultFlags flags) {
+    if (split_inpass_on) split_cut(cb, "vkCmdCopyQueryPoolResults");
+    real_cmd_copy_query_pool_results(cb, q, first, n, dst, off, stride, flags);
+}
+GUEST_BIGSTACK(guest_vkCmdCopyQueryPoolResults)
+static void guest_vkCmdSetEvent(VkCommandBuffer cb, VkEvent ev, VkPipelineStageFlags stages) __attribute__((used));
+static void guest_vkCmdSetEvent(VkCommandBuffer cb, VkEvent ev, VkPipelineStageFlags stages) {
+    if (split_inpass_on) split_cut(cb, "vkCmdSetEvent");
+    real_cmd_set_event(cb, ev, stages);
+}
+GUEST_BIGSTACK(guest_vkCmdSetEvent)
+static void guest_vkCmdResetEvent(VkCommandBuffer cb, VkEvent ev, VkPipelineStageFlags stages) __attribute__((used));
+static void guest_vkCmdResetEvent(VkCommandBuffer cb, VkEvent ev, VkPipelineStageFlags stages) {
+    if (split_inpass_on) split_cut(cb, "vkCmdResetEvent");
+    real_cmd_reset_event(cb, ev, stages);
+}
+GUEST_BIGSTACK(guest_vkCmdResetEvent)
+static void guest_vkCmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) __attribute__((used));
+static void guest_vkCmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) {
+    if (split_inpass_on) split_cut(cb, "vkCmdDispatch");
+    real_cmd_dispatch(cb, x, y, z);
+}
+GUEST_BIGSTACK(guest_vkCmdDispatch)
+static void guest_vkCmdDispatchIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off) __attribute__((used));
+static void guest_vkCmdDispatchIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off) {
+    if (split_inpass_on) split_cut(cb, "vkCmdDispatchIndirect");
+    real_cmd_dispatch_indirect(cb, buf, off);
+}
+GUEST_BIGSTACK(guest_vkCmdDispatchIndirect)
+static void guest_vkCmdDispatchBase(VkCommandBuffer cb, uint32_t bx, uint32_t by, uint32_t bz, uint32_t gx, uint32_t gy, uint32_t gz) __attribute__((used));
+static void guest_vkCmdDispatchBase(VkCommandBuffer cb, uint32_t bx, uint32_t by, uint32_t bz, uint32_t gx, uint32_t gy, uint32_t gz) {
+    if (split_inpass_on) split_cut(cb, "vkCmdDispatchBase");
+    real_cmd_dispatch_base(cb, bx, by, bz, gx, gy, gz);
+}
+GUEST_BIGSTACK(guest_vkCmdDispatchBase)
+static void guest_vkCmdDraw(VkCommandBuffer cb, uint32_t count, uint32_t inst, uint32_t first, uint32_t first_inst) __attribute__((used));
+static void guest_vkCmdDraw(VkCommandBuffer cb, uint32_t count, uint32_t inst, uint32_t first, uint32_t first_inst) {
+    if (split_inpass_on) resume_if_cut(cb);
+    real_cmd_draw(cb, count, inst, first, first_inst);
+}
+GUEST_BIGSTACK(guest_vkCmdDraw)
+static void guest_vkCmdDrawIndexed(VkCommandBuffer cb, uint32_t count, uint32_t inst, uint32_t first, int32_t voff, uint32_t first_inst) __attribute__((used));
+static void guest_vkCmdDrawIndexed(VkCommandBuffer cb, uint32_t count, uint32_t inst, uint32_t first, int32_t voff, uint32_t first_inst) {
+    if (split_inpass_on) resume_if_cut(cb);
+    real_cmd_draw_indexed(cb, count, inst, first, voff, first_inst);
+}
+GUEST_BIGSTACK(guest_vkCmdDrawIndexed)
+static void guest_vkCmdDrawIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off, uint32_t count, uint32_t stride) __attribute__((used));
+static void guest_vkCmdDrawIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off, uint32_t count, uint32_t stride) {
+    if (split_inpass_on) resume_if_cut(cb);
+    real_cmd_draw_indirect(cb, buf, off, count, stride);
+}
+GUEST_BIGSTACK(guest_vkCmdDrawIndirect)
+static void guest_vkCmdDrawIndexedIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off, uint32_t count, uint32_t stride) __attribute__((used));
+static void guest_vkCmdDrawIndexedIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off, uint32_t count, uint32_t stride) {
+    if (split_inpass_on) resume_if_cut(cb);
+    real_cmd_draw_indexed_indirect(cb, buf, off, count, stride);
+}
+GUEST_BIGSTACK(guest_vkCmdDrawIndexedIndirect)
+static void guest_vkCmdClearAttachments(VkCommandBuffer cb, uint32_t n, const VkClearAttachment *atts, uint32_t nr, const VkClearRect *rects) __attribute__((used));
+static void guest_vkCmdClearAttachments(VkCommandBuffer cb, uint32_t n, const VkClearAttachment *atts, uint32_t nr, const VkClearRect *rects) {
+    if (split_inpass_on) resume_if_cut(cb);
+    real_cmd_clear_attachments(cb, n, atts, nr, rects);
+}
+GUEST_BIGSTACK(guest_vkCmdClearAttachments)
+static void guest_vkCmdExecuteCommands(VkCommandBuffer cb, uint32_t n, const VkCommandBuffer *cbs) __attribute__((used));
+static void guest_vkCmdExecuteCommands(VkCommandBuffer cb, uint32_t n, const VkCommandBuffer *cbs) {
+    if (split_inpass_on) resume_if_cut(cb);
+    real_cmd_execute_commands(cb, n, cbs);
+}
+GUEST_BIGSTACK(guest_vkCmdExecuteCommands)
+static void guest_vkCmdNextSubpass(VkCommandBuffer cb, VkSubpassContents contents) __attribute__((used));
+static void guest_vkCmdNextSubpass(VkCommandBuffer cb, VkSubpassContents contents) {
+    if (split_inpass_on) resume_if_cut(cb);
+    if (real_cmd_next_subpass) real_cmd_next_subpass(cb, contents);
+    if (split_inpass_on) {
+        pthread_mutex_lock(&cb_mu);
+        cb_rp_t *e = cb_find_locked((uint64_t)(uintptr_t)cb);
+        if (e && e->active) {
+            if (e->subpass + 1 < 8) e->sc[e->subpass + 1] = (uint8_t)contents;
+            if (e->subpass < 255) e->subpass++;
+        }
+        pthread_mutex_unlock(&cb_mu);
+    }
+}
+GUEST_BIGSTACK(guest_vkCmdNextSubpass)
+static void guest_vkCmdBeginQuery(VkCommandBuffer cb, VkQueryPool q, uint32_t i, VkQueryControlFlags flags) __attribute__((used));
+static void guest_vkCmdBeginQuery(VkCommandBuffer cb, VkQueryPool q, uint32_t i, VkQueryControlFlags flags) {
+    if (split_inpass_on) resume_if_cut(cb);
+    real_cmd_begin_query(cb, q, i, flags);
+    if (split_inpass_on) {
+        pthread_mutex_lock(&cb_mu);
+        cb_rp_t *e = cb_find_locked((uint64_t)(uintptr_t)cb);
+        if (e && e->active && e->query_depth < 255) e->query_depth++;
+        pthread_mutex_unlock(&cb_mu);
+    }
+}
+GUEST_BIGSTACK(guest_vkCmdBeginQuery)
+static void guest_vkCmdEndQuery(VkCommandBuffer cb, VkQueryPool q, uint32_t i) __attribute__((used));
+static void guest_vkCmdEndQuery(VkCommandBuffer cb, VkQueryPool q, uint32_t i) {
+    if (split_inpass_on) resume_if_cut(cb);
+    real_cmd_end_query(cb, q, i);
+    if (split_inpass_on) {
+        pthread_mutex_lock(&cb_mu);
+        cb_rp_t *e = cb_find_locked((uint64_t)(uintptr_t)cb);
+        if (e && e->query_depth > 0) e->query_depth--;
+        pthread_mutex_unlock(&cb_mu);
+    }
+}
+GUEST_BIGSTACK(guest_vkCmdEndQuery)
+static VkResult guest_vkBeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo *bi) __attribute__((used));
+static VkResult guest_vkBeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo *bi) {
+    if (split_inpass_on) {
+        pthread_mutex_lock(&cb_mu);
+        cb_rp_t *e = cb_find_locked((uint64_t)(uintptr_t)cb);
+        if (e) { cb_clear_pass_locked(e); e->subpass = 0; e->subpassCount = 0; }
+        pthread_mutex_unlock(&cb_mu);
+    }
+    if (diag_on > 0) diag_rp_set(cb, 0, VK_NULL_HANDLE);
+    return real_begin_cb ? real_begin_cb(cb, bi) : VK_ERROR_INITIALIZATION_FAILED;
+}
+GUEST_BIGSTACK(guest_vkBeginCommandBuffer)
+static VkResult guest_vkEndCommandBuffer(VkCommandBuffer cb) __attribute__((used));
+static VkResult guest_vkEndCommandBuffer(VkCommandBuffer cb) {
+    if (split_inpass_on) {
+        pthread_mutex_lock(&cb_mu);
+        cb_rp_t *e = cb_find_locked((uint64_t)(uintptr_t)cb);
+        if (e) { cb_clear_pass_locked(e); e->subpass = 0; e->subpassCount = 0; }
+        pthread_mutex_unlock(&cb_mu);
+    }
+    if (diag_on > 0) diag_rp_set(cb, 0, VK_NULL_HANDLE);
+    return real_end_cb ? real_end_cb(cb) : VK_ERROR_INITIALIZATION_FAILED;
+}
+GUEST_BIGSTACK(guest_vkEndCommandBuffer)
+static VkResult guest_vkResetCommandBuffer(VkCommandBuffer cb, VkCommandBufferResetFlags flags) __attribute__((used));
+static VkResult guest_vkResetCommandBuffer(VkCommandBuffer cb, VkCommandBufferResetFlags flags) {
+    if (split_inpass_on) {
+        pthread_mutex_lock(&cb_mu);
+        cb_rp_t *e = cb_find_locked((uint64_t)(uintptr_t)cb);
+        if (e) { cb_clear_pass_locked(e); e->subpass = 0; e->subpassCount = 0; }
+        pthread_mutex_unlock(&cb_mu);
+    }
+    if (diag_on > 0) diag_rp_set(cb, 0, VK_NULL_HANDLE);
+    return tr_reset_cb ? tr_reset_cb(cb, flags) : VK_ERROR_INITIALIZATION_FAILED;
+}
+GUEST_BIGSTACK(guest_vkResetCommandBuffer)
+static VkResult guest_vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a, VkDeviceMemory *out) __attribute__((used));
+static VkResult guest_vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a, VkDeviceMemory *out) {
+    (void)a;
+    VkResult r = real_alloc_mem(d, ai, NULL, out);
+    if (r == VK_SUCCESS && diag_on > 0 && ai) {
+        uint32_t idx = ai->memoryTypeIndex;
+        int first = 0;
+        if (idx < 32) {
+            uint32_t mask = 1u << idx;
+            first = (atomic_fetch_or(&diag_seen_mem_types, mask) & mask) == 0;
+        }
+        if (first) {
+            VkPhysicalDeviceMemoryProperties mp; memset(&mp, 0, sizeof mp);
+            if (diag_get_mem_props && last_physical) diag_get_mem_props(last_physical, &mp);
+            VkMemoryPropertyFlags fl = idx < mp.memoryTypeCount ? mp.memoryTypes[idx].propertyFlags : 0;
+            VLOG("guest diag: memoryType %u flags 0x%x HOST_VISIBLE=%d HOST_COHERENT=%d DEVICE_LOCAL=%d", idx, (unsigned)fl,
+                 (fl & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0,
+                 (fl & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0,
+                 (fl & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0);
+        }
+    }
+    return r;
+}
+GUEST_BIGSTACK(guest_vkAllocateMemory)
+static VkResult guest_vkFlushMappedMemoryRanges(VkDevice d, uint32_t n, const VkMappedMemoryRange *ranges) __attribute__((used));
+static VkResult guest_vkFlushMappedMemoryRanges(VkDevice d, uint32_t n, const VkMappedMemoryRange *ranges) {
+    unsigned k = atomic_fetch_add(&diag_flushes, 1) + 1;
+    if (k == 1 || k % 1024 == 0) VLOG("guest diag: vkFlushMappedMemoryRanges #%u (%u ranges)", k, n);
+    return real_flush_mem ? real_flush_mem(d, n, ranges) : VK_SUCCESS;
+}
+GUEST_BIGSTACK(guest_vkFlushMappedMemoryRanges)
 static void load_noalloc(void) {
     tr_create_pool = (PFN_vkCreateCommandPool)dlsym(loader, "vkCreateCommandPool"); tr_destroy_pool = (PFN_vkDestroyCommandPool)dlsym(loader, "vkDestroyCommandPool");
     tr_reset_pool = (PFN_vkResetCommandPool)dlsym(loader, "vkResetCommandPool"); tr_alloc_cbs = (PFN_vkAllocateCommandBuffers)dlsym(loader, "vkAllocateCommandBuffers");
@@ -2443,6 +3287,33 @@ static void load_noalloc(void) {
     real_cmd_copy_image_to_buffer = (PFN_vkCmdCopyImageToBuffer)dlsym(loader, "vkCmdCopyImageToBuffer");
     real_destroy_shader_module = (PFN_vkDestroyShaderModule)dlsym(loader, "vkDestroyShaderModule");
     real_create_render_pass = (PFN_vkCreateRenderPass)dlsym(loader, "vkCreateRenderPass");
+    real_destroy_render_pass = (PFN_vkDestroyRenderPass)dlsym(loader, "vkDestroyRenderPass");
+    real_cmd_next_subpass = (PFN_vkCmdNextSubpass)dlsym(loader, "vkCmdNextSubpass");
+    real_cmd_copy_buffer = (PFN_vkCmdCopyBuffer)dlsym(loader, "vkCmdCopyBuffer");
+    real_cmd_update_buffer = (PFN_vkCmdUpdateBuffer)dlsym(loader, "vkCmdUpdateBuffer");
+    real_cmd_fill_buffer = (PFN_vkCmdFillBuffer)dlsym(loader, "vkCmdFillBuffer");
+    real_cmd_clear_color_image = (PFN_vkCmdClearColorImage)dlsym(loader, "vkCmdClearColorImage");
+    real_cmd_clear_depth_image = (PFN_vkCmdClearDepthStencilImage)dlsym(loader, "vkCmdClearDepthStencilImage");
+    real_cmd_resolve_image = (PFN_vkCmdResolveImage)dlsym(loader, "vkCmdResolveImage");
+    real_cmd_reset_query_pool = (PFN_vkCmdResetQueryPool)dlsym(loader, "vkCmdResetQueryPool");
+    real_cmd_copy_query_pool_results = (PFN_vkCmdCopyQueryPoolResults)dlsym(loader, "vkCmdCopyQueryPoolResults");
+    real_cmd_set_event = (PFN_vkCmdSetEvent)dlsym(loader, "vkCmdSetEvent");
+    real_cmd_reset_event = (PFN_vkCmdResetEvent)dlsym(loader, "vkCmdResetEvent");
+    real_cmd_dispatch = (PFN_vkCmdDispatch)dlsym(loader, "vkCmdDispatch");
+    real_cmd_dispatch_indirect = (PFN_vkCmdDispatchIndirect)dlsym(loader, "vkCmdDispatchIndirect");
+    real_cmd_dispatch_base = (PFN_vkCmdDispatchBase)dlsym(loader, "vkCmdDispatchBase");
+    real_cmd_draw = (PFN_vkCmdDraw)dlsym(loader, "vkCmdDraw");
+    real_cmd_draw_indexed = (PFN_vkCmdDrawIndexed)dlsym(loader, "vkCmdDrawIndexed");
+    real_cmd_draw_indirect = (PFN_vkCmdDrawIndirect)dlsym(loader, "vkCmdDrawIndirect");
+    real_cmd_draw_indexed_indirect = (PFN_vkCmdDrawIndexedIndirect)dlsym(loader, "vkCmdDrawIndexedIndirect");
+    real_cmd_clear_attachments = (PFN_vkCmdClearAttachments)dlsym(loader, "vkCmdClearAttachments");
+    real_cmd_execute_commands = (PFN_vkCmdExecuteCommands)dlsym(loader, "vkCmdExecuteCommands");
+    real_cmd_begin_query = (PFN_vkCmdBeginQuery)dlsym(loader, "vkCmdBeginQuery");
+    real_cmd_end_query = (PFN_vkCmdEndQuery)dlsym(loader, "vkCmdEndQuery");
+    real_begin_cb = (PFN_vkBeginCommandBuffer)dlsym(loader, "vkBeginCommandBuffer");
+    real_end_cb = (PFN_vkEndCommandBuffer)dlsym(loader, "vkEndCommandBuffer");
+    real_alloc_mem = (PFN_vkAllocateMemory)dlsym(loader, "vkAllocateMemory");
+    real_flush_mem = (PFN_vkFlushMappedMemoryRanges)dlsym(loader, "vkFlushMappedMemoryRanges");
     real_bind_buffer = (PFN_vkBindBufferMemory)dlsym(loader, "vkBindBufferMemory");
     real_map_memory = (PFN_vkMapMemory)dlsym(loader, "vkMapMemory");
     real_unmap_memory = (PFN_vkUnmapMemory)dlsym(loader, "vkUnmapMemory");
@@ -2535,12 +3406,42 @@ static void *wrapped(const char *name) {
     if (!strcmp(name, "vkCmdPipelineBarrier")) return real_pipeline_barrier ? (void *)guest_vkCmdPipelineBarrier : NULL;
     if (!strcmp(name, "vkCmdBlitImage")) return (void *)guest_vkCmdBlitImage_bs;
     if (!strcmp(name, "vkCmdCopyBufferToImage")) return (void *)guest_vkCmdCopyBufferToImage_bs;
-    if (diag_on > 0 && real_cmd_begin_rp && !strcmp(name, "vkCmdBeginRenderPass")) return (void *)guest_vkCmdBeginRenderPass_bs;
-    if (diag_on > 0 && real_cmd_end_rp && !strcmp(name, "vkCmdEndRenderPass")) return (void *)guest_vkCmdEndRenderPass_bs;
-    if (diag_on > 0 && real_cmd_copy_image && !strcmp(name, "vkCmdCopyImage")) return (void *)guest_vkCmdCopyImage_bs;
-    if (diag_on > 0 && real_cmd_copy_image_to_buffer && !strcmp(name, "vkCmdCopyImageToBuffer")) return (void *)guest_vkCmdCopyImageToBuffer_bs;
+    if ((diag_on > 0 || split_inpass_on) && real_cmd_begin_rp && !strcmp(name, "vkCmdBeginRenderPass")) return (void *)guest_vkCmdBeginRenderPass_bs;
+    if ((diag_on > 0 || split_inpass_on) && real_cmd_end_rp && !strcmp(name, "vkCmdEndRenderPass")) return (void *)guest_vkCmdEndRenderPass_bs;
+    if ((diag_on > 0 || split_inpass_on) && real_cmd_copy_image && !strcmp(name, "vkCmdCopyImage")) return (void *)guest_vkCmdCopyImage_bs;
+    if ((diag_on > 0 || split_inpass_on) && real_cmd_copy_image_to_buffer && !strcmp(name, "vkCmdCopyImageToBuffer")) return (void *)guest_vkCmdCopyImageToBuffer_bs;
+    if ((diag_on > 0 || split_inpass_on) && real_cmd_copy_buffer && !strcmp(name, "vkCmdCopyBuffer")) return (void *)guest_vkCmdCopyBuffer_bs;
+    if ((diag_on > 0 || split_inpass_on) && real_cmd_update_buffer && !strcmp(name, "vkCmdUpdateBuffer")) return (void *)guest_vkCmdUpdateBuffer_bs;
+    if ((diag_on > 0 || split_inpass_on) && real_cmd_fill_buffer && !strcmp(name, "vkCmdFillBuffer")) return (void *)guest_vkCmdFillBuffer_bs;
     if (real_destroy_shader_module && !strcmp(name, "vkDestroyShaderModule")) return (void *)guest_vkDestroyShaderModule_bs;
-    if (diag_on > 0 && real_create_render_pass && !strcmp(name, "vkCreateRenderPass")) return (void *)guest_vkCreateRenderPass_bs;
+    if ((split_inpass_on || diag_on > 0) && real_create_render_pass && !strcmp(name, "vkCreateRenderPass")) return (void *)guest_vkCreateRenderPass_bs;
+    if ((split_inpass_on || diag_on > 0) && real_destroy_render_pass && !strcmp(name, "vkDestroyRenderPass")) return (void *)guest_vkDestroyRenderPass_bs;
+    if (split_inpass_on) {
+        if (real_cmd_draw && !strcmp(name, "vkCmdDraw")) return (void *)guest_vkCmdDraw_bs;
+        if (real_cmd_draw_indexed && !strcmp(name, "vkCmdDrawIndexed")) return (void *)guest_vkCmdDrawIndexed_bs;
+        if (real_cmd_draw_indirect && !strcmp(name, "vkCmdDrawIndirect")) return (void *)guest_vkCmdDrawIndirect_bs;
+        if (real_cmd_draw_indexed_indirect && !strcmp(name, "vkCmdDrawIndexedIndirect")) return (void *)guest_vkCmdDrawIndexedIndirect_bs;
+        if (real_cmd_clear_attachments && !strcmp(name, "vkCmdClearAttachments")) return (void *)guest_vkCmdClearAttachments_bs;
+        if (real_cmd_next_subpass && !strcmp(name, "vkCmdNextSubpass")) return (void *)guest_vkCmdNextSubpass_bs;
+        if (real_cmd_execute_commands && !strcmp(name, "vkCmdExecuteCommands")) return (void *)guest_vkCmdExecuteCommands_bs;
+        if (real_cmd_begin_query && !strcmp(name, "vkCmdBeginQuery")) return (void *)guest_vkCmdBeginQuery_bs;
+        if (real_cmd_end_query && !strcmp(name, "vkCmdEndQuery")) return (void *)guest_vkCmdEndQuery_bs;
+        if (real_cmd_reset_query_pool && !strcmp(name, "vkCmdResetQueryPool")) return (void *)guest_vkCmdResetQueryPool_bs;
+        if (real_cmd_copy_query_pool_results && !strcmp(name, "vkCmdCopyQueryPoolResults")) return (void *)guest_vkCmdCopyQueryPoolResults_bs;
+        if (real_cmd_set_event && !strcmp(name, "vkCmdSetEvent")) return (void *)guest_vkCmdSetEvent_bs;
+        if (real_cmd_reset_event && !strcmp(name, "vkCmdResetEvent")) return (void *)guest_vkCmdResetEvent_bs;
+        if (real_cmd_dispatch && !strcmp(name, "vkCmdDispatch")) return (void *)guest_vkCmdDispatch_bs;
+        if (real_cmd_dispatch_indirect && !strcmp(name, "vkCmdDispatchIndirect")) return (void *)guest_vkCmdDispatchIndirect_bs;
+        if (real_cmd_dispatch_base && !strcmp(name, "vkCmdDispatchBase")) return (void *)guest_vkCmdDispatchBase_bs;
+        if (real_cmd_clear_color_image && !strcmp(name, "vkCmdClearColorImage")) return (void *)guest_vkCmdClearColorImage_bs;
+        if (real_cmd_clear_depth_image && !strcmp(name, "vkCmdClearDepthStencilImage")) return (void *)guest_vkCmdClearDepthStencilImage_bs;
+        if (real_cmd_resolve_image && !strcmp(name, "vkCmdResolveImage")) return (void *)guest_vkCmdResolveImage_bs;
+        if (real_begin_cb && !strcmp(name, "vkBeginCommandBuffer")) return (void *)guest_vkBeginCommandBuffer_bs;
+        if (real_end_cb && !strcmp(name, "vkEndCommandBuffer")) return (void *)guest_vkEndCommandBuffer_bs;
+        if (tr_reset_cb && !strcmp(name, "vkResetCommandBuffer")) return (void *)guest_vkResetCommandBuffer_bs;
+    }
+    if (diag_on > 0 && real_alloc_mem && !strcmp(name, "vkAllocateMemory")) return (void *)guest_vkAllocateMemory_bs;
+    if (diag_on > 0 && real_flush_mem && !strcmp(name, "vkFlushMappedMemoryRanges")) return (void *)guest_vkFlushMappedMemoryRanges_bs;
 #define NA_W(f) if (!strcmp(name, #f)) return na_real_##f ? (void *)na_##f : NULL;
     NA_CREATE(NA_W) NA_DESTROY(NA_W) NA_DESTROY_SELF(NA_W)
 #undef NA_W
