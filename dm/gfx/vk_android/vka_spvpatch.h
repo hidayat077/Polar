@@ -122,3 +122,8 @@ uint32_t *vka_spv_remap_high_locations(const uint32_t *w, size_t nw, size_t *out
 // the reason in err when it cannot be rewritten safely (a PerVertexKHR decoration/capability, or a barycentric
 // variable used other than by those loads: used as built)
 uint32_t *vka_spv_lower_barycentric_fallback(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
+// Move OpMemberDecorate(..., ArrayStride, ...) onto the member's OpTypeArray / OpTypeRuntimeArray and strip the invalid member
+// decoration (Hagi's NVIDIA-lenient SPIR-V): a malloc'd copy (*out_nw words; *moved type decorations added, *stripped member
+// decorations removed). NULL with err empty when the module has no such member decoration; NULL with the reason in err when
+// malformed, conflicting or otherwise unsafe (the module is then used as it is).
+uint32_t *vka_spv_fix_member_strides(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *moved, uint32_t *stripped, char *err, size_t errn);

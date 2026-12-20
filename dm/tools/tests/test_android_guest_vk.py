@@ -119,6 +119,16 @@ int main(void) {
         rows = dict(l.split('\t', 1) for l in (root / 'dm/games/0100535012974000/game.tsv').read_text().splitlines() if l and not l.startswith('#') and '\t' in l)
         self.assertEqual(rows.get('fps_limit'), '60')
 
+    def test_fix_strides_wrapper_wiring(self):
+        # vkCreateShaderModule keeps the big-stack trampoline and is reachable through both the loader table and proc lookups.
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        self.assertIn('GUEST_BIGSTACK(fp_vkCreateShaderModule)', src)
+        self.assertIn('LOADFP(vkCreateShaderModule', src)
+        body = src[src.index('static void *wrapped(const char *name) {'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('if (!strcmp(name, "vkCreateShaderModule")) return (void *)fp_vkCreateShaderModule_bs;', body)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -5,6 +5,7 @@
 #include "vk_android.h"
 #include "vka_guest_ext.h"
 #include "vka_guest_crop.h"
+#include "vka_spvpatch.h"
 #include "game_profile.h"
 #include <dlfcn.h>
 
@@ -14,6 +15,7 @@ static PFN_vkGetDeviceProcAddr real_gdpa;
 static PFN_vkCreateInstance create_instance;
 static PFN_vkEnumerateInstanceExtensionProperties enumerate_extensions;
 static PFN_vkCreateGraphicsPipelines compile_pipelines __attribute__((used));  // read by the entry below
+static int fix_strides_on = 1;
 
 // KH2 draws on a 72 KiB nn::os fiber. A cold Android pipeline compile may use
 // more stack than the entire fiber. All six Vulkan arguments are in x0-x5;
@@ -35,7 +37,6 @@ static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint
 GUEST_BIGSTACK(fp_vkCreateGraphicsPipelines)
 // The other calls the host FPCR matters for: (name, return, params, args)
 #define GUEST_FP(X) \
-    X(vkCreateShaderModule, VkResult, (VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out), (d, ci, NULL, out)) \
     X(vkCreateComputePipelines, VkResult, (VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out), (d, c, n, ci, NULL, out)) \
     X(vkDeviceWaitIdle, VkResult, (VkDevice d), (d)) \
     X(vkWaitForFences, VkResult, (VkDevice d, uint32_t n, const VkFence *f, VkBool32 all, uint64_t t), (d, n, f, all, t)) \
@@ -48,6 +49,40 @@ GUEST_BIGSTACK(fp_vkCreateGraphicsPipelines)
     GUEST_BIGSTACK(fp_##f)
 GUEST_FP(FP_WRAP)
 #undef FP_WRAP
+// vkCreateShaderModule: move Hagi's OpMemberDecorate ArrayStride onto the array type and strip the invalid member decoration.
+static PFN_vkCreateShaderModule fpreal_vkCreateShaderModule;
+static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out) __attribute__((used));
+static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out) {
+    (void)a; FP_IN;
+    const VkShaderModuleCreateInfo *use = ci;
+    VkShaderModuleCreateInfo copy;
+    uint32_t *patched = NULL;
+    if (fix_strides_on && ci && ci->pCode && ci->codeSize >= 20 && (ci->codeSize & 3u) == 0 && (((uintptr_t)ci->pCode) & 3u) == 0) {
+        size_t out_nw = 0;
+        uint32_t moved = 0, stripped = 0;
+        char err[160]; err[0] = 0;
+        patched = vka_spv_fix_member_strides(ci->pCode, ci->codeSize / 4, &out_nw, &moved, &stripped, err, sizeof err);
+        if (patched) {
+            copy = *ci; copy.pCode = patched; copy.codeSize = out_nw * 4; use = &copy;
+            static _Atomic unsigned patched_mods, total_moved, total_stripped;
+            unsigned n = atomic_fetch_add(&patched_mods, 1) + 1;
+            atomic_fetch_add(&total_moved, moved);
+            atomic_fetch_add(&total_stripped, stripped);
+            if (n == 1 || n % 512 == 0)
+                VLOG("guest vkCreateShaderModule: ArrayStride fixed in %u module(s) (%u moved, %u stripped total; this module %u moved, %u stripped)", n,
+                     atomic_load(&total_moved), atomic_load(&total_stripped), moved, stripped);
+        } else if (err[0]) {
+            static _Atomic unsigned refused;
+            unsigned n = atomic_fetch_add(&refused, 1) + 1;
+            if (n <= 8) VRED("guest vkCreateShaderModule: ArrayStride fix skipped: %s", err);
+        }
+    }
+    VkResult r = fpreal_vkCreateShaderModule(d, use, NULL, out);
+    free(patched); FP_OUT;
+    if (r != VK_SUCCESS) { static _Atomic int fails; if (atomic_fetch_add(&fails, 1) < 16) VRED("guest vkCreateShaderModule: %d", (int)r); }
+    return r;
+}
+GUEST_BIGSTACK(fp_vkCreateShaderModule)
 // submissions and queue waits hold their queue's lock (queue_lock below): the host's present copy may go on another queue than the
 // present's (Hades presents on Turnip's queue family 1, which runs no commands), one the game may be submitting to from another thread
 static pthread_mutex_t *queue_lock(VkQueue q);
@@ -93,6 +128,9 @@ static void open_loader(void) {
     loader = vka_driver_open();
     if (!loader) loader = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
     if (!loader) die("[RED] guest Vulkan: cannot open Android's Vulkan loader: %s", dlerror());
+    const char *fs_env = getenv("DM_GUEST_VK_FIX_STRIDES");
+    fix_strides_on = (!fs_env || !*fs_env || atoi(fs_env) != 0);
+    if (!fix_strides_on) VLOG("guest vkCreateShaderModule: DM_GUEST_VK_FIX_STRIDES=0 (disabled)");
     gipa = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
     create_instance = (PFN_vkCreateInstance)dlsym(loader, "vkCreateInstance");
     enumerate_extensions = (PFN_vkEnumerateInstanceExtensionProperties)dlsym(loader, "vkEnumerateInstanceExtensionProperties");
@@ -101,6 +139,7 @@ static void open_loader(void) {
     real_gdpa = (PFN_vkGetDeviceProcAddr)dlsym(loader, "vkGetDeviceProcAddr");
 #define LOADFP(f, ret, params, args) fpreal_##f = (PFN_##f)dlsym(loader, #f); if (!fpreal_##f) die("[RED] guest Vulkan: selected loader lacks " #f);
     GUEST_FP(LOADFP)
+    LOADFP(vkCreateShaderModule, , , )
     LOADFP(vkCreateDevice, , , )
     LOADFP(vkQueueSubmit, , , )
     LOADFP(vkQueueWaitIdle, , , )
@@ -1569,6 +1608,7 @@ static void *wrapped(const char *name) {
     if (!strcmp(name, "vkEnumerateInstanceExtensionProperties")) return enumerate;
     if (!strcmp(name, "vkCreateViSurfaceNN")) return (void *)surface_bs;
     if (!strcmp(name, "vkCreateGraphicsPipelines")) return (void *)fp_vkCreateGraphicsPipelines_bs;
+    if (!strcmp(name, "vkCreateShaderModule")) return (void *)fp_vkCreateShaderModule_bs;
     if (!strcmp(name, "vkGetInstanceProcAddr")) return guest_vkGetInstanceProcAddr;
     if (!strcmp(name, "vkGetDeviceProcAddr")) return guest_vkGetDeviceProcAddr;
 #define TR_W(f) if (!strcmp(name, #f)) return (void *)tr_##f;

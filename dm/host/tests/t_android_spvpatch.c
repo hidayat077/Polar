@@ -65,6 +65,73 @@ static int validate(const uint32_t *w, size_t n, const char *tag) {
     return r == 0;
 }
 static int count_op(const uint32_t *w, size_t n, uint32_t op) { int k = 0; for (size_t i = 5; i < n; i += w[i] >> 16) { if (!(w[i] >> 16)) break; k += (w[i] & 0xffff) == op; } return k; }
+static int has_deco(const uint32_t *w, size_t n, uint32_t id, uint32_t dec, uint32_t val) {
+    for (size_t i = 5; i < n;) { uint32_t inst = w[i], op = inst & 0xffff, len = inst >> 16; if (!len || i + len > n) break;
+        if (op == 71 && len == 4 && w[i + 1] == id && w[i + 2] == dec && w[i + 3] == val) return 1; i += len; }
+    return 0;
+}
+static int has_member_deco(const uint32_t *w, size_t n, uint32_t dec) {
+    for (size_t i = 5; i < n;) { uint32_t inst = w[i], op = inst & 0xffff, len = inst >> 16; if (!len || i + len > n) break;
+        if (op == 72 && len >= 4 && w[i + 3] == dec) return 1; i += len; }
+    return 0;
+}
+static int validate11(const uint32_t *w, size_t n, const char *tag) {
+    char path[256]; snprintf(path, sizeof path, "/tmp/t_spvpatch_%d_v11.spv", (int)getpid());
+    FILE *f = fopen(path, "wb"); if (!f) return 0; fwrite(w, 4, n, f); fclose(f);
+    char cmd[400]; snprintf(cmd, sizeof cmd, "spirv-val --target-env vulkan1.1 %s", path);
+    int r = system(cmd); remove(path);
+    if (r) printf("  spirv-val (vulkan1.1) failed on %s\n", tag);
+    return r == 0;
+}
+enum { MSM_VALID_NO_MEMBER, MSM_BASIC, MSM_RUNTIME, MSM_SHARED_SAME, MSM_SHARED_CONFLICT, MSM_EXISTING_SAME, MSM_EXISTING_DIFF, MSM_NON_ARRAY };
+// Minimal valid Vulkan 1.1 compute shader with a Block struct whose member(s) are arrays; kinds add the invalid Hagi decoration.
+static size_t build_stride_module(uint32_t *m, int kind) {
+    size_t k = 0;
+    m[k++] = 0x07230203; m[k++] = 0x00010300; m[k++] = 0; m[k++] = 12; m[k++] = 0;
+    m[k++] = (2u << 16) | 17; m[k++] = 1;                                      // OpCapability Shader
+    m[k++] = (3u << 16) | 14; m[k++] = 0; m[k++] = 1;                         // OpMemoryModel Logical GLSL450
+    m[k++] = (5u << 16) | 15; m[k++] = 5; m[k++] = 1; m[k++] = 0x6e69616du; m[k++] = 0;   // OpEntryPoint GLCompute %1 "main"
+    m[k++] = (6u << 16) | 16; m[k++] = 1; m[k++] = 17; m[k++] = 1; m[k++] = 1; m[k++] = 1; // LocalSize 1 1 1
+    m[k++] = (3u << 16) | 71; m[k++] = 8; m[k++] = 2;                         // OpDecorate %Block Block
+    m[k++] = (4u << 16) | 71; m[k++] = 10; m[k++] = 34; m[k++] = 0;           // DescriptorSet 0
+    m[k++] = (4u << 16) | 71; m[k++] = 10; m[k++] = 33; m[k++] = 0;           // Binding 0
+    if (kind == MSM_VALID_NO_MEMBER || kind == MSM_EXISTING_SAME) { m[k++] = (4u << 16) | 71; m[k++] = 7; m[k++] = 6; m[k++] = 16; }
+    if (kind == MSM_EXISTING_DIFF) { m[k++] = (4u << 16) | 71; m[k++] = 7; m[k++] = 6; m[k++] = 32; }
+    m[k++] = (5u << 16) | 72; m[k++] = 8; m[k++] = 0; m[k++] = 35; m[k++] = 0; // member 0 Offset 0
+    if (kind == MSM_BASIC || kind == MSM_RUNTIME || kind == MSM_EXISTING_SAME || kind == MSM_EXISTING_DIFF || kind == MSM_NON_ARRAY) {
+        m[k++] = (5u << 16) | 72; m[k++] = 8; m[k++] = 0; m[k++] = 6; m[k++] = 16;   // member 0 ArrayStride 16
+    }
+    if (kind == MSM_SHARED_SAME) {
+        m[k++] = (5u << 16) | 72; m[k++] = 8; m[k++] = 0; m[k++] = 6; m[k++] = 16;
+        m[k++] = (5u << 16) | 72; m[k++] = 8; m[k++] = 1; m[k++] = 6; m[k++] = 16;
+    }
+    if (kind == MSM_SHARED_CONFLICT) {
+        m[k++] = (5u << 16) | 72; m[k++] = 8; m[k++] = 0; m[k++] = 6; m[k++] = 16;
+        m[k++] = (5u << 16) | 72; m[k++] = 8; m[k++] = 1; m[k++] = 6; m[k++] = 32;
+    }
+    if (kind == MSM_VALID_NO_MEMBER || kind == MSM_BASIC || kind == MSM_EXISTING_SAME || kind == MSM_EXISTING_DIFF || kind == MSM_SHARED_SAME || kind == MSM_SHARED_CONFLICT) {
+        m[k++] = (5u << 16) | 72; m[k++] = 8; m[k++] = 1; m[k++] = 35; m[k++] = 64;  // member 1 Offset 64
+    }
+    m[k++] = (2u << 16) | 19; m[k++] = 2;                                      // OpTypeVoid
+    m[k++] = (3u << 16) | 33; m[k++] = 3; m[k++] = 2;                         // OpTypeFunction
+    m[k++] = (3u << 16) | 22; m[k++] = 4; m[k++] = 32;                        // OpTypeFloat 32
+    m[k++] = (4u << 16) | 21; m[k++] = 5; m[k++] = 32; m[k++] = 0;            // OpTypeInt 32 0
+    m[k++] = (4u << 16) | 43; m[k++] = 5; m[k++] = 6; m[k++] = 4;             // OpConstant %uint 4
+    if (kind == MSM_RUNTIME) { m[k++] = (3u << 16) | 29; m[k++] = 7; m[k++] = 4; }   // OpTypeRuntimeArray %float
+    else { m[k++] = (4u << 16) | 28; m[k++] = 7; m[k++] = 4; m[k++] = 6; }          // OpTypeArray %float 4
+    if (kind == MSM_NON_ARRAY) { m[k++] = (3u << 16) | 30; m[k++] = 8; m[k++] = 4; }
+    else if (kind == MSM_RUNTIME) { m[k++] = (3u << 16) | 30; m[k++] = 8; m[k++] = 7; }
+    else if (kind == MSM_SHARED_SAME || kind == MSM_SHARED_CONFLICT) { m[k++] = (4u << 16) | 30; m[k++] = 8; m[k++] = 7; m[k++] = 7; }
+    else { m[k++] = (4u << 16) | 30; m[k++] = 8; m[k++] = 7; m[k++] = 4; }
+    uint32_t sc = kind == MSM_RUNTIME ? 12 : 2;
+    m[k++] = (4u << 16) | 32; m[k++] = 9; m[k++] = sc; m[k++] = 8;            // OpTypePointer Uniform/StorageBuffer %Block
+    m[k++] = (4u << 16) | 59; m[k++] = 9; m[k++] = 10; m[k++] = sc;           // OpVariable %ptr %var storage class
+    m[k++] = (5u << 16) | 54; m[k++] = 2; m[k++] = 1; m[k++] = 0; m[k++] = 3; // OpFunction
+    m[k++] = (2u << 16) | 248; m[k++] = 11;                                   // OpLabel
+    m[k++] = (1u << 16) | 253;                                                // OpReturn
+    m[k++] = (1u << 16) | 56;                                                 // OpFunctionEnd
+    return k;
+}
 // minimal valid SPIR-V fragment shader: N-component float OpFDiv (num=1.., den=0..) stored to a Location-0 Output; N=1 scalar, N=2..4 vector
 static size_t build_vec_div(int n, uint32_t *m) {
     size_t k = 0; int vec = n >= 2; uint32_t ft = vec ? 7 : 6;   // result/output element type: %7 vecN or %6 float
@@ -1218,6 +1285,101 @@ static const uint32_t SPV_POOL_REFUSAL[215] = {
         uint32_t *r = vka_spv_pool_texel_uint(SPV_POOL_REFUSAL, sizeof SPV_POOL_REFUSAL / 4, &on, err, sizeof err);
         CHECK(!r && err[0], "pool texel pointer on the float variable refused (%s)", err);
         free(r);
+    }
+    {   // vka_spv_fix_member_strides: move OpMemberDecorate ArrayStride onto the array type and strip the invalid member decoration
+        uint32_t m[256], tmp[256];
+        size_t mn, out_nw = 99;
+        uint32_t moved = 7, stripped = 9, *p;
+        // 1) valid module without OpMemberDecorate ArrayStride: no copy, err empty
+        mn = build_stride_module(m, MSM_VALID_NO_MEMBER);
+        err[0] = 'x';
+        p = vka_spv_fix_member_strides(m, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(!p && err[0] == '\0' && out_nw == 0 && moved == 0 && stripped == 0, "fix_strides: valid module left alone (err '%s', %zu %u %u)", err, out_nw, moved, stripped);
+        free(p);
+        if (val) CHECK(validate11(m, mn, "stride baseline"), "baseline stride module valid under vulkan1.1");
+        // 2) basic array member decoration
+        mn = build_stride_module(m, MSM_BASIC);
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(m, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(p && moved == 1 && stripped == 1 && out_nw == mn - 1, "fix_strides basic: patched %p moved %u stripped %u words %zu of %zu (%s)", (void*)p, moved, stripped, out_nw, mn, err);
+        if (p) {
+            CHECK(has_deco(p, out_nw, 7, 6, 16), "fix_strides basic: OpDecorate ArrayStride 16 added");
+            CHECK(!has_member_deco(p, out_nw, 6), "fix_strides basic: member ArrayStride stripped");
+            if (val) CHECK(validate11(p, out_nw, "fix_strides basic"), "basic fixed module valid under vulkan1.1");
+            free(p);
+        }
+        // 3) runtime array member decoration
+        mn = build_stride_module(m, MSM_RUNTIME);
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(m, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(p && moved == 1 && stripped == 1, "fix_strides runtime: patched %p moved %u stripped %u (%s)", (void*)p, moved, stripped, err);
+        if (p) {
+            CHECK(has_deco(p, out_nw, 7, 6, 16) && !has_member_deco(p, out_nw, 6), "fix_strides runtime: decoration moved and member stripped");
+            if (val) CHECK(validate11(p, out_nw, "fix_strides runtime"), "runtime fixed module valid under vulkan1.1");
+            free(p);
+        }
+        // 4) two members sharing one array type with the same stride: one OpDecorate, both member decorations stripped
+        mn = build_stride_module(m, MSM_SHARED_SAME);
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(m, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(p && moved == 1 && stripped == 2 && out_nw == mn - 6, "fix_strides shared same: patched %p moved %u stripped %u words %zu of %zu (%s)", (void*)p, moved, stripped, out_nw, mn, err);
+        if (p) {
+            CHECK(has_deco(p, out_nw, 7, 6, 16) && !has_member_deco(p, out_nw, 6), "fix_strides shared same: one decoration, no member decoration");
+            CHECK(count_op(p, out_nw, 71) == count_op(m, mn, 71) + 1, "fix_strides shared same: exactly one OpDecorate added");
+            if (val) CHECK(validate11(p, out_nw, "fix_strides shared same"), "shared same fixed module valid under vulkan1.1");
+            free(p);
+        }
+        // 5) two members sharing one array type with conflicting strides: refused
+        mn = build_stride_module(m, MSM_SHARED_CONFLICT);
+        err[0] = 0; out_nw = 99; moved = 7; stripped = 9;
+        p = vka_spv_fix_member_strides(m, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(!p && err[0] && out_nw == 0 && moved == 0 && stripped == 0, "fix_strides shared conflict refused (%s)", err);
+        free(p);
+        // 6) existing type ArrayStride: same -> strip member only; different -> refused
+        mn = build_stride_module(m, MSM_EXISTING_SAME);
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(m, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(p && moved == 0 && stripped == 1 && out_nw == mn - 5, "fix_strides existing same: patched %p moved %u stripped %u (%s)", (void*)p, moved, stripped, err);
+        if (p) {
+            CHECK(has_deco(p, out_nw, 7, 6, 16) && !has_member_deco(p, out_nw, 6), "fix_strides existing same: no duplicate, member stripped");
+            CHECK(count_op(p, out_nw, 71) == count_op(m, mn, 71), "fix_strides existing same: no new OpDecorate");
+            if (val) CHECK(validate11(p, out_nw, "fix_strides existing same"), "existing same fixed module valid under vulkan1.1");
+            free(p);
+        }
+        mn = build_stride_module(m, MSM_EXISTING_DIFF);
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(m, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(!p && err[0], "fix_strides existing conflict refused (%s)", err);
+        free(p);
+        // 7) ArrayStride member decoration on a non-array member: refused
+        mn = build_stride_module(m, MSM_NON_ARRAY);
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(m, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(!p && err[0], "fix_strides non-array member refused (%s)", err);
+        free(p);
+        // 8) malformed inputs: short header, bad magic, wordCount 0, out-of-bounds wordCount, null arguments
+        mn = build_stride_module(m, MSM_BASIC);
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(m, 4, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(!p && err[0] && out_nw == 0 && moved == 0 && stripped == 0, "fix_strides short header refused (%s)", err);
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(m, mn, NULL, &moved, &stripped, err, sizeof err);
+        CHECK(!p && err[0], "fix_strides null out_nw refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[0] = 0;
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(tmp, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(!p && err[0], "fix_strides bad magic refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[5] = 0;
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(tmp, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(!p && err[0], "fix_strides zero wordCount refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[5] = (0xffffu << 16) | (tmp[5] & 0xffffu);
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(tmp, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(!p && err[0], "fix_strides out-of-bounds wordCount refused (%s)", err);
+        err[0] = 0;
+        p = vka_spv_fix_member_strides(NULL, mn, &out_nw, &moved, &stripped, err, sizeof err);
+        CHECK(!p && err[0], "fix_strides null module refused (%s)", err);
     }
 
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");

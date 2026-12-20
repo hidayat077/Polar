@@ -3522,3 +3522,140 @@ fail:
     free(o.w);
     return NULL;
 }
+
+// vka_spv_fix_member_strides: Hagi emits ArrayStride as OpMemberDecorate on the struct member instead of OpDecorate on the
+// OpTypeArray / OpTypeRuntimeArray. Strict SPIR-V rejects ArrayStride on a structure member (spirv-val: "ArrayStride cannot
+// be applied to structure members"); some drivers accept it and others ignore it. Move each stride onto the array type and
+// strip the invalid member decoration. Pass 0 is an allocation-free scan so valid modules (Hades, Mewgenics) cost only one
+// walk; only a module that actually contains such a member decoration allocates the analysis arrays.
+uint32_t *vka_spv_fix_member_strides(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *moved, uint32_t *stripped, char *err, size_t errn) {
+    if (out_nw) *out_nw = 0;
+    if (moved) *moved = 0;
+    if (stripped) *stripped = 0;
+#define SER(msg) do { if (err && errn) snprintf(err, errn, "%s", msg); } while (0)
+#define SFAIL(msg) do { SER(msg); goto fail; } while (0)
+    if (!w || !out_nw) { SER("null argument"); return NULL; }
+    if (nw < 5) { SER("short SPIR-V header"); return NULL; }
+    if (w[0] != 0x07230203u) { SER("bad SPIR-V magic"); return NULL; }
+    typedef struct { uint32_t id, stride; } deco_t;
+    typedef struct { uint32_t id, count; const uint32_t *members; } struct_t;
+    typedef struct { uint32_t struct_id, member, stride; } mdeco_t;
+    typedef struct { uint32_t id, stride; } add_t;
+    uint32_t *arrays = NULL;
+    deco_t *edecos = NULL;
+    struct_t *structs = NULL;
+    mdeco_t *mdecs = NULL;
+    add_t *adds = NULL;
+    uint32_t *out = NULL;
+    size_t n_member_decs = 0;
+    // Pass 0: validate instruction lengths and count the offending member decorations. No heap allocation here.
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (n == 0 || (size_t)n > nw - i) { SER("malformed SPIR-V instruction"); return NULL; }
+        if (op == 72 && n >= 4 && w[i + 3] == 6) {
+            if (n != 5) { SER("ArrayStride member decoration has wrong length"); return NULL; }
+            n_member_decs++;
+        }
+        i += n;
+    }
+    if (n_member_decs == 0) { if (err && errn) err[0] = '\0'; return NULL; }
+    if (n_member_decs > UINT32_MAX) { SER("too many member decorations"); return NULL; }
+    // Pass 1: count the other records, then allocate arrays sized by the actual counts (never by the header's id bound).
+    size_t n_arrays = 0, n_edecos = 0, n_structs = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op == 28 && n >= 4) n_arrays++;
+        else if (op == 29 && n >= 3) n_arrays++;
+        else if (op == 71 && n >= 3 && w[i + 2] == 6) {
+            if (n != 4) { SER("ArrayStride decoration has wrong length"); goto fail; }
+            n_edecos++;
+        } else if (op == 30 && n >= 2) n_structs++;
+        i += n;
+    }
+    if ((n_arrays && n_arrays > SIZE_MAX / sizeof *arrays) || (n_edecos && n_edecos > SIZE_MAX / sizeof *edecos) ||
+        (n_structs && n_structs > SIZE_MAX / sizeof *structs) || (n_member_decs > SIZE_MAX / sizeof *mdecs) ||
+        (n_member_decs > SIZE_MAX / sizeof *adds)) SFAIL("size overflow");
+    if (n_arrays && !(arrays = malloc(n_arrays * sizeof *arrays))) SFAIL("out of memory");
+    if (n_edecos && !(edecos = malloc(n_edecos * sizeof *edecos))) SFAIL("out of memory");
+    if (n_structs && !(structs = malloc(n_structs * sizeof *structs))) SFAIL("out of memory");
+    if (!(mdecs = malloc(n_member_decs * sizeof *mdecs))) SFAIL("out of memory");
+    if (!(adds = malloc(n_member_decs * sizeof *adds))) SFAIL("out of memory");
+    size_t ia = 0, ie = 0, is = 0, im = 0, insert_at = 0;
+    int have_insert = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op == 28 && n >= 4) arrays[ia++] = w[i + 1];
+        else if (op == 29 && n >= 3) arrays[ia++] = w[i + 1];
+        else if (op == 71 && n >= 3 && w[i + 2] == 6) { edecos[ie].id = w[i + 1]; edecos[ie].stride = w[i + 3]; ie++; }
+        else if (op == 30 && n >= 2) { structs[is].id = w[i + 1]; structs[is].members = w + i + 2; structs[is].count = n - 2; is++; }
+        else if (op == 72 && n == 5 && w[i + 3] == 6) {
+            if (!have_insert) { insert_at = i; have_insert = 1; }
+            mdecs[im].struct_id = w[i + 1]; mdecs[im].member = w[i + 2]; mdecs[im].stride = w[i + 4]; im++;
+        }
+        i += n;
+    }
+    if (ia != n_arrays || ie != n_edecos || is != n_structs || im != n_member_decs || !have_insert) SFAIL("malformed SPIR-V record count");
+    // Resolve each member decoration: its member must be an array/runtime-array type, and shared/existing strides must agree.
+    size_t n_add = 0;
+    for (size_t k = 0; k < n_member_decs; k++) {
+        const mdeco_t *md = &mdecs[k];
+        const struct_t *st = NULL;
+        for (size_t s = 0; s < n_structs; s++) if (structs[s].id == md->struct_id) { st = &structs[s]; break; }
+        if (!st) SFAIL("member decoration on unknown struct");
+        if (md->member >= st->count) SFAIL("member index out of range");
+        uint32_t tid = st->members[md->member];
+        int is_array = 0;
+        for (size_t a = 0; a < n_arrays; a++) if (arrays[a] == tid) { is_array = 1; break; }
+        if (!is_array) SFAIL("ArrayStride on a non-array member");
+        int have_same = 0, conflict = 0;
+        for (size_t e = 0; e < n_edecos; e++) if (edecos[e].id == tid) {
+            if (edecos[e].stride == md->stride) have_same = 1;
+            else conflict = 1;
+        }
+        if (conflict) SFAIL("conflicting ArrayStride on array type");
+        if (have_same) continue;
+        int queued = 0;
+        for (size_t a = 0; a < n_add; a++) if (adds[a].id == tid) {
+            queued = 1;
+            if (adds[a].stride != md->stride) SFAIL("conflicting ArrayStride on shared array type");
+            break;
+        }
+        if (!queued) { adds[n_add].id = tid; adds[n_add].stride = md->stride; n_add++; }
+    }
+    // Pass 2: emit the module with the new OpDecorate instructions at the first member decoration and all offending
+    // member decorations stripped.
+    if (n_member_decs > nw / 5 || n_add > (SIZE_MAX - (nw - 5 * n_member_decs)) / 4) SFAIL("size overflow");
+    size_t new_nw = nw - 5 * n_member_decs + 4 * n_add;
+    if (new_nw > SIZE_MAX / sizeof(uint32_t)) SFAIL("size overflow");
+    if (!(out = malloc(new_nw * sizeof(uint32_t)))) SFAIL("out of memory");
+    memcpy(out, w, 5 * sizeof(uint32_t));
+    size_t o = 5, i = 5;
+    int emitted = 0;
+    while (i < nw) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (i == insert_at && !emitted) {
+            for (size_t k = 0; k < n_add; k++) {
+                out[o++] = (4u << 16) | 71u;
+                out[o++] = adds[k].id;
+                out[o++] = 6u;
+                out[o++] = adds[k].stride;
+            }
+            emitted = 1;
+        }
+        if (op == 72 && n == 5 && w[i + 3] == 6) { i += n; continue; }
+        memcpy(out + o, w + i, (size_t)n * sizeof(uint32_t));
+        o += n;
+        i += n;
+    }
+    if (o != new_nw || (n_add && !emitted)) { free(out); out = NULL; SFAIL("internal size mismatch"); }
+    *out_nw = new_nw;
+    if (moved) *moved = (uint32_t)n_add;
+    if (stripped) *stripped = (uint32_t)n_member_decs;
+    free(arrays); free(edecos); free(structs); free(mdecs); free(adds);
+    return out;
+fail:
+    free(arrays); free(edecos); free(structs); free(mdecs); free(adds); free(out);
+    return NULL;
+#undef SFAIL
+#undef SER
+}
