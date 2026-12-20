@@ -1135,18 +1135,27 @@ static void mew_perf_apply(module_t *m) {
 #endif
 }
 
-// Super Mario Galaxy 1.3.1 (build 9d08cadcbcc1cea428381745291f8bc2): JASDriver::updateDSP() (main+0x374f0) checks
-// subframe_ticks[0] / subframe_ticks[k] < 1.1f (main+0x37570..0x37574) and jumps to JASDsp::killChannel() (main+0x375d8 -> 0x37e40).
-// Whenever the 3-slot AI ring is not yet full at block end (boot, post-underrun, or any brief stall), main+0x373c0 chains the next
+// Super Mario Galaxy 1.3.1 (build 9d08cadcbcc1cea428381745291f8bc2) and Super Mario Galaxy 2 1.4.0 (build 4c4513d976582b4a7a766401a8ea6dbf):
+// JASDriver::updateDSP() checks subframe_ticks[0] / subframe_ticks[k] < 1.1f and branches to JASDsp::killChannel().
+// Whenever the 3-slot AI ring is not yet full at block end (boot, post-underrun, or any brief stall), DSP-MAIN chains the next
 // block immediately, collapsing subframe_ticks[0] to < 0.66 ms; normal 0.6-2.4 ms subframes then trip the watchdog in bursts and
-// permanently kill SFX and Peach's opening letter voiceover. Build-ID and instruction-word gated.
+// permanently kill SFX and Peach's opening letter voiceover. SMG2's branch polarity is inverted (b.pl skips kill), so it becomes b.
+// Build-ID and instruction-word gated.
 static void galaxy_audio_watchdog_apply(module_t *m) {
 #ifdef __ANDROID__
-    if (strcmp(m->name, "main") || strcmp(m->build_id, "9d08cadcbcc1cea428381745291f8bc2") || m->text_end <= 0x37578) return;
+    if (strcmp(m->name, "main")) return;
     uint32_t *w = (uint32_t *)m->base;
-    if (w[0x37570 / 4] != 0x1e212000u || w[0x37574 / 4] != 0x54000324u) return;
-    w[0x37574 / 4] = 0xd503201fu;   // nop (disables b.mi 0x375d8 -> kill DSP channel)
-    LOG("%s: Galaxy 1.3.1 audio watchdog disabled (main+0x37574 b.mi -> nop)", m->name);
+    if (!strcmp(m->build_id, "9d08cadcbcc1cea428381745291f8bc2")) {
+        if (m->text_end <= 0x37578) return;
+        if (w[0x37570 / 4] != 0x1e212000u || w[0x37574 / 4] != 0x54000324u) return;
+        w[0x37574 / 4] = 0xd503201fu;   // nop (disables b.mi 0x375d8 -> kill DSP channel)
+        LOG("%s: Galaxy 1.3.1 audio watchdog disabled (main+0x37574 b.mi -> nop)", m->name);
+    } else if (!strcmp(m->build_id, "4c4513d976582b4a7a766401a8ea6dbf")) {
+        if (m->text_end <= 0x53d738) return;
+        if (w[0x53d730 / 4] != 0x1e212000u || w[0x53d734 / 4] != 0x540000a5u) return;
+        w[0x53d734 / 4] = 0x14000005u;   // b 0x53d748 (skips report + bl JASDsp::killChannel; NOT nop, polarity is inverted)
+        LOG("%s: Galaxy 2 audio watchdog disabled (main+0x53d734 b.pl -> b)", m->name);
+    }
 #else
     (void)m;
 #endif
