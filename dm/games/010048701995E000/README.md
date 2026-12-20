@@ -1,0 +1,37 @@
+# Luigi's Mansion 2 HD (`010048701995E000`)
+
+Base game v0 (1.0.0; no update), SDK 16.2.4. Tantalus Media's engine, rendering with **NVN** (`nvnBootstrapLoader`), Wwise sound and NPLN online. Modules `main`, `subsdk0` (GLSLC), `subsdk1` (multimedia) and `sdk`; `rtld` is replaced by the host. `main` is a **32-bit ARM program**, so the profile sets `arch 32`: on Android the modules are translated ahead of time to AArch64 (as Ni no Kuni Wrath of the White Witch's are). The survey cannot read them.
+
+**Status (current): provisional profile.** Written from an in-place survey of the `.nup` (nothing extracted), with its memory keys guessed by rule, not measured. It has not been booted anywhere.
+
+## What was found
+
+- **Modules.** `main` `a71ec0b9…` (image 24.1 MB, bss 33.2 MB), `subsdk0` `858b30ec…` (GLSLC), `subsdk1` `4377f17b…` (multimedia), `sdk` `3ba78c25…` (nnSdk 16.2.4), `rtld` `280c0f18…`. `main` needs `glslc.nss`, `multimedia.nss` and `nnSdk.nss`.
+- **32-bit ARM.** `main.npdm` META +0xc bit 0 is clear, and the modules' dynamic entries are 8 bytes (ELF32: tag + value as two 32-bit words). The profile's `arch 32` row has `scripts/pack_android.py` translate each module at pack time (`dm/tools/arm32_thumb.py` + `dm/tools/arm32_xlate.c`) instead of rewriting it with `patch_nso.py`, and the host runs the translated AArch64 through `dm/host/hle_arm32.c`, as for Ni no Kuni Wrath of the White Witch (`0100E5600D446000`). `dm/tools/nso_syms.py` reads 16-byte ELF64 entries, so `dm/games/profile_guess.py` stops on this game, and `scripts/build_ipa_from_nsp.py`'s survey `check_aarch64` refuses it (LNPANDY/NX2Apple#116).
+- **NPDM.** Program ID `010048701995E000` (ACI0 +0x10), no system resource (META +0x14 = 0), so no virtual address memory.
+- **Graphics.** `main` imports `nvnBootstrapLoader` and nothing of Vulkan, EGL or OpenGL. The `sdk` holds `NintendoSDK_NVN-16_2_4`.
+- **GLSLC.** `main` imports `glslcCompile`, `glslcInitialize`, `glslcSetAllocator` and `glslcFinalize`; `subsdk0` is the GLSLC module that defines them.
+- **Movie.** `subsdk1` is multimedia (`NintendoSDK_movie-16_2_4`, AVC codec); `main` imports 30 `movie::` functions, and the RomFS has 24 `.mp4` files.
+- **Network.** `main` carries NPLN (`NintendoSDK_NPLN-1_19_0`, with its Google APIs, gRPC, OpenSSL, WebRTC and ngtcp2 builds) and imports `nn::socket` (35), `nn::ldn` (22), `nn::account` (17), `nn::nifm` (8), `nn::ssl` (4) and `nn::friends` (3).
+- **Sound.** Wwise (`main`'s bank strings, 338 `.bnk` and 1,038 `.wem`), output through `nn::audio` (22 imports).
+- **RomFS.** 2,964 files, 6.51 GB. `art/` is 2,935 files (6.06 GiB): 766 `.data` + `.dict` pairs (5,029 MiB of `.data`), `.wem` (596 MiB), `.bnk` (363 MiB), 24 `.mp4` (89 MiB); also `materials/material_new.data` (8.2 MiB), 25 `.config` files in `gameplayconfigfiles/`, `ini/buildinfo.ini` (CL 128620, built 2024-03-01) and `filemap.txt`, which lists every RomFS path.
+- **Archives.** The engine's own: `<name>.dict` indexes the chunks of `<name>.data`, the scheme Luigi's Mansion 3's profile describes.
+
+## What is guessed
+
+| Setting | Why it is a guess |
+|---|---|
+| 1 GB block: `mem_reserve 0x40000000`, `mem_alias 0x10000000`, `mem_stack 0x10000000`, `app_pool 0xCD500000`, `sys_resource 0x0` | `profile_guess.py`'s rule for a game without a system resource that never sets a heap (`nn::os::SetMemoryHeapSize` is not imported). Nothing was measured; with `arch 32` the host does not size a block from them anyway (the fixed layout in `g_guest32_base`) |
+| No `mem_used` | the modules without bss are about 51 MB; whether the rewrite's patch areas go over the default 64 MB was not computed |
+| `modules main subsdk0 subsdk1 sdk` | the host's hooks and the imports: `main` takes GLSLC and movie functions the host does not supply |
+| `zip_store`, `romfs_marker` | the rule (big or compressed file types; `filemap.txt` at the root) |
+| No `pad_layout`, no `op_mode` | no file decides either: the default 2D layout, docked |
+| No `shader_groups`, no shader tables | the shaders are inside the `.data` archives, which have not been scanned or split |
+
+## Open
+
+- **32-bit ARM.** The AOT translation path (`arch 32`, `arm32_xlate` + `hle_arm32.c`) has not been run on these modules: whether the Tantalus engine's ARM/Thumb code translates and runs was not tried. The survey tools cannot read them.
+- Not booted anywhere. The run-time keys (`render_cond`, `tex_flush_upload`, `tex_dirty_upload`, `core_preempt`, `present_interval`, …) keep their defaults.
+- The shaders: which archive holds them, and how many, is not known. `main` imports GLSLC, so some may be compiled at run time.
+- Online play (NPLN, `nn::ldn`) and the movie player (`subsdk1`) were not tried.
+- No readiness rows (`readiness.tsv`): the game is not marked as supported on Android, and it is not in `nxGames`.

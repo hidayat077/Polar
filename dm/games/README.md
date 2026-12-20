@@ -180,6 +180,7 @@ One row per profile; the notes are each profile's `README.md`.
 | [Little Nightmares III](010066101A55A000/README.md) | `010066101A55A000` | 1.2.1 | 20.5.27 | Unreal Engine 4.27.2, Wwise | NVN |
 | [Live A Live](0100CF801776C000/README.md) | `0100CF801776C000` | 1.0.1 (base) | 12.3.2 | Unreal Engine 4, Wwise | NVN |
 | [Love Is All Around 2](0100D2C024D06000/README.md) | `0100D2C024D06000` | 1.16.0.223 (provisional Mac profile) | 19.3.14 | Unity 2022.3.62f1 IL2CPP, FMOD | NVN |
+| [Luigi's Mansion 2 HD](010048701995E000/README.md) | `010048701995E000` | 1.0.0 (base) | 16.2.4 | Tantalus Media's engine (ARM32, AOT-translated), Wwise | NVN |
 | [Luigi's Mansion 3](0100DCA0064A6000/README.md) | `0100DCA0064A6000` | 1.4.0 | 7.3.2 | Next Level Games' engine | NVN |
 | [Mario & Luigi: Brothership](01006D0017F7A000/README.md) | `01006D0017F7A000` | 1.0.0 | 12.3.2 | Unreal Engine 4.27.2, Wwise | NVN |
 | [Mario + Rabbids Kingdom Battle](010067300059A000/README.md) | `010067300059A000` | 1.9.589692 | 4.4.0 | Ubisoft Snowdrop | NVN |

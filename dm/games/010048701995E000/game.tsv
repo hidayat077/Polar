@@ -1,0 +1,50 @@
+# Game profile of Luigi's Mansion 2 HD (Switch, base game v0 = 1.0.0), SDK 16.2.4.
+# Format: see dm/games/README.md
+# Tantalus Media's engine on NVN (main imports nvnBootstrapLoader, nothing of Vulkan, EGL or OpenGL), Wwise sound, NPLN online.
+# main is a 32-bit ARM program (main.npdm META +0xc bit 0 clear; its dynamic entries are ELF32-sized): `arch 32` has
+# scripts/pack_android.py translate it with arm32_xlate instead of rewriting it, as Ni no Kuni Wrath of the White Witch's
+# profile does. The survey (dm/tools/nso_syms.py) still reads only ELF64 dynamic entries. README.md beside this file.
+# The RomFS is the engine's own archive format: '<name>.dict' indexes zlib chunks in '<name>.data', as Luigi's Mansion 3's.
+
+# ---- Identity ----
+title_id	010048701995E000
+program_id	010048701995E000
+# 32-bit ARM modules (main.npdm META +0xc bit 0 clear; ELF32 dynamic entries): scripts/pack_android.py translates them
+# with dm/tools/arm32_xlate.c instead of rewriting them with patch_nso.py, and the host runs the result through
+# dm/host/hle_arm32.c (as Ni no Kuni Wrath of the White Witch's profile)
+arch	32
+
+# ---- App ----
+name	Luigi's Mansion 2 HD
+ipa	LuigisMansion2HD.ipa
+app_category	public.app-category.action-games
+
+# ---- Versions ----
+build	v0	1.0.0	main=a71ec0b9ff4f54cb41a5de4cf7472d89	subsdk0=858b30ecef7cb7fb0336e40900df1f69	subsdk1=4377f17bc39385ddc4f8d4edad2eaaa5	sdk=3ba78c255c852d696bbc18c221eb9b31
+package	v0
+shader_versions	v0
+
+# ---- Graphics ----
+# NVN: main imports nvnBootstrapLoader; the sdk holds NintendoSDK_NVN 16.2.4.
+# No shader tables yet: the shaders are inside the .data archives, which have not been split.
+shader_note	Luigi's Mansion 2 HD shaders
+
+# ---- Files ----
+# load order as on Horizon: main, subsdk*, sdk. subsdk0 is GLSLC (main imports glslcCompile, glslcInitialize, glslcSetAllocator,
+# glslcFinalize), subsdk1 is multimedia (main imports 30 movie functions; SDK 16.2.4's NintendoSDK_movie). rtld is replaced by the host.
+modules	main subsdk0 subsdk1 sdk
+romfs_marker	filemap.txt
+# the file types that are big or already compressed (profile_guess.py's rule)
+zip_store	.data:.bnk:.wem:.mp4
+
+# ---- Memory ----
+# guess (profile_guess.py's rule, not measured): the NPDM declares no system resource (META +0x14 = 0), so there is no virtual
+# address memory, and main never imports nn::os::SetMemoryHeapSize: its memory is its own bss (33.2 MB). So the 1 GB block of a
+# game without a heap (256 MB in front + 256 MB alias region + 256 MB stack region + 256 MB heap region), with the hardware pool.
+# With `arch 32` these rows do not size the guest block: hle_svc.c uses the fixed 32-bit layout inside g_guest32_base (arm32.h).
+mem_reserve	0x40000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+# no mem_used: the modules without bss are about 51 MB, under the default 64 MB; whether the rewrite's patch areas take it over is not computed (no build).
