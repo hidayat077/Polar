@@ -43,6 +43,7 @@ typedef struct arm32_mod_desc {
     const char *name;        // +0x18: module name
     uint32_t image_size;     // +0x20: total mapped ELF32 image size (including bss)
     uint32_t thumb_count;    // +0x24: sorted (odd guest offset, translated offset) pairs after tr_off
+    uint32_t tr_size;        // +0x28: byte size of the translated code at tr_base (0 = unknown: no upper bound)
 } arm32_mod_desc_t;
 
 // Thumb PCs include the state bit. Keep the dense ARM lookup unchanged.
@@ -129,6 +130,7 @@ uint32_t arm32_alloc_aux(size_t size, size_t align);
 uint32_t arm32_dup_str(const char *s);
 uint32_t arm32_call(uint32_t fn_addr32, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3);
 uint32_t arm32_call6(uint32_t fn_addr32, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3, uint32_t s0, uint32_t s1);
+uint32_t arm32_call8(uint32_t fn_addr32, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7);
 uint32_t arm32_call_ctx(arm32_ctx_t *ctx, uint32_t fn_addr32);
 uint32_t arm32_hle_register(const char *name);
 int arm32_hle_is_forced(const char *name);
@@ -144,6 +146,7 @@ __attribute__((weak)) uint32_t arm32_alloc_aux(size_t size, size_t align) { (voi
 __attribute__((weak)) uint32_t arm32_dup_str(const char *s) { (void)s; return 0; }
 __attribute__((weak)) uint32_t arm32_call(uint32_t fn_addr32, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) { (void)fn_addr32; (void)r0; (void)r1; (void)r2; (void)r3; return 0; }
 __attribute__((weak)) uint32_t arm32_call6(uint32_t fn_addr32, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3, uint32_t s0, uint32_t s1) { (void)fn_addr32; (void)r0; (void)r1; (void)r2; (void)r3; (void)s0; (void)s1; return 0; }
+__attribute__((weak)) uint32_t arm32_call8(uint32_t fn_addr32, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) { (void)fn_addr32; (void)r0; (void)r1; (void)r2; (void)r3; (void)a4; (void)a5; (void)a6; (void)a7; return 0; }
 __attribute__((weak)) uint32_t arm32_call_ctx(arm32_ctx_t *ctx, uint32_t fn_addr32) { (void)ctx; (void)fn_addr32; return 0; }
 __attribute__((weak)) uint32_t arm32_hle_register(const char *name) { (void)name; return 0; }
 __attribute__((weak)) int arm32_hle_is_forced(const char *name) { (void)name; return 0; }

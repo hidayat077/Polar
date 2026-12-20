@@ -1182,7 +1182,7 @@ static void arm32_index(module_t *m, uint32_t gbase, size_t imgsz, uint8_t *code
         if (!(pc & 1) || pc >= text || (i && pc <= pairs[i-2]) || (offset & 3) || offset >= hdr[3])
             die("%s: bad Thumb index entry at %#x", m->name, pc);
     }
-    m->arm32_desc = (arm32_mod_desc_t){ gbase, text, code, m->tr_off, m->name, (uint32_t)imgsz, (uint32_t)(extra / 8) };
+    m->arm32_desc = (arm32_mod_desc_t){ gbase, text, code, m->tr_off, m->name, (uint32_t)imgsz, (uint32_t)(extra / 8), (uint32_t)code_size };
     arm32_register_module(&m->arm32_desc);
 }
 

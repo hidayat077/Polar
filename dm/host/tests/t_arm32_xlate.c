@@ -126,7 +126,7 @@ static void run_arm32_prog(const uint32_t *insns, size_t ninsns, arm32_ctx_t *ct
     fclose(fi);
     unlink(p_in); unlink(p_tr); unlink(p_idx);
 
-    arm32_mod_desc_t desc = { guest_base, (uint32_t)(ninsns * 4), tr_base, tr_off, "test", (uint32_t)(ninsns * 4), (uint32_t)((words - ninsns) / 2) };
+    arm32_mod_desc_t desc = { guest_base, (uint32_t)(ninsns * 4), tr_base, tr_off, "test", (uint32_t)(ninsns * 4), (uint32_t)((words - ninsns) / 2), (uint32_t)tr_sz };
     g_arm32_mod_dir[guest_base >> 16] = &desc;
 
     ctx->svc_tramp = (void *)arm32_svc_trampoline;

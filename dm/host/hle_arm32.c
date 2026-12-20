@@ -47,6 +47,7 @@ const char *arm32_host_pc_desc(uintptr_t pc, uint32_t *guest_pc) {
         if (!d || (i && g_arm32_mod_dir[i - 1] == d)) continue;
         uintptr_t base = (uintptr_t)d->tr_base;
         if (pc < base || !d->text_size) continue;
+        if (d->tr_size && pc >= base + d->tr_size) continue;   // past this module's translated code: not its last instruction (a host pc there used to print as the module's end)
         uintptr_t off = pc - base;
         uint32_t n = d->text_size / 4, lo = 0, hi = n;   // first index whose offset is above off
         while (lo < hi) { uint32_t mid = lo + (hi - lo) / 2; if (d->tr_off[mid] <= off) lo = mid + 1; else hi = mid; }
@@ -159,6 +160,33 @@ uint32_t arm32_call6(uint32_t fn_addr32, uint32_t r0, uint32_t r1, uint32_t r2, 
     uint32_t sp = (ctx->r[13] - 16u) & ~7u;
     *(uint32_t *)(g_guest32_base + sp + 0) = s0;
     *(uint32_t *)(g_guest32_base + sp + 4) = s1;
+    ctx->r[0] = r0; ctx->r[1] = r1; ctx->r[2] = r2; ctx->r[3] = r3;
+    ctx->r[13] = sp;
+    ctx->r[14] = ARM32_RETURN_SENTINEL;
+    arm32_enter(ctx, fn_addr32);
+    uint32_t ret = ctx->r[0];
+    memcpy(ctx->r, saved_r, sizeof saved_r);
+    memcpy(ctx->v, saved_v, sizeof saved_v);
+    ctx->nzcv = saved_nzcv; ctx->q_ge = saved_qge; ctx->fpscr_nzcv = saved_fnzcv; ctx->fpscr = saved_fpscr;
+    return ret;
+}
+
+// arm32_call6 with all four AAPCS stack-argument slots (a4..a7 at [sp]): for guest calls whose first four
+// arguments already fill r0-r3 (the Opus decoder interface, 5 to 8 arguments)
+uint32_t arm32_call8(uint32_t fn_addr32, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+    arm32_ctx_t *ctx = &g_arm32_ctx;
+    if (!g_arm32_ctx_init) die("arm32_call before arm32_thread_init");
+    // Save outer guest registers so re-entrant calls from inside HLE handlers preserve caller state.
+    uint32_t saved_r[16];
+    uint32_t saved_nzcv = ctx->nzcv, saved_qge = ctx->q_ge, saved_fnzcv = ctx->fpscr_nzcv, saved_fpscr = ctx->fpscr;
+    uint8_t saved_v[16 * 16];
+    memcpy(saved_r, ctx->r, sizeof saved_r);
+    memcpy(saved_v, ctx->v, sizeof saved_v);
+    uint32_t sp = (ctx->r[13] - 16u) & ~7u;
+    *(uint32_t *)(g_guest32_base + sp + 0) = a4;
+    *(uint32_t *)(g_guest32_base + sp + 4) = a5;
+    *(uint32_t *)(g_guest32_base + sp + 8) = a6;
+    *(uint32_t *)(g_guest32_base + sp + 12) = a7;
     ctx->r[0] = r0; ctx->r[1] = r1; ctx->r[2] = r2; ctx->r[3] = r3;
     ctx->r[13] = sp;
     ctx->r[14] = ARM32_RETURN_SENTINEL;
