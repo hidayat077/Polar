@@ -133,3 +133,7 @@ uint32_t *vka_spv_fix_member_strides(const uint32_t *w, size_t nw, size_t *out_n
 // A malloc'd copy (*out_nw words; *fixed decorations inserted), NULL with err empty when nothing needs changing, NULL with err when
 // malformed or the MatrixStride member is not a matrix (directly or through an array).
 uint32_t *vka_spv_fix_matrix_layout(const uint32_t *w, size_t nw, int row_major, size_t *out_nw, uint32_t *fixed, char *err, size_t errn);
+// Mark non-constant accesses to uniform-buffer descriptor arrays (a Uniform variable whose type is an array of Block structs) as NonUniform,
+// adding ShaderNonUniform + UniformBufferArrayNonUniformIndexing and, before SPIR-V 1.5, SPV_EXT_descriptor_indexing. A malloc'd copy
+// (*out_nw words; *marked newly decorated ids), NULL with err empty when the module has no such access or nothing to change, NULL with the reason in err.
+uint32_t *vka_spv_nonuniform_ubo_arrays(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *marked, char *err, size_t errn);

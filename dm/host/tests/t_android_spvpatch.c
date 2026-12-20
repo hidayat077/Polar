@@ -88,6 +88,25 @@ static int validate11(const uint32_t *w, size_t n, const char *tag) {
     if (r) printf("  spirv-val (vulkan1.1) failed on %s\n", tag);
     return r == 0;
 }
+static int validate12(const uint32_t *w, size_t n, const char *tag) {
+    char path[256]; snprintf(path, sizeof path, "/tmp/t_spvpatch_%d_v12.spv", (int)getpid());
+    FILE *f = fopen(path, "wb"); if (!f) return 0; fwrite(w, 4, n, f); fclose(f);
+    char cmd[400]; snprintf(cmd, sizeof cmd, "spirv-val --target-env vulkan1.2 %s", path);
+    int r = system(cmd); remove(path);
+    if (r) printf("  spirv-val (vulkan1.2) failed on %s\n", tag);
+    return r == 0;
+}
+static int count_deco3(const uint32_t *w, size_t n, uint32_t dec) {
+    int k = 0;
+    for (size_t i = 5; i < n;) { uint32_t inst = w[i], op = inst & 0xffff, len = inst >> 16; if (!len || i + len > n) break;
+        if (op == 71 && len == 3 && w[i + 2] == dec) k++; i += len; }
+    return k;
+}
+static int has_deco_nonuniform(const uint32_t *w, size_t n, uint32_t id) {
+    for (size_t i = 5; i < n;) { uint32_t inst = w[i], op = inst & 0xffff, len = inst >> 16; if (!len || i + len > n) break;
+        if (op == 71 && len == 3 && w[i + 1] == id && w[i + 2] == 5300) return 1; i += len; }
+    return 0;
+}
 enum { MSM_VALID_NO_MEMBER, MSM_BASIC, MSM_RUNTIME, MSM_SHARED_SAME, MSM_SHARED_CONFLICT, MSM_EXISTING_SAME, MSM_EXISTING_DIFF, MSM_NON_ARRAY };
 // Minimal valid Vulkan 1.1 compute shader with a Block struct whose member(s) are arrays; kinds add the invalid Hagi decoration.
 static size_t build_stride_module(uint32_t *m, int kind) {
@@ -276,6 +295,76 @@ static size_t build_vec_op(int n, int glslop, uint32_t *m) {
     return k;
 }
 
+enum { NUA_BASE, NUA_CONST_IDX_DYN_MEMBER, NUA_SINGLE_BLOCK, NUA_ALREADY, NUA_PARTIAL };
+// Minimal valid SPIR-V 1.0 vertex shader with a Uniform array[4] of Block structs (Block { vec4[4] }), accessed:
+//   NUA_BASE: dynamic descriptor index, constant member/inner index;
+//   NUA_CONST_IDX_DYN_MEMBER: constant descriptor index, dynamic inner array index (must not be flagged);
+//   NUA_SINGLE_BLOCK: a single Block UBO (not a descriptor array), dynamic inner index (must not be flagged);
+//   NUA_ALREADY: NUA_BASE with the two capabilities, extension and NonUniform on both ids already present;
+//   NUA_PARTIAL: NUA_BASE with caps/extension and NonUniform on the access-chain result only (the index is added, no duplicates).
+static size_t build_nonuniform_module(uint32_t *m, int kind) {
+    enum { MAIN = 1, VOID = 2, FNTY = 3, UINT = 4, FLOAT = 5, VEC4 = 6, C4 = 7, C0 = 8, BLOCK = 9, INNER = 10, DESC = 11,
+           PTR_U_V4 = 12, PTR_U_BLOCK = 13, PTR_U_DESC = 14, PTR_IN_U = 15, PTR_OUT_V4 = 16,
+           V_IN = 17, V_OUT = 18, V_UBO = 19, LABEL = 20, IDX = 21, AC = 22, VEC = 23 };
+    size_t k = 0;
+    int already_caps = (kind == NUA_ALREADY || kind == NUA_PARTIAL);
+    m[k++] = 0x07230203; m[k++] = 0x00010000; m[k++] = 0x0008000b; m[k++] = 24; m[k++] = 0;
+    m[k++] = (2u << 16) | 17; m[k++] = 1;                                      // OpCapability Shader
+    if (already_caps) {
+        m[k++] = (2u << 16) | 17; m[k++] = 5301;                               // ShaderNonUniform
+        m[k++] = (2u << 16) | 17; m[k++] = 5306;                               // UniformBufferArrayNonUniformIndexing
+        { uint32_t x[8] = {(8u << 16) | 10u}; memcpy(x + 1, "SPV_EXT_descriptor_indexing", 28);
+          for (int j = 0; j < 8; j++) m[k++] = x[j]; }
+    }
+    m[k++] = (3u << 16) | 14; m[k++] = 0; m[k++] = 1;                          // OpMemoryModel Logical GLSL450
+    m[k++] = (7u << 16) | 15; m[k++] = 0; m[k++] = MAIN; m[k++] = 0x6e69616du; m[k++] = 0; m[k++] = V_IN; m[k++] = V_OUT;   // OpEntryPoint Vertex
+    m[k++] = (4u << 16) | 71; m[k++] = V_IN; m[k++] = 30; m[k++] = 0;          // Location 0
+    m[k++] = (4u << 16) | 71; m[k++] = V_OUT; m[k++] = 11; m[k++] = 0;         // BuiltIn Position
+    m[k++] = (3u << 16) | 71; m[k++] = BLOCK; m[k++] = 2;                      // Block
+    m[k++] = (5u << 16) | 72; m[k++] = BLOCK; m[k++] = 0; m[k++] = 35; m[k++] = 0;   // member 0 Offset 0
+    m[k++] = (4u << 16) | 71; m[k++] = INNER; m[k++] = 6; m[k++] = 16;         // inner array ArrayStride 16
+    m[k++] = (4u << 16) | 71; m[k++] = V_UBO; m[k++] = 34; m[k++] = 0;         // DescriptorSet 0
+    m[k++] = (4u << 16) | 71; m[k++] = V_UBO; m[k++] = 33; m[k++] = 0;         // Binding 0
+    if (kind == NUA_ALREADY) {
+        m[k++] = (3u << 16) | 71; m[k++] = IDX; m[k++] = 5300;
+        m[k++] = (3u << 16) | 71; m[k++] = AC; m[k++] = 5300;
+    } else if (kind == NUA_PARTIAL) {
+        m[k++] = (3u << 16) | 71; m[k++] = AC; m[k++] = 5300;
+    }
+    m[k++] = (2u << 16) | 19; m[k++] = VOID;
+    m[k++] = (3u << 16) | 33; m[k++] = FNTY; m[k++] = VOID;
+    m[k++] = (3u << 16) | 22; m[k++] = FLOAT; m[k++] = 32;
+    m[k++] = (4u << 16) | 21; m[k++] = UINT; m[k++] = 32; m[k++] = 0;
+    m[k++] = (4u << 16) | 23; m[k++] = VEC4; m[k++] = FLOAT; m[k++] = 4;
+    m[k++] = (4u << 16) | 43; m[k++] = UINT; m[k++] = C4; m[k++] = 4;
+    m[k++] = (4u << 16) | 43; m[k++] = UINT; m[k++] = C0; m[k++] = 0;
+    m[k++] = (4u << 16) | 28; m[k++] = INNER; m[k++] = VEC4; m[k++] = C4;
+    m[k++] = (3u << 16) | 30; m[k++] = BLOCK; m[k++] = INNER;
+    m[k++] = (4u << 16) | 28; m[k++] = DESC; m[k++] = BLOCK; m[k++] = C4;
+    m[k++] = (4u << 16) | 32; m[k++] = PTR_U_V4; m[k++] = 2; m[k++] = VEC4;
+    m[k++] = (4u << 16) | 32; m[k++] = PTR_U_BLOCK; m[k++] = 2; m[k++] = BLOCK;
+    m[k++] = (4u << 16) | 32; m[k++] = PTR_U_DESC; m[k++] = 2; m[k++] = DESC;
+    m[k++] = (4u << 16) | 32; m[k++] = PTR_IN_U; m[k++] = 1; m[k++] = UINT;
+    m[k++] = (4u << 16) | 32; m[k++] = PTR_OUT_V4; m[k++] = 3; m[k++] = VEC4;
+    m[k++] = (4u << 16) | 59; m[k++] = PTR_IN_U; m[k++] = V_IN; m[k++] = 1;
+    m[k++] = (4u << 16) | 59; m[k++] = PTR_OUT_V4; m[k++] = V_OUT; m[k++] = 3;
+    m[k++] = (4u << 16) | 59; m[k++] = kind == NUA_SINGLE_BLOCK ? PTR_U_BLOCK : PTR_U_DESC; m[k++] = V_UBO; m[k++] = 2;
+    m[k++] = (5u << 16) | 54; m[k++] = VOID; m[k++] = MAIN; m[k++] = 0; m[k++] = FNTY;
+    m[k++] = (2u << 16) | 248; m[k++] = LABEL;
+    m[k++] = (4u << 16) | 61; m[k++] = UINT; m[k++] = IDX; m[k++] = V_IN;
+    if (kind == NUA_SINGLE_BLOCK) {
+        m[k++] = (6u << 16) | 65; m[k++] = PTR_U_V4; m[k++] = AC; m[k++] = V_UBO; m[k++] = C0; m[k++] = IDX;
+    } else if (kind == NUA_CONST_IDX_DYN_MEMBER) {
+        m[k++] = (7u << 16) | 65; m[k++] = PTR_U_V4; m[k++] = AC; m[k++] = V_UBO; m[k++] = C0; m[k++] = C0; m[k++] = IDX;
+    } else {
+        m[k++] = (7u << 16) | 65; m[k++] = PTR_U_V4; m[k++] = AC; m[k++] = V_UBO; m[k++] = IDX; m[k++] = C0; m[k++] = C0;
+    }
+    m[k++] = (4u << 16) | 61; m[k++] = VEC4; m[k++] = VEC; m[k++] = AC;
+    m[k++] = (3u << 16) | 62; m[k++] = V_OUT; m[k++] = VEC;
+    m[k++] = (1u << 16) | 253;
+    m[k++] = (1u << 16) | 56;
+    return k;
+}
 // Minimal valid SPIR-V fragment shader for vka_spv_snap_clamp (the translator's shape, which glslangValidator folds away):
 // OpImageQuerySizeLod of a sampled image at int(-1.0), int(2.0) and int(uv.x) — each through its own OpConvertFToS —
 // the three sizes' x components converted back to float into a location-0 vec4 output. IDs are fixed (see the test).
@@ -1645,6 +1734,109 @@ static const uint32_t SPV_POOL_REFUSAL[215] = {
         err[0] = 'x';
         p = vka_spv_dual_src(tmp, mn, &out_nw, err, sizeof err);
         CHECK(!p, "dual malformed instruction returned NULL");
+        free(p);
+    }
+    {   // vka_spv_nonuniform_ubo_arrays
+        uint32_t m[256], tmp[256];
+        size_t mn, out_nw = 99;
+        uint32_t marked = 7, *p;
+        char err[200];
+        // dynamic descriptor array index: caps + extension + NonUniform on access-chain result and index
+        mn = build_nonuniform_module(m, NUA_BASE);
+        err[0] = 0; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(m, mn, &out_nw, &marked, err, sizeof err);
+        CHECK(p && marked == 2 && out_nw == mn + 18, "nonuniform base patched %p marked %u words %zu of %zu (%s)", (void *)p, marked, out_nw, mn, err);
+        if (p) {
+            CHECK(p[1] == m[1] && p[3] == m[3], "nonuniform base keeps version and id bound");
+            CHECK(count_op(p, out_nw, 17) == 3, "nonuniform base: two capabilities added (%d)", count_op(p, out_nw, 17));
+            CHECK(count_op(p, out_nw, 10) == 1, "nonuniform base: SPV_EXT_descriptor_indexing added (%d)", count_op(p, out_nw, 10));
+            CHECK(count_deco3(p, out_nw, 5300) == 2, "nonuniform base: two NonUniform decorations (%d)", count_deco3(p, out_nw, 5300));
+            CHECK(has_deco_nonuniform(p, out_nw, 21) && has_deco_nonuniform(p, out_nw, 22), "nonuniform base: index and access chain marked");
+            if (val) {
+                CHECK(validate11(p, out_nw, "nonuniform base"), "nonuniform base valid under vulkan1.1");
+                CHECK(validate12(p, out_nw, "nonuniform base"), "nonuniform base valid under vulkan1.2");
+            }
+            free(p);
+        }
+        // constant descriptor index with dynamic member array index: no false positive, empty err
+        mn = build_nonuniform_module(m, NUA_CONST_IDX_DYN_MEMBER);
+        err[0] = 'x'; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(m, mn, &out_nw, &marked, err, sizeof err);
+        CHECK(!p && err[0] == '\0' && out_nw == 0 && marked == 0, "nonuniform const index no-op (%s, %zu, %u)", err, out_nw, marked);
+        free(p);
+        // single Block UBO (not a descriptor array): no-op, empty err
+        mn = build_nonuniform_module(m, NUA_SINGLE_BLOCK);
+        err[0] = 'x'; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(m, mn, &out_nw, &marked, err, sizeof err);
+        CHECK(!p && err[0] == '\0' && out_nw == 0 && marked == 0, "nonuniform single block no-op (%s, %zu, %u)", err, out_nw, marked);
+        free(p);
+        // already decorated with caps + extension + both NonUniform decorations: no-op, no duplicates
+        mn = build_nonuniform_module(m, NUA_ALREADY);
+        err[0] = 'x'; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(m, mn, &out_nw, &marked, err, sizeof err);
+        CHECK(!p && err[0] == '\0' && out_nw == 0 && marked == 0, "nonuniform already decorated no-op (%s, %zu, %u)", err, out_nw, marked);
+        free(p);
+        if (val) {
+            CHECK(validate11(m, mn, "nonuniform already baseline"), "nonuniform already baseline valid under vulkan1.1");
+            CHECK(validate12(m, mn, "nonuniform already baseline"), "nonuniform already baseline valid under vulkan1.2");
+        }
+        // partially decorated (access chain already NonUniform): only the index is added, caps/extension not duplicated
+        mn = build_nonuniform_module(m, NUA_PARTIAL);
+        err[0] = 0; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(m, mn, &out_nw, &marked, err, sizeof err);
+        CHECK(p && marked == 1 && out_nw == mn + 3, "nonuniform partial patched %p marked %u words %zu of %zu (%s)", (void *)p, marked, out_nw, mn, err);
+        if (p) {
+            CHECK(count_op(p, out_nw, 17) == 3 && count_op(p, out_nw, 10) == 1, "nonuniform partial: no duplicate caps/extension");
+            CHECK(count_deco3(p, out_nw, 5300) == 2 && has_deco_nonuniform(p, out_nw, 21) && has_deco_nonuniform(p, out_nw, 22),
+                  "nonuniform partial: existing result kept, index added");
+            if (val) {
+                CHECK(validate11(p, out_nw, "nonuniform partial"), "nonuniform partial valid under vulkan1.1");
+                CHECK(validate12(p, out_nw, "nonuniform partial"), "nonuniform partial valid under vulkan1.2");
+            }
+            free(p);
+        }
+        // malformed inputs
+        mn = build_nonuniform_module(m, NUA_BASE);
+        err[0] = 0; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(NULL, mn, &out_nw, &marked, err, sizeof err);
+        CHECK(!p && err[0] && out_nw == 0 && marked == 0, "nonuniform null module refused (%s)", err);
+        err[0] = 0; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(m, mn, NULL, &marked, err, sizeof err);
+        CHECK(!p && err[0] && marked == 0, "nonuniform null out_nw refused (%s)", err);
+        err[0] = 0; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(m, 4, &out_nw, &marked, err, sizeof err);
+        CHECK(!p && err[0] && out_nw == 0 && marked == 0, "nonuniform short header refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[0] = 0;
+        err[0] = 0; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(tmp, mn, &out_nw, &marked, err, sizeof err);
+        CHECK(!p && err[0] && out_nw == 0 && marked == 0, "nonuniform bad magic refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[5] = 0;
+        err[0] = 0; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(tmp, mn, &out_nw, &marked, err, sizeof err);
+        CHECK(!p && err[0] && out_nw == 0 && marked == 0, "nonuniform zero wordCount refused (%s)", err);
+        memcpy(tmp, m, mn * sizeof *m); tmp[5] = (0xffffu << 16) | (tmp[5] & 0xffffu);
+        err[0] = 0; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(tmp, mn, &out_nw, &marked, err, sizeof err);
+        CHECK(!p && err[0] && out_nw == 0 && marked == 0, "nonuniform out-of-bounds wordCount refused (%s)", err);
+        // truncated OpTypePointer (len 2) inside a module that still has an OpTypeArray and OpAccessChain:
+        // Pass 1 must apply the same length guards as Pass 0 and return NULL cleanly (no NULL deref or heap overrun)
+        mn = build_nonuniform_module(m, NUA_BASE);
+        memcpy(tmp, m, 5 * sizeof(uint32_t));
+        size_t tn = 5, found_ptr = 0;
+        for (size_t i = 5; i < mn;) {
+            uint32_t inst = m[i], op = inst & 0xffffu, n = inst >> 16;
+            if (op == 32 && n == 4 && m[i + 1] == 14) {   // PTR_U_DESC: keep header + id only
+                tmp[tn++] = (2u << 16) | 32u;
+                tmp[tn++] = m[i + 1];
+                i += 4; found_ptr = 1; continue;
+            }
+            memcpy(tmp + tn, m + i, (size_t)n * sizeof(uint32_t));
+            tn += n; i += n;
+        }
+        CHECK(found_ptr && tn == mn - 2, "nonuniform truncated pointer module built (%zu of %zu)", tn, mn);
+        err[0] = 'x'; out_nw = 99; marked = 7;
+        p = vka_spv_nonuniform_ubo_arrays(tmp, tn, &out_nw, &marked, err, sizeof err);
+        CHECK(!p && err[0] == '\0' && out_nw == 0 && marked == 0, "nonuniform truncated OpTypePointer handled cleanly (%s, %zu, %u)", err, out_nw, marked);
         free(p);
     }
 

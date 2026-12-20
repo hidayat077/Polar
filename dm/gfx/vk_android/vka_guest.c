@@ -20,10 +20,15 @@ static int fix_strides_on = 1;
 static int fix_matrix_mode = 1;
 static int dual_src_on = 1;
 static int split_inpass_on;
+static int nonuniform_ubo_on;
+static _Atomic int nonuniform_ubo_active;
 
 // DM_GUEST_VK_DIAG=1: one-shot deduplicated render diagnostics; =2 also dumps the first 64 post-ArrayStride-fix SPIR-V modules.
 static int diag_on;
 static PFN_vkGetPhysicalDeviceFeatures diag_get_feats;
+static PFN_vkGetPhysicalDeviceFeatures2 diag_get_feats2;
+static PFN_vkEnumerateDeviceExtensionProperties guest_enum_dev_exts;
+static uint32_t guest_api_version = VK_API_VERSION_1_0;
 static PFN_vkGetPhysicalDeviceProperties diag_get_props;
 static PFN_vkGetPhysicalDeviceFormatProperties diag_get_fmt_props;
 static PFN_vkGetPhysicalDeviceMemoryProperties diag_get_mem_props;
@@ -770,7 +775,7 @@ static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateIn
     (void)a; FP_IN;
     const VkShaderModuleCreateInfo *use = ci;
     VkShaderModuleCreateInfo copy;
-    uint32_t *p_stride = NULL, *p_matrix = NULL;
+    uint32_t *p_stride = NULL, *p_matrix = NULL, *p_nonuniform = NULL;
     int aligned = ci && ci->pCode && ci->codeSize >= 20 && (ci->codeSize & 3u) == 0 && (((uintptr_t)ci->pCode) & 3u) == 0;
     const uint32_t *code = aligned ? ci->pCode : NULL;
     size_t nw = aligned ? ci->codeSize / 4 : 0;
@@ -812,6 +817,25 @@ static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateIn
                 static _Atomic unsigned refused;
                 unsigned n = atomic_fetch_add(&refused, 1) + 1;
                 if (n <= 8) VRED("guest vkCreateShaderModule: matrix layout fix skipped: %s", err);
+            }
+        }
+        if (atomic_load(&nonuniform_ubo_active) && code) {
+            size_t out_nw = 0;
+            uint32_t marked = 0;
+            char err[160]; err[0] = 0;
+            p_nonuniform = vka_spv_nonuniform_ubo_arrays(code, nw, &out_nw, &marked, err, sizeof err);
+            if (p_nonuniform) {
+                code = p_nonuniform; nw = out_nw;
+                static _Atomic unsigned nu_mods, nu_total;
+                unsigned n = atomic_fetch_add(&nu_mods, 1) + 1;
+                atomic_fetch_add(&nu_total, marked);
+                if (n == 1 || n % 512 == 0)
+                    VLOG("guest vkCreateShaderModule: NonUniform UBO descriptor arrays fixed in %u module(s) (%u decorations total; this module %u)",
+                         n, atomic_load(&nu_total), marked);
+            } else if (err[0]) {
+                static _Atomic unsigned refused;
+                unsigned n = atomic_fetch_add(&refused, 1) + 1;
+                if (n <= 8) VRED("guest vkCreateShaderModule: NonUniform UBO fix skipped: %s", err);
             }
         }
         if (code != ci->pCode) {
@@ -873,7 +897,7 @@ static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateIn
     } else {
         free(dual_words);
     }
-    free(p_stride); free(p_matrix); FP_OUT;
+    free(p_stride); free(p_matrix); free(p_nonuniform); FP_OUT;
     if (r != VK_SUCCESS) { static _Atomic int fails; if (atomic_fetch_add(&fails, 1) < 16) VRED("guest vkCreateShaderModule: %d", (int)r); }
     return r;
 }
@@ -912,7 +936,121 @@ static PFN_vkCreateDevice fpreal_vkCreateDevice;
 static VkResult fp_vkCreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out) __attribute__((used));
 static VkResult fp_vkCreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out) {
     FP_IN;
-    VkResult r = fpreal_vkCreateDevice(p, ci, NULL, out);
+    VkResult r;
+    if (nonuniform_ubo_on && ci) {
+        VkPhysicalDeviceDescriptorIndexingFeatures dif_sup;
+        memset(&dif_sup, 0, sizeof dif_sup);
+        dif_sup.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+        VkPhysicalDeviceFeatures2 f2;
+        memset(&f2, 0, sizeof f2);
+        f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        f2.pNext = &dif_sup;
+        int have_f2 = 0;
+        if (diag_get_feats2) { diag_get_feats2(p, &f2); have_f2 = 1; }
+        VkPhysicalDeviceProperties props;
+        memset(&props, 0, sizeof props);
+        uint32_t dev_api = 0;
+        if (diag_get_props) { diag_get_props(p, &props); dev_api = props.apiVersion; }
+        int ext_desc_avail = 0, ext_maint3_avail = 0, ext_desc_on = 0, ext_maint3_on = 0;
+        for (uint32_t i = 0; i < ci->enabledExtensionCount && ci->ppEnabledExtensionNames; i++) {
+            const char *nm = ci->ppEnabledExtensionNames[i];
+            if (!nm) continue;
+            if (!strcmp(nm, "VK_EXT_descriptor_indexing")) ext_desc_on = 1;
+            else if (!strcmp(nm, "VK_KHR_maintenance3")) ext_maint3_on = 1;
+        }
+        if (guest_enum_dev_exts) {
+            uint32_t ne = 0;
+            if (guest_enum_dev_exts(p, NULL, &ne, NULL) == VK_SUCCESS && ne) {
+                VkExtensionProperties *eps = malloc((size_t)ne * sizeof *eps);
+                if (eps) {
+                    uint32_t got = ne;
+                    if (guest_enum_dev_exts(p, NULL, &got, eps) == VK_SUCCESS || got == ne) {
+                        for (uint32_t i = 0; i < got && i < ne; i++) {
+                            if (!strcmp(eps[i].extensionName, "VK_EXT_descriptor_indexing")) ext_desc_avail = 1;
+                            else if (!strcmp(eps[i].extensionName, "VK_KHR_maintenance3")) ext_maint3_avail = 1;
+                        }
+                    }
+                    free(eps);
+                }
+            }
+        }
+        int have_feat = have_f2 && dif_sup.shaderUniformBufferArrayNonUniformIndexing;
+        int can_ext_desc = (dev_api >= VK_API_VERSION_1_2) || ext_desc_on || ext_desc_avail;
+        int need_maint3 = (guest_api_version < VK_API_VERSION_1_1) && !ext_maint3_on;
+        int can_maint3 = !need_maint3 || ext_maint3_avail;
+        int has_dup = 0;
+        if (ci->pNext) {
+            const VkBaseInStructure *b = (const VkBaseInStructure *)ci->pNext;
+            while (b) {
+                if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES ||
+                    b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES) { has_dup = 1; break; }
+                b = b->pNext;
+            }
+        }
+        if (!have_feat) {
+            static _Atomic int told;
+            if (atomic_exchange(&told, 1) == 0)
+                VRED("guest vkCreateDevice: physical device lacks shaderUniformBufferArrayNonUniformIndexing; NonUniform UBO fix disabled");
+            atomic_store(&nonuniform_ubo_active, 0);
+            r = fpreal_vkCreateDevice(p, ci, NULL, out);
+        } else if (!can_ext_desc || !can_maint3) {
+            static _Atomic int told;
+            if (atomic_exchange(&told, 1) == 0)
+                VRED("guest vkCreateDevice: VK_EXT_descriptor_indexing unavailable; NonUniform UBO fix disabled");
+            atomic_store(&nonuniform_ubo_active, 0);
+            r = fpreal_vkCreateDevice(p, ci, NULL, out);
+        } else if (has_dup) {
+            static _Atomic int told;
+            if (atomic_exchange(&told, 1) == 0)
+                VRED("guest vkCreateDevice: pNext already has Vulkan12/DescriptorIndexing features; NonUniform UBO fix left off");
+            atomic_store(&nonuniform_ubo_active, 0);
+            r = fpreal_vkCreateDevice(p, ci, NULL, out);
+        } else {
+            const char *exts_local[16];
+            const char **exts = exts_local;
+            uint32_t nexts = 0;
+            int added_ext = 0;
+            int append_desc = ext_desc_avail && !ext_desc_on;
+            int append_maint3 = need_maint3 && ext_maint3_avail;
+            uint32_t total = ci->enabledExtensionCount + (uint32_t)(append_desc + append_maint3);
+            if (total > sizeof exts_local / sizeof *exts_local) {
+                exts = malloc((size_t)total * sizeof *exts);
+                if (!exts) exts = NULL;
+            }
+            if (!exts) {
+                atomic_store(&nonuniform_ubo_active, 0);
+                r = fpreal_vkCreateDevice(p, ci, NULL, out);
+            } else {
+                for (uint32_t i = 0; i < ci->enabledExtensionCount && ci->ppEnabledExtensionNames; i++) exts[nexts++] = ci->ppEnabledExtensionNames[i];
+                if (append_desc) { exts[nexts++] = "VK_EXT_descriptor_indexing"; added_ext = 1; }
+                if (append_maint3) exts[nexts++] = "VK_KHR_maintenance3";
+                VkPhysicalDeviceDescriptorIndexingFeatures dif_en;
+                memset(&dif_en, 0, sizeof dif_en);
+                dif_en.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+                dif_en.pNext = (void *)ci->pNext;
+                dif_en.shaderUniformBufferArrayNonUniformIndexing = VK_TRUE;
+                VkDeviceCreateInfo ci2 = *ci;
+                ci2.pNext = &dif_en;
+                ci2.ppEnabledExtensionNames = exts;
+                ci2.enabledExtensionCount = nexts;
+                r = fpreal_vkCreateDevice(p, &ci2, NULL, out);
+                if (exts != exts_local) free(exts);
+                if (r == VK_SUCCESS) {
+                    atomic_store(&nonuniform_ubo_active, 1);
+                    VLOG("guest vkCreateDevice: enabled shaderUniformBufferArrayNonUniformIndexing (ext=%d)", added_ext);
+                } else if (r == VK_ERROR_EXTENSION_NOT_PRESENT || r == VK_ERROR_FEATURE_NOT_PRESENT) {
+                    VRED("guest vkCreateDevice: NonUniform UBO enable failed (%d); retrying original createInfo", (int)r);
+                    r = fpreal_vkCreateDevice(p, ci, NULL, out);
+                    atomic_store(&nonuniform_ubo_active, 0);
+                } else {
+                    atomic_store(&nonuniform_ubo_active, 0);
+                }
+            }
+        }
+    } else {
+        atomic_store(&nonuniform_ubo_active, 0);
+        r = fpreal_vkCreateDevice(p, ci, NULL, out);
+    }
     if (diag_on > 0 && ci) {
         static _Atomic int logged;
         if (atomic_exchange(&logged, 1) == 0) {
@@ -1017,10 +1155,18 @@ static void open_loader(void) {
     if (sp_env && *sp_env) split_inpass_on = (atoi(sp_env) != 0);
     if (split_inpass_on || (sp_env && *sp_env))
         VLOG("guest vk: DM_GUEST_VK_SPLIT_INPASS_RP=%d (in-pass render pass split %s)", split_inpass_on, split_inpass_on ? "on" : "off");
+    nonuniform_ubo_on = (DM_GAME_PROGRAM_ID == 0x010099C022B96000ull) ? 1 : 0;
+    const char *nu_env = getenv("DM_GUEST_VK_NONUNIFORM_UBO");
+    if (nu_env && *nu_env) nonuniform_ubo_on = (atoi(nu_env) != 0);
+    if (nonuniform_ubo_on || (nu_env && *nu_env))
+        VLOG("guest vk: DM_GUEST_VK_NONUNIFORM_UBO=%d (NonUniform UBO descriptor array fix %s)", nonuniform_ubo_on, nonuniform_ubo_on ? "on" : "off");
     const char *diag_env = getenv("DM_GUEST_VK_DIAG");
     diag_on = diag_env ? atoi(diag_env) : 0;
     if (diag_on > 0) VLOG("guest vk diag: DM_GUEST_VK_DIAG=%d", diag_on);
     diag_get_feats = (PFN_vkGetPhysicalDeviceFeatures)dlsym(loader, "vkGetPhysicalDeviceFeatures");
+    diag_get_feats2 = (PFN_vkGetPhysicalDeviceFeatures2)dlsym(loader, "vkGetPhysicalDeviceFeatures2");
+    if (!diag_get_feats2) diag_get_feats2 = (PFN_vkGetPhysicalDeviceFeatures2)dlsym(loader, "vkGetPhysicalDeviceFeatures2KHR");
+    guest_enum_dev_exts = (PFN_vkEnumerateDeviceExtensionProperties)dlsym(loader, "vkEnumerateDeviceExtensionProperties");
     diag_get_props = (PFN_vkGetPhysicalDeviceProperties)dlsym(loader, "vkGetPhysicalDeviceProperties");
     diag_get_fmt_props = (PFN_vkGetPhysicalDeviceFormatProperties)dlsym(loader, "vkGetPhysicalDeviceFormatProperties");
     diag_get_mem_props = (PFN_vkGetPhysicalDeviceMemoryProperties)dlsym(loader, "vkGetPhysicalDeviceMemoryProperties");
@@ -1092,6 +1238,12 @@ static VkResult enumerate(const char *layer, uint32_t *count, VkExtensionPropert
 }
 
 static VkResult create(const VkInstanceCreateInfo *in, const VkAllocationCallbacks *alloc, VkInstance *instance) {
+    guest_api_version = (in && in->pApplicationInfo) ? in->pApplicationInfo->apiVersion : VK_API_VERSION_1_0;
+    if (diag_on > 0) {
+        static _Atomic int logged_ver;
+        if (atomic_exchange(&logged_ver, 1) == 0)
+            VLOG("guest vkCreateInstance: apiVersion %u.%u", VK_API_VERSION_MAJOR(guest_api_version), VK_API_VERSION_MINOR(guest_api_version));
+    }
     const char *local[8], **names = local;
     if (in->enabledExtensionCount > sizeof local / sizeof *local) {
         names = malloc((size_t)in->enabledExtensionCount * sizeof *names);

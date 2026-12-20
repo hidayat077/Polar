@@ -298,5 +298,50 @@ int main(void) {
         self.assertIn('real_flush_mem ? real_flush_mem(d, n, ranges)', fm)
 
 
+    def test_nonuniform_ubo_wiring(self):
+        # Batch 4: DM_GUEST_VK_NONUNIFORM_UBO defaults on only for Galaxy; device creation enables descriptor indexing with retry; shader module chains and frees the pass.
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        op = src[src.index('static void open_loader(void) {'):]
+        op = op[:op.index('\n}\n')]
+        self.assertIn('getenv("DM_GUEST_VK_NONUNIFORM_UBO")', op)
+        self.assertIn('DM_GAME_PROGRAM_ID == 0x010099C022B96000ull', op)
+        self.assertIn('nonuniform_ubo_on = (atoi(nu_env) != 0);', op)
+        self.assertIn('dlsym(loader, "vkGetPhysicalDeviceFeatures2")', op)
+        self.assertIn('dlsym(loader, "vkGetPhysicalDeviceFeatures2KHR")', op)
+        self.assertIn('dlsym(loader, "vkEnumerateDeviceExtensionProperties")', op)
+        cr = src[src.index('static VkResult create('):]
+        cr = cr[:cr.index('\n}\n')]
+        self.assertIn('guest_api_version = (in && in->pApplicationInfo) ? in->pApplicationInfo->apiVersion : VK_API_VERSION_1_0;', cr)
+        self.assertIn('guest vkCreateInstance: apiVersion', cr)
+        dev = src[src.index('static VkResult fp_vkCreateDevice('):]
+        dev = dev[:dev.index('\n}\n')]
+        self.assertIn('VkPhysicalDeviceDescriptorIndexingFeatures dif_sup', dev)
+        self.assertIn('shaderUniformBufferArrayNonUniformIndexing', dev)
+        self.assertIn('guest_enum_dev_exts', dev)
+        self.assertIn('"VK_EXT_descriptor_indexing"', dev)
+        self.assertIn('"VK_KHR_maintenance3"', dev)
+        self.assertIn('VkPhysicalDeviceDescriptorIndexingFeatures dif_en', dev)
+        self.assertIn('ci2.pNext = &dif_en;', dev)
+        self.assertIn('atomic_store(&nonuniform_ubo_active, 1);', dev)
+        self.assertIn('VK_ERROR_EXTENSION_NOT_PRESENT || r == VK_ERROR_FEATURE_NOT_PRESENT', dev)
+        self.assertIn('NonUniform UBO enable failed', dev)
+        self.assertIn('retrying original createInfo', dev)
+        self.assertIn('r = fpreal_vkCreateDevice(p, ci, NULL, out);', dev)
+        self.assertIn('physical device lacks shaderUniformBufferArrayNonUniformIndexing', dev)
+        self.assertIn('VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES', dev)
+        self.assertIn('VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES', dev)
+        sm = src[src.index('static VkResult fp_vkCreateShaderModule('):]
+        sm = sm[:sm.index('\n}\n')]
+        self.assertIn('uint32_t *p_stride = NULL, *p_matrix = NULL, *p_nonuniform = NULL;', sm)
+        self.assertIn('vka_spv_nonuniform_ubo_arrays', sm)
+        self.assertIn('atomic_load(&nonuniform_ubo_active)', sm)
+        self.assertIn('NonUniform UBO descriptor arrays fixed', sm)
+        self.assertIn('NonUniform UBO fix skipped', sm)
+        self.assertLess(sm.index('vka_spv_fix_matrix_layout'), sm.index('vka_spv_nonuniform_ubo_arrays'))
+        self.assertLess(sm.index('vka_spv_nonuniform_ubo_arrays'), sm.index('vka_spv_dual_src'))
+        self.assertIn('free(p_stride); free(p_matrix); free(p_nonuniform);', sm)
+
+
 if __name__ == '__main__':
     unittest.main()

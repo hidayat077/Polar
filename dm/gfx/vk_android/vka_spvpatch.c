@@ -3831,3 +3831,255 @@ fail:
 #undef ML_FAIL
 #undef ML_ERR
 }
+
+// vka_spv_nonuniform_ubo_arrays: mark a non-constant descriptor-array index into a uniform-buffer descriptor array as NonUniform.
+// Hagi's skinned vertex shaders index arrays of UBOs (position_matrix[4], normal_matrix[2]) with a per-vertex matrix index derived
+// from a vertex attribute. Without UniformBufferArrayNonUniformIndexing / NonUniform, Vulkan treats the selected descriptor as
+// dynamically uniform per invocation group/subgroup (VUID-RuntimeSpirv-UniformBufferArrayNonUniformIndexing-10134): Adreno's
+// compiler loads one descriptor per wave and stretches every vertex with another bone matrix. Mark the access-chain result and
+// the non-constant first index, add the capabilities and SPV_EXT_descriptor_indexing for older SPIR-V. Pass 0 is allocation-free
+// so modules without descriptor arrays (most boot shaders, Hades, Mewgenics) return immediately.
+typedef struct { uint32_t id, elem; } nu_arr_t;
+typedef struct { uint32_t id, sc, pointee; } nu_ptr_t;
+typedef struct { uint32_t id, ptype, sc; } nu_var_t;
+static int nu_has_u32(const uint32_t *a, size_t n, uint32_t id) {
+    for (size_t i = 0; i < n; i++) if (a[i] == id) return 1;
+    return 0;
+}
+static int nu_is_pretype_op(uint32_t op) {
+    switch (op) {
+    case 17: case 10: case 11: case 14: case 15: case 16: case 331:   // capabilities, extensions, ext inst imports, memory model, entry points, execution modes
+    case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 317: case 330:   // debug: source/name/string/line
+    case 71: case 72: case 73: case 74: case 75: case 332: case 5632: case 5633:   // annotations
+        return 1;
+    default: return 0;
+    }
+}
+static int nu_mark(uint32_t id, uint32_t *to_mark, size_t *n_mark, size_t cap,
+                   const uint32_t *consts, size_t n_consts, const uint32_t *types, size_t n_types,
+                   const nu_var_t *vars, size_t n_vars, const uint32_t *existing, size_t n_existing) {
+    if (!id) return 1;
+    if (nu_has_u32(to_mark, *n_mark, id) || nu_has_u32(existing, n_existing, id)) return 1;
+    if (nu_has_u32(consts, n_consts, id) || nu_has_u32(types, n_types, id)) return 1;
+    for (size_t i = 0; i < n_vars; i++) if (vars[i].id == id) return 1;
+    if (*n_mark >= cap) return 0;
+    to_mark[(*n_mark)++] = id;
+    return 1;
+}
+static int nu_is_nonuniform(uint32_t id, const uint32_t *to_mark, size_t n_mark, const uint32_t *existing, size_t n_existing) {
+    return nu_has_u32(to_mark, n_mark, id) || nu_has_u32(existing, n_existing, id);
+}
+uint32_t *vka_spv_nonuniform_ubo_arrays(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *marked, char *err, size_t errn) {
+    if (out_nw) *out_nw = 0;
+    if (marked) *marked = 0;
+#define NU_ERR(msg) do { if (err && errn) snprintf(err, errn, "%s", msg); } while (0)
+#define NU_FAIL(msg) do { NU_ERR(msg); goto fail; } while (0)
+    if (err && errn) err[0] = '\0';
+    if (!w || !out_nw) { NU_ERR("null argument"); return NULL; }
+    if (nw < 5) { NU_ERR("short SPIR-V header"); return NULL; }
+    if (w[0] != 0x07230203u) { NU_ERR("bad SPIR-V magic"); return NULL; }
+    nu_arr_t *arrs = NULL;
+    nu_ptr_t *ptrs = NULL;
+    nu_var_t *vars = NULL;
+    uint32_t *structs = NULL, *blocks = NULL, *existing_nu = NULL, *consts = NULL, *types = NULL;
+    uint32_t *desc_vars = NULL, *to_mark = NULL, *out = NULL;
+    // Pass 0: validate instruction lengths and count the records Pass 1 needs. Zero heap allocations.
+    size_t n_structs = 0, n_arrs = 0, n_ptrs = 0, n_vars = 0, n_blocks = 0, n_existing_nu = 0, n_consts = 0, n_types = 0, n_access = 0, n_copy = 0;
+    int saw_array = 0, saw_access = 0, has_cap_snu = 0, has_cap_ubo_nu = 0, has_ext_desc = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (n == 0 || (size_t)n > nw - i) { NU_ERR("malformed SPIR-V instruction"); return NULL; }
+        switch (op) {
+        case 17: if (n >= 2) { if (w[i + 1] == 5301u) has_cap_snu = 1; else if (w[i + 1] == 5306u) has_cap_ubo_nu = 1; } break;
+        case 10: if (n == 8 && !memcmp(w + i + 1, "SPV_EXT_descriptor_indexing", 28)) has_ext_desc = 1; break;
+        case 30: if (n >= 2) n_structs++; break;
+        case 28: if (n >= 4) { n_arrs++; saw_array = 1; } break;
+        case 29: if (n >= 3) { n_arrs++; saw_array = 1; } break;
+        case 32: if (n >= 4) n_ptrs++; break;
+        case 59: if (n >= 4) n_vars++; break;
+        case 71: if (n >= 3) { if (w[i + 2] == 2u) n_blocks++; else if (w[i + 2] == 5300u) n_existing_nu++; } break;
+        case 43: case 50: case 46: if (n >= 3) n_consts++; break;
+        case 65: case 66: if (n >= 5) { n_access++; saw_access = 1; } break;
+        case 83: if (n >= 4) n_copy++; break;
+        default: break;
+        }
+        if (op >= 19 && op <= 39 && n >= 2) n_types++;
+        i += n;
+    }
+    if (!saw_array || !saw_access) { if (err && errn) err[0] = '\0'; return NULL; }
+    size_t cap = 0;
+    if (n_access > (SIZE_MAX - n_copy) / 2) NU_FAIL("size overflow");
+    cap = 2 * n_access + n_copy;
+    if ((n_structs && n_structs > SIZE_MAX / sizeof *structs) || (n_arrs && n_arrs > SIZE_MAX / sizeof *arrs) ||
+        (n_ptrs && n_ptrs > SIZE_MAX / sizeof *ptrs) || (n_vars && n_vars > SIZE_MAX / sizeof *vars) ||
+        (n_blocks && n_blocks > SIZE_MAX / sizeof *blocks) || (n_existing_nu && n_existing_nu > SIZE_MAX / sizeof *existing_nu) ||
+        (n_consts && n_consts > SIZE_MAX / sizeof *consts) || (n_types && n_types > SIZE_MAX / sizeof *types) ||
+        (n_vars && n_vars > SIZE_MAX / sizeof *desc_vars) || (cap && cap > SIZE_MAX / sizeof *to_mark)) NU_FAIL("size overflow");
+    if (n_structs && !(structs = malloc(n_structs * sizeof *structs))) NU_FAIL("out of memory");
+    if (n_arrs && !(arrs = malloc(n_arrs * sizeof *arrs))) NU_FAIL("out of memory");
+    if (n_ptrs && !(ptrs = malloc(n_ptrs * sizeof *ptrs))) NU_FAIL("out of memory");
+    if (n_vars && !(vars = malloc(n_vars * sizeof *vars))) NU_FAIL("out of memory");
+    if (n_blocks && !(blocks = malloc(n_blocks * sizeof *blocks))) NU_FAIL("out of memory");
+    if (n_existing_nu && !(existing_nu = malloc(n_existing_nu * sizeof *existing_nu))) NU_FAIL("out of memory");
+    if (n_consts && !(consts = malloc(n_consts * sizeof *consts))) NU_FAIL("out of memory");
+    if (n_types && !(types = malloc(n_types * sizeof *types))) NU_FAIL("out of memory");
+    if (n_vars && !(desc_vars = malloc(n_vars * sizeof *desc_vars))) NU_FAIL("out of memory");
+    if (!(to_mark = malloc(cap * sizeof *to_mark))) NU_FAIL("out of memory");
+    // Pass 1: fill the records.
+    size_t is = 0, ia = 0, ip = 0, iv = 0, ib = 0, ien = 0, ic = 0, it = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        switch (op) {
+        case 30: if (n >= 2) structs[is++] = w[i + 1]; break;
+        case 28: if (n >= 4) { arrs[ia].id = w[i + 1]; arrs[ia].elem = w[i + 2]; ia++; } break;
+        case 29: if (n >= 3) { arrs[ia].id = w[i + 1]; arrs[ia].elem = w[i + 2]; ia++; } break;
+        case 32: if (n >= 4) { ptrs[ip].id = w[i + 1]; ptrs[ip].sc = w[i + 2]; ptrs[ip].pointee = w[i + 3]; ip++; } break;
+        case 59: if (n >= 4) { vars[iv].id = w[i + 2]; vars[iv].ptype = w[i + 1]; vars[iv].sc = w[i + 3]; iv++; } break;
+        case 71: if (n >= 3) { if (w[i + 2] == 2u) blocks[ib++] = w[i + 1]; else if (w[i + 2] == 5300u) existing_nu[ien++] = w[i + 1]; } break;
+        case 43: case 50: case 46: if (n >= 3) consts[ic++] = w[i + 2]; break;
+        default: break;
+        }
+        if (op >= 19 && op <= 39 && n >= 2) types[it++] = w[i + 1];
+        i += n;
+    }
+    if (is != n_structs || ia != n_arrs || ip != n_ptrs || iv != n_vars || ib != n_blocks || ien != n_existing_nu || ic != n_consts || it != n_types)
+        NU_FAIL("malformed SPIR-V record count");
+    // Uniform variables whose pointee is an array (or array chain) ending in a Block struct: UBO descriptor arrays.
+    size_t n_desc = 0;
+    for (size_t v = 0; v < n_vars; v++) {
+        if (vars[v].sc != 2) continue;   // Uniform
+        const nu_ptr_t *pt = NULL;
+        for (size_t p = 0; p < n_ptrs; p++) if (ptrs[p].id == vars[v].ptype) { pt = &ptrs[p]; break; }
+        if (!pt || pt->sc != 2) continue;
+        uint32_t t = pt->pointee;
+        int saw_arr = 0;
+        for (int hop = 0; hop < 32; hop++) {
+            const nu_arr_t *ar = NULL;
+            for (size_t a = 0; a < n_arrs; a++) if (arrs[a].id == t) { ar = &arrs[a]; break; }
+            if (!ar) break;
+            saw_arr = 1;
+            t = ar->elem;
+        }
+        if (!saw_arr) continue;
+        if (nu_has_u32(structs, n_structs, t) && nu_has_u32(blocks, n_blocks, t)) desc_vars[n_desc++] = vars[v].id;
+    }
+    size_t n_mark = 0, found_dynamic = 0;
+    uint32_t bound = w[3];
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if ((op == 65 || op == 66) && n >= 5) {
+            uint32_t res_id = w[i + 2], base_id = w[i + 3], first_idx = w[i + 4];
+            if (nu_has_u32(desc_vars, n_desc, base_id) && !nu_has_u32(consts, n_consts, first_idx)) {
+                if (!res_id || res_id >= bound || !first_idx || first_idx >= bound) NU_FAIL("invalid id in access chain");
+                if (!nu_mark(res_id, to_mark, &n_mark, cap, consts, n_consts, types, n_types, vars, n_vars, existing_nu, n_existing_nu)) NU_FAIL("too many ids to mark");
+                if (!nu_mark(first_idx, to_mark, &n_mark, cap, consts, n_consts, types, n_types, vars, n_vars, existing_nu, n_existing_nu)) NU_FAIL("too many ids to mark");
+                found_dynamic++;
+            }
+        }
+        i += n;
+    }
+    if (found_dynamic == 0) { if (err && errn) err[0] = '\0'; goto none; }
+    // Propagate NonUniform through OpCopyObject and chained access chains derived from a marked pointer.
+    for (size_t guard = 0; guard <= cap; guard++) {
+        int changed = 0;
+        for (size_t i = 5; i < nw;) {
+            uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+            if (op == 83 && n >= 4) {   // OpCopyObject
+                uint32_t res = w[i + 2], src = w[i + 3];
+                if (nu_is_nonuniform(src, to_mark, n_mark, existing_nu, n_existing_nu)) {
+                    if (!res || res >= bound) NU_FAIL("invalid id in copy object");
+                    size_t before = n_mark;
+                    if (!nu_mark(res, to_mark, &n_mark, cap, consts, n_consts, types, n_types, vars, n_vars, existing_nu, n_existing_nu)) NU_FAIL("too many ids to mark");
+                    if (n_mark != before) changed = 1;
+                }
+            } else if ((op == 65 || op == 66) && n >= 5) {
+                uint32_t res = w[i + 2], base = w[i + 3];
+                if (nu_is_nonuniform(base, to_mark, n_mark, existing_nu, n_existing_nu)) {
+                    if (!res || res >= bound) NU_FAIL("invalid id in access chain");
+                    size_t before = n_mark;
+                    if (!nu_mark(res, to_mark, &n_mark, cap, consts, n_consts, types, n_types, vars, n_vars, existing_nu, n_existing_nu)) NU_FAIL("too many ids to mark");
+                    if (n_mark != before) changed = 1;
+                }
+            }
+            i += n;
+        }
+        if (!changed) break;
+    }
+    int need_cap_snu = !has_cap_snu, need_cap_ubo_nu = !has_cap_ubo_nu;
+    int need_ext = (w[1] < 0x00010500u) && !has_ext_desc;
+    if (n_mark == 0 && !need_cap_snu && !need_cap_ubo_nu && !need_ext) { if (err && errn) err[0] = '\0'; goto none; }
+    // Pass 2: emit with capabilities after the last OpCapability, the extension after the last OpExtension, and
+    // decorations before the first type/constant/global/function instruction.
+    size_t add = 0;
+    if (need_cap_snu) add += 2;
+    if (need_cap_ubo_nu) add += 2;
+    if (need_ext) add += 8;
+    if (n_mark > (SIZE_MAX - add) / 3) NU_FAIL("size overflow");
+    add += 3 * n_mark;
+    if (add > SIZE_MAX - nw) NU_FAIL("size overflow");
+    size_t new_nw = nw + add;
+    if (new_nw > SIZE_MAX / sizeof(uint32_t)) NU_FAIL("size overflow");
+    if (!(out = malloc(new_nw * sizeof(uint32_t)))) NU_FAIL("out of memory");
+    size_t caps_end = 5, ext_end, annot_insert = nw;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op != 17) break;
+        i += n; caps_end = i;
+    }
+    ext_end = caps_end;
+    for (size_t i = caps_end; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op != 10) break;
+        i += n; ext_end = i;
+    }
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (!nu_is_pretype_op(op)) { annot_insert = i; break; }
+        i += n;
+    }
+    memcpy(out, w, 5 * sizeof(uint32_t));
+    size_t o = 5;
+    int emitted_caps = 0, emitted_ext = 0, emitted_annot = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], n = inst >> 16;
+        if (i == caps_end && !emitted_caps) {
+            if (need_cap_snu) { out[o++] = (2u << 16) | 17u; out[o++] = 5301u; }
+            if (need_cap_ubo_nu) { out[o++] = (2u << 16) | 17u; out[o++] = 5306u; }
+            emitted_caps = 1;
+        }
+        if (i == ext_end && !emitted_ext) {
+            if (need_ext) { uint32_t x[8] = {(8u << 16) | 10u}; memcpy(x + 1, "SPV_EXT_descriptor_indexing", 28); memcpy(out + o, x, sizeof x); o += 8; }
+            emitted_ext = 1;
+        }
+        if (i == annot_insert && !emitted_annot) {
+            for (size_t k = 0; k < n_mark; k++) { out[o++] = (3u << 16) | 71u; out[o++] = to_mark[k]; out[o++] = 5300u; }
+            emitted_annot = 1;
+        }
+        memcpy(out + o, w + i, (size_t)n * sizeof(uint32_t));
+        o += n;
+        i += n;
+    }
+    if (!emitted_caps) {
+        if (need_cap_snu) { out[o++] = (2u << 16) | 17u; out[o++] = 5301u; }
+        if (need_cap_ubo_nu) { out[o++] = (2u << 16) | 17u; out[o++] = 5306u; }
+    }
+    if (!emitted_ext) {
+        if (need_ext) { uint32_t x[8] = {(8u << 16) | 10u}; memcpy(x + 1, "SPV_EXT_descriptor_indexing", 28); memcpy(out + o, x, sizeof x); o += 8; }
+    }
+    if (!emitted_annot) {
+        for (size_t k = 0; k < n_mark; k++) { out[o++] = (3u << 16) | 71u; out[o++] = to_mark[k]; out[o++] = 5300u; }
+    }
+    if (o != new_nw) NU_FAIL("internal size mismatch");
+    *out_nw = new_nw;
+    if (marked) *marked = (uint32_t)n_mark;
+    free(arrs); free(ptrs); free(vars); free(structs); free(blocks); free(existing_nu); free(consts); free(types); free(desc_vars); free(to_mark);
+    return out;
+none:
+    free(arrs); free(ptrs); free(vars); free(structs); free(blocks); free(existing_nu); free(consts); free(types); free(desc_vars); free(to_mark);
+    return NULL;
+fail:
+    free(arrs); free(ptrs); free(vars); free(structs); free(blocks); free(existing_nu); free(consts); free(types); free(desc_vars); free(to_mark); free(out);
+    return NULL;
+#undef NU_FAIL
+#undef NU_ERR
+}
