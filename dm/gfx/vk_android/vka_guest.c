@@ -1150,12 +1150,13 @@ static void open_loader(void) {
     const char *ds_env = getenv("DM_GUEST_VK_DUAL_SRC");
     dual_src_on = (!ds_env || !*ds_env || atoi(ds_env) != 0);
     if (!dual_src_on) VLOG("guest vkCreateShaderModule: DM_GUEST_VK_DUAL_SRC=0 (disabled)");
-    split_inpass_on = (DM_GAME_PROGRAM_ID == 0x010099C022B96000ull) ? 1 : 0;
+    // Hagi's Android guest-Vulkan workarounds default on for Super Mario Galaxy and Galaxy 2 (the same engine); each DM_GUEST_VK_* env overrides its own.
+    split_inpass_on = (DM_GAME_PROGRAM_ID == 0x010099C022B96000ull || DM_GAME_PROGRAM_ID == 0x0100FD8022DAA000ull) ? 1 : 0;
     const char *sp_env = getenv("DM_GUEST_VK_SPLIT_INPASS_RP");
     if (sp_env && *sp_env) split_inpass_on = (atoi(sp_env) != 0);
     if (split_inpass_on || (sp_env && *sp_env))
         VLOG("guest vk: DM_GUEST_VK_SPLIT_INPASS_RP=%d (in-pass render pass split %s)", split_inpass_on, split_inpass_on ? "on" : "off");
-    nonuniform_ubo_on = (DM_GAME_PROGRAM_ID == 0x010099C022B96000ull) ? 1 : 0;
+    nonuniform_ubo_on = (DM_GAME_PROGRAM_ID == 0x010099C022B96000ull || DM_GAME_PROGRAM_ID == 0x0100FD8022DAA000ull) ? 1 : 0;
     const char *nu_env = getenv("DM_GUEST_VK_NONUNIFORM_UBO");
     if (nu_env && *nu_env) nonuniform_ubo_on = (atoi(nu_env) != 0);
     if (nonuniform_ubo_on || (nu_env && *nu_env))
