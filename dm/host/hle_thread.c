@@ -356,9 +356,12 @@ void guest_gate_stack(int own_stack);   // thread.c: the thread's gate slot and 
 // above that utility; DM_QOS_EDGES=e1,e2 moves them (default 44,59). Read once in svc_thread_main_init, before any other guest thread exists
 static int g_qos_map, g_qos_e1 = 44, g_qos_e2 = 59;
 static void qos_map_init(void) {
-    const char *e = getenv("DM_QOS_MAP"), *d = getenv("DM_QOS_EDGES"); g_qos_map = e && atoi(e);
+    const char *e = getenv("DM_QOS_MAP"), *d = getenv("DM_QOS_EDGES");
+    g_qos_map = e ? atoi(e) != 0 : DM_GAME_QOS_MAP;
+    g_qos_e1 = DM_GAME_QOS_E1; g_qos_e2 = DM_GAME_QOS_E2;
     if (d) sscanf(d, "%d,%d", &g_qos_e1, &g_qos_e2);
-    if (g_qos_map) LOG("DM_QOS_MAP=1: guest threads get QoS by priority (≤%d interactive, ≤%d user-initiated, the rest utility)", g_qos_e1, g_qos_e2);
+    if (g_qos_map) LOG("DM_QOS_MAP=1: guest threads get QoS by priority (≤%d interactive, ≤%d user-initiated, the rest utility%s)",
+                       g_qos_e1, g_qos_e2, e || d || !DM_GAME_QOS_MAP ? "" : ", profile default");
 }
 int dm_qos_map_on(void) { return g_qos_map; }
 static plat_qos_t prio_qos(int prio) {
