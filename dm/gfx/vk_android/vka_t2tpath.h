@@ -17,4 +17,37 @@ static inline int t2t_path(int exact, int skind, int dkind, int compressed, int 
     if (!blit_dst) return dkind == 3 ? T2T_DEPTH_DRAW : T2T_NONE;
     return T2T_BLIT;
 }
+// The copy-format decision (vka_exec.c copy_t2t, vka_tex.c vka_tex_copy_mirror_t2t). Effective formats are the textures' / views' raw formats (VkFormat and block
+// geometry, sRGB stored as its UNORM twin); image formats are the backing VkImages' own formats. A raw vkCmdCopyImage moves bits and is valid only when both sides
+// have the same effective format and block geometry, and the two VkImages are size-compatible. When either effective format is a view over a differently formatted
+// image, a blit/resolve fallback must bridge that side through a temporary image in the effective format (VkImage blits cannot take views). CPU mirroring is raw
+// bit copying into guest storage and is safe only when the effective formats agree and neither view overrides its texture's format.
+typedef struct {
+    unsigned sf_vk, sf_bpb, sf_bw, sf_bh;       // effective source raw format and block geometry
+    unsigned df_vk, df_bpb, df_bw, df_bh;       // effective destination raw format and block geometry
+    unsigned simg_vk, simg_bpb, simg_bw, simg_bh;   // backing source VkImage format and block geometry
+    unsigned dimg_vk, dimg_bpb, dimg_bw, dimg_bh;   // backing destination VkImage format and block geometry
+    int same_size, no_mirror, same_samples;
+    int src_view_overrides, dst_view_overrides;     // a view's set_format differs from its texture's format
+} t2t_fmt_in;
+typedef struct {
+    int raw_copy;       // record vkCmdCopyImage directly
+    int same_eff_fmt;   // effective formats and block geometry equal (raw bit-copy semantics)
+    int src_bridge;     // blit/resolve fallback needs a temporary source image in sf_vk
+    int dst_bridge;     // blit/resolve fallback needs a temporary destination image in df_vk
+    int mirror_ok;      // CPU raw mirroring is format-safe (caller also checks flags/size)
+} t2t_fmt_plan;
+static inline t2t_fmt_plan t2t_fmt_decide(const t2t_fmt_in *in) {
+    t2t_fmt_plan p = {0};
+    int same_eff = in->sf_vk == in->df_vk && in->sf_bpb == in->df_bpb && in->sf_bw == in->df_bw && in->sf_bh == in->df_bh;
+    int same_img = in->simg_bpb == in->dimg_bpb && in->simg_bw == in->dimg_bw && in->simg_bh == in->dimg_bh;
+    int src_diff = in->simg_vk != in->sf_vk || in->simg_bpb != in->sf_bpb || in->simg_bw != in->sf_bw || in->simg_bh != in->sf_bh;
+    int dst_diff = in->dimg_vk != in->df_vk || in->dimg_bpb != in->df_bpb || in->dimg_bw != in->df_bw || in->dimg_bh != in->df_bh;
+    p.same_eff_fmt = same_eff;
+    p.raw_copy = in->same_size && in->no_mirror && in->same_samples && same_eff && same_img;
+    p.src_bridge = !p.raw_copy && src_diff;
+    p.dst_bridge = !p.raw_copy && dst_diff;
+    p.mirror_ok = same_eff && !in->src_view_overrides && !in->dst_view_overrides;
+    return p;
+}
 #endif

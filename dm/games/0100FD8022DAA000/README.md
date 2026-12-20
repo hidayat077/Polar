@@ -11,6 +11,8 @@ Update 1.4.0 (v393216) over the base game, SDK 18.3.5. NERD's Hagi Wii layer, as
 | `op_mode handheld` | `game.tsv` | the pointer (star bits, menus, the file select) is the touch screen in handheld mode; docked it is the Joy-Con gyro, which the host does not have |
 | `pad_layout full` | `game.tsv` | the 3D gamepad layout |
 | `modules main subsdk0 sdk` | `game.tsv` | `subsdk1`–`subsdk4` are replaced by the host's Vulkan layer |
+| `galaxy_audio_watchdog_apply` | `dm/host/loader.c` (`4c4513d9…`, Android only) | patches `main+0x53d734` (`b.pl -> b 0x53d748`, `0x14000005`) to skip `JASDriver::updateDSP()`'s false-positive `"kill DSP channel"` watchdog (inverted branch polarity vs Galaxy 1). See [Audio (Android)](#audio-android) |
+| `qos_map on`, `qos_edges 18,44` | `game.tsv` | keeps Hagi's real-time audio/DSP threads (`<= 18`) at Android `nice -4` above `main`/`subsdk0` (`19..44`, `nice 0`) and background threads (`> 44`, `nice +10`), without `core_preempt on` |
 | `vk_capture.tsv` | profile | the keys of the SPIR-V modules Hagi generates at run time, captured by the NSP script as for Galaxy |
 
 ## Memory
@@ -34,6 +36,11 @@ Update 1.4.0 (v393216) over the base game, SDK 18.3.5. NERD's Hagi Wii layer, as
 ## Frame rate
 
 - **Resolved: on the iPhone only, a steady game's frame-rate counter wandered between 50 and 60.** The `display link up to tick` lines showed about as many empty ticks as frames dropped by merging: frames arrived two in one tick and none in the next. The Vulkan layer's acquire and the `vi::GetDisplayVsyncEvent` thread each kept a 60 Hz clock of their own, and Galaxy runs the Wii's VI retrace on that event, so its frames drifted against the screen. While the display link presents, both follow its ticks now (`hle_vk.m` acquire → `mtl_link_wait_tick`, as NVN's; `hle_sdk16.c` vsync thread → `mtl_link_wait_vsync`), with the old clocks as the fallback. A Mac window measures nothing here unless it is on screen: macOS fires an occluded window's display link about once a second (`display link recovered: stalled 1017 ms`).
+
+## Audio (Android)
+
+- **False `"kill DSP channel"` watchdog** (`553e040`, `galaxy_audio_watchdog_apply()` in `dm/host/loader.c`, build `4c4513d976582b4a7a766401a8ea6dbf`): the same `JASDriver::updateDSP()` (`main+0x53d6b0`) `subframe_ticks[0] / subframe_ticks[k] < 1.1f` check as Galaxy 1, triggered in bursts when the 3-slot AI ring is not yet full and `DSP-MAIN` chains the next block immediately. Galaxy 2's branch polarity is inverted (`b.pl 0x53d748` skips the kill), so `main+0x53d734` is patched to an unconditional `b 0x53d748` (`0x14000005`, gated on both words `0x1e212000` / `0x540000a5`), not `nop`: [Hagi false `"kill DSP channel"` watchdog (Android)](../../../docs/reference/audio.md#hagi-false-kill-dsp-channel-watchdog-android).
+- **QoS scheduling without `core_preempt`** (`553e040`, `dm/games/0100FD8022DAA000/game.tsv`): `qos_map on` and `qos_edges 18,44` keep Hagi's audio/DSP threads (`<= 18`: `AudioEventHandler` 0, `DVD Async Thread` 1, `JASDriver` 3, `JASDvdThread` 6, `Dsp` 15, `Hagi CPU` 16, `OSInit` self-set 17) at Android `nice -4` above `subsdk0` (30–31) and `main` (44) at `nice 0`. `core_preempt on` was removed after SD870 A/B runs showed it caused drops down to ~42 fps; with `DM_PREEMPT=0`, audio stays clean (0 AAudio underruns) at ~59.4–61.0 fps (p95 19.10 ms, max 26.27 ms): [Hagi audio thread scheduling (Android)](../../../docs/reference/audio.md#hagi-audio-thread-scheduling-android).
 
 ## CPU
 

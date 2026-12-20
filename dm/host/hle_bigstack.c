@@ -22,10 +22,16 @@ static pthread_once_t g_bs_once = PTHREAD_ONCE_INIT;
 static void bs_free(void *top) { if (top) munmap((uint8_t *)top - BS_SIZE - BS_GUARD, BS_SIZE + BS_GUARD); }
 static void bs_init(void) { if (pthread_key_create(&g_bs_key, bs_free)) die("big stack pthread_key_create"); }
 
-// sp inside the guest address block -> the top of this thread's host stack (16-byte aligned); otherwise 0 (no switch)
+// sp inside the guest address block -> the top of this thread's host stack (16-byte aligned); otherwise 0 (no switch).
+// The guest-AS test runs first on every call: a nested take-over already runs on the host stack (sp outside the guest block) and must jump
+// straight through (switching again would overwrite the outer frame's saved sp / return address at the top of the stack). Once the stack is
+// mapped, its top is cached in a _Thread_local, so the common call does no pthread_once and no pthread_getspecific; the pthread key and its
+// destructor (bs_free) still own the mapping, so the stack is freed when the thread exits.
+static _Thread_local uint8_t *t_bs_top;
 uintptr_t dm_bigstack_top(uintptr_t sp);
 uintptr_t dm_bigstack_top(uintptr_t sp) {
     if (!dm_guest_as_contains(sp)) return 0;
+    if (t_bs_top) return (uintptr_t)t_bs_top;
     pthread_once(&g_bs_once, bs_init);
     uint8_t *top = pthread_getspecific(g_bs_key);
     if (!top) {
@@ -35,6 +41,7 @@ uintptr_t dm_bigstack_top(uintptr_t sp) {
         top = m + BS_GUARD + BS_SIZE;
         pthread_setspecific(g_bs_key, top);
     }
+    t_bs_top = top;
     return (uintptr_t)top;
 }
 

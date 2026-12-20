@@ -28,7 +28,7 @@
 #define WAITERS_BIT   0x40000000u
 #define H_CUR_THREAD  0xFFFF8000u
 
-enum { O_FREE, O_THREAD, O_EVENT_R, O_EVENT_W };
+enum { O_FREE, O_THREAD, O_EVENT_R, O_EVENT_W, O_XFER };
 // Service-layer SystemEvent bindings (see hle_bind_system_event): guest SystemEventType address → the write-end handle of its kernel event.
 // An entry lives as long as that handle: CloseHandle on it removes the entry (se_unbind), so a SystemEvent destroyed and created again at the same address gets a new kernel event.
 // Entries used to stay forever: the second bind returned early, the new event was never created and signals went to the closed handle (or to whatever event reused its number).
@@ -82,6 +82,7 @@ typedef struct thr {
     // when stopped in guest code the signal handler saves it into ctx_*; pcv lets the requester wait for "stopped" and the paused thread wait for "resume"
     _Atomic int pause_req; int paused;
     uint64_t *_Atomic svc_regs; uint64_t svc_pc, svc_x18;   // svc_x18: the guest's x18 at SVC entry (its thread slot; the gate frame holds the Apple platform register)
+    uint32_t a32_r[16]; int a32_ok;   // a translated 32-bit guest's r0-r15 at its last SVC (thr_arm32_svc): AArch32 code has no x29 chain for thr_bt to walk
     // SVC exit without G: bit 0 = inside an SVC, bit 1 = a pause was requested. The exit clears bit 0 with one compare-and-swap when bit 1 is clear, and takes G only otherwise;
     // the requester sets bit 1 and treats the thread as stopped only if bit 0 was set, so a thread it counts as stopped in an SVC cannot leave the SVC without G (svc_regs stays valid for GetThreadContext3)
     _Atomic int svc_state;
@@ -355,9 +356,12 @@ void guest_gate_stack(int own_stack);   // thread.c: the thread's gate slot and 
 // above that utility; DM_QOS_EDGES=e1,e2 moves them (default 44,59). Read once in svc_thread_main_init, before any other guest thread exists
 static int g_qos_map, g_qos_e1 = 44, g_qos_e2 = 59;
 static void qos_map_init(void) {
-    const char *e = getenv("DM_QOS_MAP"), *d = getenv("DM_QOS_EDGES"); g_qos_map = e && atoi(e);
+    const char *e = getenv("DM_QOS_MAP"), *d = getenv("DM_QOS_EDGES");
+    g_qos_map = e ? atoi(e) != 0 : DM_GAME_QOS_MAP;
+    g_qos_e1 = DM_GAME_QOS_E1; g_qos_e2 = DM_GAME_QOS_E2;
     if (d) sscanf(d, "%d,%d", &g_qos_e1, &g_qos_e2);
-    if (g_qos_map) LOG("DM_QOS_MAP=1: guest threads get QoS by priority (≤%d interactive, ≤%d user-initiated, the rest utility)", g_qos_e1, g_qos_e2);
+    if (g_qos_map) LOG("DM_QOS_MAP=1: guest threads get QoS by priority (≤%d interactive, ≤%d user-initiated, the rest utility%s)",
+                       g_qos_e1, g_qos_e2, e || d || !DM_GAME_QOS_MAP ? "" : ", profile default");
 }
 int dm_qos_map_on(void) { return g_qos_map; }
 static plat_qos_t prio_qos(int prio) {
@@ -388,6 +392,11 @@ static void *thread_main(void *p) {
 #if defined(__aarch64__)
     __asm__ volatile("msr fpcr, %0\n\tmsr fpsr, %1" :: "r"((uint64_t)t->init_fpcr), "r"((uint64_t)t->init_fpsr) : "memory");
 #endif
+    if (g_is_arm32) {
+        arm32_thread_init((uint32_t)(t->stack_top - (uintptr_t)g_guest32_base));
+        arm32_call((uint32_t)(t->entry - (uintptr_t)g_guest32_base), (uint32_t)t->arg, 0, 0, 0);
+        die("guest32 thread entry returned");
+    }
     dm_thread_enter(t->entry, t->arg, t->stack_top);   // Does not return: the guest must exit through ExitThread
     die("guest thread entry returned");
 }
@@ -458,6 +467,12 @@ void thr_svc_leave(void) {
     while (t->pause_req) { t->paused = 1; pthread_cond_broadcast(&t->pcv); pthread_cond_wait(&t->pcv, &G); }
     t->paused = 0; atomic_fetch_and(&t->svc_state, ~1); atomic_store(&t->svc_regs, NULL);
     pthread_mutex_unlock(&G);
+}
+// A translated 32-bit guest's SVC (arm32_svc_dispatch in hle_arm32.c): keep r0-r15 for the state dump, which prints them with dm_arm32_thread_dump
+void thr_arm32_svc(const uint32_t *r) {
+    thr_t *t = pthread_getspecific(g_keythr); if (!t) return;
+    for (int i = 0; i < 16; i++) t->a32_r[i] = r[i];
+    t->a32_ok = 1;
 }
 static void pause_install(void) {
     struct sigaction sa = {.sa_sigaction = on_pause_sig, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART};
@@ -717,10 +732,15 @@ static void thr_bt(thr_t *t) {
             if (sp > 0x100000000ull && !plat_mem_read(sp, stk, sizeof stk))
                 for (int r = 0; r < 128; r += 8) fprintf(stderr, "[dm]   %#x stack sp+%#05x: %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx\n", t->handle, r * 8,
                         stk[r], stk[r + 1], stk[r + 2], stk[r + 3], stk[r + 4], stk[r + 5], stk[r + 6], stk[r + 7]); }
-        char line[1024]; int p = snprintf(line, sizeof line, "[dm]   %#x backtrace:", t->handle), nf = 0;
-        for (int k = 0; k < 64 && fp && nf < 20 && p < (int)sizeof line - 40; k++) {
+        char line[1024]; int p = snprintf(line, sizeof line, "[dm]   %#x backtrace:", t->handle), nf = 0, nh = 0;
+        for (int k = 0; k < 64 && fp && nf < 20 && p < (int)sizeof line - 48; k++) {
             module_t *m = module_of((void *)lr);
             if (m) { p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, lr - (uint64_t)m->base); nf++; }
+            else if (nh < 8) { Dl_info di;   // host frames of the HLE call the thread is in (a thread parked inside an HLE wait has no guest frames at all): named where the build has symbols
+                if (dladdr((void *)lr, &di) && di.dli_fname && (strstr(di.dli_fname, "nxhost") || strstr(di.dli_fname, "dmhost"))) {
+                    if (di.dli_sname) p += snprintf(line + p, sizeof line - p, " %s+%#lx", di.dli_sname, (unsigned long)(lr - (uint64_t)di.dli_saddr));
+                    else { const char *b = strrchr(di.dli_fname, '/'); p += snprintf(line + p, sizeof line - p, " %s+%#lx", b ? b + 1 : di.dli_fname, (unsigned long)(lr - (uint64_t)di.dli_fbase)); }
+                    nh++; } }
             uint64_t fr[2];
             if (plat_mem_read(fp, fr, 16) || fr[0] <= fp) break;
             fp = fr[0]; lr = fr[1];
@@ -730,6 +750,7 @@ static void thr_bt(thr_t *t) {
     plat_thread_resume(t->mport);
 }
 __attribute__((weak)) void dm_audren_dump(void);   // hle_audren.c (a unit that links this file without it has none)
+__attribute__((weak)) void dm_arm32_thread_dump(uint32_t h, const uint32_t *r);   // hle_arm32.c: a translated 32-bit thread's registers at its last SVC, its frames and stack
 void svc_thread_dump(void) {
     static const char *kinds[] = {"running/not waiting", "mutex", "condvar", "address", "sync object"};
     int nh = 0; for (int i = 1; i < MAX_H; i++) nh += g_h[i].type != O_FREE;
@@ -782,6 +803,7 @@ void svc_thread_dump(void) {
                 if (t->hist[k].svc == 0x11 || t->hist[k].svc == 0x1B || t->hist[k].svc == 0x1C || t->hist[k].svc == 0x1D || t->hist[k].svc == 0x35 || t->hist[k].n) q += snprintf(ln + q, sizeof ln - q, " made %u", t->hist[k].n); }
             if (q) fprintf(stderr, "[dm]   %#x history (age, svc(x0, x1) = result; of %u):%s\n", t->handle, t->nhist, ln);
         }
+        if (t->a32_ok && dm_arm32_thread_dump) dm_arm32_thread_dump(t->handle, t->a32_r);
         // A thread in an SVC: the guest code that called it, from its stack. Engines built without frame pointers (Batman: Arkham Knight's Unreal Engine 3) leave the frame-pointer backtrace
         // at the SVC wrapper, so the words of its stack that point into a module are listed, nearest first, with x19-x28. The gate block's sp (regs[99]) holds the x29 / x30 the block
         // pushed (x30 = the return address into the wrapper's caller, which the backtrace skips: the wrappers are leaf functions), the guest stack at the SVC follows at +16.
@@ -1290,6 +1312,8 @@ static int svc_thread_impl(int num, uint64_t *regs) {
             g_h[i].type = O_FREE; g_h[i].obj = NULL;
             t->closed = 1;
             if (t->exited) thr_free(t);
+        } else if (i > 0 && i < MAX_H && g_h[i].type == O_XFER) {
+            free(g_h[i].obj); g_h[i].type = O_FREE; g_h[i].obj = NULL;
         }
         pthread_mutex_unlock(&G);
         regs[0] = 0; return 1;
@@ -1309,9 +1333,18 @@ void hle_bind_system_event(void *ev, int autoclear) {      // Must be called on 
     static uint32_t (*create)(void *, int, int); static uint32_t (*getw)(const void *);
     if (!create) { create = guest_sym("_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb");
                    getw = guest_sym("_ZN2nn2os30GetWritableHandleOfSystemEventEPKNS0_15SystemEventTypeE"); }
-    uint32_t r = create(ev, autoclear, 1);
-    if (r) die("CreateSystemEvent failed %#x", r);
-    wh = getw(ev);
+    uint32_t r, ev32 = 0;
+    if (g_is_arm32) {
+        if (!create || !getw) die("CreateSystemEvent/GetWritableHandleOfSystemEvent missing (arm32)");
+        ev32 = arm32_addr(ev);
+        r = arm32_call((uint32_t)((uintptr_t)create - (uintptr_t)g_guest32_base), ev32, (uint32_t)autoclear, 1, 0);
+        if (r) die("CreateSystemEvent failed %#x", r);
+        wh = arm32_call((uint32_t)((uintptr_t)getw - (uintptr_t)g_guest32_base), ev32, 0, 0, 0);
+    } else {
+        r = create(ev, autoclear, 1);
+        if (r) die("CreateSystemEvent failed %#x", r);
+        wh = getw(ev);
+    }
     pthread_mutex_lock(&g_se_lock);
     if (g_nse >= (int)(sizeof g_se / sizeof g_se[0])) die("SystemEvent binding table full");
     g_se[g_nse].ev = ev; g_se[g_nse].wh = wh; g_se[g_nse++].id = g_next_se_id++;
@@ -1323,6 +1356,22 @@ uint32_t hle_dup_readable_handle(uint32_t h) {   // A second read end of the sam
     if (e) { e->refs++; r = h_new(O_EVENT_R, e); }
     pthread_mutex_unlock(&G);
     return r;
+}
+// A transfer memory handle: the guest range a service would map (CreateTransferMemory). The services this host serves read guest memory in place, so the handle only has to
+// exist, be usable as a kernel handle and close cleanly; its record keeps the range for a later MapTransferMemory.
+typedef struct { uint64_t addr; uint32_t size, perm; } xfer_t;
+uint32_t hle_transfer_memory_create(uint64_t addr, uint32_t size, uint32_t perm) {
+    xfer_t *x = calloc(1, sizeof *x); if (!x) die("transfer memory calloc");
+    *x = (xfer_t){addr, size, perm};
+    pthread_mutex_lock(&G); uint32_t h = h_new(O_XFER, x); pthread_mutex_unlock(&G);
+    return h;
+}
+int hle_signal_event_handle(uint32_t write_end) {   // Signal a host-made kernel event (hle_new_event) by its write end, from any thread; 0 once that end is closed
+    pthread_mutex_lock(&G);
+    event_t *e = h_get(write_end, O_EVENT_W);
+    if (e) { e->signaled = 1; wake_sync_waiters(e); }
+    pthread_mutex_unlock(&G);
+    return e != NULL;
 }
 uint32_t hle_new_event(uint32_t *write_end) {   // A new kernel event, as svcCreateEvent makes it, for a host service to copy to its client: its read end; its write end in *write_end, or none when NULL
     event_t *e = calloc(1, sizeof *e); if (!e) die("event calloc");

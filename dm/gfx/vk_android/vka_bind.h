@@ -52,6 +52,9 @@ typedef struct {
 
 // Reads guest memory for handles kept in uniform buffers (TEX_UBO, SAMP_UBO, SBUF_UBO, IMG_UBO): 1 = read, 0 = not readable (the value reads as 0)
 typedef int (*vka_read_fn)(void *ctx, uint64_t addr, void *out, size_t n);
+// Optional per-slot UBO host-pointer fast path for vka_walk_ex: ptr[r]/len[r] describe a contiguous guest-memory span
+// for uniform buffer slot r (valid only when ptr[r] != NULL; len[r] is the bytes available at ptr[r]). NULL means fall back to rd().
+typedef struct { const uint8_t *ptr[16]; uint64_t len[16]; } vka_ubo_fast;
 
 #define VKA_WALK_REFUSE (-1)
 // An array of handles in a uniform buffer (TEX_UBO / SAMP_UBO, count > 1; BindlessToArray): element k is the handle at the array's base + 8k, as nvn_mtl.m fills it —
@@ -82,6 +85,8 @@ int vka_tabpool_ids(const vka_bstate *s, int nvn_stage, const dmsh_vk_entry *e, 
 #define VKA_POOL_DYN 2
 int vka_walk(const vka_bstate *s, int nvn_stage, const dmsh_vk_entry *e, const dmsh_vk_bind *b, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *rd_ctx,
              vka_res *out, int max, int *uses_pool, char *why, size_t whyn);
+int vka_walk_ex(const vka_bstate *s, int nvn_stage, const dmsh_vk_entry *e, const dmsh_vk_bind *b, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *rd_ctx,
+                vka_res *out, int max, int *uses_pool, char *why, size_t whyn, const vka_ubo_fast *uf);
 // Fills a driver segment as the GPU's driver would (nvn_mtl.m encode_args NVN_RB_DRV0 / DRV2 / PUSH): DMSH_DRV_SIZE bytes for banks 0 and 2, DMSH_PUSH_SIZE for the push bank.
 // pool: VKA_POOL_READS: the shader reads the pools (c2 then holds the handles without the pools' bases, as the game wrote them); VKA_POOL_DYN: c2 holds slot indices
 void vka_drv_fill(const vka_bstate *s, int nvn_stage, int bank, int pool, uint8_t *d);

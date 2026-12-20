@@ -62,6 +62,13 @@ public final class OutputsJvmTest {
         write(new File(pack, "rewrite_main.log"), "");
         check(Outputs.codeModules(pack).equals(mods), "codeModules lists the modules with code and key");
         check(Outputs.codeComplete(pack, mods) && Outputs.codeComplete(pack, java.util.Collections.singletonList("main")), "the rewrite's outputs are complete");
+        // a 32-bit ARM profile: the rewrite writes the translation (.bin, .tr.bin, .tr.idx) and the key, no .patched.bin
+        File arm = new File(root, "packs/0100E5600D446000");
+        for (String e : new String[] {".bin", ".tr.bin", ".tr.idx"}) write(new File(arm, "main" + e), "code");
+        write(new File(arm, "main" + Outputs.CODE_KEY), "key\n");
+        check(Outputs.codeModules(arm).equals(java.util.Collections.singletonList("main")) && Outputs.codeComplete(arm, java.util.Collections.singletonList("main")), "a translated module counts as code");
+        new File(arm, "main.tr.idx").delete();
+        check(!Outputs.codeComplete(arm, java.util.Collections.singletonList("main")), "a translation without one of its files is not complete");
         check(!Outputs.codeComplete(pack, java.util.Collections.<String>emptyList()), "no module named is not complete");
         new File(pack, "sdk" + Outputs.CODE_KEY).delete();
         check(!Outputs.codeComplete(pack, mods) && Outputs.codeModules(pack).equals(java.util.Collections.singletonList("main")), "a module without its key is not complete (a rewrite cut short)");

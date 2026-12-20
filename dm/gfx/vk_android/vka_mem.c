@@ -187,10 +187,13 @@ static void fault_explain(void *addr) {
 // frame). The kernel's PROCMAP_QUERY ioctl would answer per address, but SELinux refuses it to apps (EACCES).
 // So the text is read once into a snapshot of the guest address space's runs, and a read answers from it while no protection in its range changed since. Changes are
 // seen where they are made: this library's mmap, munmap, mprotect and mremap (defined below over the system calls, so every caller in the host binds to them) mark the
-// 256 KiB blocks (PBLK_SHIFT) they touch with a new generation after the call. A range any of whose blocks changed after the snapshot began is read again (the whole text,
-// once). Nothing else maps into the guest block (it is one reservation the kernel never places other mappings in). A swap (place / unplace) is the one exception: its calls
-// and the Vulkan driver's placed map (made and taken down by the driver's own mmap, which this library does not see) leave the range with the protections it had, so the swap
-// makes them through sw_* (the system calls, unmarked) and marks its range at its end only when the end state may differ from what a snapshot holds (swap_end_ok).
+// 256 KiB blocks (PBLK_SHIFT) they touch with a new generation after the call. A range any of whose blocks changed after the snapshot began is answered from the text
+// directly (prot_runs_text reads only the lines up to its end, ~28 lines for a pool near the start of the guest block) instead of rebuilding the whole snapshot (all
+// ~8,000 lines of the guest block's split mappings, ~1.3 ms on the phone): the snapshot is rebuilt only on first use and then at most every 250 ms when misses keep
+// coming, so a block that has settled is served from the snapshot again. Nothing else maps into the guest block (it is one reservation the kernel never places other
+// mappings in). A swap (place / unplace) is the one exception: its calls and the Vulkan driver's placed map (made and taken down by the driver's own mmap, which this
+// library does not see) leave the range with the protections it had, so the swap makes them through sw_* (the system calls, unmarked) and marks its range at its end
+// only when the end state may differ from what a snapshot holds (swap_end_ok).
 // Hits (answers from a snapshot that was not read again for them) are checked against the text: the first 16, then every 64th; a difference turns the snapshot off for
 // the run ([RED], with the range and the first run that differs). DM_VK_MAPS_CACHE=0: the text each time
 typedef struct { uintptr_t lo, hi; int prot; } prun;
@@ -298,6 +301,7 @@ void *mremap(void *a, size_t n, size_t nn, int fl, ...) {
 static int prot_runs_text(uintptr_t lo, uintptr_t hi, prun *out, int max);
 static uint64_t g_maps_lines;   // lines of /proc/self/maps read (placement phases, below)
 static struct { prun *r; int n, cap; uint64_t gen; int ok, off; } g_snap;   // under g_snapmu
+static uint64_t g_snap_last_build; static unsigned g_snap_miss;   // under g_snapmu: mono_ns of the last rebuild and text answers since then
 static pthread_mutex_t g_snapmu = PTHREAD_MUTEX_INITIALIZER;
 // One line of /proc/self/maps into ln (a line longer than ln: its start, the rest skipped); 0 at the end or on an error (*err)
 static int maps_line(FILE *f, char *ln, int n, int *err) {
@@ -343,8 +347,9 @@ static int snap_read(void) {   // the guest block's runs from the text; caller h
     char ln[512]; int err = 0, ok = 1; g_snap.n = 0;
     while (maps_line(f, ln, sizeof ln, &err)) {
         unsigned long a, b; int p;
-        if (!parse_maps_line(ln, &a, &b, &p) || b <= g_pg_lo) continue;
-        if (a >= g_pg_hi) break;
+        if (!parse_maps_line(ln, &a, &b, &p)) continue;
+        if (a >= g_pg_hi) break;   // /proc/self/maps is in ascending address order: the guest block ends here, the thousands of mappings past it are not read
+        if (b <= g_pg_lo) continue;
         if (g_snap.n && g_snap.r[g_snap.n - 1].prot == p && g_snap.r[g_snap.n - 1].hi == a) { g_snap.r[g_snap.n - 1].hi = b; continue; }
         if (g_snap.n == g_snap.cap) { int nc = g_snap.cap ? 2 * g_snap.cap : 4096; prun *nr = realloc(g_snap.r, (size_t)nc * sizeof *nr); if (!nr) { ok = 0; break; } g_snap.r = nr; g_snap.cap = nc; }
         g_snap.r[g_snap.n++] = (prun){a, b, p};
@@ -378,18 +383,26 @@ static int snap_runs(uintptr_t lo, uintptr_t hi, prun *out, int max) {   // [lo,
     if (at < hi) { if (n == max) return 0; out[n++] = (prun){at, hi, -1}; }
     return n;
 }
+#define PROT_SNAP_VLOG() VLOG("placed memory: protections from the snapshot, %llu snapshot rebuilds for %llu snapshot answers (%llu hits), %llu text answers", (unsigned long long)nread, (unsigned long long)nuse, (unsigned long long)nhit, (unsigned long long)ntext)
 static int prot_runs(uintptr_t lo, uintptr_t hi, prun *out, int max) {
     if (!VKA_ENV("DM_VK_MAPS_CACHE", 1)) return prot_runs_text(lo, hi, out, max);
     pthread_mutex_lock(&g_snapmu);
-    static uint64_t nuse, nread, nhit; static int nfail;
+    static uint64_t nuse, nread, nhit, ntext; static int nfail;
     if (g_snap.off) { pthread_mutex_unlock(&g_snapmu); return prot_runs_text(lo, hi, out, max); }
     int hit = 1;
     if (!snap_valid(lo, hi)) {
+        // The range has a 256 KiB block changed since the snapshot began (the dirty tracker's mprotect, a swap, ...). Answering from the
+        // snapshot would need rebuilding all of it (the whole /proc/self/maps up to the guest block's end, ~8,000 lines, ~1.3 ms on the
+        // phone), while the text costs only the lines up to hi (~28 lines here). So a miss is answered from the text directly; the
+        // snapshot is rebuilt on first use, or after a cooldown when misses keep coming (so a block that has settled is a hit again).
+        uint64_t now = mono_ns();
+        int build = !g_snap.ok || (g_snap_miss >= 16 && now - g_snap_last_build >= 250000000ull);
+        if (!build) { g_snap_miss++; ntext++; if (ntext == 64 || !(ntext & 4095)) PROT_SNAP_VLOG(); pthread_mutex_unlock(&g_snapmu); return prot_runs_text(lo, hi, out, max); }
         int rd = snap_read();
-        if (rd) nfail = 0;
+        if (rd) { nfail = 0; nread++; g_snap_last_build = now; g_snap_miss = 0; }
         else if (++nfail >= 8) { g_snap.off = 1; VRED("placed memory: the protections snapshot could not be read 8 times in a row: read from the text from now on"); }   // (else every answer reads the text twice)
-        if (!rd || !snap_valid(lo, hi)) { pthread_mutex_unlock(&g_snapmu); return prot_runs_text(lo, hi, out, max); }
-        nread++; hit = 0;
+        if (!rd || !snap_valid(lo, hi)) { g_snap_miss++; ntext++; if (ntext == 64 || !(ntext & 4095)) PROT_SNAP_VLOG(); pthread_mutex_unlock(&g_snapmu); return prot_runs_text(lo, hi, out, max); }
+        hit = 0;
     }
     int n = snap_runs(lo, hi, out, max); nuse++;
     // The check against the text, on hits only (a fresh read cannot be stale): the first 16, then every 64th. A difference is looked at up to 3 more times, 50 us apart:
@@ -412,10 +425,11 @@ static int prot_runs(uintptr_t lo, uintptr_t hi, prun *out, int max) {
             memcpy(out, o2, (size_t)n2 * sizeof *out); n = n2;
         }
     }
-    if (nuse == 64 || !(nuse & 4095)) VLOG("placed memory: protections from the snapshot, %llu reads of the text for %llu answers (%llu hits)", (unsigned long long)nread, (unsigned long long)nuse, (unsigned long long)nhit);
+    if (nuse == 64 || !(nuse & 4095)) PROT_SNAP_VLOG();
     pthread_mutex_unlock(&g_snapmu);
     return n;
 }
+#undef PROT_SNAP_VLOG
 static int prot_runs_text(uintptr_t lo, uintptr_t hi, prun *out, int max) {
     FILE *f = fopen("/proc/self/maps", "re"); if (!f) return 0;
     char ln[512]; int n = 0, err = 0; uintptr_t at = lo;
@@ -1027,6 +1041,13 @@ int vka_read(uint64_t addr, void *out, size_t len) {
         memcpy(dst + done, (const void *)(g->cpu + ((addr + done) - g->lo)), take);
         done += take;
     }
+    return 1;
+}
+int vka_host_span(uint64_t addr, const uint8_t **ptr_out, uint64_t *avail_out) {
+    vseg_t tmp; const vseg_t *g = lookup((uintptr_t)addr, &tmp);
+    if (!g || !g->cpu) return 0;
+    *ptr_out = (const uint8_t *)(g->cpu + (addr - g->lo));
+    *avail_out = g->hi - addr;
     return 1;
 }
 uint64_t vka_canon(uint64_t addr) {

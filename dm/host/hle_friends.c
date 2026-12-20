@@ -2,6 +2,10 @@
 // Not cut: the getters of Friend / Profile / FriendPresence and the constructors of Friend / Profile / UserPresence (they only read and write the game's own objects and do not go through the service).
 // Unless stated otherwise, Result returns RES_FAIL; bool returns false; event pointers get a SystemEvent that is bound to a kernel event and never fires.
 #include "hle.h"
+#include "net_socket.h"
+#include <sys/random.h>
+#include <time.h>
+#include <unistd.h>
 
 // Notification event that never fires (GetSystemEvent-style calls return a pointer; bound on the guest thread on first use)
 static _Alignas(16) uint8_t g_ev_notify[0x100], g_ev_invite[0x100];
@@ -35,14 +39,62 @@ HLE_FORCE("_ZN2nn7friends14GetProfileListEPNS0_12AsyncContextEPNS0_7ProfileERKNS
           Result, h_fr_GetProfileList, void *ctx, void *out, const void *uid, const void *ids, int n) { (void)ctx; (void)out; (void)uid; (void)ids; (void)n; return RES_FAIL; }
 HLE_FORCE("_ZN2nn7friends16UpdateFriendInfoEPNS0_6FriendERKNS_7account3UidEPKNS3_23NetworkServiceAccountIdEi", "friend info update fails (cut)",
           Result, h_fr_UpdateFriendInfo, void *f, const void *uid, const void *ids, int n) { (void)f; (void)uid; (void)ids; (void)n; return RES_FAIL; }
-HLE_FORCE("_ZN2nn7friends14AddPlayHistoryERKNS0_26PlayHistoryRegistrationKeyERKNS0_15InAppScreenNameES6_", "play history is not registered (cut)",
-          Result, h_fr_AddPlayHistory, const void *k, const void *a, const void *b) { (void)k; (void)a; (void)b; return RES_FAIL; }
-HLE_FORCE("_ZN2nn7friends29GetPlayHistoryRegistrationKeyEPNS0_26PlayHistoryRegistrationKeyERKNS_7account3UidEb", "play history key unavailable (cut)",
-          Result, h_fr_GetPHKey, void *k, const void *uid, int local) { (void)k; (void)uid; (void)local; return RES_FAIL; }
+// PlayHistoryRegistrationKey (0x40 bytes): u16 type 0x101, u8 key index (0-7), u8 user-ID flag, u8 local-play flag, 11 reserved bytes, 16-byte per-user UUID, 32-byte HMAC.
+// Offline it stays unavailable. In network mode, Pia builds one per local player on joining a local session and aborts the join on failure (Animal Crossing: New Horizons 3.0.3,
+// main+0x16c698, PR #871). Each distinct Uid (and the no-Uid form) gets a stable per-run random UUID with a blank HMAC; no Nintendo key material or firmware data is involved.
+static pthread_mutex_t g_ph_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { int used; uint8_t uid[16], uuid[16]; } g_ph_ids[9];
+static void ph_random_bytes(uint8_t *out, size_t n) {
+    size_t at = 0;
+    while (at < n) {
+        ssize_t got = getrandom(out + at, n - at, 0);
+        if (got > 0) { at += (size_t)got; continue; }
+        if (got == 0 || errno != EINTR) {   // the entropy source failed: fall back to time/pid mixing rather than a zero key
+            uint64_t x = (uint64_t)time(NULL) * 1315423911u ^ ((uint64_t)getpid() << 32) ^ (uint64_t)at;
+            for (size_t i = at; i < n; i++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; out[i] = (uint8_t)x; }
+            return;
+        }
+    }
+}
+static Result friends_fill_ph_key(void *k, const void *uid, int local) {
+    if (!dm_net_enabled() || !k) return RES_FAIL;
+    uint8_t want_uid[16] = {0}, uuid[16];
+    if (uid) memcpy(want_uid, uid, sizeof want_uid);
+    pthread_mutex_lock(&g_ph_lock);
+    int slot = -1;
+    if (!uid) {
+        slot = 0;
+    } else {
+        for (int i = 1; i < 9; i++) {
+            if (g_ph_ids[i].used && !memcmp(g_ph_ids[i].uid, want_uid, 16)) { slot = i; break; }
+            if (!g_ph_ids[i].used && slot < 0) slot = i;
+        }
+        if (slot < 0) slot = 0;
+    }
+    if (!g_ph_ids[slot].used) {
+        memcpy(g_ph_ids[slot].uid, want_uid, 16);
+        ph_random_bytes(g_ph_ids[slot].uuid, sizeof g_ph_ids[slot].uuid);
+        g_ph_ids[slot].used = 1;
+    }
+    memcpy(uuid, g_ph_ids[slot].uuid, sizeof uuid);
+    pthread_mutex_unlock(&g_ph_lock);
+    uint8_t *o = k;
+    memset(o, 0, 0x40);
+    o[0] = 0x01; o[1] = 0x01;
+    o[2] = (uint8_t)(uuid[15] & 7u);
+    o[3] = 0;
+    o[4] = (uint8_t)((local & 0xff) ? 1 : 0);
+    memcpy(o + 0x10, uuid, 16);
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn7friends14AddPlayHistoryERKNS0_26PlayHistoryRegistrationKeyERKNS0_15InAppScreenNameES6_", "play history is not kept; accepted in network mode, else not registered (cut)",
+          Result, h_fr_AddPlayHistory, const void *k, const void *a, const void *b) { (void)k; (void)a; (void)b; return dm_net_enabled() ? RES_OK : RES_FAIL; }
+HLE_FORCE("_ZN2nn7friends29GetPlayHistoryRegistrationKeyEPNS0_26PlayHistoryRegistrationKeyERKNS_7account3UidEb", "play history key: built with blank HMAC in network mode, else unavailable (cut)",
+          Result, h_fr_GetPHKey, void *k, const void *uid, int local) { return friends_fill_ph_key(k, uid, local); }
 // The form without a Uid (SDK 20; Super Nintendo Entertainment System – Nintendo Classics 6.0.0 asks first thing in nnMain, main+0xc608): the SDK's own opens the friends service and
 // aborts with 0xe15 when it cannot; cut the same way as the Uid form
-HLE_FORCE("_ZN2nn7friends29GetPlayHistoryRegistrationKeyEPNS0_26PlayHistoryRegistrationKeyEb", "play history key unavailable (cut)",
-          Result, h_fr_GetPHKeyNoUid, void *k, int local) { (void)k; (void)local; return RES_FAIL; }
+HLE_FORCE("_ZN2nn7friends29GetPlayHistoryRegistrationKeyEPNS0_26PlayHistoryRegistrationKeyEb", "play history key: built with blank HMAC in network mode, else unavailable (cut)",
+          Result, h_fr_GetPHKeyNoUid, void *k, int local) { return friends_fill_ph_key(k, NULL, local); }
 // Notification queue: creating a local queue for a valid Uid succeeds offline (its event never fires and Pop fails).
 // Returning RES_FAIL causes callers such as Civilization VII's NintendoProvider constructor to skip RefreshBlockedUsers
 // and leave its blocked-user count uninitialized on the heap.

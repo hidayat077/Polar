@@ -96,6 +96,9 @@ static const lock_t k_locks[] = {
     // Pokemon Shining Pearl 1.3.0, Brilliant Diamond's twin: the engine code is at the same place in its main (the setter at main+0x5fa630 stores w0 at main+0x4afc868,
     // the getter at +0x5fa620 reads it; read from the build's own code)
     { "38f59cbda2eb9c44b72f94c4d25935a2", "Unity targetFrameRate", 0, 0x4afc868, FPS_I32, 1 },
+    // MOUSE P.I. For Hire v458752 (1.2.2, Unity 6000.3.13f1): Unity's Application.targetFrameRate. Its icall registration loop (main+0x1baa154, 3875 entries) resolves
+    // UnityEngine.Application::set_targetFrameRate (entry 429) to main+0x1b6b580 -> main+0xdf0f00, which stores w0 at main+0xbe18420.
+    { "bf453c0d862d3629012d027e04c0957c", "Unity targetFrameRate", 0, 0xbe18420, FPS_I32, 1 },
     // Monster Hunter Rise 16.0.2: RE Engine's frame limit, a float at [main+0x1295b3f0]+0x434 (the pointer is a global in main's bss). The frame loop (main+0x6b106c8) sleeps until
     // [+0x430] / [+0x434] sixtieths of a second have passed ([+0x430] = 60) and steps the game by the time that really passed (+0x41c), so a higher limit runs the game faster in frames
     // at the same speed. The game sets 30 after boot; it also asks for present interval 2, which the profile's present_interval display ignores.
@@ -363,6 +366,150 @@ static void unity_vsync_restore(const char *src) {
     if (cur != uq.orig) { uint32_t *p = (uint32_t *)(uintptr_t)uq.at; dm_guest_write_prepare(p, sizeof *p); __atomic_store_n(p, uq.orig, __ATOMIC_RELAXED); LOG("main: Unity QualitySettings.vSyncCount back to the game's %u (%s)", uq.orig, src); }
     uq.at = 0; uq.nlog = 0;
 }
+// MOUSE P.I. For Hire v458752 (1.2.2, bf453c0d862d3629012d027e04c0957c, Unity 6000.3.13f1 URP):
+// Game settings > Performance preset (DM_MOUSE_PERF: 0 = off, 1 = Balanced, 2 = Performance).
+// Reads the active UniversalRenderPipelineAsset via QualitySettings ([main+0xd41da78]) -> current level +0x100 (renderPipeline instanceID)
+// -> Object::ms_IDToPointer ([main+0xd41cc10]) -> [native+0x18] (Il2CppObject*). Field offsets verified from Il2CppMetadataRegistration->fieldOffsets.
+static uint64_t mouse_id_to_managed(uint8_t *mbase, int32_t id) {
+    if (!id) return 0;
+    uint64_t tbl = 0, entries = 0; uint32_t mask = 0;
+    if (!rd((uint64_t)(uintptr_t)(mbase + 0xd41fc10), &tbl, sizeof tbl) || !tbl) return 0;
+    if (!rd(tbl, &entries, sizeof entries) || !entries || !rd(tbl + 8, &mask, sizeof mask) || !mask) return 0;
+    uint32_t h = (uint32_t)id * 0x9e3779b1u, tag = h & ~3u, slot = h & mask, step = 8u;
+    for (int i = 0; i < 64; i++) {
+        uint64_t ent = entries + 3ull * (uint64_t)slot;
+        uint32_t etag = 0; int32_t eid = 0;
+        if (!rd(ent, &etag, sizeof etag)) return 0;
+        if (etag == 0xffffffffu) return 0;
+        if (etag == tag && rd(ent + 8, &eid, sizeof eid) && eid == id) {
+            uint64_t nat = 0, slot = 0, raw = 0;
+            if (!rd(ent + 16, &nat, sizeof nat) || !nat) return 0;
+            // Unity 6000.3 IL2CPP (main+0xdaace0, il2cpp_gchandle_get_target main+0xa41c20, reveal main+0xa415b0):
+            // [nat+24] is a GCHandle slot. If bit 0 is clear, *[slot] is Il2CppObject*; if bit 0 is set,
+            // bucket type at [(slot & ~0x1fff)+32] <= 1 (weak) stores Boehm-disguised ~ptr at *(slot & ~7).
+            if (!rd(nat + 24, &slot, sizeof slot) || !slot) return 0;
+            if (!rd(slot & ~7ull, &raw, sizeof raw) || !raw) return 0;
+            if (slot & 1ull) {
+                uint8_t htype = 0xff;
+                if (!rd((slot & ~0x1fffull) + 32, &htype, 1) || htype > 3) return 0;
+                if (htype <= 1) return ~raw;
+            }
+            return raw;
+        }
+        slot = (slot + step) & mask;
+        step += 8u;
+    }
+    return 0;
+}
+static int mouse_feat_name_match(uint64_t feat, int mode, char *nbuf, size_t nsz) {
+    uint64_t klass = 0, namep = 0;
+    nbuf[0] = 0;
+    if (!rd(feat, &klass, sizeof klass) || !klass) return 0;
+    if (!rd(klass + 0x10, &namep, sizeof namep) || !namep) return 0;
+    if (!rd(namep, nbuf, nsz - 1)) return 0;
+    nbuf[nsz - 1] = 0;
+    for (size_t i = 0; nbuf[i]; i++) if ((unsigned char)nbuf[i] < 0x20 || (unsigned char)nbuf[i] > 0x7e) { nbuf[0] = 0; return 0; }
+    if (strstr(nbuf, "Volumetric")) return 1;
+    if (mode >= 2 && strstr(nbuf, "AmbientOcclusion")) return 1;
+    return 0;
+}
+static void mouse_perf_tick(void) {
+    static int mode = -1, logged, feat_logged;
+    if (mode < 0) { const char *e = getenv("DM_MOUSE_PERF"); mode = e ? atoi(e) : 0; if (mode < 0) mode = 0; if (mode > 2) mode = 2; }
+    if (!mode || !uq.base) return;
+    static int checked, is_mouse;
+    if (!checked) {
+        checked = 1;
+        for (int i = 0; i < g_nmod; i++)
+            if (!strcmp(g_mod[i].name, "main") && !strcmp(g_mod[i].build_id, "bf453c0d862d3629012d027e04c0957c")) { is_mouse = 1; break; }
+    }
+    if (!is_mouse) return;
+    uint64_t qs = 0, arr = 0; int32_t lvl = 0;
+    if (!rd((uint64_t)(uintptr_t)(uq.base + 0xd41da78), &qs, sizeof qs) || !qs) return;
+    if (!rd(qs + 0x64, &lvl, sizeof lvl) || lvl < 0 || lvl > 64 || !rd(qs + 0x20, &arr, sizeof arr) || !arr) return;
+    uint64_t qlev = arr + (uint64_t)lvl * 0x108ull;
+    if (mode >= 2) {
+        float lod = 0, want_lod = 0.70f;
+        if (rd(qlev + 0xa4, &lod, sizeof lod) && lod > want_lod && lod <= 4.0f) {
+            float *p = (float *)(uintptr_t)(qlev + 0xa4);
+            dm_guest_write_prepare(p, sizeof *p); *p = want_lod;
+            if (!logged) LOG("main: MOUSE perf=%d: QualitySettings.lodBias %.2f → %.2f", mode, lod, want_lod);
+        }
+    }
+    int32_t rp_id = 0;
+    rd(qlev + 0x100, &rp_id, sizeof rp_id);
+    if (!rp_id) {
+        // When QualitySettings.renderPipeline is null, Unity falls back to GraphicsSettings.defaultRenderPipeline ([main+0xd41da50]+0xa4).
+        uint64_t gs = 0;
+        if (rd((uint64_t)(uintptr_t)(uq.base + 0xd41da50), &gs, sizeof gs) && gs)
+            rd(gs + 0xa4, &rp_id, sizeof rp_id);
+    }
+    if (!rp_id) return;
+    uint64_t urp = mouse_id_to_managed(uq.base, rp_id);
+    if (!urp) {
+        static int miss_log;
+        if (!miss_log++) LOG("main: MOUSE perf=%d: renderPipeline id %d not resolved yet", mode, rp_id);
+        return;
+    }
+    if (!logged) {
+        float rs0 = 0; int32_t sh0 = 0, c0 = 0; uint64_t rl0 = 0;
+        rd(urp + 0x68, &rs0, sizeof rs0); rd(urp + 0xa0, &sh0, sizeof sh0); rd(urp + 0xc8, &c0, sizeof c0); rd(urp + 0x48, &rl0, sizeof rl0);
+        LOG("main: MOUSE perf=%d: URP asset id=%d obj=%#llx (renderScale=%.3f, mainShadow=%d, cascades=%d, rlist=%#llx)",
+            mode, rp_id, (unsigned long long)urp, rs0, sh0, c0, (unsigned long long)rl0);
+    }
+    float rs = 0, want_rs = mode >= 2 ? 0.60f : 0.72f;
+    if (rd(urp + 0x68, &rs, sizeof rs) && rs >= 0.1f && rs <= 2.0f && rs > want_rs + 0.001f) {
+        float *p = (float *)(uintptr_t)(urp + 0x68);
+        dm_guest_write_prepare(p, sizeof *p); *p = want_rs;
+        if (logged < 4) LOG("main: MOUSE perf=%d: URP renderScale %.3f → %.3f", mode, rs, want_rs);
+    }
+    int32_t want_sh = mode >= 2 ? 512 : 1024, sh = 0;
+    if (rd(urp + 0xa0, &sh, sizeof sh) && sh > want_sh && sh <= 8192 && (sh & (sh - 1)) == 0) {
+        int32_t *p = (int32_t *)(uintptr_t)(urp + 0xa0);
+        dm_guest_write_prepare(p, sizeof *p); *p = want_sh;
+        if (logged < 4) LOG("main: MOUSE perf=%d: URP mainLightShadowmapResolution %d → %d", mode, sh, want_sh);
+    }
+    if (rd(urp + 0xb0, &sh, sizeof sh) && sh > want_sh && sh <= 8192 && (sh & (sh - 1)) == 0) {
+        int32_t *p = (int32_t *)(uintptr_t)(urp + 0xb0);
+        dm_guest_write_prepare(p, sizeof *p); *p = want_sh;
+    }
+    int32_t want_casc = mode >= 2 ? 1 : 2, casc = 0;
+    if (rd(urp + 0xc8, &casc, sizeof casc) && casc > want_casc && casc <= 4) {
+        int32_t *p = (int32_t *)(uintptr_t)(urp + 0xc8);
+        dm_guest_write_prepare(p, sizeof *p); *p = want_casc;
+        if (logged < 4) LOG("main: MOUSE perf=%d: URP shadowCascadeCount %d → %d", mode, casc, want_casc);
+    }
+    if (mode >= 2) {
+        uint8_t soft = 0;
+        if (rd(urp + 0xf0, &soft, 1) && soft == 1) {
+            uint8_t *p = (uint8_t *)(uintptr_t)(urp + 0xf0);
+            dm_guest_write_prepare(p, 1); *p = 0;
+            if (logged < 4) LOG("main: MOUSE perf=%d: URP softShadows 1 → 0", mode);
+        }
+    }
+    uint64_t rlist = 0, rlen = 0;
+    if (rd(urp + 0x48, &rlist, sizeof rlist) && rlist && rd(rlist + 0x18, &rlen, sizeof rlen) && rlen > 0 && rlen <= 16) {
+        for (uint64_t ri = 0; ri < rlen; ri++) {
+            uint64_t rdata = 0, flist = 0, fitems = 0; int32_t fsize = 0;
+            if (!rd(rlist + 0x20 + ri * 8, &rdata, sizeof rdata) || !rdata) continue;
+            if (!rd(rdata + 0x30, &flist, sizeof flist) || !flist) continue;
+            if (!rd(flist + 0x10, &fitems, sizeof fitems) || !fitems || !rd(flist + 0x18, &fsize, sizeof fsize) || fsize <= 0 || fsize > 64) continue;
+            for (int32_t fi = 0; fi < fsize; fi++) {
+                uint64_t feat = 0; uint8_t act = 0; char fname[64];
+                if (!rd(fitems + 0x20 + (uint64_t)fi * 8, &feat, sizeof feat) || !feat) continue;
+                int hit = mouse_feat_name_match(feat, mode, fname, sizeof fname);
+                if (!feat_logged && fname[0]) LOG("main: MOUSE URP feature[%llu][%d]: %s (active=%u%s)", (unsigned long long)ri, fi, fname, rd(feat + 0x18, &act, 1) ? act : 255u, hit ? " -> disable" : "");
+                if (hit && rd(feat + 0x18, &act, 1) && act == 1) {
+                    uint8_t *p = (uint8_t *)(uintptr_t)(feat + 0x18);
+                    dm_guest_write_prepare(p, 1); *p = 0;
+                    if (logged < 8) LOG("main: MOUSE perf=%d: disabled URP feature '%s'", mode, fname);
+                }
+            }
+        }
+        feat_logged = 1;
+    }
+    logged++;
+}
 // The running main's engine limiters, found once: by the first present (dm_fps_lock_tick) or by the graphics layer's present cap, which may ask first (dm_fps_lock_engine, from the acquire)
 #define NROWS (NLOCKS + 7 + NSTEPS_MAX)   // target, Monolith, four Unreal rows, Unity targetFrameRate, the steps rows
 static lock_t ue[4], target_lock, monolith_lock, unity_tfr, steps[NSTEPS_MAX]; static const lock_t *rows[NROWS]; static int nrow, nier, ue_missing; static uint8_t *base; static uint32_t display;
@@ -387,6 +534,11 @@ static void lock_find(void) {
         }
         if (g_mod[i].unity_qs_ptr && g_mod[i].unity_qs_size) {
             uq.base = g_mod[i].base; uq.ptr = g_mod[i].unity_qs_ptr; uq.idx = g_mod[i].unity_qs_idx; uq.arr = g_mod[i].unity_qs_arr; uq.size = g_mod[i].unity_qs_size; uq.vsync = g_mod[i].unity_qs_vsync;
+            LOG("main: Unity QualitySettings at [main+%#llx], vSyncCount at [+%#x] + [+%#x] * %#x + %#x", (unsigned long long)uq.ptr, uq.arr, uq.idx, uq.size, uq.vsync);
+        } else if (!uq.base && !strcmp(g_mod[i].build_id, "bf453c0d862d3629012d027e04c0957c")) {
+            // MOUSE P.I. For Hire v458752 (Unity 6000.3.13f1): QualitySettings::get_vSyncCount (main+0x1b74ae0) calls GetManagerFromContext(11) ([main+0xd41da78])
+            // and reads [[+0x20] + [+0x64] * 0x108 + 0x88].
+            uq.base = g_mod[i].base; uq.ptr = 0xd41da78; uq.idx = 0x64; uq.arr = 0x20; uq.size = 0x108; uq.vsync = 0x88;
             LOG("main: Unity QualitySettings at [main+%#llx], vSyncCount at [+%#x] + [+%#x] * %#x + %#x", (unsigned long long)uq.ptr, uq.arr, uq.idx, uq.size, uq.vsync);
         }
         for (int k = 0; k < NSTEPS; k++) if (k_steps[k].build[0] && !strcmp(g_mod[i].build_id, k_steps[k].build)) {   // a step count: field = the count, scale = the mode field
@@ -432,6 +584,8 @@ void dm_fps_target_set(int t, const char *src) {
         if (t == 0 || t == 30 || t == 60) dm_fps_step_fold();
         else LOG("[RED] frame rate cap %d: this game's frame step holds 30 or 60 only; its cap stays until the next start", t);
     }
+    // A 32-bit module's timing page (the ARM32 interval byte) holds 60 or 30 as well: the same choice, written into the game's own interval load live
+    if (dm_fps_cut_active() && (t == 0 || t == 30 || t == 60)) { int dm_fps_cut_set(int fps); if (dm_fps_cut_set(t)) LOG("the game's ARM32 interval set to %d fps", t == 60 ? 60 : 30); }
 }
 // The object a row's field is in, or 0 while the game has not made it yet
 static uint64_t row_obj(const lock_t *L) {
@@ -779,6 +933,7 @@ void dm_fps_lock_tick(void) {
         if (!nrow && !nier && !fb.n && !uq.base) { state = -1; return; }
         state = 0;
     }
+    mouse_perf_tick();
     int g = dm_fps_target_gen();
     if (g != gen) {   // the start, or a cap set while the game runs
         int first = gen < 0, t = dm_fps_target(); gen = g; src = g_target_src;

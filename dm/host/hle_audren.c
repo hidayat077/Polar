@@ -45,9 +45,14 @@ static size_t ar_align(size_t n, size_t alignment) { return (n + alignment - 1) 
 // service's compact commands. The SDK's local server instead sizes its own CPU command structures, so forwarding its size inflates the guest's service requirement.
 // Derived from the service's sizing and revision gates; checked against its isolated machine-code execution. No firmware code is needed at runtime. Unknown revisions retain
 // the SDK requirement. SDK 8 keeps the public parameter revision at +0x38, while SDK 9+ uses +0x34 (the copied parameter holds both).
+size_t dm_audren_work_size(const uint8_t *p, uint32_t revision);
 static size_t ar_service_work_size(const uint8_t *p) {
     uint32_t revision = *(const uint32_t *)(p + 0x34);
     if ((revision & 0xffffff) != 0x564552) revision = *(const uint32_t *)(p + 0x38);
+    return dm_audren_work_size(p, revision);
+}
+// dm_audren_work_size: the same for a parameter whose revision the caller found (SDK 1.3.1's 0x34-byte parameter has it at +0x30: audren:u, hle_audren_sv.c)
+size_t dm_audren_work_size(const uint8_t *p, uint32_t revision) {
     if ((revision & 0xffffff) != 0x564552 || revision < 0x31564552 || revision > 0x3f564552) return 0;
     unsigned r = (revision >> 24) - 0x30;
     size_t n[11];

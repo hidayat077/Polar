@@ -111,14 +111,25 @@ final class ShaderLibs {
         return best != null ? best : bestOlder;
     }
 
+    private static final java.util.regex.Pattern LAYER_OFF = java.util.regex.Pattern.compile("(^|[\\s;,])DM_VK_LAYER\\s*=\\s*0\\s*($|[\\s;,])");
+
     /**
-     * Whether the shader layer (LayerService, android/SHADERS.md "Shaders the library lacks") builds what an older library lacks while the game runs: the host copies only
-     * NVN2 control sections (the Switch 2 titles, whose title IDs start 0400), a Maxwell game gets no layer; and the player's own lines for the game can turn it off
-     * (DM_VK_LAYER=0)
+     * Whether the run-time shader layer serves this game at all (LayerService, android/SHADERS.md "Shaders the library lacks"): the host copies a stage's control section and
+     * code at nvnProgramSetShaders for NVN2 programs (Switch 2 titles, 0400…) and for Maxwell/NVN1 ones (Switch 1, 0100…) alike (nvn_obj.h nvn_prog_ctl), so a shader the
+     * library lacks can be built while either family plays. Playing on with no library of this version is another rule ({@link #layerCovers}, the Switch 2 titles only)
+     */
+    static boolean layerServes(String titleId) { return titleId != null && (titleId.startsWith("0100") || titleId.startsWith("0400")); }
+
+    /** Whether the player has not turned the layer off: DM_VK_LAYER=0 among the game's lines (Prefs.layerEnv adds it while Shaders while playing is off) */
+    static boolean layerEnabled(String gameEnv) { return gameEnv == null || !LAYER_OFF.matcher(gameEnv).find(); }
+
+    /**
+     * Whether a game with no library of this APK's version plays now, building its shaders as it plays: a Switch 2 title (0400…) whose layer the player has not turned off.
+     * A Maxwell title ({@link #layerServes} is true for it as well) keeps waiting for a library: its Prepare makes the whole set, and the layer only fills what the library
+     * lacks while it plays
      */
     static boolean layerCovers(String titleId, String gameEnv) {
-        if (titleId == null || !titleId.startsWith("0400")) return false;
-        return gameEnv == null || !java.util.regex.Pattern.compile("(^|[\\s;,])DM_VK_LAYER\\s*=\\s*0\\s*($|[\\s;,])").matcher(gameEnv).find();
+        return titleId != null && titleId.startsWith("0400") && layerEnabled(gameEnv);
     }
 
     /**

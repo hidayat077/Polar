@@ -457,10 +457,16 @@ class Launcher(unittest.TestCase):
 
     def test_layer_covers(self):
         self.assertEqual(self.java('layer', GAME), 'true')
-        self.assertEqual(self.java('layer', '0100000000010000'), 'false', 'a Switch 1 title has a Maxwell control section: the host copies none, no layer')
+        self.assertEqual(self.java('layer', '0100000000010000'), 'false', 'a Switch 1 title: playing on with no library stays for the Switch 2 ones (its layer fills what a library lacks)')
         self.assertEqual(self.java('layer', GAME, 'DM_VK_LAYER = 0'), 'false')
         self.assertEqual(self.java('layer', GAME, 'DM_VK_LAYER=0;DM_X=1'), 'false')
         self.assertEqual(self.java('layer', GAME, 'XDM_VK_LAYER=0'), 'true')
+
+    def test_layer_serves(self):
+        """The run-time layer runs for Switch 2 and Switch 1 titles alike (the host copies NVN2 and Maxwell control sections)"""
+        self.assertEqual(self.java('serves', GAME), 'true')
+        self.assertEqual(self.java('serves', '0100000000010000'), 'true')
+        self.assertEqual(self.java('serves', ''), 'false')
 
     def test_playable_older_abi(self):
         """A library of an older ABI the host also plays (vka_abi_compat.h DMSH_VK_ABI_COMPAT): taken only when the pack has none of the APK's own ABI, the newest of them;

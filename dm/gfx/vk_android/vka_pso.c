@@ -3260,10 +3260,11 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
         vka_layout lay_indep_saved = {0};
         pstate *P = malloc(sizeof *P);
         if (P && gpl_on() && !sh[7]) {   // (the cache-only try needs pipelineCreationCacheControl, which GPL is on with)
-            if (g_gpl_cache_on && g_pc_mono && g_mono_cache_loaded && V.cache_ctl && pstate_fill_ex(P, sh, lay_mono, k_canon, 1)) {
+            VkPipelineCache pc_mono_probe = g_gpl_cache_on ? (g_mono_cache_loaded ? g_pc_mono : VK_NULL_HANDLE) : (V.gpl_indep ? g_pc : VK_NULL_HANDLE);
+            if (pc_mono_probe && V.cache_ctl && pstate_fill_ex(P, sh, lay_mono, k_canon, 1)) {
                 P->ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
                 uint64_t tm0 = now_ns();
-                VkResult mr = vk.vkCreateGraphicsPipelines(V.dev, g_pc_mono, 1, &P->ci, NULL, &p);
+                VkResult mr = vk.vkCreateGraphicsPipelines(V.dev, pc_mono_probe, 1, &P->ci, NULL, &p);
                 uint64_t mdns = now_ns() - tm0;
                 P->ci.flags &= ~VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
                 if (mr == VK_SUCCESS && p) {
@@ -3315,7 +3316,7 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
             __atomic_store_n(&g->busy, 0, __ATOMIC_RELEASE);
             pthread_cond_broadcast(&g_busy_cv);
             pthread_mutex_unlock(&g_mu);
-            if (linked && !prewarm && (!V.gpl_indep || V.gpl_lto || (g_gpl_cache_on && VKA_ENV("DM_VK_GPL_OPT", 1)))) opt_queue(g, sh, lay_mono, k_canon);
+            if (linked && !prewarm && (!V.gpl_indep || V.gpl_lto || VKA_ENV("DM_VK_GPL_OPT", 1))) opt_queue(g, sh, lay_mono, k_canon);
             *made = 1;
             return g;
         }
@@ -3336,10 +3337,11 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
     int pw_gpl = prewarm && V.gpl_indep && !V.gpl_lto && VKA_ENV("DM_VK_PREWARM_GPL", 1);
     if (P) {
         if ((!prewarm || pw_gpl) && gpl_on() && !sh[7]) {
-            if (g_gpl_cache_on && g_pc_mono && g_mono_cache_loaded && V.cache_ctl && pstate_fill_ex(P, sh, lay_mono, k_canon, 1)) {
+            VkPipelineCache pc_mono_probe = g_gpl_cache_on ? (g_mono_cache_loaded ? g_pc_mono : VK_NULL_HANDLE) : (V.gpl_indep ? g_pc : VK_NULL_HANDLE);
+            if (pc_mono_probe && V.cache_ctl && pstate_fill_ex(P, sh, lay_mono, k_canon, 1)) {
                 P->ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
                 uint64_t tm0 = now_ns();
-                VkResult mr = vk.vkCreateGraphicsPipelines(V.dev, g_pc_mono, 1, &P->ci, NULL, &p);
+                VkResult mr = vk.vkCreateGraphicsPipelines(V.dev, pc_mono_probe, 1, &P->ci, NULL, &p);
                 uint64_t mdns = now_ns() - tm0;
                 P->ci.flags &= ~VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
                 if (mr == VK_SUCCESS && p) {
@@ -3409,7 +3411,7 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
     __atomic_store_n(&g->busy, 0, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&g_busy_cv);
     pthread_mutex_unlock(&g_mu);
-    if (linked && (!V.gpl_indep || V.gpl_lto || (g_gpl_cache_on && VKA_ENV("DM_VK_GPL_OPT", 1)))) opt_queue(g, sh, lay_mono, k_canon);
+    if (linked && (!V.gpl_indep || V.gpl_lto || VKA_ENV("DM_VK_GPL_OPT", 1))) opt_queue(g, sh, lay_mono, k_canon);
 }
 _Thread_local int vka_pso_wait;   // set by the pipeline calls of a draw or dispatch: the NULL they return is a pipeline still being made on the asynchronous threads (not a refusal), vka.h
 static inline VkPipeline gval_use_ex(gval *g, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay_mono, int *out_hybrid, vka_layout *out_lay) {

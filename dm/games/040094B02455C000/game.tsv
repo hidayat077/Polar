@@ -22,6 +22,10 @@ shader_versions	v458752
 # window's own 19.5:9..21:9) works the same way; 16:9 and narrower stay as shipped.
 aspect	21:9
 
+# ---- Frame rate ----
+# Target 30 fps on Android (hle_fpslock.c build row for bf453c0d862d3629012d027e04c0957c: Application.targetFrameRate + QualitySettings.vSyncCount); DM_FPS_TARGET overrides.
+fps_target	30
+
 # ---- Files ----
 # every module main imports from; rtld is replaced by the host
 modules	main subsdk0 sdk
@@ -35,8 +39,20 @@ mem_alias	0x118000000
 mem_stack	0x10000000
 app_pool	0x240000000
 sys_resource	0x1000000
+# Android, devices of 12 GB or less only (vka_lowram.h; zero storage writes): place large pools (>= 128 MiB, e.g. the 605 MiB pool) by parts,
+# cap the texture cache at 512 MiB on top of its measured limit, and report 5632 MiB to GetInfo TotalMemorySize (keeping the 9 GB pool limit)
+# to reduce pool placement stalls and zRAM paging on 8 GB phones. DM_VK_LOW_RAM=0 turns these off.
+low_ram_place_part_mb	128
+low_ram_img_cache_max_mb	512
+low_ram_app_pool_mb	5632
+
+# ---- Graphics ----
+# Keep large block-compressed textures without their finest mip level in RAM (0 storage writes), cutting texture RAM and Adreno 650 bandwidth. DM_VK_TEX_SOFT=0 turns it off.
+tex_soft	on
 
 # ---- Shader split ----
+# Confirmed near=0 depth mode at runtime ([nvn] depth mode near=0).
+depth_mode	zero
 # Unity 6000.3.13f1: the player's serialized files and bundles under Data/ hold the Switch subprograms of each Shader object, read by shader_split.py's Unity readers
 shader_groups	/Data/=data
 shader_note	MOUSE P.I. For Hire shaders (Unity 6000.3.13f1, NVN)

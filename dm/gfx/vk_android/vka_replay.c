@@ -148,7 +148,7 @@ static void fill_tex(const uint8_t *d, size_t n) {
     memcpy(&h, d, sizeof h); cap_tex_fields(&h.t, &rp_dec, NULL);
     const uint8_t *cs = d + sizeof h, *px = cs + (size_t)h.nsub * sizeof(cap_tsub);
     VkCommandBuffer cb = vcap_cb_begin(); if (!cb) RFAIL("no command buffer");
-    vka_img *im = vka_tex_get(&h.t, cb);
+    vka_tex_why("a captured texture fill"); vka_img *im = vka_tex_get(&h.t, cb);
     if (!im) { vcap_cb_run(cb); RFAIL("texture ser=%llu %ux%u: the replay made no image for it", (unsigned long long)h.t.serial, h.width, h.height); }
     cap_tsub *subs; uint64_t total; uint32_t ns = vcap_subs(im, &subs, &total);
     // Another format of the same texel size: live, the texture shared an image another texture of that memory made first (vka_tex.c same_shape, learned view formats);

@@ -15,7 +15,8 @@
 #define SF_MAX 64
 // A service's own answer to a command: its result, and a kernel handle to copy to the client in *copy (0: none). NULL: success, zeroed output (olsc:u)
 typedef Result (*sf_answer)(unsigned cmd, uint32_t *copy);
-static struct { char name[16]; int used, domain; unsigned seen; sf_answer answer; } g_sf[SF_MAX];
+// full: a service that reads the whole request and builds the answer itself (sf_req, hle.h: audren:u), with its state ctx and what close does with it
+static struct { char name[16]; int used, domain; unsigned seen; sf_answer answer; sf_answer_fn full; void *ctx; void (*close)(void *); } g_sf[SF_MAX];
 static pthread_mutex_t g_sf_mu = PTHREAD_MUTEX_INITIALIZER;
 // notif:a, the reminder alarms (nn::notification, linked by most SDKs; Fit Boxing 3 lists them when its Settings open, PR 1974): the SDK's client sends only 1000 Initialize (with the process
 // ID), 500 Register, 510 Update, 520 List, 530 LoadApplicationParameter and 540 Delete (SDK 21's sdk+0x58ac80..0x58ad10), and aborts on any failure; its notification event comes from am.
@@ -39,6 +40,20 @@ static uint32_t sf_new(const char *name, int domain, sf_answer answer) {
 
 // A host session the host hands out itself, not through sm: answered like the served services
 uint32_t dm_sf_host_session(const char *name) { uint32_t h = sf_new(name, 0, NULL); LOG("sf: %s → host session %#x (every request succeeds with zeroed output)", name, h); return h; }
+
+// A session of a service the host serves in its own file (SF_SERVICE): its answer gets the whole request (sf_req), and close runs when the session is closed
+uint32_t sf_session(const char *name, sf_answer_fn answer, void *ctx, void (*close)(void *)) {
+    uint32_t h = sf_new(name, 0, NULL);
+    int i = sf_slot(h);   // no other thread can close it before the game gets the handle
+    g_sf[i].full = answer; g_sf[i].ctx = ctx; g_sf[i].close = close;
+    return h;
+}
+// The session ends (CloseClientSessionHandle, or the client's HIPC Close): the service's state goes with it
+static void sf_session_close(int i) {
+    void (*cl)(void *) = g_sf[i].close; void *cx = g_sf[i].ctx;
+    g_sf[i].close = NULL; g_sf[i].ctx = NULL; g_sf[i].full = NULL;
+    if (cl) cl(cx);
+}
 
 // The Switch 2's camera (a USB camera, for GameChat's video). nn::camera::sdk::CreateCameraContext asks the graphics system's user session (gsv) for a session to the camera service and
 // gives it to the caller as a UniqueNativeHandle (a 32-bit handle; SDK 22.2.0 sdk+0x2c42c0 writes it), with 0x3af3 when the SDK has no gsv session, which the host never opens. The game then
@@ -71,6 +86,10 @@ HLE_FORCE("_ZN2nn2sf4hipc31InitializeHipcServiceResolutionEv", "service name res
 HLE_FORCE("_ZN2nn2sf4hipc29FinalizeHipcServiceResolutionEv", "service name resolution (sm)", void, h_sf_FinRes, void) {}
 HLE_FORCE("_ZN2nn2sf4hipc20ConnectToHipcServiceEPNS_3svc6HandleEPKc", "connect to a service through sm → a host session for the services the host serves", Result, h_sf_Connect,
           uint32_t *out, const char *name) {
+    // A service the host serves in its own file (SF_SERVICE, the swsf table: audren:u)
+    unsigned long nreg = 0; const sf_service_ent *reg = (const sf_service_ent *)plat_table("swsf", &nreg);
+    for (unsigned long k = 0; reg && k < nreg / sizeof *reg; k++)
+        if (!strncmp(name, reg[k].name, 8)) { *out = sf_session(reg[k].name, reg[k].answer, NULL, NULL); LOG("sf: %s → host session %#x", reg[k].name, *out); return RES_OK; }
     for (size_t k = 0; k < sizeof sf_served / sizeof *sf_served; k++)
         if (!strncmp(name, sf_served[k], 8)) { *out = sf_new(sf_served[k], 0, NULL); LOG("sf: %s → host session %#x (every request succeeds with zeroed output)", sf_served[k], *out); return RES_OK; }
     LOG("[RED] sf: the game connects to service %.8s itself, which the host does not serve", name);
@@ -79,6 +98,7 @@ HLE_FORCE("_ZN2nn2sf4hipc20ConnectToHipcServiceEPNS_3svc6HandleEPKc", "connect t
 HLE_FORCE("_ZN2nn2sf4hipc24CloseClientSessionHandleENS_3svc6HandleE", "close a session (kernel handle) → the host session", void, h_sf_Close, uint32_t h) {
     int i = sf_slot(h);
     if (i < 0) { LOG("[RED] sf: CloseClientSessionHandle on %#x, not a host session", h); return; }
+    sf_session_close(i);
     pthread_mutex_lock(&g_sf_mu); g_sf[i].used = 0; pthread_mutex_unlock(&g_sf_mu);
 }
 // Control requests: the pointer buffer is the server's receive buffer for X descriptors (none: the host reads them in place), the domain conversion makes the session's object 1, a duplicate
@@ -101,15 +121,37 @@ HLE_FORCE("_ZN2nn2sf4hipc6client16DuplicateSessionEPNS_3svc6HandleES4_", "contro
 HLE_FORCE("_ZN2nn2sf4hipc6client18DuplicateSessionExEPNS_3svc6HandleES4_j", "control request: clone a session (with a tag) → a new host session to the same service", Result, h_sf_DupEx,
           uint32_t *out, uint32_t h, unsigned tag) { (void)tag; return h_sf_Dup(out, h); }
 
+Result sf_send_sync_request(uint32_t h, uint32_t *m, uint64_t size);   // the ARM32 runtime's SVC bridge (hle_arm32.c) calls this with the message at a host pointer
 HLE_FORCE("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm", "send a request on a session (svcSendSyncRequest) → answered by the host for its sessions", Result, h_sf_Send,
           uint32_t h, uint32_t *m, uint64_t size) {
+    return sf_send_sync_request(h, m, size);
+}
+// A descriptor's buffer address: three words of the message hold it (lo, then the 32..35 bits in word 0 for X and in word 2 for A / B / W, the 36..41 bits in the other).
+// A translated 32-bit guest names it by its guest32 address, through the window (hle_arm32.c; g_is_arm32 is 0 on a 64-bit guest, where the address is already the host's)
+static uint8_t *sf_desc_addr(uint32_t lo, uint32_t mid4, uint32_t hi) {
+    uint64_t a = lo | (uint64_t)mid4 << 32 | (uint64_t)hi << 36;
+    return (g_is_arm32 && a) ? arm32_ptr((uint32_t)a) : (uint8_t *)(uintptr_t)a;
+}
+Result sf_send_sync_request(uint32_t h, uint32_t *m, uint64_t size) {
     int i = sf_slot(h);
     if (i < 0 || size < 0x40) { LOG("[RED] sf: SendSyncRequest on %#x (%llu bytes), not a host session", h, (unsigned long long)size); return 0xe401u; }   // kernel ResultInvalidHandle
     uint8_t *base = (uint8_t *)m;
-    unsigned type = m[0] & 0xffff, nx = m[0] >> 16 & 15, nabw = (m[0] >> 20 & 15) + (m[0] >> 24 & 15) + (m[0] >> 28 & 15), ndw = m[1] & 0x3ff;
+    unsigned type = m[0] & 0xffff, nx = m[0] >> 16 & 15, na = m[0] >> 20 & 15, nb = m[0] >> 24 & 15, nabw = na + nb + (m[0] >> 28 & 15), ndw = m[1] & 0x3ff;
     uint32_t *p = m + 2;
-    if (m[1] >> 31) { uint32_t sh = *p++; p += (sh & 1 ? 2 : 0) + (sh >> 1 & 15) + (sh >> 5 & 15); }   // special header: process ID, copy and move handles
-    p += nx * 2 + nabw * 3;
+    uint32_t copies[4], moves[4]; unsigned ncopy = 0, nmove = 0;
+    if (m[1] >> 31) {   // special header: process ID, copied and moved handles
+        uint32_t sh = *p++; if (sh & 1) p += 2;
+        for (unsigned k = 0; k < (sh >> 1 & 15); k++, p++) if (ncopy < 4) copies[ncopy++] = *p;
+        for (unsigned k = 0; k < (sh >> 5 & 15); k++, p++) if (nmove < 4) moves[nmove++] = *p;
+    }
+    sf_buf xa[4], aa[4], ba[4]; unsigned nxa = 0, naa = 0, nba = 0;
+    for (unsigned k = 0; k < nx; k++, p += 2)
+        if (nxa < 4) { xa[nxa].p = sf_desc_addr(p[1], p[0] >> 12 & 15, p[0] >> 6 & 63); xa[nxa++].size = p[0] >> 16; }
+    for (unsigned k = 0; k < nabw; k++, p += 3) {
+        uint8_t *a = sf_desc_addr(p[1], p[2] >> 28, p[2] >> 2 & 0x3fffff); uint64_t n = p[0] | (uint64_t)(p[2] >> 24 & 15) << 32;
+        if (k < na) { if (naa < 4) { aa[naa].p = a; aa[naa++].size = n; } }
+        else if (k < na + nb) { if (nba < 4) { ba[nba].p = a; ba[nba++].size = n; } }
+    }
     size_t data = (size_t)((uint8_t *)p - base), cm = (data + 15) & ~(size_t)15;
     int dom = g_sf[i].domain && (type == 4 || type == 6);
     unsigned dtype = dom ? base[cm] : 1, obj = dom ? *(uint32_t *)(base + cm + 4) : 0;
@@ -118,10 +160,34 @@ HLE_FORCE("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm", "send a request 
     uint32_t magic = *(uint32_t *)(base + hin), ver = *(uint32_t *)(base + hin + 4), cmd = *(uint32_t *)(base + hin + 8);
     static int trace = -1; if (trace < 0) trace = getenv("DM_SF_TRACE") && atoi(getenv("DM_SF_TRACE"));
     if (trace) { char hx[3 * 0x80 + 1] = ""; for (unsigned k = 0; k < 0x80 && k < size; k++) snprintf(hx + 3 * k, 4, "%02x ", base[k]); LOG("sf: %s request: %s", g_sf[i].name, hx); }
-    if (type == 2) return 0xf601u;   // HIPC Close: the session ends, and the kernel answers the closed-session result (SDK 21's client sends one for a session it is done with: Star Fox's camera session)
+    if (type == 2) { sf_session_close(i); return 0xf601u; }   // HIPC Close: the session ends, and the kernel answers the closed-session result (SDK 21's client sends one for a session it is done with: Star Fox's camera session)
     if (type != 4 && type != 6) { LOG("[RED] sf: %s: HIPC message type %u not served", g_sf[i].name, type); return 0xe401u; }
     if (dtype == 2) { memset(base, 0, 16); return RES_OK; }   // a domain object closed: nothing to answer
     if (magic != 0x49434653) { LOG("[RED] sf: %s: request without SFCI (%#x)", g_sf[i].name, magic); return 0xe401u; }
+    if (g_sf[i].full) {   // a service of its own file (SF_SERVICE): it reads the request and builds the answer, handles included
+        sf_req q; memset(&q, 0, sizeof q);
+        q.cmd = cmd & 0xffff; q.object = obj; q.in = base + hin + 16; q.in_len = data + ndw * 4 > hin + 16 ? data + ndw * 4 - hin - 16 : 0;
+        q.ctx = g_sf[i].ctx;
+        for (unsigned k = 0; k < ncopy; k++) q.copy[q.ncopy++] = copies[k];
+        for (unsigned k = 0; k < nmove; k++) q.move[q.nmove++] = moves[k];
+        for (unsigned k = 0; k < nxa; k++) q.x[q.nx++] = xa[k];
+        for (unsigned k = 0; k < naa; k++) q.a[q.na++] = aa[k];
+        for (unsigned k = 0; k < nba; k++) q.b[q.nb++] = ba[k];
+        unsigned key = (obj & 0xff) << 16 | (cmd & 0xffff);   // log each object / command once
+        pthread_mutex_lock(&g_sf_mu); int first = g_sf[i].seen != key; g_sf[i].seen = key; pthread_mutex_unlock(&g_sf_mu);
+        char hx[8 * 5 + 1] = ""; if (first) for (unsigned k = 0; k < 8 && 16 + 4 * k < q.in_len; k++) snprintf(hx + 5 * k, 6, " %08x", *(const uint32_t *)(q.in + 4 * k));
+        Result res = g_sf[i].full(&q);
+        if (first) LOG("sf: %s object %u command %u: in %zu bytes (a %u b %u x %u)%s, answer %#x, out %zu, copy %#x move %#x", g_sf[i].name, obj, cmd & 0xffff, q.in_len, q.na, q.nb, q.nx, hx, res, q.out_len, q.out_copy, q.out_move);
+        unsigned nc = q.out_copy ? 1 : 0, nm = q.out_move ? 1 : 0;
+        size_t end = size < 0x1000 ? size : 0x1000, dw = 8 + (nc + nm ? 4 + 4 * (nc + nm) : 0);
+        memset(base, 0, end);
+        m[1] = (uint32_t)((end - dw) / 4 < 0x3ff ? (end - dw) / 4 : 0x3ff);
+        if (nc + nm) { m[1] |= 1u << 31; m[2] = nc << 1 | nm << 5; if (nc) m[3] = q.out_copy; if (nm) m[3 + nc] = q.out_move; }
+        size_t out = ((dw + 15) & ~(size_t)15) + (dom ? 16 : 0);
+        uint32_t *o = (uint32_t *)(base + out); o[0] = 0x4f434653; o[1] = ver; o[2] = res; o[3] = 0;   // "SFCO"
+        if (!res && q.out_len) memcpy(base + out + 16, q.out, q.out_len <= sizeof q.out && out + 16 + q.out_len <= end ? q.out_len : 0);
+        return RES_OK;
+    }
     unsigned key = (obj & 0xff) << 16 | (cmd & 0xffff);   // log each object / command once
     pthread_mutex_lock(&g_sf_mu); int first = g_sf[i].seen != key; g_sf[i].seen = key; pthread_mutex_unlock(&g_sf_mu);
     uint32_t copy = 0; Result res = g_sf[i].answer ? g_sf[i].answer(cmd & 0xffff, &copy) : RES_OK;

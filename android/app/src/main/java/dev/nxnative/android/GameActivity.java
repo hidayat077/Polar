@@ -701,6 +701,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (Prefs.texSoft(this, id)) env.add("DM_VK_TEX_SOFT=1");   // Game settings › Soft textures: drop finest mip level of large block-compressed textures
         int uePerf = Prefs.uePerf(this, id);   // Game settings › Unreal performance (DM_UE_PERF=1|2|3): Unreal Engine 4/5 renderer CVar preset (hle_uecvar.c)
         if (uePerf > 0) env.add("DM_UE_PERF=" + uePerf);
+        if ("040094B02455C000".equalsIgnoreCase(id)) {   // Game settings › Performance preset (DM_MOUSE_PERF=1|2): MOUSE P.I. For Hire URP preset (hle_fpslock.c)
+            int mousePerf = Prefs.mousePerf(this, id);
+            if (mousePerf > 0) env.add("DM_MOUSE_PERF=" + mousePerf);
+        }
         String padMap = Prefs.padMap(this, id);   // Button mapping (Game settings, Settings): wins over the label swap's A/B for the buttons it names
         if (!padMap.isEmpty()) env.add("DM_PAD_MAP=" + padMap);
         env.add("DM_MOTION_SENS=" + Prefs.motionFactor(this, id));   // Game settings › Controls › Motion sensitivity (the phone's gyro, 50 % unless the player chose; env.txt lines come later and win)
@@ -921,6 +925,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             List<String> envTxt = guard(userEnv(new File(files, "env.txt")), "env.txt", false);
             user.addAll(envTxt);   // diagnostic switches (every game: never DM_SAVE) (DM_SVC=1, DM_FS=1, ...), as the iPhone's Documents/env.txt
             user.addAll(guard(LinkPlay.env(this, id), "Link Play", false));   // Game settings › Link Play (before the typed lines, which win)
+            user.addAll(guard(NetPlay.env(this, id), "LAN play", false));   // Game settings › LAN play (after Link Play, before the typed lines, which win)
             List<String> extra = guard(envLines(Prefs.gameEnv(this, id)), "the game's settings", false);
             user.addAll(extra);   // the game's own lines (its Game settings): after env.txt, so they win for this game
             List<String[]> fromFiles = new ArrayList<>();   // for the log's [adv] lines
@@ -950,7 +955,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             }
             // The shader layer lives in the pack (shaders/layer, kept between runs: LayerDir); a pack folder that cannot take it leaves the host's own place, DM_TEMP/shader_layer
             layerRoot = LayerDir.resolve(packDir, temp);
-            runLayer = ShaderLibs.layerCovers(id, Prefs.layerEnv(this, id));   // the switch as the host gets it (DM_VK_LAYER=0 while Shaders while playing is off or in the player's lines; a Switch 2 title only)
+            runLayer = ShaderLibs.layerServes(id) && ShaderLibs.layerEnabled(Prefs.layerEnv(this, id));   // the switch as the host gets it (DM_VK_LAYER=0 while Shaders while playing is off or in the player's lines); the host copies NVN2 and Maxwell control sections, so Switch 2 and Switch 1 titles both have a layer
             if (LayerDir.inPack(layerRoot, temp)) env.add("DM_VK_LAYER_DIR=" + layerRoot);
             LayerPending.selfPackage = getPackageName();   // a build marker of this app whose process is gone (force-stop) is no build: removed, so the first run starts at once and the tidy below sees a stopped build
             if (LayerPending.clearStale(layerRoot, System.currentTimeMillis())) unknownNotes.add("[nxlaunch] shader layer: the marker of a stopped build is removed");
@@ -1093,10 +1098,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     static double envNum(String v) { try { return Double.parseDouble(v.trim()); } catch (NumberFormatException e) { return 0; } }
 
     /**
-     * The in-game panel's Shaders section (SidePanel › General), only for a game the layer covers (a Switch 2 title): the switch's value and the status line, which is the label's own state
+     * The in-game panel's Shaders section (SidePanel › General), for a title the layer serves (Switch 2 or Switch 1): the switch's value and the status line, which is the label's own state
      * (LayerWatch) in words (LayerStatus.panelLine). The switch is Prefs.layerBuild, which the host reads at its start only
      */
-    boolean layerShown() { return ShaderLibs.layerCovers(titleId(), null); }
+    boolean layerShown() { return ShaderLibs.layerServes(titleId()); }
     String layerLine() {
         if (layer == null || !runLayer) return LayerStatus.panelLine(false, runLibrary, 0, 0, null, false);
         return LayerStatus.panelLine(true, runLibrary, layer.built(), layer.pending(), layer.pausedReason(), layer.gaveUp());

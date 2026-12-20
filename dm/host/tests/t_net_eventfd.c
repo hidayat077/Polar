@@ -5,6 +5,9 @@
 void dm_guest_sleep_ns(int64_t ns) { struct timespec t = {ns / 1000000000, ns % 1000000000}; nanosleep(&t, NULL); }
 static int g_errno;
 static int *errno_loc(void) { return &g_errno; }   // the guest's __errno_location
+__thread _Atomic int dm_host_work;
+void dm_thread_native_wait(int entering) { (void)entering; }
+void dm_guest_write_prepare(void *addr, size_t len) { (void)addr; (void)len; }
 void *guest_sym(const char *name) { return !strcmp(name, "__errno_location") ? (void *)errno_loc : NULL; }
 static int checks, fails;
 #define CHECK(c, s) do { checks++; int ok_ = !!(c); fails += !ok_; printf("%s %s\n", ok_ ? "✓" : "✗", s); } while (0)

@@ -30,6 +30,23 @@ static void build_symhash(module_t *m);
 static void parse_dynamic(module_t *m) {
     uint32_t mod0 = *(uint32_t *)(m->base + 4);
     if (memcmp(m->base + mod0, "MOD0", 4)) die("%s: no MOD0", m->name);
+    if (m->is_arm32) {
+        m->dyn32 = (const Elf32_Dyn *)(m->base + mod0 + *(int32_t *)(m->base + mod0 + 4));
+        uint32_t hash_off = 0;
+        for (const Elf32_Dyn *d = m->dyn32; d->d_tag; d++) switch (d->d_tag) {
+            case DT_HASH: hash_off = d->d_un.d_ptr; break;
+            case DT_SYMTAB: m->symtab32 = (const Elf32_Sym *)(m->base + d->d_un.d_ptr); break;
+            case DT_STRTAB: m->strtab = (const char *)(m->base + d->d_un.d_ptr); break;
+            case DT_INIT: m->init = d->d_un.d_ptr; break;
+            case DT_FINI: m->fini = d->d_un.d_ptr; break;
+            case DT_INIT_ARRAY: m->init_array = d->d_un.d_ptr; break;
+            case DT_INIT_ARRAYSZ: m->init_arraysz = d->d_un.d_val; break;
+        }
+        if (hash_off) m->nsym = ((const uint32_t *)(m->base + hash_off))[1];
+        else m->nsym = (unsigned)(((const uint8_t *)m->strtab - (const uint8_t *)m->symtab32) / sizeof(Elf32_Sym));
+        build_symhash(m);
+        return;
+    }
     m->dyn = (const Elf64_Dyn *)(m->base + mod0 + *(int32_t *)(m->base + mod0 + 4));
     for (const Elf64_Dyn *d = m->dyn; d->d_tag; d++) switch (d->d_tag) {
         case DT_SYMTAB: m->symtab = (const Elf64_Sym *)(m->base + d->d_un.d_ptr); break;
@@ -56,6 +73,17 @@ static uint32_t sym_hash(const char *s) { uint32_t h = 2166136261u; while (*s) h
 static void build_symhash(module_t *m) {
     unsigned cap = 16; while (cap < m->nsym * 2) cap <<= 1;
     m->symh = calloc(cap, sizeof *m->symh); m->symh_mask = cap - 1;
+    if (m->is_arm32) {
+        for (unsigned i = 1; i < m->nsym; i++) {
+            const Elf32_Sym *s = &m->symtab32[i]; if (!s->st_shndx) continue;
+            const char *nm = m->strtab + s->st_name;
+            for (unsigned j = sym_hash(nm) & m->symh_mask;; j = (j + 1) & m->symh_mask) {
+                if (!m->symh[j]) { m->symh[j] = i; break; }
+                if (!strcmp(m->strtab + m->symtab32[m->symh[j]].st_name, nm)) break;
+            }
+        }
+        return;
+    }
     for (unsigned i = 1; i < m->nsym; i++) {
         const Elf64_Sym *s = &m->symtab[i]; if (!s->st_shndx) continue;
         const char *nm = m->strtab + s->st_name;
@@ -65,8 +93,20 @@ static void build_symhash(module_t *m) {
         }
     }
 }
+static const Elf32_Sym *module_find_sym32(module_t *m, const char *name) {
+    if (!m->symh) return NULL;
+    for (unsigned j = sym_hash(name) & m->symh_mask; m->symh[j]; j = (j + 1) & m->symh_mask) {
+        const Elf32_Sym *s = &m->symtab32[m->symh[j]];
+        if (!strcmp(m->strtab + s->st_name, name)) return s;
+    }
+    return NULL;
+}
 static unsigned long g_symchk_n, g_symchk_bad;
 void *module_sym(module_t *m, const char *name) {
+    if (m->is_arm32) {
+        const Elf32_Sym *s = module_find_sym32(m, name);
+        return s ? m->base + s->st_value : NULL;
+    }
     unsigned long nq; (void)nq;
     if (!m->symh) return module_sym_linear(m, name);
     void *r = NULL;
@@ -103,7 +143,11 @@ int dm_game_imports(const char *prefix) {
     size_t n = strlen(prefix);
     for (int i = 0; i < g_nmod; i++) if (g_mod[i].nro || !strcmp(g_mod[i].name, "main")) {
         module_t *m = &g_mod[i];
-        for (unsigned k = 1; k < m->nsym; k++) if (!m->symtab[k].st_shndx && !strncmp(m->strtab + m->symtab[k].st_name, prefix, n)) return 1;
+        if (m->is_arm32) {
+            for (unsigned k = 1; k < m->nsym; k++) if (!m->symtab32[k].st_shndx && !strncmp(m->strtab + m->symtab32[k].st_name, prefix, n)) return 1;
+        } else {
+            for (unsigned k = 1; k < m->nsym; k++) if (!m->symtab[k].st_shndx && !strncmp(m->strtab + m->symtab[k].st_name, prefix, n)) return 1;
+        }
     }
     return 0;
 }
@@ -116,7 +160,7 @@ int dm_sdk_major(void) {
     if (major >= 0) return major;
     major = 0;
     for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "sdk")) {
-        const char *b = (const char *)g_mod[i].base + g_mod[i].ro_off, *e = (const char *)g_mod[i].base + g_mod[i].key_page_off;   // read-only data, data and bss
+        const char *b = (const char *)g_mod[i].base + g_mod[i].ro_off, *e = (const char *)g_mod[i].base + (g_mod[i].is_arm32 ? g_mod[i].size : g_mod[i].key_page_off);   // read-only data, data and bss (a 32-bit module has no key page: its image end bounds the scan)
         for (const char *p = b; (p = memmem(p, (size_t)(e - p), "_nnSdk-", 7)); p += 7) {
             if (p - b < 11 || strncasecmp(p - 11, "NintendoSDK", 11)) continue;
             const char *v = p + 7;
@@ -136,7 +180,7 @@ int dm_sdk_ounce(void) {
     if (ounce >= 0) return ounce;
     ounce = 0;
     for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "sdk")) {
-        const char *b = (const char *)g_mod[i].base + g_mod[i].ro_off, *e = (const char *)g_mod[i].base + g_mod[i].key_page_off;
+        const char *b = (const char *)g_mod[i].base + g_mod[i].ro_off, *e = (const char *)g_mod[i].base + (g_mod[i].is_arm32 ? g_mod[i].size : g_mod[i].key_page_off);
         if (memmem(b, (size_t)(e - b), "spec: Ounce", 11)) ounce = 1;
     }
     if (ounce) LOG("sdk: built for the Switch 2 (spec: Ounce)");
@@ -238,7 +282,11 @@ static void read_layout(module_t *m, const char *dir) {
     char line[256], key[64]; unsigned long v; unsigned seen = 0, android = 0;   // 64 wide for the longest UE_CVAR name (UE_CVAR:r.Shadow.PerObjectCastDistanceRadiusScale)
     while (fgets(line, sizeof line, f)) {
         if (sscanf(line, "# %63s %lx", key, &v) != 2) die("%s: the output comes from an old rewriter; rewrite the modules again with dm/tools/patch_nso.py", path);
-        if (!strcmp(key, "PATCH_OFF")) m->patch_off = strtoll(line + 2 + strlen(key), NULL, 16);   // may be negative (patch area before the base)
+        if (!strcmp(key, "ARCH")) m->is_arm32 = (v == 0x32 || v == 32);
+        else if (!strcmp(key, "TR_CODE_SIZE")) m->tr_code_size = (uint32_t)v;
+        else if (!strcmp(key, "FALLBACK_COUNT")) (void)v;
+        else if (!strcmp(key, "FPS_CUT_MODE")) m->fps_cut_mode = v;
+        else if (!strcmp(key, "PATCH_OFF")) m->patch_off = strtoll(line + 2 + strlen(key), NULL, 16);   // may be negative (patch area before the base)
         else if (!strcmp(key, "IMAGE_SIZE")) m->image_size = v;
         else if (!strcmp(key, "FILE_IMAGE_LEN")) m->file_image_len = v;
         else if (!strcmp(key, "BACK_OFF")) m->back_off = v;
@@ -282,6 +330,15 @@ static void read_layout(module_t *m, const char *dir) {
         }
     }
     fclose(f);
+    if (m->is_arm32) {
+        // A translated 32-bit module (arm32_xlate): no key page, no patch area, no plat slot base to match; its fixups carry the layout map_image32 needs
+        if (!m->text_end || !m->image_size || !m->file_image_len || !m->tr_code_size)
+            die("%s: incomplete 32-bit translator layout header", path);
+        if (m->fps_cut_mode && (m->fps_cut_mode < m->file_image_len || (m->fps_cut_mode & 0x3fff) ||
+                                m->image_size > UINT32_MAX || m->fps_cut_mode != m->image_size - 0x4000))
+            die("%s: invalid 32-bit timing page", path);
+        return;
+    }
     if ((int)android != PLAT_ANDROID) die("%s: rewritten for %s, this host runs on %s: rewrite the modules with dm/tools/patch_nso.py%s", path, android ? "Android" : "Apple", PLAT_ANDROID ? "Android" : "Apple", PLAT_ANDROID ? " --target android" : "");
     if (!m->patch_off || m->key_page_off % 0x4000 || m->key_page_size != 0x4000 || seen != (1u << KEY_N) - 1)
         die("%s: the output comes from an old rewriter; rewrite the modules again with dm/tools/patch_nso.py", path);
@@ -325,8 +382,38 @@ static void oot_patches_apply(void) {
 // The settings in the state page, written when the game starts (main.c, after host loading): on iOS the loading runs at app launch, before the launcher has set DM_FPS_TARGET and
 // DM_RENDER_SCALE (Launcher.swift), and nothing reads the page before the game runs
 __attribute__((weak)) void dm_fps_step_fold(void) {}   // hle_fpslock.c; tests that link the loader alone have no limiter
+static int g_fps_cut_active;
+int dm_fps_cut_active(void) { return g_fps_cut_active; }
+// The 32-bit timing byte at runtime (the in-game panel's 60 / 30 choice, or DM_CTL "fps <n>"): 1 selects the engine's 60 fps interval, 0 its own 30 fps one.
+// The page may be write-protected by the dirty tracker, so the write is prepared like any host write into guest memory. Returns 1 when a module's byte was set
+int dm_fps_cut_set(int fps) {
+    if (!g_fps_cut_active) return 0;
+    int done = 0;
+    for (int i = 0; i < g_nmod; i++) {
+        module_t *m = &g_mod[i];
+        if (!m->fps_cut_mode || m->native_fps_blocked) continue;
+        uint8_t *p = m->base + m->fps_cut_mode;
+        dm_guest_write_prepare(p, 1);
+        *p = (uint8_t)(fps == 60);
+        done = 1;
+    }
+    return done;
+}
 void dm_fps_state_apply(void) {
     oot_patches_apply();
+    // A 32-bit module's timing page (arm32_xlate's FPS_CUT_MODE, found at the Level-5 frame-interval load): its byte selects the engine's 60 fps interval (1) or its own 30 fps one (0).
+    // These modules have no frame step state page, so this runs before the dm_fps_state check; the game keeps its own present interval either way (hle_nvn.c fps_present_cap)
+    g_fps_cut_active = 0;
+    for (int i = 0; i < g_nmod; i++) {
+        module_t *m = &g_mod[i];
+        if (!m->fps_cut_mode || m->native_fps_blocked) continue;
+        const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET;
+        m->base[m->fps_cut_mode] = (uint8_t)(t == 60);
+        g_fps_cut_active = 1;
+        if (t == 60) LOG("%s: 60 fps patch enabled (%s)", m->name, e ? "DM_FPS_TARGET" : "game profile fps_target");
+        else if (t == 0 || t == 30) LOG("%s: 60 fps patch off; the game's own 30 fps timing kept (%s)", m->name, e ? "DM_FPS_TARGET" : "game profile fps_target");
+        else LOG("[RED] %s: DM_FPS_TARGET=%s: the runtime frame-rate patch supports 0, 30 or 60 fps; keeping the game's timing", m->name, e);
+    }
     if (!dm_fps_state) return;
     const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET;
     if (t != 0 && t != 30 && t != 60) { LOG("[RED] DM_FPS_TARGET=%s: must be 0, 30 or 60; using the game's own frame step", e); t = 0; }
@@ -423,7 +510,65 @@ static relocs_t relocs_of(const module_t *m) {
     return r;
 }
 
+static uint32_t loaded_sym32(const char *name) {
+    for (int i = 0; i < g_nloaded; i++) {
+        void *p = module_sym(g_loaded[i], name);
+        if (p) return (uint32_t)((uintptr_t)p - (uintptr_t)g_guest32_base);
+    }
+    return 0;
+}
+int arm32_hle_is_forced(const char *name);
+int arm32_hle_implements(const char *name);
+
+// 32-bit relocations (DT_REL/DT_JMPREL): values are guest32 addresses inside g_guest32_base; a name with no guest definition resolves to an HLE32 trampoline slot (arm32_hle_register) or 0 for an undefined weak the host does not implement
+static void relocate32(module_t *m) {
+    uint32_t rel = 0, relsz = 0, jmprel = 0, pltsz = 0;
+    for (const Elf32_Dyn *d = m->dyn32; d->d_tag; d++) switch (d->d_tag) {
+        case DT_REL: rel = d->d_un.d_ptr; break;
+        case DT_RELSZ: relsz = d->d_un.d_val; break;
+        case DT_JMPREL: jmprel = d->d_un.d_ptr; break;
+        case DT_PLTRELSZ: pltsz = d->d_un.d_val; break;
+    }
+    const Elf32_Rel *tabs[2] = { (const Elf32_Rel *)(m->base + rel), (const Elf32_Rel *)(m->base + jmprel) };
+    uint32_t ns[2] = { relsz / (uint32_t)sizeof(Elf32_Rel), pltsz / (uint32_t)sizeof(Elf32_Rel) };
+    int cnt[3] = {0}, nweak0 = 0;
+    for (int t = 0; t < 2; t++) {
+        for (uint32_t i = 0; i < ns[t]; i++) {
+            const Elf32_Rel *r = &tabs[t][i];
+            uint32_t *where = (uint32_t *)(m->base + r->r_offset);
+            unsigned type = ELF32_R_TYPE(r->r_info), si = ELF32_R_SYM(r->r_info);
+            if (type == R_ARM_RELATIVE) { *where += m->guest_base32; cnt[0]++; continue; }
+            const Elf32_Sym *s = &m->symtab32[si];
+            const char *nm = m->strtab + s->st_name;
+            uint32_t v = 0;
+            if (arm32_hle_is_forced(nm)) {
+                v = arm32_hle_register(nm);
+            } else if (s->st_shndx) {
+                uint32_t self = m->guest_base32 + s->st_value;
+                v = (ELF64_ST_BIND(s->st_info) == STB_LOCAL || ELF64_ST_VISIBILITY(s->st_other) != STV_DEFAULT) ? self : loaded_sym32(nm);
+                if (!v) v = self;
+            } else {
+                v = loaded_sym32(nm);
+                if (!v) {
+                    if (ELF64_ST_BIND(s->st_info) == STB_WEAK && !arm32_hle_implements(nm)) {
+                        v = 0;
+                        if (nweak0++ < 8) LOG("%s (arm32): undefined weak %s bound to 0", m->name, nm);
+                    } else {
+                        v = arm32_hle_register(nm);
+                    }
+                }
+            }
+            if (type == R_ARM_ABS32) { *where += v; cnt[1]++; }
+            else if (type == R_ARM_GLOB_DAT) { *where = v; cnt[1]++; }
+            else if (type == R_ARM_JUMP_SLOT) { *where = v; cnt[2]++; }
+            else die("%s (arm32): unsupported relocation type %u for %s", m->name, type, nm);
+        }
+    }
+    LOG("%s (arm32): reloc relative=%d abs/glob=%d jump=%d weak0=%d", m->name, cnt[0], cnt[1], cnt[2], nweak0);
+}
+
 static void relocate(module_t *m) {
+    if (m->is_arm32) { relocate32(m); return; }
     relocs_t rl = relocs_of(m);
     int cnt[3] = {0}, nint = 0, nweak0 = 0;
     unsigned nrelr = rl.relr ? relr_apply(m, rl.relr, rl.relrsz, (uint64_t)m->base) : 0;
@@ -642,6 +787,7 @@ static int nro_pieces(const char *name, const uint8_t **x0, unsigned long *z0, c
 }
 static void map_image(module_t *m, const char *dir) {
     (void)dir;
+    if (m->is_arm32) die("%s: 32-bit ARM modules are not embedded in this build (the file-based loader maps them; iOS embedding of translated modules is upstream-only)", m->name);
     char sx0[17], sx1[17], dm[17]; snprintf(sx0, sizeof sx0, "__dm%sx0", m->name); snprintf(sx1, sizeof sx1, "__dm%sx1", m->name); snprintf(dm, sizeof dm, "__DM%sW", m->name);
     unsigned long z0 = 0, zw = 0, z1 = 0;
     const uint8_t *x0 = NULL, *w = NULL, *x1 = NULL;
@@ -933,6 +1079,7 @@ static void pac_patch_text(module_t *m) {
 // up to the patch area each module carries. DM_MODULE_ARENA=0: separate mappings, as before (docs/reference/memory.md)
 static uint8_t *g_arena, *g_arena_cur, *g_arena_end;
 static size_t module_span(module_t *m, const char *dir) {   // what map_image maps for m, before it runs
+    if (m->is_arm32) return 0;   // mapped inside the 4 GiB guest32 window (map_image32), never in the arena; its files are .bin/.tr.bin, not .patched.bin
     char path[1024]; snprintf(path, sizeof path, "%s/%s.patched.bin", dir, m->name);
     struct stat st; if (stat(path, &st)) die("stat %s", path);
     return m->patch_off < 0 ? (size_t)-m->patch_off + m->image_size : ((size_t)st.st_size + 0x3FFF) & ~(size_t)0x3FFF;
@@ -940,6 +1087,7 @@ static size_t module_span(module_t *m, const char *dir) {   // what map_image ma
 static void arena_reserve(module_t *mods, int n, const char **mdir) {
     const char *e = getenv("DM_MODULE_ARENA"); if (e && !strcmp(e, "0")) return;
     size_t total = 0; for (int i = 0; i < n; i++) total += module_span(&mods[i], mdir[i]);
+    if (!total) return;   // every startup module is 32-bit: no arena to reserve
     uint8_t *a = mmap(NULL, total, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (a == MAP_FAILED) { LOG("[RED] module arena of %#zx bytes not reserved: modules mapped apart", total); return; }
     g_arena = g_arena_cur = a; g_arena_end = a + total;
@@ -987,9 +1135,104 @@ static void mew_perf_apply(module_t *m) {
 #endif
 }
 
+// Super Mario Galaxy 1.3.1 (build 9d08cadcbcc1cea428381745291f8bc2) and Super Mario Galaxy 2 1.4.0 (build 4c4513d976582b4a7a766401a8ea6dbf):
+// JASDriver::updateDSP() checks subframe_ticks[0] / subframe_ticks[k] < 1.1f and branches to JASDsp::killChannel().
+// Whenever the 3-slot AI ring is not yet full at block end (boot, post-underrun, or any brief stall), DSP-MAIN chains the next
+// block immediately, collapsing subframe_ticks[0] to < 0.66 ms; normal 0.6-2.4 ms subframes then trip the watchdog in bursts and
+// permanently kill SFX and Peach's opening letter voiceover. SMG2's branch polarity is inverted (b.pl skips kill), so it becomes b.
+// Build-ID and instruction-word gated.
+static void galaxy_audio_watchdog_apply(module_t *m) {
+#ifdef __ANDROID__
+    if (strcmp(m->name, "main")) return;
+    uint32_t *w = (uint32_t *)m->base;
+    if (!strcmp(m->build_id, "9d08cadcbcc1cea428381745291f8bc2")) {
+        if (m->text_end <= 0x37578) return;
+        if (w[0x37570 / 4] != 0x1e212000u || w[0x37574 / 4] != 0x54000324u) return;
+        w[0x37574 / 4] = 0xd503201fu;   // nop (disables b.mi 0x375d8 -> kill DSP channel)
+        LOG("%s: Galaxy 1.3.1 audio watchdog disabled (main+0x37574 b.mi -> nop)", m->name);
+    } else if (!strcmp(m->build_id, "4c4513d976582b4a7a766401a8ea6dbf")) {
+        if (m->text_end <= 0x53d738) return;
+        if (w[0x53d730 / 4] != 0x1e212000u || w[0x53d734 / 4] != 0x540000a5u) return;
+        w[0x53d734 / 4] = 0x14000005u;   // b 0x53d748 (skips report + bl JASDsp::killChannel; NOT nop, polarity is inverted)
+        LOG("%s: Galaxy 2 audio watchdog disabled (main+0x53d734 b.pl -> b)", m->name);
+    }
+#else
+    (void)m;
+#endif
+}
+
+// The dense ARM index may be followed by sparse Thumb entries. Both platforms consume the same file, including older images with no Thumb entries.
+static void arm32_index(module_t *m, uint32_t gbase, size_t imgsz, uint8_t *code, size_t code_size,
+                        const uint8_t *data, size_t size) {
+    uint32_t hdr[4];
+    if (size < sizeof hdr) die("%s: short tr.idx", m->name);
+    memcpy(hdr, data, sizeof hdr);
+    if (hdr[0] != ARM32_TR_MAGIC || hdr[1] != ARM32_TR_VERSION) die("%s: bad tr.idx magic/version", m->name);
+    size -= sizeof hdr;
+    uint32_t text = hdr[2];
+    if ((text & 3) || text > imgsz || text > size || hdr[3] > code_size) die("%s: invalid ARM index", m->name);
+    size_t extra = size - text;
+    if (extra % 8 || extra / 8 > text / 2) die("%s: invalid Thumb index size", m->name);
+    m->tr_off = malloc(size);
+    if (!m->tr_off) die("%s: cannot allocate tr.idx", m->name);
+    memcpy(m->tr_off, data + sizeof hdr, size);
+    const uint32_t *pairs = m->tr_off + text / 4;
+    for (size_t i = 0; i < extra / 4; i += 2) {
+        uint32_t pc = pairs[i], offset = pairs[i+1];
+        if (!(pc & 1) || pc >= text || (i && pc <= pairs[i-2]) || (offset & 3) || offset >= hdr[3])
+            die("%s: bad Thumb index entry at %#x", m->name, pc);
+    }
+    m->arm32_desc = (arm32_mod_desc_t){ gbase, text, code, m->tr_off, m->name, (uint32_t)imgsz, (uint32_t)(extra / 8), (uint32_t)code_size };
+    arm32_register_module(&m->arm32_desc);
+}
+
+// A 32-bit module's image sits at its guest32 base inside the reserved 4 GiB window (hle_arm32.c), never in the module arena; the translated AArch64 code (.tr.bin) is mapped RX behind a 16 KiB meta page holding the guest base (the ABI of arm32_entry.S)
+static uint32_t g_arm32_next_base = ARM32_MOD_START;
+static void map_image32(module_t *m, const char *dir) {
+    if (!g_is_arm32) { g_is_arm32 = 1; arm32_runtime_init(); }
+    uint32_t gbase = (g_arm32_next_base + 0xFFFFu) & ~0xFFFFu;
+    size_t imgsz = (size_t)((m->image_size + 0xFFFFu) & ~0xFFFFu);
+    if (gbase + imgsz > ARM32_MOD_END) die("arm32: modules exceed %#x", ARM32_MOD_END);
+    g_arm32_next_base = gbase + (uint32_t)imgsz;
+    m->guest_base32 = gbase;
+    m->base = g_guest32_base + gbase;
+    m->size = imgsz;
+    if (mprotect(m->base, imgsz, PROT_READ | PROT_WRITE)) die("%s arm32 mprotect image (errno %d)", m->name, errno);
+
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s.bin", dir, m->name);
+    size_t sz; uint8_t *raw = slurp(path, &sz);
+    if (sz > imgsz) die("%s: .bin %#zx > image_size %#zx", path, sz, imgsz);
+    memcpy(m->base, raw, sz);
+    free(raw);
+
+    // Map translated AArch64 code (.tr.bin) preceded by the 16 KiB meta page holding guest_base32
+    snprintf(path, sizeof path, "%s/%s.tr.bin", dir, m->name);
+    size_t tr_sz; uint8_t *tr_raw = slurp(path, &tr_sz);
+    size_t tr_pad = (tr_sz + 0x3FFFu) & ~0x3FFFull;
+    uint8_t *tr_map = mmap(NULL, tr_pad + 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (tr_map == MAP_FAILED) die("%s arm32 mmap tr (%#zx)", m->name, tr_pad);
+    *(uint32_t *)tr_map = gbase; // meta_page[0] at tr_base - 0x4000
+    uint8_t *tr_base = tr_map + 0x4000;
+    memcpy(tr_base, tr_raw, tr_sz);
+    free(tr_raw);
+    if (mprotect(tr_map, 0x4000, PROT_READ)) die("%s arm32 mprotect meta_page", m->name);
+    if (mprotect(tr_base, tr_pad, PROT_READ | PROT_EXEC)) die("%s arm32 mprotect tr_code", m->name);
+    plat_icache_invalidate(tr_base, tr_pad);
+    m->tr_map = tr_map; m->tr_map_size = tr_pad + 0x4000;
+
+    // Load .tr.idx (16-byte header + uint32_t tr_off[text_end / 4], then any sparse Thumb pairs)
+    snprintf(path, sizeof path, "%s/%s.tr.idx", dir, m->name);
+    size_t idx_sz; uint8_t *idx_raw = slurp(path, &idx_sz);
+    arm32_index(m, gbase, imgsz, tr_base, tr_sz, idx_raw, idx_sz);
+    free(idx_raw);
+    LOG("%s (arm32): guest %#x +%#zx  tr %p +%#zx", m->name, gbase, imgsz, tr_base, tr_pad);
+}
+
 // Seal the code area immediately after copying into anonymous pages (16 KB pages): [0, text_end) and the patch area are read-only+execute, and from then on any write to the code area crashes on the spot;
 // what lies between (ro and data on the same page can only go together) is writable
 static void map_image(module_t *m, const char *dir) {
+    if (m->is_arm32) { map_image32(m, dir); return; }
     char path[1024]; snprintf(path, sizeof path, "%s/%s.patched.bin", dir, m->name);
     size_t sz; uint8_t *raw = slurp(path, &sz);
     if (m->patch_off < 0) {
@@ -1003,7 +1246,7 @@ static void map_image(module_t *m, const char *dir) {
         if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + m->size));
         m->base = a + pre;
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
-        free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); mew_perf_apply(m);
+        free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); mew_perf_apply(m); galaxy_audio_watchdog_apply(m);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
         if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
@@ -1014,7 +1257,7 @@ static void map_image(module_t *m, const char *dir) {
     m->size = (sz + 0x3FFF) & ~0x3FFFull;
     m->base = module_mmap(m->name, m->size, m->nro);   // the module arena (see above)
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
-    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); mew_perf_apply(m);
+    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); mew_perf_apply(m); galaxy_audio_watchdog_apply(m);
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;
@@ -1066,9 +1309,9 @@ void load_modules(const char *dir, const char **names, int n) {
     for (int i = 0; i < n; i++) {
         module_t *m = &g_mod[i];
         t = now_ns(); map_image(m, mdir[i]); tm += now_ns() - t;   // On return the code area is already read-only+execute; from here on the loader only writes data
-        if (!i) tsd_check();
+        if (!i && !m->is_arm32) tsd_check();
         t = now_ns(); parse_dynamic(m); tp += now_ns() - t;
-        t = now_ns(); register_gates(m, mdir[i]); tg += now_ns() - t;
+        if (!m->is_arm32) { t = now_ns(); register_gates(m, mdir[i]); tg += now_ns() - t; }
         LOG("%s: base %p size %#zx", names[i], m->base, m->size);
         m->loaded = 1; g_loaded[g_nloaded++] = m; g_nmod++;
     }
@@ -1091,6 +1334,11 @@ void run_module_inits(void) {
     for (int i = 0; i < g_nmod; i++) {
         module_t *m = &g_mod[i];
         if (!m->init || m->nro) continue;   // an NRO's init runs when the game loads it (hle_ro.c)
+        if (m->is_arm32) {
+            LOG("%s (arm32): DT_INIT +%#llx (init_array %llu entries)", m->name, m->init, m->init_arraysz / 4);
+            arm32_call(m->guest_base32 + (uint32_t)m->init, 0, 0, 0, 0);
+            continue;
+        }
         LOG("%s: DT_INIT +%#llx (init_array %llu entries)", m->name, m->init, m->init_arraysz / 8);
         ((void (*)(void))(m->base + m->init))();
     }

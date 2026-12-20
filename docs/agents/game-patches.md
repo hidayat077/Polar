@@ -92,6 +92,8 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | Pokopia native 4:3 UI and camera variant (VARIANT_CUTS['43'] and OBS 30|3..5 in main v2.0.1) | rendering | blocked: one build on hand; future updates require offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (kg175 disassembly & rewriter validation) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | hook offsets (0x9131a8, 0x1f853dc, 0x1f71dc0, 0x1f72270, 0x1f84fac/b4) and ScreenLayout pane offsets belong to this exact build |
 | `build` → `game` | scene size: the scenes drawn below the smallest size the graphics scales give (Game settings > Resolution, Phone 540p) | rendering | blocked: one build on hand; the join could be found by function fingerprint (the 4/5 and 2/3 multiplies after GetCurrentGraphicsScale) | judgement | 1 | [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md) | the size function is the game's own code at a fixed address of this build; no Horizon query gives a smaller size |
 | `build` → `game` | shadow range: the dynamic shadow's last cascade split capped (Game settings > Advanced > Shadow range, DM_OOT_SHADOW_RANGE) | frame rate | blocked: one build on hand; the cascade fit is plain agl code and could be found by function fingerprint | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | a per-game rule because no general one can do it: the host sees the depth passes' draws, not the slices the game fits its cascades to; the split array is agl's, the gate a fixed address of this build |
+| `build` → `game` | Super Mario Galaxy 2 Android audio watchdog skip in main 1.4.0 | runtime | blocked: one build on hand; future updates require offset and original-word verification | judgement | 1 | [Super Mario Galaxy 2](../../dm/games/0100FD8022DAA000/README.md) | JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x53d730/+0x53d734 are validated before patching b.pl to unconditional b (inverted polarity vs SMG1) |
+| `build` → `game` | Super Mario Galaxy Android audio watchdog NOP in main 1.3.1 | runtime | blocked: one build on hand; future updates require offset and original-word verification | judgement | 1 | [Super Mario Galaxy](../../dm/games/010099C022B96000/README.md) | JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x37570/+0x37574 are validated before patching b.mi to nop |
 | `build` → `game` | Texture Pool x2: optional larger initial graphics allocation | memory | blocked: one full build ID and allocator call verified | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | the allocator is in the game and full-scale rendering can exhaust the original pool |
 | `build` → `game` | the allocators' NaN fill of new blocks: off | memory | blocked: one build of program 1; program 0 not yet checked for the same fill | checked: the five fill sites (movn w9, #0x8040, lsl #16 in main) and their no-fill checks, 2026-11-14 | 1 | [Kirby and the Forgotten Land - Nintendo Switch 2 Edition](../../dm/games/04004D300C5AE001/README.md) | HAL's allocator wrappers; a function-matched rule could carry it over the game's updates and to program 0 if its allocators fill as well |
 | `build` → `game` | Unravel Two camera aspect callback in main 1.0.1 | rendering | blocked: one build on hand; the builder entry and the aspect stores could be found by function fingerprint (the getter call feeding the store/builder) | judgement | 1 | [Unravel Two](../../dm/games/0100E5D00CC0C000/README.md) | PhyreEngine's projection builder (main+0x2ac2c0, aspect in s0) and the camera aspect stores (the persistent camera apply at main+0x2abe9c, m_aspect at +0x130; three stack cameras storing s8 to struct+0x130 at main+0x2ad168/+0x2e19d8/+0x2d9a74) are this build's addresses; the aspect getter (main+0x209c40) and the screen-size fitter on it (main+0x391cd0) stay ungated, so only the projections widen (Hor+) |
@@ -136,7 +138,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Mewgenics](#mewgenics) | 0 | 10 | 0 | 0 | 2 | `build` → `game` ×2 |
 | [Minecraft Dungeons II](#minecraft-dungeons-ii) | 0 | 4 | 1 | 0 | 1 | `game`, `build` → `game` ×2 |
 | [Monster Hunter Rise](#monster-hunter-rise) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
-| [MOUSE P.I. For Hire](#mouse-pi-for-hire) | 0 | 1 | 0 | 0 | 1 | `build` → `game` ×2 |
+| [MOUSE P.I. For Hire](#mouse-pi-for-hire) | 0 | 1 | 0 | 0 | 4 | `build` → `game` ×2 |
 | [NARUTO SHIPPUDEN™: Ultimate Ninja® STORM 3 Full Burst](#naruto-shippuden-ultimate-ninja-storm-3-full-burst) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [NARUTO X BORUTO Ultimate Ninja STORM CONNECTIONS](#naruto-x-boruto-ultimate-ninja-storm-connections) | 0 | 0 | 6 | 0 | 0 | `game` |
 | [Need For Speed™ Hot Pursuit Remastered](#need-for-speed-hot-pursuit-remastered) | 1 | 0 | 0 | 0 | 5 | `build` → `game`, `build` → `engine` |
@@ -159,6 +161,8 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [South Park: The Stick of Truth](#south-park-the-stick-of-truth) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Super Mario 3D All-Stars: Super Mario Sunshine](#super-mario-3d-all-stars-super-mario-sunshine) | 2 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](#super-mario-bros-wonder---nintendo-switch-2-edition) | 1 | 0 | 0 | 0 | 0 | `build` → `host` |
+| [Super Mario Galaxy](#super-mario-galaxy) | 0 | 0 | 0 | 0 | 1 | `build` → `game` |
+| [Super Mario Galaxy 2](#super-mario-galaxy-2) | 0 | 0 | 0 | 0 | 1 | `build` → `game` |
 | [Super Smash Bros. Ultimate](#super-smash-bros-ultimate) | 11 | 0 | 0 | 1 | 0 | `game` |
 | [Taiko Risshiden V DX](#taiko-risshiden-v-dx) | 1 | 0 | 0 | 2 | 0 | `game` |
 | [Teenage Mutant Ninja Turtles: Shredder's Revenge](#teenage-mutant-ninja-turtles-shredders-revenge) | 0 | 0 | 0 | 1 | 0 | `game` |
@@ -400,7 +404,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `engine`**, frame rate, blocked: one Frostbite game here, judgement: Frostbite's frame regulator at a fixed pointer. Engine code other Frostbite games ship (the simulation's own rate is already set by name)
 
 - **1.8d.310c `main`** `a48c0de3…`
-  - host [hle_fpslock.c:122](../../dm/host/hle_fpslock.c#L122): engine frame limit set to fps_target: FIFA frame regulator
+  - host [hle_fpslock.c:125](../../dm/host/hle_fpslock.c#L125): engine frame limit set to fps_target: FIFA frame regulator
 
 ### FINAL FANTASY TACTICS - The Ivalice Chronicles
 
@@ -554,7 +558,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `engine`**, frame rate, blocked: one game on that engine here, judgement: Next Level Games' frame limiter target at a fixed address. The studio's engine, which its other games ship
 
 - **1.4.0 `main`** `79e5950f…`
-  - host [hle_fpslock.c:107](../../dm/host/hle_fpslock.c#L107): engine frame limit set to fps_target: NLG frame limiter target
+  - host [hle_fpslock.c:110](../../dm/host/hle_fpslock.c#L110): engine frame limit set to fps_target: NLG frame limiter target
 
 ### Mario + Rabbids® Sparks of Hope
 
@@ -642,7 +646,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 34861 at `+0x7b2e4c`: constructor logical width store (str x8,[x19,#0xbd0], 1280.0 double beside the 720.0 height at +0xbd8); width widened to the picture shape
   - gate 43053 at `+0xa422c4`: render-scale store (str x8,[x19,#0xc18]); the 0.75 perf default restored to 1.0 so the viewport fills the widened window
   - host [mew_wide.c:40](../../dm/host/android/mew_wide.c#L40): build check
-  - host [loader.c:965](../../dm/host/loader.c#L965): build check
+  - host [loader.c:1113](../../dm/host/loader.c#L1113): build check
 
 ### Minecraft Dungeons II
 
@@ -667,7 +671,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `engine`**, frame rate, blocked: one RE Engine game here, judgement: RE Engine's frame limit at a fixed pointer. Engine code other RE Engine games ship
 
 - **16.0.2 `main`** `c9a3dd77…`
-  - host [hle_fpslock.c:103](../../dm/host/hle_fpslock.c#L103): engine frame limit set to fps_target: RE Engine frame limit
+  - host [hle_fpslock.c:106](../../dm/host/hle_fpslock.c#L106): engine frame limit set to fps_target: RE Engine frame limit
 
 ### MOUSE P.I. For Hire
 
@@ -679,6 +683,9 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **v458752 `main`** `bf453c0d…` ([patches.py:20](../../dm/games/040094B02455C000/patches.py#L20))
   - gate 302 at `+0x1a62ca8`: camera aspect division (fdiv s1,s1,s10, twice the camera aspect over the info field; perspective arm of the projection builder); dividend s1 scaled so the aspect becomes the picture shape
   - host [mouse_wide.c:20](../../dm/host/android/mouse_wide.c#L20): build check
+  - host [hle_fpslock.c:101](../../dm/host/hle_fpslock.c#L101): engine frame limit set to fps_target: Unity targetFrameRate
+  - host [hle_fpslock.c:424](../../dm/host/hle_fpslock.c#L424): build check
+  - host [hle_fpslock.c:538](../../dm/host/hle_fpslock.c#L538): build check
 
 ### NARUTO SHIPPUDEN™: Ultimate Ninja® STORM 3 Full Burst
 
@@ -706,11 +713,11 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **1.0.3 `main`** `799d1061…` ([patches.py:7](../../dm/games/010029B0118E8000/patches.py#L7))
   - cut `+0x4835a4`: frame limiter spin: b.gt main+0x483588 → nop (the host paces the frames)
-  - host [hle_fpslock.c:112](../../dm/host/hle_fpslock.c#L112): engine frame limit set to fps_target: Criterion 60 fps mode
-  - host [hle_fpslock.c:113](../../dm/host/hle_fpslock.c#L113): engine frame limit set to fps_target: Criterion frame ticks
-  - host [hle_fpslock.c:114](../../dm/host/hle_fpslock.c#L114): engine frame limit set to fps_target: Criterion frame ticks / 10
-  - host [hle_fpslock.c:115](../../dm/host/hle_fpslock.c#L115): engine frame limit set to fps_target: Criterion 2D game step
-  - host [hle_fpslock.c:116](../../dm/host/hle_fpslock.c#L116): engine frame limit set to fps_target: Criterion 3D game step
+  - host [hle_fpslock.c:115](../../dm/host/hle_fpslock.c#L115): engine frame limit set to fps_target: Criterion 60 fps mode
+  - host [hle_fpslock.c:116](../../dm/host/hle_fpslock.c#L116): engine frame limit set to fps_target: Criterion frame ticks
+  - host [hle_fpslock.c:117](../../dm/host/hle_fpslock.c#L117): engine frame limit set to fps_target: Criterion frame ticks / 10
+  - host [hle_fpslock.c:118](../../dm/host/hle_fpslock.c#L118): engine frame limit set to fps_target: Criterion 2D game step
+  - host [hle_fpslock.c:119](../../dm/host/hle_fpslock.c#L119): engine frame limit set to fps_target: Criterion 3D game step
 
 ### NieR:Automata The End of YoRHa Edition (010056B015FE8000)
 
@@ -729,7 +736,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0x9bf4d4`: dynamic resolution: optimal frame cost 32.01 -> 16.005 ms at 60 fps (second load)
   - cut `+0x9bf4f8`: dynamic resolution: good frame cost 30 -> 15 ms at 60 fps
   - launcher capabilities: DYNAMIC_RESOLUTION
-  - host [hle_fpslock.c:199](../../dm/host/hle_fpslock.c#L199): frame interval and dynamic-resolution floor
+  - host [hle_fpslock.c:202](../../dm/host/hle_fpslock.c#L202): frame interval and dynamic-resolution floor
 
 ### NieR:Automata The End of YoRHa Edition (0100B8E016F76000)
 
@@ -748,7 +755,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0x9c08e8`: dynamic resolution lower bound follows the selected preset
   - cut `+0x9c08f4`: dynamic resolution lower bound follows the selected preset
   - launcher capabilities: DYNAMIC_RESOLUTION
-  - host [hle_fpslock.c:200](../../dm/host/hle_fpslock.c#L200): frame interval and dynamic-resolution floor
+  - host [hle_fpslock.c:203](../../dm/host/hle_fpslock.c#L203): frame interval and dynamic-resolution floor
 
 ### Ori and the Will of the Wisps
 
@@ -948,6 +955,24 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **1.2.1 `main`** `ec47e6f8…` ([patches.py:11](../../dm/games/040015100B514001/patches.py#L11))
   - cut `+0x130514`: resource heap size: adds w0,w8,#8 -> adds w0,w8,#0x4000 (ExpHeap size +16 KB - 8)
+
+### Super Mario Galaxy
+
+[Super Mario Galaxy](../../dm/games/010099C022B96000/README.md), `010099C022B96000`.
+
+- **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy Android audio watchdog NOP in main 1.3.1. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x37570/+0x37574 are validated before patching b.mi to nop
+
+- **1.3.1 `main`** `9d08cadc…`
+  - host [loader.c:1148](../../dm/host/loader.c#L1148): build check
+
+### Super Mario Galaxy 2
+
+[Super Mario Galaxy 2](../../dm/games/0100FD8022DAA000/README.md), `0100FD8022DAA000`.
+
+- **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy 2 Android audio watchdog skip in main 1.4.0. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x53d730/+0x53d734 are validated before patching b.pl to unconditional b (inverted polarity vs SMG1)
+
+- **1.4.0 `main`** `4c4513d9…`
+  - host [loader.c:1153](../../dm/host/loader.c#L1153): build check
 
 ### Super Smash Bros. Ultimate
 

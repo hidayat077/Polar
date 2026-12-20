@@ -40,6 +40,7 @@ DM_CHEATS_ON	developer	Packing			text			both
 DM_CHEATS_WINDOW	internal	Packing			text			both						Mac or iOS only	
 DM_CODEC_STATS	developer	Diagnostics			text			both							
 DM_CODEC_THREAD	developer	Performance			text			both							
+DM_CONTROL_NACP	developer	Game			text			both							
 DM_COOP	developer	Game			text			both							
 DM_COOP_INTERNET	developer	Game			text			both							
 DM_COOP_ROOM	developer	Game			text			both							
@@ -106,6 +107,12 @@ DM_GRAPHICS_SCALE	developer	Game			text			both
 DM_GRAPHICS_SIZE	developer	Game			text			both							
 DM_GUEST_BASE	developer	Diagnostics			text			both							
 DM_GUEST_SPAWN_TEST	developer	Diagnostics			text			both							
+DM_GUEST_VK_DIAG	developer	Diagnostics			text			both							
+DM_GUEST_VK_DUAL_SRC	developer	Diagnostics			text			both							
+DM_GUEST_VK_FIX_MATRIX	developer	Diagnostics			text			both							
+DM_GUEST_VK_FIX_STRIDES	developer	Diagnostics			text			both							
+DM_GUEST_VK_NONUNIFORM_UBO	developer	Diagnostics			text			both							
+DM_GUEST_VK_SPLIT_INPASS_RP	developer	Diagnostics			text			both							
 DM_HID_LOG	developer	Diagnostics			text			both							
 DM_HID_MAP	internal	Input			text			both						Mac or iOS only	
 DM_HID_PADS	internal	Input			text			both						Mac or iOS only	
@@ -122,6 +129,7 @@ DM_KBD	developer	Game			text			both
 DM_KBD_PLAYER	internal	Game			text			both						Mac or iOS only	
 DM_KEYS	developer	Input			text			both							
 DM_LANG	advanced	Game	Game language		toggle			game		Game settings > Game language					
+DM_LAN_PEERS	developer	Game			text			both							
 DM_LAUNCHER	internal	Game			text			both						Mac or iOS only	
 DM_LINK_VTICK	internal	Game			text			both						Mac or iOS only	
 DM_LOADHASH	developer	Diagnostics			text			both							
@@ -166,6 +174,7 @@ DM_MTF_SKIP_EARLY	developer	Performance			text			both				0400D4201C6EA000
 DM_MTF_SKIP_LOG	developer	Performance			text			both				0400D4201C6EA000			
 DM_MTF_SKIP_MAX	developer	Performance			text			both				0400D4201C6EA000			
 DM_MTF_SKIP_TEST	developer	Performance			text			both				0400D4201C6EA000			
+DM_NETWORK	developer	Game			text			both							
 DM_NET_TRACE	developer	Diagnostics			text			both							
 DM_NICK	developer	Game			text			both							
 DM_NRO	developer	Game			text			both							
@@ -469,6 +478,7 @@ DM_VK_ADPF_SPAN	developer	Diagnostics			text			both
 DM_VK_AFF_ALL	developer	Diagnostics			text			both							
 DM_VK_AFF_AUTO	developer	Graphics			text			both							
 DM_VK_AFF_ENC	developer	Diagnostics			text			both							
+DM_VK_AFF_MID_FIRST	developer	Graphics			text			both							
 DM_VK_AFF_REPLAY	developer	Diagnostics			text			both							
 DM_VK_BANDS	developer	Graphics			text			both							
 DM_VK_BAR_KEEP	developer	Diagnostics			text			both							
@@ -584,6 +594,8 @@ DM_VK_GS_FILL	developer	Graphics			text		1 with Qualcomm's driver, 0 with others
 DM_VK_GS_LINK	developer	Graphics			text			both							
 DM_VK_GS_SPV	internal	Diagnostics			text			both						test harness	
 DM_VK_GUEST_FPCR	developer	Diagnostics			text			both							
+DM_VK_GW_LAZY_IDLE	developer	Graphics			text			both							
+DM_VK_GW_PENDING_OPAQUE_SKIP	developer	Graphics			text			both							
 DM_VK_GW_SORT_KEEP	developer	Graphics			text			both							
 DM_VK_GW_UNCHANGED_SKIP	developer	Graphics			text			both							
 DM_VK_HANG_EXIT	developer	Graphics			text			both							

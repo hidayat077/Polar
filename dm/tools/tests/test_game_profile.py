@@ -262,5 +262,34 @@ class SkipLayers(unittest.TestCase):   # skip_layers (DM_VK_SKIP_FS through the 
         self.assertTrue(all(len(k) == 16 and int(k, 16) >= 0 for k in keys))
 
 
+class QosMap(unittest.TestCase):   # qos_map / qos_edges (hle_thread.c qos_map_init)
+    def header_text(self, rows):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, ID).mkdir()
+            (Path(d, ID) / 'game.tsv').write_text(TSV + rows)
+            r = subprocess.run([sys.executable, str(GAME), 'header', ID, str(Path(d, ID) / 'game.h')], env={**os.environ, 'DM_GAMES_DIR': d}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return (Path(d, ID) / 'game.h').read_text()
+
+    def test_defaults_and_values(self):
+        h = self.header_text('')
+        self.assertIn('#define DM_GAME_QOS_MAP 0', h)
+        self.assertIn('#define DM_GAME_QOS_E1 44', h)
+        self.assertIn('#define DM_GAME_QOS_E2 59', h)
+        h2 = self.header_text('qos_map\ton\nqos_edges\t18,44\n')
+        self.assertIn('#define DM_GAME_QOS_MAP 1', h2)
+        self.assertIn('#define DM_GAME_QOS_E1 18', h2)
+        self.assertIn('#define DM_GAME_QOS_E2 44', h2)
+
+    def test_rejected(self):
+        for rows, msg in (('qos_map\tyes\n', 'qos_map must be on or off'),
+                          ('qos_edges\t44,18\n', 'qos_edges must be e1,e2'),
+                          ('qos_edges\t18,64\n', 'qos_edges must be e1,e2'),
+                          ('qos_edges\t18\n', 'qos_edges must be e1,e2')):
+            rc, out = header(rows)
+            self.assertNotEqual(rc, 0, rows)
+            self.assertIn(msg, out, rows)
+
+
 if __name__ == '__main__':
     unittest.main()

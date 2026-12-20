@@ -25,6 +25,8 @@ shader_versions	v393216
 # ---- Graphics ----
 # main imports Vulkan, not NVN: the host's Vulkan layer (dm/gfx/vk/hle_vk.m). Hagi generates its GX shaders as SPIR-V at run time, and the RomFS has no SPIR-V file,
 # so the NSP script captures them by booting the game on the Mac (vk_capture.tsv lists the keys); vk_shaders.py translates the capture
+# on Android the guest's Vulkan goes straight to the phone's loader/driver (dm/gfx/vk_android/vka_guest.c, DM_GUEST_VULKAN), as Galaxy's: the SPIR-V Hagi generates at run time is the driver's input as it is, so no capture or shader library is built and the shader layer builds what the game lacks while it plays. guest_vulkan <main build>: the launcher and pack_android.py allow that path only for this build
+guest_vulkan	4c4513d976582b4a7a766401a8ea6dbf
 
 # ---- Files ----
 # load order as on Horizon: main, subsdk*, sdk; subsdk1–4 (GLSLC, nn::pcm, NVIDIA's OpenGL and Vulkan drivers) are replaced by the host's Vulkan layer and not loaded
@@ -41,6 +43,12 @@ mem_reserve	0x50000000
 mem_alias	0x20000000
 mem_stack	0x10000000
 app_pool	0xCD500000
+
+# ---- Runtime ----
+# Map guest priorities to host QoS / nice so Hagi's real-time audio/DSP threads (<= 18) keep
+# interactive priority above main/subsdk0 (19..44, nice 0) and background threads (> 44, nice +10).
+qos_map	on
+qos_edges	18,44
 
 # ---- Shader split ----
 shader_note	Super Mario Galaxy 2 has no NVN shaders (its SPIR-V shaders go through the Vulkan layer)

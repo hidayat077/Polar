@@ -14,6 +14,11 @@
 #include "vka_auto.h"
 _Static_assert(VKA_DRV_QCOM == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_DRV_TURNIP == VK_DRIVER_ID_MESA_TURNIP, "vka_auto.h driver IDs");
 
+// Probe-measured: the exported-alias CPU mapping reads much slower than anonymous RAM (WC/uncached on KGSL/Turnip); read by
+// hle_nvn.c (weak hook) to keep NVN command records in cached host RAM instead of placed memory
+static _Atomic int g_fd_alias_slow;
+int vka_cmdmem_cache_want(void) { return atomic_load_explicit(&g_fd_alias_slow, memory_order_acquire); }
+
 // One "[auto] KEY=value because driver_id=N (name)" line for each automatic default by driver this device takes (vka_auto.h), once per run at device creation; a switch
 // that is set (env.txt, the launcher, live control before this point) prints nothing: its value is the player's
 static void auto_log(const vka_auto_in *in, const char *name) {
@@ -389,7 +394,8 @@ static int init_once(void) {
         if (!e || strcmp(e, "0")) V.placed = vka_placed_probe();
     }
     if (!V.placed && x_fd && vka_fd_enabled()) {
-        char why[160]; V.fd_alias = vka_fd_probe(&vk, V.pd, V.dev, &V.memp, V.bda, why, sizeof why);
+        char why[160]; int slow = 0; V.fd_alias = vka_fd_probe_ex(&vk, V.pd, V.dev, &V.memp, V.bda, why, sizeof why, &slow);
+        if (V.fd_alias) atomic_store_explicit(&g_fd_alias_slow, slow, memory_order_release);
         VLOG("exported guest memory alias: %s (%s; DM_VK_FD_ALIAS=0: off)", V.fd_alias ? "on" : "unavailable", why);
     }
     vk.vkGetDeviceQueue(V.dev, V.qf, 0, &V.q);
@@ -495,7 +501,7 @@ static int init_once(void) {
         VLOG("guest placed memory: %s", why);
         if (!V.placed) {
             V.placed_range = V.unmap_reserve = 0;
-            if (x_fd && vka_fd_enabled()) { V.fd_alias = vka_fd_probe(&vk, V.pd, V.dev, &V.memp, V.bda, why, sizeof why); VLOG("exported guest memory alias: %s (%s)", V.fd_alias ? "on" : "unavailable", why); }
+            if (x_fd && vka_fd_enabled()) { int slow = 0; V.fd_alias = vka_fd_probe_ex(&vk, V.pd, V.dev, &V.memp, V.bda, why, sizeof why, &slow); if (V.fd_alias) atomic_store_explicit(&g_fd_alias_slow, slow, memory_order_release); VLOG("exported guest memory alias: %s (%s)", V.fd_alias ? "on" : "unavailable", why); }
         }
     }
     V.upload_type = V.guest_type;

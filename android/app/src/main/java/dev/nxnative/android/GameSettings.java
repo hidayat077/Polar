@@ -238,7 +238,7 @@ final class GameSettings {
         b.addView(Ui.action(a, 0, Tx.s(R.string.game_import_a_library), dump ? Ui.Kind.QUIET : Ui.Kind.TONAL, v -> PackUi.importLibraryPick(a, g, again)), lp);
     }
 
-    /** Game settings › Shaders while playing (Prefs.layerBuild), for a Switch 2 title (the layer serves NVN2 programs only): the page is built again, Play's state changes with it */
+    /** Game settings › Shaders while playing (Prefs.layerBuild), for a title the layer serves (Switch 2 and Switch 1: the host copies NVN2 and Maxwell control sections): the page is built again, Play's state changes with it */
     private static Ui.Setting layerSwitch(MainActivity a, Game g, Runnable again) {
         return new Ui.Setting(a, "🔨", Tx.s(R.string.game_shaders_while_playing), null).toggle(a, Prefs.layerBuild(a, g.titleId), (x, on) -> { Prefs.layerBuild(a, g.titleId, on); again.run(); })
                 .says(Tx.s(R.string.game_shaders_the_game_lacks_are_2), Tx.s(R.string.game_off_a_game_without_a_2));
@@ -435,6 +435,8 @@ final class GameSettings {
             speed.add(track(recRows, Recommend.DRS, new Ui.Setting(a, "📏", Tx.s(R.string.common_dynamic_resolution), v -> drs(a, g, again)).value(drsValue(Prefs.drs(a, id))).chevron(a)));
         if (Profile.hasUePerfCvars(g.packDir != null ? new File(g.packDir) : null))
             speed.add(new Ui.Setting(a, "🚀", Tx.s(R.string.game_ue_perf), v -> uePerf(a, g, again)).value(uePerfLabel(Prefs.uePerf(a, id))).chevron(a));
+        if ("040094B02455C000".equalsIgnoreCase(id))
+            speed.add(new Ui.Setting(a, "🚀", Tx.s(R.string.game_mouse_perf), v -> mousePerf(a, g, again)).value(mousePerfLabel(Prefs.mousePerf(a, id))).chevron(a));
         speed.add(track(recRows, Recommend.DRIVER, new Ui.Setting(a, "🎮", Tx.s(R.string.common_gpu_driver), v -> driver(a, g, again)).value(driverShort(a, id)).chevron(a)));
 
         // ---- Game options: the profile's own switches ----
@@ -499,6 +501,7 @@ final class GameSettings {
         DlcUi.row(a, g, options::add, again);       // DLC: bundled / companion / imported add-ons (DM_AOC_DIR)
         if (LinkPlay.has(id))
             options.add(new Ui.Setting(a, "🔗", Tx.s(R.string.game_link_play), v -> LinkPlay.dialog(a, g, again)).value(LinkPlay.label(a, id)).chevron(a));
+        options.add(new Ui.Setting(a, "📡", Tx.s(R.string.game_lan_play), v -> NetPlay.dialog(a, g, again)).value(NetPlay.label(a, id)).chevron(a));   // LAN play for every game (DM_NETWORK=lan); no lines until chosen here
         options.add(new Ui.Setting(a, "🌐", Tx.s(R.string.game_game_language), v -> language(a, g, again)).value(GameLanguage.label(Prefs.gameLang(a, id), "en-US")).chevron(a));   // not a tester's knob: with the game's options, never folded
         if (prof != null && prof.timeOfDay)   // the one global setting (Prefs.timeOverride → DM_TIME), here for a game whose day/night cycle follows the user clock
             options.add(new Ui.Setting(a, "🕒", Tx.s(R.string.common_time_of_day), v -> TimeOfDay.dialog(a, again)).value(TimeOfDay.label(a)).chevron(a));
@@ -533,7 +536,7 @@ final class GameSettings {
                 .says(Tx.s(R.string.game_fp16_on_turnip_faster), Tx.s(R.string.game_fp16_default_precision)));
         advanced.add(new Ui.Setting(a, "🧵", Tx.s(R.string.game_background_pipelines), null).toggle(a, Prefs.psoAsync(a, id), (b, on) -> Prefs.psoAsync(a, id, on))
                 .says(Tx.s(R.string.game_a_short_pop_in_not), Tx.s(R.string.game_made_when_first_drawn_may)));
-        if (ShaderLibs.layerCovers(id, null)) advanced.add(layerSwitch(a, g, again));   // (a Switch 2 title: the layer serves NVN2 programs only)
+        if (ShaderLibs.layerServes(id)) advanced.add(layerSwitch(a, g, again));   // (a title the layer serves: Switch 2 or Switch 1)
         advanced.add(new Ui.Setting(a, "💾", Tx.s(R.string.game_ram_saver), null).toggle(a, Prefs.ramSaver(a, id), (b, on) -> Prefs.ramSaver(a, id, on))
                 .says(Tx.s(R.string.game_texture_data_in_a_file), Tx.s(R.string.game_texture_data_in_compressed_ram)));
         advanced.add(new Ui.Setting(a, "🪶", "Soft textures", null).toggle(a, Prefs.texSoft(a, id), (b, on) -> Prefs.texSoft(a, id, on))
@@ -926,6 +929,34 @@ final class GameSettings {
         });
         Ui.add(box, rg, 8);
         d[0] = Ui.sheet(a, Tx.s(R.string.game_title_for, Tx.s(R.string.game_ue_perf), g.name), box).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+    }
+
+    private static String mousePerfLabel(int mode) {
+        return mode == 1 ? Tx.s(R.string.game_mouse_perf_balanced) : mode == 2 ? Tx.s(R.string.game_mouse_perf_performance) : Tx.s(R.string.game_mouse_perf_off);
+    }
+
+    private static void mousePerf(MainActivity a, Game g, Runnable done) {
+        String[] labels = {Tx.s(R.string.game_mouse_perf_off), Tx.s(R.string.game_mouse_perf_balanced), Tx.s(R.string.game_mouse_perf_performance)};
+        int cur = Prefs.mousePerf(a, g.titleId);
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        AlertDialog[] d = new AlertDialog[1];
+        box.addView(Ui.small(a, Tx.s(R.string.game_mouse_perf_explain)));
+        android.widget.RadioGroup rg = new android.widget.RadioGroup(a);
+        for (int k = 0; k < labels.length; k++) {
+            android.widget.RadioButton rb = new android.widget.RadioButton(a);
+            rb.setText(labels[k]);
+            rb.setId(k + 1);
+            rg.addView(rb);
+        }
+        rg.check(cur + 1);
+        rg.setOnCheckedChangeListener((x, w) -> {
+            Prefs.mousePerf(a, g.titleId, w - 1);
+            d[0].dismiss();
+            done.run();
+        });
+        Ui.add(box, rg, 8);
+        d[0] = Ui.sheet(a, Tx.s(R.string.game_title_for, Tx.s(R.string.game_mouse_perf), g.name), box).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
     }
 
     /** The pack's scene_res rows (Pack.scenes), empty without a pack or from one that cannot be read */

@@ -16,14 +16,14 @@
 #define PLAT_ANDROID 0
 #define PLAT_MAC TARGET_OS_OSX
 #define PLAT_IOS TARGET_OS_IPHONE
-#elif defined(__ANDROID__) && defined(__aarch64__)
+#elif (defined(__ANDROID__) || defined(__linux__)) && defined(__aarch64__)
 #include <ucontext.h>
 #define PLAT_APPLE 0
 #define PLAT_ANDROID 1
 #define PLAT_MAC 0
 #define PLAT_IOS 0
 #else
-#error "the host runs on Apple platforms or Android arm64"
+#error "the host runs on Apple platforms or Android arm64 (a plain Linux arm64 host takes the Android branch, for the host tests)"
 #endif
 // Apple: every function is a static inline wrapper in plat_apple.h; Android: plat_android.c
 #if PLAT_APPLE

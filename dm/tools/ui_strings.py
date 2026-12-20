@@ -97,7 +97,7 @@ def is_text(lit):
 # The second tier: in the classes that draw the launcher's screens, any literal of three words or more is text for the player (a switch label, a sentence built
 # with append or +, a ternary's branch) unless it sits in a log call, an exception, a comparison or a key. Words.s / Tx.s texts are not literals of the code.
 SENTENCE_CLASSES = ('MainActivity', 'GameSettings', 'SidePanel', 'Overlay', 'TouchControls', 'Ui', 'StepSlider', 'DrsSlider', 'GameUpscaler', 'DlssTune', 'StorageUi', 'SaveUi',
-                    'PackUi', 'Folders', 'CheatsUi', 'Lsfg', 'LinkPlay', 'PadMapUi', 'UsersUi', 'CtrlScreen', 'GpuDriver', 'Ondevice', 'Prefs', 'ReadinessActivity', 'GameActivity',
+                    'PackUi', 'Folders', 'CheatsUi', 'Lsfg', 'LinkPlay', 'NetPlay', 'PadMapUi', 'UsersUi', 'CtrlScreen', 'GpuDriver', 'Ondevice', 'Prefs', 'ReadinessActivity', 'GameActivity',
                     'Updater', 'ReleasePage', 'DriverFetch', 'FrontendLaunch', 'PrepareText', 'Readiness', 'LayerStatus', 'ShaderState', 'BuildCheck', 'Job', 'StorageScan',
                     'ExitNotice', 'ExitWatch', 'Profile', 'Recommend', 'PackService', 'GameCopy', 'FixOffer', 'SelftestActivity', 'TimeOfDay', 'Shortcuts', 'UserPicker', 'TextInput')
 QUIET = re.compile(r'(Native\.\w+\(|Log\.[a-z]\(|Exception\(|Error\(|\.put\w*\(|getString\(|\.equals\(|equalsIgnoreCase\(|startsWith\(|endsWith\(|contains\(|\.has\(|opt\w*\(|gameKey\(|Pattern|\.split\(|\.replace\w*\(|case |indexOf\(|matches\(|System\.|getExtra|putExtra|setAction|Uri\.|File\(|ClipData|\.note\("\[|Json|BuildConfig)')

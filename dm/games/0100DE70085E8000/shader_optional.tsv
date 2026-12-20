@@ -1,0 +1,3 @@
+# key <TAB> which dumps have it: these two compute shaders are in no RomFS file (the light-list build and its clear); a run saved them (DM_NVN_SHDUMP) and they were added to shader_map.tsv, so a split of the dump lacks them
+9192ee80b3cee4ee	saved from a run (nvn_shdump), in no RomFS file
+929fee3b83384eed	saved from a run (nvn_shdump), in no RomFS file

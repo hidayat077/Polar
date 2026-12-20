@@ -162,6 +162,13 @@ def _profile_data(g):
     if et not in ('on', 'off'): sys.exit(f'{g.id}: enc_thread must be on or off: {et}')
     cp = g.get('core_preempt', 'off')   # same-core preemption approximation (hle_thread.c): on / off
     if cp not in ('on', 'off'): sys.exit(f'{g.id}: core_preempt must be on or off: {cp}')
+    qm = g.get('qos_map', 'off')   # Switch priority -> host QoS / nice mapping (hle_thread.c): on / off
+    if qm not in ('on', 'off'): sys.exit(f'{g.id}: qos_map must be on or off: {qm}')
+    qe = g.get('qos_edges', '44,59')   # qos_map priority edges e1,e2 (<=e1 interactive, <=e2 user-initiated, >e2 utility)
+    qem = re.fullmatch(r'(\d+),(\d+)', qe)
+    if not qem or not (0 <= int(qem[1]) <= int(qem[2]) <= 63):
+        sys.exit(f'{g.id}: qos_edges must be e1,e2 with 0 <= e1 <= e2 <= 63: {qe}')
+    qe1, qe2 = int(qem[1]), int(qem[2])
     aba = g.get('alloc_big_align', 'off')   # nn::mem::StandardAllocator::Allocate aligns blocks of 64 KB or more to 64 KB (hle_os.c; Vanillaware's memory pool storage): on / off
     if aba not in ('on', 'off'): sys.exit(f'{g.id}: alloc_big_align must be on or off: {aba}')
     sf = g.get('shared_font', 'bfttf')   # what the shared-font address points at (hle_sdk16.c): bfttf = 8-byte header + TTF, ttf = the TTF alone
@@ -434,6 +441,9 @@ def _profile_data(g):
          f'#define DM_GAME_DISPLAY_VERSIONS {vers}',
          f'#define DM_GAME_PRESENT_DISPLAY {int(pi == "display")}',
          f'#define DM_GAME_CORE_PREEMPT {int(cp == "on")}',
+         f'#define DM_GAME_QOS_MAP {int(qm == "on")}',
+         f'#define DM_GAME_QOS_E1 {qe1}',
+         f'#define DM_GAME_QOS_E2 {qe2}',
          f'#define DM_GAME_ALLOC_BIG_ALIGN {int(aba == "on")}',
          f'#define DM_GAME_FPS_TARGET {int(ft)}',
          f'#define DM_GAME_FPS_HOLD {int(fh == "on")}',
@@ -484,7 +494,7 @@ def _profile_data(g):
     return {
         'g': g, 'q': q, 'src': src, 'mods': mods, 'vers': vers, 'vers_list': vers_list,
         'pi': pi, 'ft': ft, 'fl': fl, 'fh': fh, 'utp': utp, 'ufc': ufc, 'ps': ps, 'p4': p4,
-        'et': et, 'cp': cp, 'aba': aba, 'sf': sf, 'aw': aw, 'pl': pl, 'sko': sko, 'skl': skl,
+        'et': et, 'cp': cp, 'qm': qm, 'qe1': qe1, 'qe2': qe2, 'aba': aba, 'sf': sf, 'aw': aw, 'pl': pl, 'sko': sko, 'skl': skl,
         'rcd': rcd, 'tfu': tfu, 'tdu': tdu, 'tds': tds, 'tsf': tsf, 'rss': rss, 'oqs': oqs,
         'evw': evw, 'arn': arn, 'av1': av1, 'lpp': lpp, 'lic': lic, 'lap': lap, 'vcr': vcr, 'mml': mml,
         'gts': gts, 'rsub': rsub, 'dbr': dbr, 'om': om, 'langs': langs, 'pm': pm,
@@ -530,7 +540,7 @@ def bundle(games, out_dir):
         '    int mem_map_limit;',
         '    uint64_t stdalloc_cap;',
         '    const dm_display_ver_t *display_versions; int ndisplay_versions;',
-        '    int present_display, core_preempt, alloc_big_align, fps_target, fps_hold, fps_limit;',
+        '    int present_display, core_preempt, qos_map, qos_e1, qos_e2, alloc_big_align, fps_target, fps_hold, fps_limit;',
         '    int ue_texture_pool;',
         '    const char *ue_fps_cvar;',
         '    int present_snap, pso_mtl4, enc_thread, shared_font_ttf;',
@@ -580,6 +590,9 @@ def bundle(games, out_dir):
         '#define DM_GAME_STDALLOC_CAP (g_dm_profile->stdalloc_cap)',
         '#define DM_GAME_PRESENT_DISPLAY (g_dm_profile->present_display)',
         '#define DM_GAME_CORE_PREEMPT (g_dm_profile->core_preempt)',
+        '#define DM_GAME_QOS_MAP (g_dm_profile->qos_map)',
+        '#define DM_GAME_QOS_E1 (g_dm_profile->qos_e1)',
+        '#define DM_GAME_QOS_E2 (g_dm_profile->qos_e2)',
         '#define DM_GAME_ALLOC_BIG_ALIGN (g_dm_profile->alloc_big_align)',
         '#define DM_GAME_FPS_TARGET (g_dm_profile->fps_target)',
         '#define DM_GAME_FPS_HOLD (g_dm_profile->fps_hold)',
@@ -688,7 +701,7 @@ def bundle(games, out_dir):
             f'        {q(g.get("game_args", ""))}, {q(g.get("game_env", ""))}, {q(g.get("fastboot_env", ""))}, {q(g.get("devtools", ""))},',
             f'        {int(d["mml"] == "on")}, {int(g.get("stdalloc_cap", "0"), 0):#x}ull,',
             f'        vers_{gid}, {len(d["vers_list"])},',
-            f'        {int(d["pi"] == "display")}, {int(d["cp"] == "on")}, {int(d["aba"] == "on")}, {int(d["ft"])}, {int(d["fh"] == "on")}, {int(d["fl"])},',
+            f'        {int(d["pi"] == "display")}, {int(d["cp"] == "on")}, {int(d["qm"] == "on")}, {d["qe1"]}, {d["qe2"]}, {int(d["aba"] == "on")}, {int(d["ft"])}, {int(d["fh"] == "on")}, {int(d["fl"])},',
             f'        {int(d["utp"])}, {q(d["ufc"])},',
             f'        {int(d["ps"] == "on")}, {int(d["p4"] == "on")}, {int(d["et"] == "on")}, {sf_val},',
             f'        {("simple", "full", "touch").index(d["pl"])}, {int(d["om"] == "console")}, {int(d["pm"] == "boost")},',

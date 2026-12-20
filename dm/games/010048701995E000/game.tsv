@@ -1,0 +1,60 @@
+# Game profile of Luigi's Mansion 2 HD (Switch, base game v0 = 1.0.0), SDK 16.2.4.
+# Format: see dm/games/README.md
+# Next Level Games' engine (the remaster is Tantalus Media's) on NVN (main imports nvnBootstrapLoader, nothing of Vulkan, EGL or OpenGL), Wwise sound, NPLN online.
+# main is a 32-bit ARM program (main.npdm META +0xc bit 0 clear; its dynamic entries are ELF32-sized): `arch 32` has
+# scripts/pack_android.py translate it with arm32_xlate instead of rewriting it, as Ni no Kuni Wrath of the White Witch's
+# profile does. dm/tools/nso_syms.py reads ELF32 and ELF64 dynamic entries. README.md beside this file.
+# The RomFS is the engine's own archive format, revision 1: '<name>.dict' indexes the chunks of '<name>.data' (shader_split.py nlg1_shaders).
+
+# ---- Identity ----
+title_id	010048701995E000
+program_id	010048701995E000
+# 32-bit ARM modules (main.npdm META +0xc bit 0 clear; ELF32 dynamic entries): scripts/pack_android.py translates them
+# with dm/tools/arm32_xlate.c instead of rewriting them with patch_nso.py, and the host runs the result through
+# dm/host/hle_arm32.c (as Ni no Kuni Wrath of the White Witch's profile)
+arch	32
+
+# ---- App ----
+name	Luigi's Mansion 2 HD
+ipa	LuigisMansion2HD.ipa
+app_category	public.app-category.action-games
+
+# ---- Versions ----
+build	v0	1.0.0	main=a71ec0b9ff4f54cb41a5de4cf7472d89	subsdk0=858b30ecef7cb7fb0336e40900df1f69	subsdk1=4377f17bc39385ddc4f8d4edad2eaaa5	sdk=3ba78c255c852d696bbc18c221eb9b31
+package	v0
+shader_versions	v0
+
+# ---- Graphics ----
+# NVN: main imports nvnBootstrapLoader; the sdk holds NintendoSDK_NVN 16.2.4.
+# 985 HSOG stages (491 vertex/pixel pairs, 3 geometry shaders) in materials/material_new.dict, read by shader_split.py.
+shader_groups	/=romfs
+shader_note	Luigi's Mansion 2 HD shaders
+
+# ---- Frame rate ----
+# The game advances by elapsed time: it asks for present interval 2 (30 fps at 60 Hz) but steps by the time that
+# passed, so presenting every display tick runs it at 60 fps at the same speed. Upstream measured the A-1 arrival
+# sequence at 24.00 s at 30 fps and 23.83 s at 60 on this build, and 59.7-60.0 fps outside Gloomy Manor (M4 Pro).
+# DM_PRESENT_INTERVAL=game (env.txt) restores the game's own interval: with no engine limiter row this main's
+# fps cap is not applied (hle_nvn.c fps_present_cap), so a 30 cap alone would still present every tick here.
+present_interval	display
+fps_target	60
+
+# ---- Files ----
+# load order as on Horizon: main, subsdk*, sdk. subsdk0 is GLSLC (main imports glslcCompile, glslcInitialize, glslcSetAllocator,
+# glslcFinalize), subsdk1 is multimedia (main imports 30 movie functions; SDK 16.2.4's NintendoSDK_movie). rtld is replaced by the host.
+modules	main subsdk0 subsdk1 sdk
+romfs_marker	filemap.txt
+# the file types that are big or already compressed (profile_guess.py's rule)
+zip_store	.data:.bnk:.wem:.mp4
+
+# ---- Memory ----
+# guess (profile_guess.py's rule, not measured): the NPDM declares no system resource (META +0x14 = 0), so there is no virtual
+# address memory, and main never imports nn::os::SetMemoryHeapSize: its memory is its own bss (33.2 MB). So the 1 GB block of a
+# game without a heap (256 MB in front + 256 MB alias region + 256 MB stack region + 256 MB heap region), with the hardware pool.
+# With `arch 32` these rows do not size the guest block: hle_svc.c uses the fixed 32-bit layout inside g_guest32_base (arm32.h).
+mem_reserve	0x40000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+# no mem_used: the modules without bss are about 51 MB, under the default 64 MB; whether the rewrite's patch areas take it over is not computed (no build).

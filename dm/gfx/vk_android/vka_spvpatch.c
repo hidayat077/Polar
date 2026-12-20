@@ -3196,17 +3196,29 @@ cleanup:
     return res;
 }
 
+int vka_spv_entry_model(const uint32_t *w, size_t nw) {
+    if (!w || nw < 5 || w[0] != 0x07230203u) return -1;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (n == 0 || (size_t)n > nw - i) return -1;
+        if (op == 15 && n >= 3) return (int)w[i + 1];
+        i += n;
+    }
+    return -1;
+}
+
 // vka_spv_dual_src: rewrite a pixel shader that writes Output variables at Location 0 and Location 1 so output 1 is
 // decorated Location 0, Index 1 for dual-source blending (VK_BLEND_FACTOR_*SRC1*). Keeps annotation section ordering
 // and instruction word counts strictly valid; ID bound is unchanged.
 uint32_t *vka_spv_dual_src(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn) {
-    enum { DecIndex = 32 };
-    if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    enum { DecIndex = 32, DecComponent = 31 };
+    if (!w || nw < 5 || w[0] != 0x07230203u) { if (err && errn) snprintf(err, errn, "not SPIR-V"); return NULL; }
+    if (vka_spv_entry_model(w, nw) != 4) { if (err && errn) err[0] = '\0'; return NULL; }
     uint32_t bound = w[3];
-    uint8_t *is_out = calloc(bound, 1), *has_loc = calloc(bound, 1), *has_idx = calloc(bound, 1);
+    uint8_t *is_out = calloc(bound, 1), *has_loc = calloc(bound, 1), *has_idx = calloc(bound, 1), *has_comp = calloc(bound, 1);
     uint32_t *loc = calloc(bound, 4);
     vec_t o = {0};
-    if (!is_out || !has_loc || !has_idx || !loc) { snprintf(err, errn, "out of memory"); goto fail; }
+    if (!is_out || !has_loc || !has_idx || !has_comp || !loc) { snprintf(err, errn, "out of memory"); goto fail; }
     for (size_t i = 5; i < nw;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         if (!len || i + len > nw) { snprintf(err, errn, "bad instruction at word %zu", i); goto fail; }
@@ -3214,6 +3226,7 @@ uint32_t *vka_spv_dual_src(const uint32_t *w, size_t nw, size_t *out_nw, char *e
         if (op == OpDecorate && len == 4 && w[i + 1] < bound) {
             if (w[i + 2] == DecLocation) { loc[w[i + 1]] = w[i + 3]; has_loc[w[i + 1]] = 1; }
             else if (w[i + 2] == DecIndex) has_idx[w[i + 1]] = 1;
+            else if (w[i + 2] == DecComponent) has_comp[w[i + 1]] = 1;
         } else if (op == OpVariable && len >= 4 && w[i + 3] == SCOutput && w[i + 2] < bound) {
             is_out[w[i + 2]] = 1;
         }
@@ -3232,6 +3245,10 @@ uint32_t *vka_spv_dual_src(const uint32_t *w, size_t nw, size_t *out_nw, char *e
     }
     if (has_idx[out1]) {
         snprintf(err, errn, "output 1 (id %u) already has an Index decoration", out1);
+        goto fail;
+    }
+    if (has_comp[out1]) {
+        snprintf(err, errn, "output 1 (id %u) has a Component decoration", out1);
         goto fail;
     }
     (void)out0;
@@ -3253,11 +3270,11 @@ uint32_t *vka_spv_dual_src(const uint32_t *w, size_t nw, size_t *out_nw, char *e
         i += len;
     }
     if (patched != 1) { snprintf(err, errn, "expected 1 Location 1 decoration on id %u, patched %d", out1, patched); goto fail; }
-    free(is_out); free(has_loc); free(has_idx); free(loc);
+    free(is_out); free(has_loc); free(has_idx); free(has_comp); free(loc);
     *out_nw = o.n;
     return o.w;
 fail:
-    free(is_out); free(has_loc); free(has_idx); free(loc); free(o.w);
+    free(is_out); free(has_loc); free(has_idx); free(has_comp); free(loc); free(o.w);
     return NULL;
 }
 
@@ -3521,4 +3538,548 @@ fail:
     free(dset); free(dbind); free(ptee); free(st_m0); free(rta_elem); free(var_type); free(id_ty);
     free(o.w);
     return NULL;
+}
+
+// vka_spv_fix_member_strides: Hagi emits ArrayStride as OpMemberDecorate on the struct member instead of OpDecorate on the
+// OpTypeArray / OpTypeRuntimeArray. Strict SPIR-V rejects ArrayStride on a structure member (spirv-val: "ArrayStride cannot
+// be applied to structure members"); some drivers accept it and others ignore it. Move each stride onto the array type and
+// strip the invalid member decoration. Pass 0 is an allocation-free scan so valid modules (Hades, Mewgenics) cost only one
+// walk; only a module that actually contains such a member decoration allocates the analysis arrays.
+uint32_t *vka_spv_fix_member_strides(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *moved, uint32_t *stripped, char *err, size_t errn) {
+    if (out_nw) *out_nw = 0;
+    if (moved) *moved = 0;
+    if (stripped) *stripped = 0;
+#define SER(msg) do { if (err && errn) snprintf(err, errn, "%s", msg); } while (0)
+#define SFAIL(msg) do { SER(msg); goto fail; } while (0)
+    if (!w || !out_nw) { SER("null argument"); return NULL; }
+    if (nw < 5) { SER("short SPIR-V header"); return NULL; }
+    if (w[0] != 0x07230203u) { SER("bad SPIR-V magic"); return NULL; }
+    typedef struct { uint32_t id, stride; } deco_t;
+    typedef struct { uint32_t id, count; const uint32_t *members; } struct_t;
+    typedef struct { uint32_t struct_id, member, stride; } mdeco_t;
+    typedef struct { uint32_t id, stride; } add_t;
+    uint32_t *arrays = NULL;
+    deco_t *edecos = NULL;
+    struct_t *structs = NULL;
+    mdeco_t *mdecs = NULL;
+    add_t *adds = NULL;
+    uint32_t *out = NULL;
+    size_t n_member_decs = 0;
+    // Pass 0: validate instruction lengths and count the offending member decorations. No heap allocation here.
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (n == 0 || (size_t)n > nw - i) { SER("malformed SPIR-V instruction"); return NULL; }
+        if (op == 72 && n >= 4 && w[i + 3] == 6) {
+            if (n != 5) { SER("ArrayStride member decoration has wrong length"); return NULL; }
+            n_member_decs++;
+        }
+        i += n;
+    }
+    if (n_member_decs == 0) { if (err && errn) err[0] = '\0'; return NULL; }
+    if (n_member_decs > UINT32_MAX) { SER("too many member decorations"); return NULL; }
+    // Pass 1: count the other records, then allocate arrays sized by the actual counts (never by the header's id bound).
+    size_t n_arrays = 0, n_edecos = 0, n_structs = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op == 28 && n >= 4) n_arrays++;
+        else if (op == 29 && n >= 3) n_arrays++;
+        else if (op == 71 && n >= 3 && w[i + 2] == 6) {
+            if (n != 4) { SER("ArrayStride decoration has wrong length"); goto fail; }
+            n_edecos++;
+        } else if (op == 30 && n >= 2) n_structs++;
+        i += n;
+    }
+    if ((n_arrays && n_arrays > SIZE_MAX / sizeof *arrays) || (n_edecos && n_edecos > SIZE_MAX / sizeof *edecos) ||
+        (n_structs && n_structs > SIZE_MAX / sizeof *structs) || (n_member_decs > SIZE_MAX / sizeof *mdecs) ||
+        (n_member_decs > SIZE_MAX / sizeof *adds)) SFAIL("size overflow");
+    if (n_arrays && !(arrays = malloc(n_arrays * sizeof *arrays))) SFAIL("out of memory");
+    if (n_edecos && !(edecos = malloc(n_edecos * sizeof *edecos))) SFAIL("out of memory");
+    if (n_structs && !(structs = malloc(n_structs * sizeof *structs))) SFAIL("out of memory");
+    if (!(mdecs = malloc(n_member_decs * sizeof *mdecs))) SFAIL("out of memory");
+    if (!(adds = malloc(n_member_decs * sizeof *adds))) SFAIL("out of memory");
+    size_t ia = 0, ie = 0, is = 0, im = 0, insert_at = 0;
+    int have_insert = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op == 28 && n >= 4) arrays[ia++] = w[i + 1];
+        else if (op == 29 && n >= 3) arrays[ia++] = w[i + 1];
+        else if (op == 71 && n >= 3 && w[i + 2] == 6) { edecos[ie].id = w[i + 1]; edecos[ie].stride = w[i + 3]; ie++; }
+        else if (op == 30 && n >= 2) { structs[is].id = w[i + 1]; structs[is].members = w + i + 2; structs[is].count = n - 2; is++; }
+        else if (op == 72 && n == 5 && w[i + 3] == 6) {
+            if (!have_insert) { insert_at = i; have_insert = 1; }
+            mdecs[im].struct_id = w[i + 1]; mdecs[im].member = w[i + 2]; mdecs[im].stride = w[i + 4]; im++;
+        }
+        i += n;
+    }
+    if (ia != n_arrays || ie != n_edecos || is != n_structs || im != n_member_decs || !have_insert) SFAIL("malformed SPIR-V record count");
+    // Resolve each member decoration: its member must be an array/runtime-array type, and shared/existing strides must agree.
+    size_t n_add = 0;
+    for (size_t k = 0; k < n_member_decs; k++) {
+        const mdeco_t *md = &mdecs[k];
+        const struct_t *st = NULL;
+        for (size_t s = 0; s < n_structs; s++) if (structs[s].id == md->struct_id) { st = &structs[s]; break; }
+        if (!st) SFAIL("member decoration on unknown struct");
+        if (md->member >= st->count) SFAIL("member index out of range");
+        uint32_t tid = st->members[md->member];
+        int is_array = 0;
+        for (size_t a = 0; a < n_arrays; a++) if (arrays[a] == tid) { is_array = 1; break; }
+        if (!is_array) SFAIL("ArrayStride on a non-array member");
+        int have_same = 0, conflict = 0;
+        for (size_t e = 0; e < n_edecos; e++) if (edecos[e].id == tid) {
+            if (edecos[e].stride == md->stride) have_same = 1;
+            else conflict = 1;
+        }
+        if (conflict) SFAIL("conflicting ArrayStride on array type");
+        if (have_same) continue;
+        int queued = 0;
+        for (size_t a = 0; a < n_add; a++) if (adds[a].id == tid) {
+            queued = 1;
+            if (adds[a].stride != md->stride) SFAIL("conflicting ArrayStride on shared array type");
+            break;
+        }
+        if (!queued) { adds[n_add].id = tid; adds[n_add].stride = md->stride; n_add++; }
+    }
+    // Pass 2: emit the module with the new OpDecorate instructions at the first member decoration and all offending
+    // member decorations stripped.
+    if (n_member_decs > nw / 5 || n_add > (SIZE_MAX - (nw - 5 * n_member_decs)) / 4) SFAIL("size overflow");
+    size_t new_nw = nw - 5 * n_member_decs + 4 * n_add;
+    if (new_nw > SIZE_MAX / sizeof(uint32_t)) SFAIL("size overflow");
+    if (!(out = malloc(new_nw * sizeof(uint32_t)))) SFAIL("out of memory");
+    memcpy(out, w, 5 * sizeof(uint32_t));
+    size_t o = 5, i = 5;
+    int emitted = 0;
+    while (i < nw) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (i == insert_at && !emitted) {
+            for (size_t k = 0; k < n_add; k++) {
+                out[o++] = (4u << 16) | 71u;
+                out[o++] = adds[k].id;
+                out[o++] = 6u;
+                out[o++] = adds[k].stride;
+            }
+            emitted = 1;
+        }
+        if (op == 72 && n == 5 && w[i + 3] == 6) { i += n; continue; }
+        memcpy(out + o, w + i, (size_t)n * sizeof(uint32_t));
+        o += n;
+        i += n;
+    }
+    if (o != new_nw || (n_add && !emitted)) { free(out); out = NULL; SFAIL("internal size mismatch"); }
+    *out_nw = new_nw;
+    if (moved) *moved = (uint32_t)n_add;
+    if (stripped) *stripped = (uint32_t)n_member_decs;
+    free(arrays); free(edecos); free(structs); free(mdecs); free(adds);
+    return out;
+fail:
+    free(arrays); free(edecos); free(structs); free(mdecs); free(adds); free(out);
+    return NULL;
+#undef SFAIL
+#undef SER
+}
+
+// vka_spv_fix_matrix_layout: Hagi leaves MatrixStride on a PushConstant matrix member without ColMajor/RowMajor, which strict
+// Vulkan SPIR-V rejects. Insert ColMajor (row_major == 0) or RowMajor (row_major != 0) right after each MatrixStride member
+// decoration that lacks both. Pass 0 is allocation-free so modules without MatrixStride (Hades, Mewgenics and most of Galaxy)
+// return immediately. The output is a malloc'd copy; NULL with err empty when nothing needs changing; NULL with err on bad input.
+uint32_t *vka_spv_fix_matrix_layout(const uint32_t *w, size_t nw, int row_major, size_t *out_nw, uint32_t *fixed, char *err, size_t errn) {
+    if (out_nw) *out_nw = 0;
+    if (fixed) *fixed = 0;
+#define ML_ERR(msg) do { if (err && errn) snprintf(err, errn, "%s", msg); } while (0)
+#define ML_FAIL(msg) do { ML_ERR(msg); goto fail; } while (0)
+    if (!w || !out_nw) { ML_ERR("null argument"); return NULL; }
+    if (nw < 5) { ML_ERR("short SPIR-V header"); return NULL; }
+    if (w[0] != 0x07230203u) { ML_ERR("bad SPIR-V magic"); return NULL; }
+    // Pass 0: validate instructions and count MatrixStride member decorations. No heap allocation here.
+    size_t n_mstride = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (n == 0 || (size_t)n > nw - i) { ML_ERR("malformed SPIR-V instruction"); return NULL; }
+        if (op == 72 && n >= 4 && w[i + 3] == 7) {
+            if (n != 5) { ML_ERR("MatrixStride member decoration has wrong length"); return NULL; }
+            n_mstride++;
+        }
+        i += n;
+    }
+    if (n_mstride == 0) { if (err && errn) err[0] = '\0'; return NULL; }
+    // Existing ColMajor/RowMajor check per MatrixStride member, still allocation-free.
+    int any_need = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op == 72 && n == 5 && w[i + 3] == 7) {
+            uint32_t sid = w[i + 1], mid = w[i + 2];
+            int has_col = 0, has_row = 0;
+            for (size_t j = 5; j < nw;) {
+                uint32_t jinst = w[j], jop = jinst & 0xffffu, jn = jinst >> 16;
+                if (jop == 72 && jn >= 4 && w[j + 1] == sid && w[j + 2] == mid) {
+                    if (w[j + 3] == 4) has_row = 1;
+                    else if (w[j + 3] == 5) has_col = 1;
+                }
+                j += jn;
+            }
+            if (has_col && has_row) { ML_ERR("member has both ColMajor and RowMajor"); return NULL; }
+            if (!has_col && !has_row) any_need = 1;
+        }
+        i += n;
+    }
+    if (!any_need) { if (err && errn) err[0] = '\0'; return NULL; }
+    // Analysis: size arrays by actual instruction counts (never the header's id bound).
+    size_t n_structs = 0, n_mats = 0, n_arrs = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op == 30 && n >= 2) n_structs++;
+        else if (op == 24 && n >= 3) n_mats++;
+        else if ((op == 28 && n >= 4) || (op == 29 && n >= 3)) n_arrs++;
+        i += n;
+    }
+    typedef struct { uint32_t id; const uint32_t *members; uint32_t count; } mstruct_t;
+    typedef struct { uint32_t id, elem; } marr_t;
+    typedef struct { uint32_t sid, mid; uint8_t need, first; } mmdeco_t;
+    mstruct_t *structs = NULL;
+    uint32_t *mats = NULL;
+    marr_t *arrs = NULL;
+    mmdeco_t *mdecs = NULL;
+    uint32_t *out = NULL;
+    if ((n_structs && n_structs > SIZE_MAX / sizeof *structs) || (n_mats && n_mats > SIZE_MAX / sizeof *mats) ||
+        (n_arrs && n_arrs > SIZE_MAX / sizeof *arrs) || (n_mstride > SIZE_MAX / sizeof *mdecs)) ML_FAIL("size overflow");
+    if (n_structs && !(structs = malloc(n_structs * sizeof *structs))) ML_FAIL("out of memory");
+    if (n_mats && !(mats = malloc(n_mats * sizeof *mats))) ML_FAIL("out of memory");
+    if (n_arrs && !(arrs = malloc(n_arrs * sizeof *arrs))) ML_FAIL("out of memory");
+    if (!(mdecs = malloc(n_mstride * sizeof *mdecs))) ML_FAIL("out of memory");
+    size_t is = 0, im = 0, ia = 0, imd = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op == 30 && n >= 2) { structs[is].id = w[i + 1]; structs[is].members = w + i + 2; structs[is].count = n - 2; is++; }
+        else if (op == 24 && n >= 3) mats[im++] = w[i + 1];
+        else if (op == 28 && n >= 4) { arrs[ia].id = w[i + 1]; arrs[ia].elem = w[i + 2]; ia++; }
+        else if (op == 29 && n >= 3) { arrs[ia].id = w[i + 1]; arrs[ia].elem = w[i + 2]; ia++; }
+        else if (op == 72 && n == 5 && w[i + 3] == 7) { mdecs[imd].sid = w[i + 1]; mdecs[imd].mid = w[i + 2]; mdecs[imd].need = 0; mdecs[imd].first = 0; imd++; }
+        i += n;
+    }
+    if (is != n_structs || im != n_mats || ia != n_arrs || imd != n_mstride) ML_FAIL("malformed SPIR-V record count");
+    for (size_t k = 0; k < n_mstride; k++) {
+        uint32_t sid = mdecs[k].sid, mid = mdecs[k].mid;
+        int has_col = 0, has_row = 0;
+        for (size_t i = 5; i < nw;) {
+            uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+            if (op == 72 && n >= 4 && w[i + 1] == sid && w[i + 2] == mid) {
+                if (w[i + 3] == 4) has_row = 1;
+                else if (w[i + 3] == 5) has_col = 1;
+            }
+            i += n;
+        }
+        if (has_col && has_row) ML_FAIL("member has both ColMajor and RowMajor");
+        if (has_col || has_row) continue;
+        const mstruct_t *st = NULL;
+        for (size_t s = 0; s < n_structs; s++) if (structs[s].id == sid) { st = &structs[s]; break; }
+        if (!st) ML_FAIL("member decoration on unknown struct");
+        if (mid >= st->count) ML_FAIL("member index out of range");
+        uint32_t tid = st->members[mid];
+        int is_matrix = 0;
+        for (int hop = 0; hop < 32; hop++) {
+            int found_mat = 0;
+            for (size_t m = 0; m < n_mats; m++) if (mats[m] == tid) { found_mat = 1; break; }
+            if (found_mat) { is_matrix = 1; break; }
+            int found_arr = 0;
+            for (size_t a = 0; a < n_arrs; a++) if (arrs[a].id == tid) { tid = arrs[a].elem; found_arr = 1; break; }
+            if (!found_arr) break;
+        }
+        if (!is_matrix) ML_FAIL("MatrixStride on a non-matrix member");
+        mdecs[k].need = 1;
+    }
+    size_t n_fix = 0;
+    for (size_t k = 0; k < n_mstride; k++) {
+        if (!mdecs[k].need) continue;
+        int earlier = 0;
+        for (size_t q = 0; q < k; q++)
+            if (mdecs[q].need && mdecs[q].sid == mdecs[k].sid && mdecs[q].mid == mdecs[k].mid) { earlier = 1; break; }
+        if (!earlier) { mdecs[k].first = 1; n_fix++; }
+    }
+    if (n_fix == 0) {
+        if (err && errn) err[0] = '\0';
+        free(structs); free(mats); free(arrs); free(mdecs);
+        return NULL;
+    }
+    if (n_fix > (SIZE_MAX - nw) / 4) ML_FAIL("size overflow");
+    size_t new_nw = nw + 4 * n_fix;
+    if (new_nw > SIZE_MAX / sizeof(uint32_t)) ML_FAIL("size overflow");
+    if (!(out = malloc(new_nw * sizeof(uint32_t)))) ML_FAIL("out of memory");
+    memcpy(out, w, 5 * sizeof(uint32_t));
+    size_t o = 5, mi = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        memcpy(out + o, w + i, (size_t)n * sizeof(uint32_t));
+        o += n;
+        if (op == 72 && n == 5 && w[i + 3] == 7) {
+            if (mi < n_mstride && mdecs[mi].first) {
+                out[o++] = (4u << 16) | 72u;
+                out[o++] = mdecs[mi].sid;
+                out[o++] = mdecs[mi].mid;
+                out[o++] = row_major ? 4u : 5u;
+            }
+            mi++;
+        }
+        i += n;
+    }
+    if (o != new_nw || mi != n_mstride) ML_FAIL("internal size mismatch");
+    *out_nw = new_nw;
+    if (fixed) *fixed = (uint32_t)n_fix;
+    free(structs); free(mats); free(arrs); free(mdecs);
+    return out;
+fail:
+    free(structs); free(mats); free(arrs); free(mdecs); free(out);
+    return NULL;
+#undef ML_FAIL
+#undef ML_ERR
+}
+
+// vka_spv_nonuniform_ubo_arrays: mark a non-constant descriptor-array index into a uniform-buffer descriptor array as NonUniform.
+// Hagi's skinned vertex shaders index arrays of UBOs (position_matrix[4], normal_matrix[2]) with a per-vertex matrix index derived
+// from a vertex attribute. Without UniformBufferArrayNonUniformIndexing / NonUniform, Vulkan treats the selected descriptor as
+// dynamically uniform per invocation group/subgroup (VUID-RuntimeSpirv-UniformBufferArrayNonUniformIndexing-10134): Adreno's
+// compiler loads one descriptor per wave and stretches every vertex with another bone matrix. Mark the access-chain result and
+// the non-constant first index, add the capabilities and SPV_EXT_descriptor_indexing for older SPIR-V. Pass 0 is allocation-free
+// so modules without descriptor arrays (most boot shaders, Hades, Mewgenics) return immediately.
+typedef struct { uint32_t id, elem; } nu_arr_t;
+typedef struct { uint32_t id, sc, pointee; } nu_ptr_t;
+typedef struct { uint32_t id, ptype, sc; } nu_var_t;
+static int nu_has_u32(const uint32_t *a, size_t n, uint32_t id) {
+    for (size_t i = 0; i < n; i++) if (a[i] == id) return 1;
+    return 0;
+}
+static int nu_is_pretype_op(uint32_t op) {
+    switch (op) {
+    case 17: case 10: case 11: case 14: case 15: case 16: case 331:   // capabilities, extensions, ext inst imports, memory model, entry points, execution modes
+    case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 317: case 330:   // debug: source/name/string/line
+    case 71: case 72: case 73: case 74: case 75: case 332: case 5632: case 5633:   // annotations
+        return 1;
+    default: return 0;
+    }
+}
+static int nu_mark(uint32_t id, uint32_t *to_mark, size_t *n_mark, size_t cap,
+                   const uint32_t *consts, size_t n_consts, const uint32_t *types, size_t n_types,
+                   const nu_var_t *vars, size_t n_vars, const uint32_t *existing, size_t n_existing) {
+    if (!id) return 1;
+    if (nu_has_u32(to_mark, *n_mark, id) || nu_has_u32(existing, n_existing, id)) return 1;
+    if (nu_has_u32(consts, n_consts, id) || nu_has_u32(types, n_types, id)) return 1;
+    for (size_t i = 0; i < n_vars; i++) if (vars[i].id == id) return 1;
+    if (*n_mark >= cap) return 0;
+    to_mark[(*n_mark)++] = id;
+    return 1;
+}
+static int nu_is_nonuniform(uint32_t id, const uint32_t *to_mark, size_t n_mark, const uint32_t *existing, size_t n_existing) {
+    return nu_has_u32(to_mark, n_mark, id) || nu_has_u32(existing, n_existing, id);
+}
+uint32_t *vka_spv_nonuniform_ubo_arrays(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *marked, char *err, size_t errn) {
+    if (out_nw) *out_nw = 0;
+    if (marked) *marked = 0;
+#define NU_ERR(msg) do { if (err && errn) snprintf(err, errn, "%s", msg); } while (0)
+#define NU_FAIL(msg) do { NU_ERR(msg); goto fail; } while (0)
+    if (err && errn) err[0] = '\0';
+    if (!w || !out_nw) { NU_ERR("null argument"); return NULL; }
+    if (nw < 5) { NU_ERR("short SPIR-V header"); return NULL; }
+    if (w[0] != 0x07230203u) { NU_ERR("bad SPIR-V magic"); return NULL; }
+    nu_arr_t *arrs = NULL;
+    nu_ptr_t *ptrs = NULL;
+    nu_var_t *vars = NULL;
+    uint32_t *structs = NULL, *blocks = NULL, *existing_nu = NULL, *consts = NULL, *types = NULL;
+    uint32_t *desc_vars = NULL, *to_mark = NULL, *out = NULL;
+    // Pass 0: validate instruction lengths and count the records Pass 1 needs. Zero heap allocations.
+    size_t n_structs = 0, n_arrs = 0, n_ptrs = 0, n_vars = 0, n_blocks = 0, n_existing_nu = 0, n_consts = 0, n_types = 0, n_access = 0, n_copy = 0;
+    int saw_array = 0, saw_access = 0, has_cap_snu = 0, has_cap_ubo_nu = 0, has_ext_desc = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (n == 0 || (size_t)n > nw - i) { NU_ERR("malformed SPIR-V instruction"); return NULL; }
+        switch (op) {
+        case 17: if (n >= 2) { if (w[i + 1] == 5301u) has_cap_snu = 1; else if (w[i + 1] == 5306u) has_cap_ubo_nu = 1; } break;
+        case 10: if (n == 8 && !memcmp(w + i + 1, "SPV_EXT_descriptor_indexing", 28)) has_ext_desc = 1; break;
+        case 30: if (n >= 2) n_structs++; break;
+        case 28: if (n >= 4) { n_arrs++; saw_array = 1; } break;
+        case 29: if (n >= 3) { n_arrs++; saw_array = 1; } break;
+        case 32: if (n >= 4) n_ptrs++; break;
+        case 59: if (n >= 4) n_vars++; break;
+        case 71: if (n >= 3) { if (w[i + 2] == 2u) n_blocks++; else if (w[i + 2] == 5300u) n_existing_nu++; } break;
+        case 43: case 50: case 46: if (n >= 3) n_consts++; break;
+        case 65: case 66: if (n >= 5) { n_access++; saw_access = 1; } break;
+        case 83: if (n >= 4) n_copy++; break;
+        default: break;
+        }
+        if (op >= 19 && op <= 39 && n >= 2) n_types++;
+        i += n;
+    }
+    if (!saw_array || !saw_access) { if (err && errn) err[0] = '\0'; return NULL; }
+    size_t cap = 0;
+    if (n_access > (SIZE_MAX - n_copy) / 2) NU_FAIL("size overflow");
+    cap = 2 * n_access + n_copy;
+    if ((n_structs && n_structs > SIZE_MAX / sizeof *structs) || (n_arrs && n_arrs > SIZE_MAX / sizeof *arrs) ||
+        (n_ptrs && n_ptrs > SIZE_MAX / sizeof *ptrs) || (n_vars && n_vars > SIZE_MAX / sizeof *vars) ||
+        (n_blocks && n_blocks > SIZE_MAX / sizeof *blocks) || (n_existing_nu && n_existing_nu > SIZE_MAX / sizeof *existing_nu) ||
+        (n_consts && n_consts > SIZE_MAX / sizeof *consts) || (n_types && n_types > SIZE_MAX / sizeof *types) ||
+        (n_vars && n_vars > SIZE_MAX / sizeof *desc_vars) || (cap && cap > SIZE_MAX / sizeof *to_mark)) NU_FAIL("size overflow");
+    if (n_structs && !(structs = malloc(n_structs * sizeof *structs))) NU_FAIL("out of memory");
+    if (n_arrs && !(arrs = malloc(n_arrs * sizeof *arrs))) NU_FAIL("out of memory");
+    if (n_ptrs && !(ptrs = malloc(n_ptrs * sizeof *ptrs))) NU_FAIL("out of memory");
+    if (n_vars && !(vars = malloc(n_vars * sizeof *vars))) NU_FAIL("out of memory");
+    if (n_blocks && !(blocks = malloc(n_blocks * sizeof *blocks))) NU_FAIL("out of memory");
+    if (n_existing_nu && !(existing_nu = malloc(n_existing_nu * sizeof *existing_nu))) NU_FAIL("out of memory");
+    if (n_consts && !(consts = malloc(n_consts * sizeof *consts))) NU_FAIL("out of memory");
+    if (n_types && !(types = malloc(n_types * sizeof *types))) NU_FAIL("out of memory");
+    if (n_vars && !(desc_vars = malloc(n_vars * sizeof *desc_vars))) NU_FAIL("out of memory");
+    if (!(to_mark = malloc(cap * sizeof *to_mark))) NU_FAIL("out of memory");
+    // Pass 1: fill the records.
+    size_t is = 0, ia = 0, ip = 0, iv = 0, ib = 0, ien = 0, ic = 0, it = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        switch (op) {
+        case 30: if (n >= 2) structs[is++] = w[i + 1]; break;
+        case 28: if (n >= 4) { arrs[ia].id = w[i + 1]; arrs[ia].elem = w[i + 2]; ia++; } break;
+        case 29: if (n >= 3) { arrs[ia].id = w[i + 1]; arrs[ia].elem = w[i + 2]; ia++; } break;
+        case 32: if (n >= 4) { ptrs[ip].id = w[i + 1]; ptrs[ip].sc = w[i + 2]; ptrs[ip].pointee = w[i + 3]; ip++; } break;
+        case 59: if (n >= 4) { vars[iv].id = w[i + 2]; vars[iv].ptype = w[i + 1]; vars[iv].sc = w[i + 3]; iv++; } break;
+        case 71: if (n >= 3) { if (w[i + 2] == 2u) blocks[ib++] = w[i + 1]; else if (w[i + 2] == 5300u) existing_nu[ien++] = w[i + 1]; } break;
+        case 43: case 50: case 46: if (n >= 3) consts[ic++] = w[i + 2]; break;
+        default: break;
+        }
+        if (op >= 19 && op <= 39 && n >= 2) types[it++] = w[i + 1];
+        i += n;
+    }
+    if (is != n_structs || ia != n_arrs || ip != n_ptrs || iv != n_vars || ib != n_blocks || ien != n_existing_nu || ic != n_consts || it != n_types)
+        NU_FAIL("malformed SPIR-V record count");
+    // Uniform variables whose pointee is an array (or array chain) ending in a Block struct: UBO descriptor arrays.
+    size_t n_desc = 0;
+    for (size_t v = 0; v < n_vars; v++) {
+        if (vars[v].sc != 2) continue;   // Uniform
+        const nu_ptr_t *pt = NULL;
+        for (size_t p = 0; p < n_ptrs; p++) if (ptrs[p].id == vars[v].ptype) { pt = &ptrs[p]; break; }
+        if (!pt || pt->sc != 2) continue;
+        uint32_t t = pt->pointee;
+        int saw_arr = 0;
+        for (int hop = 0; hop < 32; hop++) {
+            const nu_arr_t *ar = NULL;
+            for (size_t a = 0; a < n_arrs; a++) if (arrs[a].id == t) { ar = &arrs[a]; break; }
+            if (!ar) break;
+            saw_arr = 1;
+            t = ar->elem;
+        }
+        if (!saw_arr) continue;
+        if (nu_has_u32(structs, n_structs, t) && nu_has_u32(blocks, n_blocks, t)) desc_vars[n_desc++] = vars[v].id;
+    }
+    size_t n_mark = 0, found_dynamic = 0;
+    uint32_t bound = w[3];
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if ((op == 65 || op == 66) && n >= 5) {
+            uint32_t res_id = w[i + 2], base_id = w[i + 3], first_idx = w[i + 4];
+            if (nu_has_u32(desc_vars, n_desc, base_id) && !nu_has_u32(consts, n_consts, first_idx)) {
+                if (!res_id || res_id >= bound || !first_idx || first_idx >= bound) NU_FAIL("invalid id in access chain");
+                if (!nu_mark(res_id, to_mark, &n_mark, cap, consts, n_consts, types, n_types, vars, n_vars, existing_nu, n_existing_nu)) NU_FAIL("too many ids to mark");
+                if (!nu_mark(first_idx, to_mark, &n_mark, cap, consts, n_consts, types, n_types, vars, n_vars, existing_nu, n_existing_nu)) NU_FAIL("too many ids to mark");
+                found_dynamic++;
+            }
+        }
+        i += n;
+    }
+    if (found_dynamic == 0) { if (err && errn) err[0] = '\0'; goto none; }
+    // Propagate NonUniform through OpCopyObject and chained access chains derived from a marked pointer.
+    for (size_t guard = 0; guard <= cap; guard++) {
+        int changed = 0;
+        for (size_t i = 5; i < nw;) {
+            uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+            if (op == 83 && n >= 4) {   // OpCopyObject
+                uint32_t res = w[i + 2], src = w[i + 3];
+                if (nu_is_nonuniform(src, to_mark, n_mark, existing_nu, n_existing_nu)) {
+                    if (!res || res >= bound) NU_FAIL("invalid id in copy object");
+                    size_t before = n_mark;
+                    if (!nu_mark(res, to_mark, &n_mark, cap, consts, n_consts, types, n_types, vars, n_vars, existing_nu, n_existing_nu)) NU_FAIL("too many ids to mark");
+                    if (n_mark != before) changed = 1;
+                }
+            } else if ((op == 65 || op == 66) && n >= 5) {
+                uint32_t res = w[i + 2], base = w[i + 3];
+                if (nu_is_nonuniform(base, to_mark, n_mark, existing_nu, n_existing_nu)) {
+                    if (!res || res >= bound) NU_FAIL("invalid id in access chain");
+                    size_t before = n_mark;
+                    if (!nu_mark(res, to_mark, &n_mark, cap, consts, n_consts, types, n_types, vars, n_vars, existing_nu, n_existing_nu)) NU_FAIL("too many ids to mark");
+                    if (n_mark != before) changed = 1;
+                }
+            }
+            i += n;
+        }
+        if (!changed) break;
+    }
+    int need_cap_snu = !has_cap_snu, need_cap_ubo_nu = !has_cap_ubo_nu;
+    int need_ext = (w[1] < 0x00010500u) && !has_ext_desc;
+    if (n_mark == 0 && !need_cap_snu && !need_cap_ubo_nu && !need_ext) { if (err && errn) err[0] = '\0'; goto none; }
+    // Pass 2: emit with capabilities after the last OpCapability, the extension after the last OpExtension, and
+    // decorations before the first type/constant/global/function instruction.
+    size_t add = 0;
+    if (need_cap_snu) add += 2;
+    if (need_cap_ubo_nu) add += 2;
+    if (need_ext) add += 8;
+    if (n_mark > (SIZE_MAX - add) / 3) NU_FAIL("size overflow");
+    add += 3 * n_mark;
+    if (add > SIZE_MAX - nw) NU_FAIL("size overflow");
+    size_t new_nw = nw + add;
+    if (new_nw > SIZE_MAX / sizeof(uint32_t)) NU_FAIL("size overflow");
+    if (!(out = malloc(new_nw * sizeof(uint32_t)))) NU_FAIL("out of memory");
+    size_t caps_end = 5, ext_end, annot_insert = nw;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op != 17) break;
+        i += n; caps_end = i;
+    }
+    ext_end = caps_end;
+    for (size_t i = caps_end; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (op != 10) break;
+        i += n; ext_end = i;
+    }
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], op = inst & 0xffffu, n = inst >> 16;
+        if (!nu_is_pretype_op(op)) { annot_insert = i; break; }
+        i += n;
+    }
+    memcpy(out, w, 5 * sizeof(uint32_t));
+    size_t o = 5;
+    int emitted_caps = 0, emitted_ext = 0, emitted_annot = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t inst = w[i], n = inst >> 16;
+        if (i == caps_end && !emitted_caps) {
+            if (need_cap_snu) { out[o++] = (2u << 16) | 17u; out[o++] = 5301u; }
+            if (need_cap_ubo_nu) { out[o++] = (2u << 16) | 17u; out[o++] = 5306u; }
+            emitted_caps = 1;
+        }
+        if (i == ext_end && !emitted_ext) {
+            if (need_ext) { uint32_t x[8] = {(8u << 16) | 10u}; memcpy(x + 1, "SPV_EXT_descriptor_indexing", 28); memcpy(out + o, x, sizeof x); o += 8; }
+            emitted_ext = 1;
+        }
+        if (i == annot_insert && !emitted_annot) {
+            for (size_t k = 0; k < n_mark; k++) { out[o++] = (3u << 16) | 71u; out[o++] = to_mark[k]; out[o++] = 5300u; }
+            emitted_annot = 1;
+        }
+        memcpy(out + o, w + i, (size_t)n * sizeof(uint32_t));
+        o += n;
+        i += n;
+    }
+    if (!emitted_caps) {
+        if (need_cap_snu) { out[o++] = (2u << 16) | 17u; out[o++] = 5301u; }
+        if (need_cap_ubo_nu) { out[o++] = (2u << 16) | 17u; out[o++] = 5306u; }
+    }
+    if (!emitted_ext) {
+        if (need_ext) { uint32_t x[8] = {(8u << 16) | 10u}; memcpy(x + 1, "SPV_EXT_descriptor_indexing", 28); memcpy(out + o, x, sizeof x); o += 8; }
+    }
+    if (!emitted_annot) {
+        for (size_t k = 0; k < n_mark; k++) { out[o++] = (3u << 16) | 71u; out[o++] = to_mark[k]; out[o++] = 5300u; }
+    }
+    if (o != new_nw) NU_FAIL("internal size mismatch");
+    *out_nw = new_nw;
+    if (marked) *marked = (uint32_t)n_mark;
+    free(arrs); free(ptrs); free(vars); free(structs); free(blocks); free(existing_nu); free(consts); free(types); free(desc_vars); free(to_mark);
+    return out;
+none:
+    free(arrs); free(ptrs); free(vars); free(structs); free(blocks); free(existing_nu); free(consts); free(types); free(desc_vars); free(to_mark);
+    return NULL;
+fail:
+    free(arrs); free(ptrs); free(vars); free(structs); free(blocks); free(existing_nu); free(consts); free(types); free(desc_vars); free(to_mark); free(out);
+    return NULL;
+#undef NU_FAIL
+#undef NU_ERR
 }

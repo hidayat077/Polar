@@ -136,6 +136,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_tbuf_budget
 	$(B)/t_android_tbuf_hash
 	$(B)/t_android_gw_opt
+	$(B)/t_nvn_dirty_sgen
 	$(B)/t_android_unplace_q
 	$(B)/t_android_prepass
 	$(B)/t_android_tlsig
@@ -148,6 +149,11 @@ run: $(B)/t_pack_modules
 run: $(B)/t_game_args
 run: $(B)/t_symbols
 run: $(B)/t_server_environment
+run: $(B)/t_arm32_xlate $(B)/arm32_xlate
+$(B)/arm32_xlate: ../../tools/arm32_xlate.c ../arm32.h | $(B)
+	$(CLANG) -O2 -Wall -Werror -Wno-unused-function -I.. -o $@ ../../tools/arm32_xlate.c
+$(B)/t_arm32_xlate: t_arm32_xlate.c ../arm32_entry.S ../arm32.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. -o $@ t_arm32_xlate.c ../arm32_entry.S
 $(B)/t_server_environment: t_server_environment.c ../hle_offline.c ../hle_net.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_server_environment.c
 .PHONY: server-environment
@@ -484,7 +490,7 @@ coverage:
 	LLVM_PROFILE_FILE="$(call cov_profile,$(B)/cov)" $(MAKE) -i B=$(B)/cov SAN="$(COV_FLAGS)" run
 	@$(call cov_export,$(B)/cov)
 # The Android host's pure parts (dm/host/android): resampler, channel map, SPS size, MediaCodec picture layouts; gamepad / touch / sensor mapping
-run: $(B)/t_android_av $(B)/t_android_input $(B)/t_android_shlib $(B)/t_android_spvpatch $(B)/t_android_imgmem $(B)/t_android_zshare $(B)/t_android_famshare $(B)/t_android_texlimit $(B)/t_android_texcontent $(B)/t_android_tstick $(B)/t_android_lowram $(B)/t_android_livemap $(B)/t_android_smap $(B)/t_android_mapbudget $(B)/t_android_rsslog $(B)/t_android_psogate $(B)/t_android_hangparts $(B)/t_android_wbfollow $(B)/t_android_pckeep $(B)/t_android_pwlist $(B)/t_android_fmtlist $(B)/t_android_place $(B)/t_android_hot $(B)/t_android_regcache $(B)/t_android_ovl $(B)/t_android_pace $(B)/t_lse_unaligned $(B)/t_android_skipwarn $(B)/t_android_gmem $(B)/t_android_fpenv $(B)/t_android_soft $(B)/t_android_qsched $(B)/t_android_poolslot $(B)/t_android_tbuf_budget $(B)/t_android_tbuf_hash $(B)/t_android_gw_opt $(B)/t_android_unplace_q $(B)/t_android_prepass $(B)/t_android_tlsig $(B)/t_android_texown $(B)/t_android_gbar $(B)/t_android_memu $(B)/t_android_auto $(B)/t_android_eds $(B)/t_android_gpl_cache $(B)/t_android_aff $(B)/t_android_layerreq $(B)/t_android_driverpath $(B)/t_android_placefail
+run: $(B)/t_android_av $(B)/t_android_input $(B)/t_android_shlib $(B)/t_android_spvpatch $(B)/t_android_imgmem $(B)/t_android_zshare $(B)/t_android_famshare $(B)/t_android_texlimit $(B)/t_android_texcontent $(B)/t_android_tstick $(B)/t_android_lowram $(B)/t_android_livemap $(B)/t_android_smap $(B)/t_android_mapbudget $(B)/t_android_rsslog $(B)/t_android_psogate $(B)/t_android_hangparts $(B)/t_android_wbfollow $(B)/t_android_pckeep $(B)/t_android_pwlist $(B)/t_android_fmtlist $(B)/t_android_place $(B)/t_android_hot $(B)/t_android_regcache $(B)/t_android_ovl $(B)/t_android_pace $(B)/t_lse_unaligned $(B)/t_android_skipwarn $(B)/t_android_gmem $(B)/t_android_fpenv $(B)/t_android_soft $(B)/t_android_qsched $(B)/t_android_poolslot $(B)/t_android_tbuf_budget $(B)/t_android_tbuf_hash $(B)/t_android_gw_opt $(B)/t_nvn_dirty_sgen $(B)/t_android_unplace_q $(B)/t_android_prepass $(B)/t_android_tlsig $(B)/t_android_texown $(B)/t_android_gbar $(B)/t_android_memu $(B)/t_android_auto $(B)/t_android_eds $(B)/t_android_gpl_cache $(B)/t_android_aff $(B)/t_android_layerreq $(B)/t_android_driverpath $(B)/t_android_placefail
 $(B)/t_android_av: t_android_av.c ../android/av_android.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. $(WEAK_HOST) -o $@ t_android_av.c
 $(B)/t_android_input: t_android_input.c ../android/input_map.c ../android/input_map.h ../../gfx/vk_android/vka_present_fit.h ../motion_fusion.h ../dm_input.h | $(B)
@@ -646,6 +652,10 @@ $(B)/t_android_tbuf_hash: t_android_tbuf_hash.c $(VKA)/vka_tbuf_hash.h | $(B)
 # The gw re-upload scan's range coalescing and unchanged-skip decision (dm/gfx/vk_android/vka_gw_opt.h; vka_tex.c)
 $(B)/t_android_gw_opt: t_android_gw_opt.c $(VKA)/vka_gw_opt.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_gw_opt.c
+# The dirty-page tracker's 64 KiB (16-page) generation summary sgen[] (dm/gfx/nvn/nvn_dirty.c):
+# block-skipping equivalence against a per-page scan across partial blocks, GEN_UNPROT and re-registration
+$(B)/t_nvn_dirty_sgen: t_nvn_dirty_sgen.c ../../gfx/nvn/nvn_dirty.c ../../gfx/nvn/nvn_dirty.h memory_profile/game_profile.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -Imemory_profile -I.. -o $@ t_nvn_dirty_sgen.c -lpthread
 # The async give-back queue (dm/gfx/vk_android/vka_unplace_q.h; vka_mem.c DM_VK_UNPLACE_ASYNC): FIFO, byte accounting, caps/backpressure
 $(B)/t_android_unplace_q: t_android_unplace_q.c $(VKA)/vka_unplace_q.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_unplace_q.c
@@ -673,17 +683,34 @@ $(B)/t_android_spvpatch: t_android_spvpatch.c $(VKA)/vka_spvpatch.c $(VKA)/vka_s
 COOP_DIR ?= ../../third_party/pokopia-coop
 COOP_TEST_SRC = $(addprefix $(COOP_DIR)/coop_,ldn.c vnet.c mpnet.c plat.c auth.c disc.c)
 COOP_TEST_LIBS = $(if $(filter Darwin,$(shell uname -s)),-ldns_sd,)
-$(B)/t_net_eventfd: t_net_eventfd.c ../hle_net.c ../hle_coop.h ../hle.h ../dm.h $(GAME_H) | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_net_eventfd.c
-$(B)/t_net_loopback: t_net_loopback.c ../hle_net.c ../hle_offline.c ../hle_coop.h ../hle.h ../dm.h $(GAME_H) | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_net_loopback.c -lpthread
+NET_SRC = ../hle_net.c ../hle_net.h ../hle_net_backend.c ../hle_net_resolve.c ../net_socket.h ../hle_coop.h ../hle.h ../dm.h $(GAME_H)
+$(B)/t_net_eventfd: t_net_eventfd.c $(NET_SRC) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_net_eventfd.c ../hle_net_backend.c ../hle_net_resolve.c -lpthread
+$(B)/t_net_loopback: t_net_loopback.c ../hle_offline.c $(NET_SRC) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_net_loopback.c ../hle_net_backend.c ../hle_net_resolve.c -lpthread
 $(B)/t_net_coop: t_net_coop.c ../hle_net.c ../hle_offline.c ../hle_coop.c ../hle_coop.h ../hle.h ../dm.h $(GAME_H) $(COOP_TEST_SRC) | $(B)
-	$(CLANG) -O1 -g -Wall -Wno-unused-function -DNX_COOP_VENDOR=1 -I.. $(GINC) -I$(COOP_DIR) -o $@ t_net_coop.c $(COOP_TEST_SRC) $(COOP_TEST_LIBS)
-.PHONY: net-eventfd net-loopback net-coop
+	$(CLANG) -O1 -g -Wall -Wno-unused-function -DNX_COOP_VENDOR=1 -I.. $(GINC) -I$(COOP_DIR) -o $@ t_net_coop.c ../hle_net_backend.c ../hle_net_resolve.c $(COOP_TEST_SRC) $(COOP_TEST_LIBS)
+# Network mode (DM_NETWORK=lan / online): the guest's sockets on real loopback host sockets (t_net), and nn::ldn over the ldn_mitm transport (t_ldn).
+# These need a Linux/Android arm64 host (plat.h): CI cross-compiles them for aarch64 and runs them under qemu (CLANG/QEMU below); the default run does not include them.
+$(B)/t_net: t_net.c $(NET_SRC) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_net.c ../hle_net_backend.c ../hle_net_resolve.c -lpthread
+$(B)/t_ldn: t_ldn.c ../hle_ldn.c ../hle_coop.h ../net_socket.h ../hle.h ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_ldn.c -lpthread
+$(B)/t_lan_discovery: t_lan_discovery.c ../lan_discovery.c ../dm_lan_peers.h ../net_socket.h ../hle.h ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_lan_discovery.c -lpthread
+QEMU ?=
+.PHONY: net-eventfd net-loopback net-coop run-net
 net-eventfd: $(B)/t_net_eventfd
 	$(B)/t_net_eventfd
 net-loopback: $(B)/t_net_loopback
 	$(B)/t_net_loopback
+run-net: $(B)/t_net_loopback $(B)/t_net_eventfd $(B)/t_net $(B)/t_ldn $(B)/t_lan_discovery
+	$(QEMU) $(B)/t_net_loopback
+	$(QEMU) $(B)/t_net_eventfd
+	$(QEMU) $(B)/t_net
+	$(QEMU) $(B)/t_net --online
+	$(QEMU) $(B)/t_ldn
+	$(QEMU) $(B)/t_lan_discovery
 net-coop: $(B)/t_net_coop
 	$(B)/t_net_coop unset
 	$(B)/t_net_coop off

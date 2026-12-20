@@ -487,6 +487,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Check:** `dm/tools/tests/test_ue_build_memory.py`.
 - **Found on:** [FINAL FANTASY RESONANCE](../../dm/games/0100606026F12000/README.md): peak 810 MB and 8 s instead of 15.7 GB and 40 s, with the package and the three tables byte for byte the same (measured on the Android port).
 
+### Unreal texture file caches in the split
+
+- **Symptom:** a phone's shader split is killed with no `[RED]` line and comes back to the same count every time: the card says `Interrupted at Finding the shaders … Tap Resume to go on`, and the split log shows `resuming the split: N file(s) already scanned` and then nothing. Resume does not get past N.
+- **Cause:** a UE3 texture file cache (`.tfc`) starts with the package tag, so `shader_split.py` read it whole and decoded its chunks like a package (`ue3_body`) before scanning it: Outlast 2's `Lighting.tfc` is 1.06 GB and peaked at 3.2 GB of resident memory, finding no shaders (`Textures.tfc`, 168 MB, peaked at 664 MB). On a phone the process is ended for memory, the file in hand is never recorded in the split's kept scan (ScanCache), and every Resume scans it again and is ended again.
+- **Fix:** `shader_split.py` skips a file that starts with the UE3 tag and is named `.tfc`, with a line saying which file and how big it was: a texture file cache holds texture mips, not shader code.
+- **Found on:** [Outlast 2](../../dm/games/0100DE70085E8000/README.md).
+
 ### A decoded Unreal archive larger than the device's memory
 
 - **Symptom:** a phone's UE shader decode dies while building a game's shader archives, with no error naming a file.
@@ -2018,6 +2025,23 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** `vk_android_spv.query_image_loads` repairs a load at the sampled-image type from a pointer to its image type when every use is an `OpImage`: the load takes the image type and the `OpImage` becomes `OpCopyObject` (the query then reads the image directly), as `buffer_textures_split` does for buffer dim. Other uses are left. **Open:** the translator codegen still emits it; a fix there is a chain change of its own.
 - **Check:** `dm/gfx/tests/test_vk_query_image_loads.py` (the repaired module validates; other uses untouched) and a probe build of the game below (its three dispatched keys build, `--check` clean).
 - **Found on:** [Persona 3 Reload](../../dm/games/040091C0232EE000/README.md): 21 compute shaders (3 of them dispatched in its first Android run, from frame 4).
+
+### A geometry shader's ViewportIndex output has no capability (Android)
+
+- **Symptom:** the Vulkan library build fails geometry shaders with `spirv-val failed`: `error: line N: Operand 3 of Decorate requires one of these capabilities: MultiViewport ShaderViewportIndex ShaderViewportIndexLayerEXT MeshShadingNV MeshShadingEXT`; they stay out of the library and their draws are skipped ([A library with failed shaders passed as finished (Android)](#a-library-with-failed-shaders-passed-as-finished-android)), and with `DMSH_VK_REQUIRE_ALL` no library is written at all.
+- **Cause:** NVN's viewport index output (`a[0x068]`) becomes `OpDecorate %v BuiltIn ViewportIndex` (10) in the geometry shader. The SPIR-V codegen adds `ShaderViewportIndexLayerEXT` only for the vertex and tessellation stages (`SpirvGenerator.cs`), and never `MultiViewport`, so in a geometry shader the builtin has no capability that permits it. Vulkan requires one of the capabilities above.
+- **Fix:** `vk_android_spv.private_viewport_index` turns that Output variable into a Private variable of the same type (its decorations are dropped, its access chains point into the Private twin), as `private_viewport_mask` does for `ViewportMaskNV`. The replay draws with one viewport (`vka_pso.c` `viewportCount = 1`), so the index routes a primitive nowhere: the primitive draws as with index 0, where an index the one viewport does not have could discard it. Vulkan chain `bf72d6cee886`; ABI unchanged.
+- **Check:** `dm/tools/tests/test_vk_android_abi.py` (`test_viewport_index_private`), and a full build of the game below: 10,062 of 10,062 shaders, 11,463 modules, every one valid for `spirv-val --target-env vulkan1.3`.
+- **Limits:** not run on the phone. Multi-viewport fanout is not implemented (the index is dropped, not routed), and the rewrite refuses a use of the variable other than a load, store or access chain.
+- **Found on:** [Outlast 2](../../dm/games/0100DE70085E8000/README.md): 94 of its 96 geometry shaders.
+
+### A missing light-culling compute shader blacks out the scene (Android)
+
+- **Symptom:** a 3D scene draws almost entirely black, with only a small light source and the HUD visible (the screenshot is 99.97 % pure black; the few other pixels are a faint cone, max 6 of 255); no NaN lines and no other `[RED]` shader line, just `compute shader … missing: its dispatch is skipped until the shader layer has it` for two keys.
+- **Cause:** two compute shaders the game dispatches at run time were in no split file, so their dispatches were skipped. Saved from a run (`DM_NVN_SHDUMP`) and translated, they are the light-list build: `929fee3b83384eed` reads a `vec4[4096]` light table from `c3`, makes 32×32 tiles from `WorkGroupID * 32 + LocalInvocationID`, fetches a per-tile table, compares the lights' parameters and appends with `OpAtomicIAdd` to an `R32Uint` storage image; `9192ee80b3cee4ee` clears that list's buffer (24 entries per workgroup). Without them the lighting pass reads an empty or stale light list, so only the light sources another path draws stay visible. The 2048×2048 all-zero texture the earlier investigation followed is not the cause: `DM_VK_NANSCAN_NZ=2850` from frame 0 logged no pass for it, and `DM_VK_TEX_STATS` shows it zero in every frame.
+- **Fix:** add the run-time dump to the profile's tables (`DM_NVN_SHDUMP_DIR`; two `shader_map.tsv` rows with `/nvn_shdump/` sources in `cs_other.bin`, 2 rows in `shader_facts.tsv`) and rebuild the library: 10,064 shaders, 11,465 modules, every one valid for `spirv-val --target-env vulkan1.3`. The profile's inputs move (Outlast 2: `106b5a7f7b4a` → `b975b318b6de`), so the APK carrying the tables must be built again as well; a pack library of the older inputs is refused by the launcher ([A library with failed shaders passed as finished (Android)](#a-library-with-failed-shaders-passed-as-finished-android) has the inputs check in `Pack.libraryProblem`). No RomFS split can find them, so the profile's [`shader_optional.tsv`](../../dm/games/0100DE70085E8000/shader_optional.tsv) names the two keys: an on-device Prepare's split is then accepted as the profile's, and its targeted scan is taken too.
+- **Check:** the library build with `DMSH_VK_REQUIRE_ALL=1` (10,064 of 10,064); on the phone the dark scene of the game below now draws its night scene (moon, cliffs, trees, fog) instead of a black frame.
+- **Found on:** [Outlast 2](../../dm/games/0100DE70085E8000/README.md).
 
 ### Bindless image atomics load their handle from memory (Android)
 

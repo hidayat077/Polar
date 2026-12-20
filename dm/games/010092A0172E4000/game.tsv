@@ -1,5 +1,5 @@
 # It Takes Two: Hazelight Studios, Unreal Engine 4 (AngelScript gameplay scripts, 5,655 .as files in RomFS), SDK 13.3.5, NVN, Wwise, the SDK's movie module (subsdk0);
-# update 1.0.3 (v196608). Started from the NSP script's provisional profile (dm/games/profile_guess.py); played on the Mac to the first level (README.md).
+# updates 1.0.3 (v196608) and 1.0.5 (v327680), the dump this profile was adjusted to (base package v327680 read in place from the user's .nup: main c33bba0d..., the same subsdk0 and sdk build IDs and SDK 13.3.5 as 1.0.3). Started from the NSP script's provisional profile (dm/games/profile_guess.py); played on the Mac to the first level (README.md).
 
 # ---- Identity ----
 title_id	010092A0172E4000
@@ -12,8 +12,10 @@ app_category	public.app-category.games
 
 # ---- Versions ----
 build	v196608	1.0.3	main=104db32fd10e753898d3957264a24c08	subsdk0=d0f13015e5badf2243d60a2bc9b978dd	sdk=3644a6760469451cabc99f00c540acc2
-package	v196608
-shader_versions	v196608
+build	v327680	1.0.5	main=c33bba0dd553dc5ccce667f61d9856c0	subsdk0=d0f13015e5badf2243d60a2bc9b978dd	sdk=3644a6760469451cabc99f00c540acc2
+package	v327680
+# the shader tables (shader_map.tsv and companions) are this version's, generated from the 1.0.5 dump above with shader_split.py (32,102 shaders)
+shader_versions	v327680
 
 # ---- Files ----
 # every module main imports from

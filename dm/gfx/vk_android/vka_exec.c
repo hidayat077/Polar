@@ -17,17 +17,36 @@
 #include <stdlib.h>
 #include <string.h>
 #include "vka_tstick.h"
+#include "vka_tbdr_ckpt.h"
 
 typedef struct { uint64_t serial; p_set_rt rt; int has_rt; p_scissor sc; int has_sc; int64_t copy_stride, copy_img_stride; int rc_skip; vka_dstate d; } qstate;   // what a queue keeps between submissions (d: the draw state, vka_draw.c)
 static qstate S;
 enum { NQS = 8 };
 static qstate g_qs[NQS]; static int g_nqs;
-enum { NSLOT = 8 };
+enum { NSLOT = VKA_NSLOT };
 enum { NCHUNK = 32 };
 static struct { VkCommandBuffer cb; uint64_t fence; VkCommandBuffer x[NCHUNK]; VkFence vf; int vf_on; } g_slot[NSLOT];   // vf: set when its commit had no timeline signal (vf_on)   // x: the command buffers a submission goes on in once it hands its first part to the queue (chunk)
 static unsigned g_slot_i;
 static int g_tbdr_disc_on = 1, g_tbdr_store_dc_on = 1, g_tbdr_store_none_on = 1;   // tbdr_pass_scan's switches, latched once a submission (vka_rp_sub_begin)
 static const uint8_t *g_tbdr_p;   // the draw record being replayed, for a pass its draw begins (vka_exec_tbdr_scan); NULL outside vka_draw
+static uint64_t g_tbdr_scans, g_tbdr_ops, g_tbdr_ns;   // Batch 8B: cumulative tbdr_pass_scan calls, opcodes scanned and time
+static uint64_t g_tbdr_hits, g_tbdr_placed;   // Batch 8C: calls satisfied by the suffix checkpoint cache, calls whose record p is in a placed segment
+// Batch 8C: submission-scoped direct-mapped suffix checkpoint cache (tbdr_pass_scan). Generation-tagged so a new submission
+// costs one increment instead of a 24 KiB memset; a wrapped generation clears the table once.
+enum { TBDR_CACHE_N = 512 };
+typedef struct {
+    const uint8_t *p;
+    uint64_t rt_sig, st_sig;
+    uint64_t max_draws_in;
+    vka_pass_hints out;
+    uint32_t gen;
+} tbdr_cache_ent;
+static tbdr_cache_ent g_tbdr_cache[TBDR_CACHE_N];
+static uint32_t g_tbdr_cache_gen = 1;
+static void tbdr_cache_reset(void) {
+    g_tbdr_cache_gen++;
+    if (!g_tbdr_cache_gen) { memset(g_tbdr_cache, 0, sizeof g_tbdr_cache); g_tbdr_cache_gen = 1; }
+}
 static int g_chunk_draws = -1, g_chunk_pass = 300, g_partlog, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, mid-pass split threshold, parts this submission, draws at its part's start
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
@@ -56,6 +75,7 @@ static rc_ent *g_rcm; static uint32_t g_rcm_cap, g_rcm_n;
 static uint64_t g_n_sub;   // (the submission count, below)
 static int g_rc_rec;       // a submission (number g_n_sub) is being recorded: mtl_sub_begin to its commit
 static struct { uint64_t sub, fence; } g_rc_subf[64];   // the fences of the latest submissions by number (sub_commit)
+_Static_assert(NSLOT <= 64, "g_rc_subf[64] requires NSLOT <= 64");   // rc_sub_done: a submission absent from the ring is >=64 old, hence past its slot reuse wait (done)
 static rc_ent *rcm_find(uint64_t a) {
     if (!g_rcm_cap || !a) return NULL;
     for (uint32_t i = (uint32_t)(a >> 4) & (g_rcm_cap - 1);; i = (i + 1) & (g_rcm_cap - 1)) { if (g_rcm[i].addr == a) return &g_rcm[i]; if (!g_rcm[i].addr) return NULL; }
@@ -564,7 +584,7 @@ static void cr_clear(void) {
     CR.want = 0;
 }
 uint64_t guest_ns(void);
-static _Atomic uint64_t g_cal_post[8];   // when a slot's submission had its completion processed (post_run): the tick's measure and DM_VK_TSCAL (below)
+static _Atomic uint64_t g_cal_post[NSLOT];   // when a slot's submission had its completion processed (post_run): the tick's measure and DM_VK_TSCAL (below)
 // Counter timestamps by segment (profile gpu_timestamps segment; DM_NVN_GPU_TS=segment / submission overrides it), as nvn_mtl.m's: a timestamp report also writes a GPU
 // timestamp where it is recorded (TOP_OF_PIPE for TIMESTAMP_TOP, else BOTTOM_OF_PIPE), and once the submission is done each report gets the completion time less the GPU time
 // from it to the submission's last report, so two reports of one submission bracket the GPU work between them (a game's dynamic resolution and frame pacing read that).
@@ -623,7 +643,7 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
         if (ops[i].kind == 5 || ops[i].kind == 6 || ops[i].kind == 9) { oq_batch_step(&oqb, ops, i, n, ticks); continue; }   // a counted samples-passed report or idle drain, queries given back (Occlusion queries)
         if (oqb.locked) oq_batch_flush(&oqb);   // flush batched resets before any non-occlusion op (events/timestamps/spans)
         if (ops[i].kind == 4) { atomic_store(&g_rc_done, ops[i].addr); continue; }   // DM_VK_RC_LOG: this submission's reports up to here are written
-        if (ops[i].kind == 7) { atomic_store(&g_cal_post[(ops[i].q0 - 1) % 8], now_ns()); continue; }   // this slot's submission had its completion processed now
+        if (ops[i].kind == 7) { atomic_store(&g_cal_post[(ops[i].q0 - 1) % NSLOT], now_ns()); continue; }   // this slot's submission had its completion processed now (q0 = slot+1, posted at sub_commit)
         if (ops[i].kind == 8) { vka_tex_blwb_done(ops[i].addr); continue; }   // block-linear colour targets mirrored back into guest storage
         if (ops[i].kind == 3) {   // the frame's span to here (the adaptive GPU clock floor)
             uint64_t f = ops[i].addr; unsigned k = f % 64;
@@ -662,7 +682,7 @@ static struct { PFN_vkCreateQueryPool create; PFN_vkCmdResetQueryPool reset; PFN
 static VkQueryPool g_qp; static int g_ts_ok = -1; static double g_ts_ns;   // nanoseconds per tick
 enum { GRING = 64 };
 static struct { _Atomic uint64_t frame, ns, t0, t1, span; _Atomic int pending; } g_gpu[GRING];
-static uint64_t g_slot_frame[8]; static uint8_t g_slot_ts[8]; static uint32_t g_slot_parts[8]; static uint32_t g_part_seen; static uint32_t g_part_draws[8][33];   // g_part_draws: draws recorded in each part of a slot's submission (vka_hangparts.h)
+static uint64_t g_slot_frame[NSLOT]; static uint8_t g_slot_ts[NSLOT]; static uint32_t g_slot_parts[NSLOT]; static uint32_t g_part_seen; static uint32_t g_part_draws[NSLOT][33];   // g_part_draws: draws recorded in each part of a slot's submission (vka_hangparts.h)
 enum { QPS = 2 * (NCHUNK + 1) };   // queries a slot: a top and a bottom per part
 static int ts_init(void) {
     if (g_ts_ok >= 0) return g_ts_ok;
@@ -684,18 +704,18 @@ static int ts_init(void) {
 // part's begin, when the GPU began each part and how long it ran. The host span less the GPU span is time that is not GPU time: the wait between the first submit
 // and the GPU beginning it plus the wait between the GPU's end and the completion being processed (for a small submission on an idle GPU, the path's fixed
 // latency). With calibrated timestamps (V.cal_ts) the two are told apart: the GPU's begin and end are put on the host clock
-static _Atomic uint64_t g_cal_sub[8][NCHUNK + 1]; static uint8_t g_cal_on[8]; static uint32_t g_cal_draws[8]; static uint64_t g_cal_sig[8]; static _Atomic int g_tscal;
+static _Atomic uint64_t g_cal_sub[NSLOT][NCHUNK + 1]; static uint8_t g_cal_on[NSLOT]; static uint32_t g_cal_draws[NSLOT]; static uint64_t g_cal_sig[NSLOT]; static _Atomic int g_tscal;
 uint64_t vka_tls_ret(uint64_t v);   // vka_dev.c: when the signal thread's wait for that value's fence returned (0: not known, or the GPU signals the timeline)
 // When the host could first read each of a submission's timestamps (the GPU wrote it: a part's begin or end), found by a thread that asks every 0.1 ms without
 // waiting while the log is on. That puts the GPU's begin and end of each part on the host clock, to 0.1 ms, on a device without calibrated timestamps: it says
 // on which side the time that is not GPU time lies. g_cal_arm: the slot is being watched; g_cal_prev: the values the slot's queries held after its previous use,
 // which stay readable until the GPU runs this use's reset
-static _Atomic uint8_t g_cal_arm[8]; static _Atomic uint64_t g_cal_seenq[8][2 * (NCHUNK + 1)]; static uint64_t g_cal_prev[8][2 * (NCHUNK + 1)];
+static _Atomic uint8_t g_cal_arm[NSLOT]; static _Atomic uint64_t g_cal_seenq[NSLOT][2 * (NCHUNK + 1)]; static uint64_t g_cal_prev[NSLOT][2 * (NCHUNK + 1)];
 static void *cal_poll_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-tscal");
     for (;;) {
         if (atomic_load(&g_tscal) <= 0) { struct timespec ts = {0, 5000000}; nanosleep(&ts, NULL); continue; }
-        for (unsigned k = 0; k < 8; k++) {
+        for (unsigned k = 0; k < NSLOT; k++) {
             if (!atomic_load(&g_cal_arm[k])) continue;
             uint32_t nq = 2 * g_slot_parts[k]; if (nq > 2 * (NCHUNK + 1)) nq = 2 * (NCHUNK + 1);
             for (uint32_t q = 0; q < nq; q++) { uint64_t t = 0;
@@ -712,7 +732,7 @@ static int tscal(void) {
 }
 static void cal_submit(uint32_t q) {   // a part goes to the queue: q is its bottom timestamp's query (the slot's range, two a part)
     if (q == UINT32_MAX || atomic_load_explicit(&g_tscal, memory_order_relaxed) <= 0) return;
-    atomic_store(&g_cal_sub[(q / (2 * (NCHUNK + 1))) % 8][(q % (2 * (NCHUNK + 1))) / 2], now_ns());
+    atomic_store(&g_cal_sub[(q / (2 * (NCHUNK + 1))) % NSLOT][(q % (2 * (NCHUNK + 1))) / 2], now_ns());
 }
 static int cal_now(uint64_t *ticks, uint64_t *host) {   // a GPU tick and the host time it was read at (the tightest of three reads); 0: the device cannot
     static PFN_vkGetCalibratedTimestampsKHR get; static int tried;
@@ -974,6 +994,7 @@ void vka_rp_sub_begin(void) {
     g_tbdr_store_dc_on = VKA_ENV("DM_VK_TBDR_STORE_DC", 1) != 0;
     g_tbdr_store_none_on = V.has_store_op_none && VKA_ENV("DM_VK_DS_STORE_NONE", 1) != 0;
     g_tbdr_p = NULL;
+    tbdr_cache_reset();
     g_t_begin += now_ns() - tb0;
 }
 
@@ -1269,6 +1290,7 @@ static void clear_rect(vka_img *im, VkFormat fmt, VkImageAspectFlags asp, uint32
     int color = asp == VK_IMAGE_ASPECT_COLOR_BIT;
     if (!(im->usage & (color ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))) {
         VRED_ONCE("partial clear of a texture that cannot be an attachment (serial %llu format %#x)", (unsigned long long)im->serial, im->d.format); return; }
+    vka_tex_ensure_fmt(im, g_cb, fmt);
     VkImageView view = vka_view(im, fmt, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, im->aspect, lv, 1, l0, nl, NULL);
     if (!view) return;
     uint32_t w, h; level_size(im, lv, &w, &h);
@@ -1357,7 +1379,7 @@ static void clear_color(const p_clear_color *c) {
     if (!c->mask) return;
     const tex_t *t = S.rt.color[c->index]; const view_t *v = &S.rt.cview[c->index]; int hv = S.rt.has_cview[c->index];
     if (c->index == 0 && vka_pass_throttle_skip(t->serial)) return;
-    vka_img *im = vka_tex_get(t, g_cb); vka_fmt f;
+    vka_tex_why("a colour clear"); vka_img *im = vka_tex_get(t, g_cb); vka_fmt f;
     if (!im || !vka_fmt_of(hv && v->set_format ? v->format : t->d.format, &f)) return;
     if (f.kind >= 3) { VRED_ONCE("color clear of a depth texture (format %#x)", t->d.format); return; }
     unsigned chm = fmt_chmask(hv && v->set_format ? v->format : t->d.format);
@@ -1433,7 +1455,7 @@ static void clear_ds(const p_clear_ds *c) {
     vka_rp_prep_clear(&S.rt, S.has_rt);
     if (S.rc_skip || !S.has_rt || !S.rt.depth) return;
     if (S.rt.n > 0 && S.rt.color[0] && vka_pass_throttle_skip(S.rt.color[0]->serial)) return;
-    vka_img *im = vka_tex_get(S.rt.depth, g_cb);
+    vka_tex_why("a depth clear"); vka_img *im = vka_tex_get(S.rt.depth, g_cb);
     if (!im || im->f.kind < 3) return;
     vka_tex_own(im, g_cb);
     VkImageAspectFlags asp = 0; unsigned sm = (unsigned)c->stencil_mask & 0xff;
@@ -1456,7 +1478,7 @@ static void clear_ds(const p_clear_ds *c) {
 static void clear_tex(const p_clear_tex *c) {
     if (S.rc_skip || !c->tex) return;
     if (vka_pass_throttle_skip(c->tex->serial)) return;
-    vka_img *im = vka_tex_get(c->tex, g_cb); vka_fmt f;
+    vka_tex_why("a texture clear"); vka_img *im = vka_tex_get(c->tex, g_cb); vka_fmt f;
     if (!im || !vka_fmt_of(c->has_view && c->view.set_format ? c->view.format : c->tex->d.format, &f)) return;
     vka_clear_flush_img(g_cb, im->img);   // DM_VK_CLEAR_BAR_COALESCE: a deferred outside clear of this image orders before this clear
     if (f.kind >= 3) { VRED_ONCE("ClearTexture of a depth / stencil texture (format %#x)", c->tex->d.format); return; }
@@ -1487,10 +1509,61 @@ static VkImageAspectFlags copy_aspect(const vka_img *im, const char *what) {
     VRED_ONCE("%s of a packed depth-stencil texture (format %#x) is not on Vulkan yet: NVN's buffer layout interleaves what Vulkan copies by aspect", what, im->d.format);
     return 0;
 }
+// A row of guest memory copied to another address, on the GPU: one buffer copy per placed run when both sides are
+// 4-byte aligned, else through the frame's scratch buffer (as copy_bt's own bounce does)
+static int guest_copy(uint64_t a, uint64_t b, uint64_t n) {
+    if (!n) return 1;
+    VkBuffer ab, bb; VkDeviceSize ao, bo;
+    if (vka_addr(a, n, &ab, &ao, NULL) && vka_addr(b, n, &bb, &bo, NULL) && !(ao % 4) && !(bo % 4) && !(n % 4)) {
+        VkBufferCopy c = {ao, bo, n}; vk.vkCmdCopyBuffer(g_cb, ab, bb, 1, &c); return 1;
+    }
+    vka_span s;
+    if (!vka_scratch((VkDeviceSize)((n + 3) & ~3ull), 4, &s)) return 0;
+    for (uint64_t done = 0; done < n; ) {
+        VkBuffer sb; VkDeviceSize so; uint64_t k = vka_addr_run(a + done, n - done, &sb, &so);
+        if (!k) return 0;
+        VkBufferCopy c = {so, s.off + done, k}; vk.vkCmdCopyBuffer(g_cb, sb, s.buf, 1, &c);
+        done += k;
+    }
+    vka_barrier(g_cb);
+    for (uint64_t done = 0; done < n; ) {
+        VkBuffer db; VkDeviceSize dof; uint64_t k = vka_addr_run(b + done, n - done, &db, &dof);
+        if (!k) return 0;
+        VkBufferCopy c = {s.off + done, dof, k}; vk.vkCmdCopyBuffer(g_cb, s.buf, db, 1, &c);
+        done += k;
+    }
+    return 1;
+}
+// A copy to or from a buffer texture: unlike a tiled texture it has no image (img_create_ refuses it; vka_tbuf.c serves
+// its sampled reads as 2D rows over the same memory), so both sides are guest memory and the rows are copied buffer to
+// buffer. Its flat layout is width texels a row (nvn_tex.c shape: a BUFFER's size is bpb × width); the cached tbuf
+// copies over what was written are marked dirty. → 1 when the rows were recorded
+static int copy_bt_buffer(const p_copy_b2t *c, int to_tex) {
+    const nvn_texdesc *d = &c->tex->d; uint8_t *tm = (uint8_t *)c->tex->mem;
+    int bpb = nvn_fmt_bpb((int)d->format, NULL, NULL);
+    if (!tm || !bpb || c->r.width <= 0 || c->r.height <= 0) return 0;
+    uint32_t W = d->width ? d->width : 1, H = d->height ? d->height : 1;
+    size_t wb = (size_t)c->r.width * (size_t)bpb;
+    size_t row = S.copy_stride ? (size_t)S.copy_stride : wb, rows = (size_t)c->r.height;
+    size_t img = S.copy_img_stride ? (size_t)S.copy_img_stride : row * rows;
+    int nz = c->r.depth > 0 ? c->r.depth : 1;
+    for (int z = 0; z < nz; z++) for (size_t y = 0; y < rows; y++) {
+        uint64_t bo = c->src + (uint64_t)z * img + (uint64_t)y * row;
+        uint64_t to = ((((uint64_t)c->r.zoffset + z) * H + (uint64_t)c->r.yoffset + y) * W + (uint64_t)c->r.xoffset) * (uint64_t)bpb;
+        if (!guest_copy(to_tex ? bo : (uint64_t)(uintptr_t)tm + to, to_tex ? (uint64_t)(uintptr_t)tm + to : bo, wb)) {
+            static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("%s of a buffer texture: a row at %#llx (%zu bytes) is not in placed guest RAM: skipped",
+                to_tex ? "buffer → texture copy" : "texture → buffer copy", (unsigned long long)(to_tex ? bo : (uint64_t)(uintptr_t)tm + to), wb);
+            return 0;
+        }
+    }
+    if (to_tex) vka_tbuf_wrote((uint64_t)(uintptr_t)tm, c->tex->L.size);
+    return 1;
+}
 // Buffer ↔ texture: c->src is the buffer's guest address. Rows are SetCopyRowStride bytes apart (tightly packed without it), layers / slices SetCopyImageStride
 static void copy_bt(const p_copy_b2t *c, int to_tex) {
     if (!c->tex) return;
-    vka_img *im = vka_tex_get(c->tex, g_cb);
+    if (c->tex->d.target == NVN_TEXTURE_TARGET_BUFFER) { copy_bt_buffer(c, to_tex); return; }
+    vka_tex_why("a buffer ↔ texture copy"); vka_img *im = vka_tex_get(c->tex, g_cb);
     if (!im) return;
     vka_clear_flush_img(g_cb, im->img);   // DM_VK_CLEAR_BAR_COALESCE: a deferred clear of this image orders before the copy reads/writes it
     if (to_tex) vka_tex_own(im, g_cb);
@@ -1658,19 +1731,19 @@ static VkPipeline dcp_pipeline(VkFormat f) {
     return p;
 }
 // ss, ds: the copy's subresources (image levels); x0..y1: the source rectangle (swapped for a mirror); dr: the destination rectangle. 0 = not done
-static int t2t_depth_draw(vka_img *s, vka_img *d, VkImageSubresourceLayers ss, VkImageSubresourceLayers ds, int x0, int y0, int x1, int y1, VkRect2D dr) {
+static int t2t_depth_draw(vka_img *s, vka_img *d, const vka_fmt *sf, const vka_fmt *df, VkImageSubresourceLayers ss, VkImageSubresourceLayers ds, int x0, int y0, int x1, int y1, VkRect2D dr) {
     if (!(s->usage & VK_IMAGE_USAGE_SAMPLED_BIT) || !(d->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) || s->depth > 1 || d->depth > 1) {
         VRED_ONCE("scaled depth copy (serial %llu → %llu): the source cannot be sampled or the destination cannot be a depth attachment: not done", (unsigned long long)s->serial, (unsigned long long)d->serial); return 0; }
     if (s->img == d->img && ss.mipLevel == ds.mipLevel) { VRED_ONCE("scaled depth copy within one level of one image: not done"); return 0; }
-    VkPipeline p = dcp_pipeline(d->f.vk);
-    if (!p) { VRED_ONCE("scaled depth copy (format %d): no pipeline (push descriptors: %d): not done", d->f.vk, V.push_desc); return 0; }
+    VkPipeline p = dcp_pipeline(df->vk);
+    if (!p) { VRED_ONCE("scaled depth copy (format %d): no pipeline (push descriptors: %d): not done", df->vk, V.push_desc); return 0; }
     uint32_t sw, sh; level_size(s, ss.mipLevel, &sw, &sh);
     float pc[6] = {(float)(x1 - x0) / sw, 0, 0, (float)(y1 - y0) / sh, (float)x0 / sw, (float)y0 / sh};   // uv = m * p + t, p = 0..1 over the viewport
     VkViewport v = {(float)dr.offset.x, (float)dr.offset.y, (float)dr.extent.width, (float)dr.extent.height, 0, 1};
     vka_barrier(g_cb);
     for (uint32_t i = 0; i < ds.layerCount; i++) {
-        VkImageView sv = vka_view(s, s->f.view ? s->f.view : s->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, ss.mipLevel, 1, ss.baseArrayLayer + i, 1, NULL);
-        VkImageView dv = vka_view(d, d->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, ds.mipLevel, 1, ds.baseArrayLayer + i, 1, NULL);
+        VkImageView sv = vka_view(s, sf->view ? sf->view : sf->vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, ss.mipLevel, 1, ss.baseArrayLayer + i, 1, NULL);
+        VkImageView dv = vka_view(d, df->vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, ds.mipLevel, 1, ds.baseArrayLayer + i, 1, NULL);
         if (!sv || !dv) return 0;
         VkRenderingAttachmentInfo a = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = dr, .layerCount = 1, .pDepthAttachment = &a};
@@ -1685,13 +1758,56 @@ static int t2t_depth_draw(vka_img *s, vka_img *d, VkImageSubresourceLayers ss, V
         vk.vkCmdEndRendering(g_cb);
     }
     vka_dyn_invalidate();   // its pipeline replaced the draws' state
-    static _Atomic int n; if (!atomic_exchange(&n, 1)) VLOG("scaled depth copy drawn (format %d has no BLIT_DST): serial %llu level %u → serial %llu level %u, %ux%u", d->f.vk,
+    static _Atomic int n; if (!atomic_exchange(&n, 1)) VLOG("scaled depth copy drawn (format %d has no BLIT_DST): serial %llu level %u → serial %llu level %u, %ux%u", df->vk,
                                                             (unsigned long long)s->serial, ss.mipLevel, (unsigned long long)d->serial, ds.mipLevel, dr.extent.width, dr.extent.height);
+    return 1;
+}
+// Reusable temporary images for copies whose effective format is a view over a differently formatted image (vka_t2tpath.h t2t_fmt_decide): slot 0 bridges the source,
+// slot 1 the destination. One image per slot is kept and remade only when the format/shape changes; the old one is retired once the GPU is past it.
+typedef struct { VkImage img; VkDeviceMemory mem; VkFormat fmt; uint32_t w, h, depth, layers; VkImageType type; } t2t_bridge_img;
+static t2t_bridge_img g_t2t_bridge[2];
+static void t2t_bridge_free(void *p) {
+    t2t_bridge_img *b = p;
+    if (b->img) vk.vkDestroyImage(V.dev, b->img, NULL);
+    if (b->mem) vk.vkFreeMemory(V.dev, b->mem, NULL);
+    free(b);
+}
+static int t2t_bridge_get(int slot, VkFormat fmt, uint32_t w, uint32_t h, uint32_t depth, uint32_t layers, VkImageType type, VkImage *out, int *is_new) {
+    t2t_bridge_img *b = &g_t2t_bridge[slot & 1];
+    *is_new = 0;
+    if (b->img && b->fmt == fmt && b->w == w && b->h == h && b->depth == depth && b->layers == layers && b->type == type) { *out = b->img; return 1; }
+    if (b->img) {
+        t2t_bridge_img *o = malloc(sizeof *o);
+        if (!o) { VRED_ONCE("texture copy bridge: cannot retire old %ux%u format %d image (out of memory)", b->w, b->h, (int)b->fmt); return 0; }
+        *o = *b;
+        vka_after(vka_fence_last() + 1, t2t_bridge_free, o);
+        memset(b, 0, sizeof *b);
+    }
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = type, .format = fmt, .extent = {w, h, depth}, .mipLevels = 1, .arrayLayers = layers,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &b->img);
+    VkMemoryRequirements mr = {0}; if (!r) vk.vkGetImageMemoryRequirements(V.dev, b->img, &mr);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
+    if (!r && ai.memoryTypeIndex == UINT32_MAX) ai.memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, 0, 0);
+    if (!r && ai.memoryTypeIndex == UINT32_MAX) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (!r) r = vk.vkAllocateMemory(V.dev, &ai, NULL, &b->mem);
+    if (!r) r = vk.vkBindImageMemory(V.dev, b->img, b->mem, 0);
+    if (r) {
+        VRED_ONCE("texture copy bridge: temporary %ux%u x%u image (format %d, type %d, %u layers): %d", w, h, depth, (int)fmt, (int)type, layers, (int)r);
+        if (b->img) vk.vkDestroyImage(V.dev, b->img, NULL);
+        if (b->mem) vk.vkFreeMemory(V.dev, b->mem, NULL);
+        memset(b, 0, sizeof *b);
+        return 0;
+    }
+    b->fmt = fmt; b->w = w; b->h = h; b->depth = depth; b->layers = layers; b->type = type;
+    *out = b->img;
+    *is_new = 1;
     return 1;
 }
 static void copy_t2t(const p_copy_t2t *c) {
     if (!c->src || !c->dst) return;
-    vka_img *s = vka_tex_get(c->src, g_cb), *d = vka_tex_get(c->dst, g_cb);
+    vka_tex_why("a texture copy"); vka_img *s = vka_tex_get(c->src, g_cb), *d = vka_tex_get(c->dst, g_cb);
     if (!s || !d) return;
     vka_clear_flush_img(g_cb, s->img);   // DM_VK_CLEAR_BAR_COALESCE: deferred clears of either side order before the copy
     vka_clear_flush_img(g_cb, d->img);
@@ -1703,39 +1819,114 @@ static void copy_t2t(const p_copy_t2t *c) {
     unsigned sz0 = c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0, dz0 = c->has_dv && c->dv.set_layers ? c->dv.min_layer : 0;
     vka_tex_soft_copy(s, -1, g_cb); vka_tex_soft_copy(d, (int)dl, g_cb);   // (a soft texture copied from, or into at level 0: made whole first)
     if (!vka_img_lv(s, &sl) || !vka_img_lv(d, &dl)) return;
-    VkImageAspectFlags sa = s->aspect & (s->f.kind >= 3 ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT), da = d->aspect;
+    vka_fmt sf = s->f, df = d->f, svf, dvf, stex, dtex;
+    int s_vset = c->has_sv && c->sv.set_format && vka_fmt_of(c->sv.format, &svf);
+    int d_vset = c->has_dv && c->dv.set_format && vka_fmt_of(c->dv.format, &dvf);
+    if (s_vset) sf = svf; else { vka_fmt t; if (vka_fmt_of(c->src->d.format, &t)) sf = t; }
+    if (d_vset) df = dvf; else { vka_fmt t; if (vka_fmt_of(c->dst->d.format, &t)) df = t; }
+    int stex_ok = vka_fmt_of(c->src->d.format, &stex), dtex_ok = vka_fmt_of(c->dst->d.format, &dtex);
+    t2t_fmt_in fi = {
+        .sf_vk = sf.vk, .sf_bpb = sf.bpb, .sf_bw = sf.bw, .sf_bh = sf.bh,
+        .df_vk = df.vk, .df_bpb = df.bpb, .df_bw = df.bw, .df_bh = df.bh,
+        .simg_vk = s->f.vk, .simg_bpb = s->f.bpb, .simg_bw = s->f.bw, .simg_bh = s->f.bh,
+        .dimg_vk = d->f.vk, .dimg_bpb = d->f.bpb, .dimg_bw = d->f.bw, .dimg_bh = d->f.bh,
+        .same_size = c->sr.width == c->dr.width && c->sr.height == c->dr.height && (c->sr.depth ? c->sr.depth : 1) == (c->dr.depth ? c->dr.depth : 1),
+        .no_mirror = !(c->flags & (NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT | NVN_COPY_FLAGS_MIRROR_Z_BIT)),
+        .same_samples = s->samples == d->samples,
+        .src_view_overrides = s_vset && (!stex_ok || svf.vk != stex.vk),
+        .dst_view_overrides = d_vset && (!dtex_ok || dvf.vk != dtex.vk),
+    };
+    t2t_fmt_plan plan = t2t_fmt_decide(&fi);
+    VkImageAspectFlags sa = s->aspect & (sf.kind >= 3 ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT), da = d->aspect & (df.kind >= 3 ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
     if ((sa == VK_IMAGE_ASPECT_COLOR_BIT) != (da == VK_IMAGE_ASPECT_COLOR_BIT)) { VRED_ONCE("texture copy between a color and a depth texture (formats %#x → %#x)", c->src->d.format, c->dst->d.format); return; }
     sa &= da;
     int s3 = s->depth > 1, d3 = d->depth > 1, nz = c->sr.depth > 0 ? c->sr.depth : 1;
     VkImageSubresourceLayers ss = {sa, sl, s3 ? 0 : sz0 + (uint32_t)c->sr.zoffset, s3 ? 1 : (uint32_t)nz}, ds = {sa, dl, d3 ? 0 : dz0 + (uint32_t)c->dr.zoffset, d3 ? 1 : (uint32_t)nz};
     if (ss.baseArrayLayer + ss.layerCount > s->layers || ds.baseArrayLayer + ds.layerCount > d->layers) { VRED_ONCE("texture copy layers out of range"); return; }
-    int mr = vka_tex_copy_mirror_t2t(s, c->src, sl_tex, sz0, &c->sr, d, c->dst, dl_tex, dz0, &c->dr, c->flags);
+    int mr = vka_tex_copy_mirror_t2t(s, c->src, sl_tex, sz0, &c->sr, d, c->dst, dl_tex, dz0, &c->dr, c->flags, plan.mirror_ok);
     if (c->flags & DM_COPY_RESOLVE && s->samples > 1 && d->samples == 1) {
-        VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
-        if (sa == VK_IMAGE_ASPECT_COLOR_BIT) vk.vkCmdResolveImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
-        else VRED_ONCE("depth resolve is not on Vulkan yet");
-    } else if (c->sr.width == c->dr.width && c->sr.height == c->dr.height && !(c->flags & (NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT | NVN_COPY_FLAGS_MIRROR_Z_BIT))
-               && s->samples == d->samples && s->f.vk == d->f.vk && s->f.bpb == d->f.bpb && s->f.bw == d->f.bw && s->f.bh == d->f.bh) {
+        if (sa == VK_IMAGE_ASPECT_COLOR_BIT && s->f.vk == sf.vk && sf.vk == df.vk && d->f.vk != df.vk) {
+            if (d3 || d->f.bpb != df.bpb || d->f.bw != df.bw || d->f.bh != df.bh) {
+                VRED_ONCE("multisampled texture copy between shared-image formats (images VkFormat %d → %d, effective VkFormat %d → %d): a temporary-image bridge cannot bridge this shape; not resolved", s->f.vk, d->f.vk, sf.vk, df.vk); return; }
+            uint32_t lw_d = d->w >> dl ? d->w >> dl : 1, lh_d = d->h >> dl ? d->h >> dl : 1;
+            VkImage bdst = d->img; int dst_new = 0;
+            if (!t2t_bridge_get(1, df.vk, lw_d, lh_d, 1, ds.layerCount, VK_IMAGE_TYPE_2D, &bdst, &dst_new)) return;
+            static _Atomic int nlog;
+            if (!atomic_exchange(&nlog, 1))
+                VLOG("multisampled texture copy resolve bridge: effective VkFormat %d → %d over images VkFormat %d → %d: resolving through a temporary image", sf.vk, df.vk, s->f.vk, d->f.vk);
+            if (dst_new) vka_img_barrier(g_cb, bdst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            else vka_barrier(g_cb);   // reused bridge: order after a previous resolve/copy/blit using it (WAR)
+            VkImageSubresourceLayers bds = {sa, 0, 0, ds.layerCount};
+            VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, bds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
+            vk.vkCmdResolveImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, bdst, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+            vka_barrier(g_cb);
+            VkImageCopy cp = {bds, {c->dr.xoffset, c->dr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
+            vk.vkCmdCopyImage(g_cb, bdst, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+        } else if (s->f.vk != sf.vk || d->f.vk != df.vk || sf.vk != df.vk) {
+            VRED_ONCE("multisampled texture copy between mismatched formats (images VkFormat %d → %d, effective VkFormat %d → %d): not resolved", s->f.vk, d->f.vk, sf.vk, df.vk); return;
+        } else {
+            VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
+            if (sa == VK_IMAGE_ASPECT_COLOR_BIT) vk.vkCmdResolveImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+            else VRED_ONCE("depth resolve is not on Vulkan yet");
+        }
+    } else if (plan.raw_copy) {
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, s3 ? c->sr.zoffset : 0}, ds, {c->dr.xoffset, c->dr.yoffset, d3 ? c->dr.zoffset : 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, s3 ? (uint32_t)nz : 1}};
         vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     } else {   // a scaled, mirrored or format-changing copy: a blit (filtered with LINEAR_FILTER), or a draw into a depth format that is no blit destination (vka_t2tpath.h)
-        VkFormatProperties dp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, d->f.vk, &dp);
-        int sk = c->src->d.format == NVN_FORMAT_DEPTH24 && c->dst->d.format != NVN_FORMAT_DEPTH24_STENCIL8 ? 3 : s->f.kind;
-        int dk = c->dst->d.format == NVN_FORMAT_DEPTH24 && c->src->d.format != NVN_FORMAT_DEPTH24_STENCIL8 ? 3 : d->f.kind;
-        int path = t2t_path(0, sk, dk, s->f.bw > 1 || d->f.bw > 1, s->samples > 1 || d->samples > 1, (dp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0);
+        VkFormatProperties dp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, df.vk, &dp);
+        int sk = c->src->d.format == NVN_FORMAT_DEPTH24 && c->dst->d.format != NVN_FORMAT_DEPTH24_STENCIL8 ? 3 : sf.kind;
+        int dk = c->dst->d.format == NVN_FORMAT_DEPTH24 && c->src->d.format != NVN_FORMAT_DEPTH24_STENCIL8 ? 3 : df.kind;
+        int path = t2t_path(0, sk, dk, sf.bw > 1 || df.bw > 1, s->samples > 1 || d->samples > 1, (dp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0);
         if (path == T2T_NONE) {
-            VRED_ONCE("texture copy %#x → %#x needs a draw (integer, compressed, multisampled, stencil, or into a format that is no blit destination, VkFormat %d)", c->src->d.format, c->dst->d.format, d->f.vk); return; }
+            VRED_ONCE("texture copy %#x → %#x needs a draw (integer, compressed, multisampled, stencil, or into a format that is no blit destination, VkFormat %d)", c->src->d.format, c->dst->d.format, df.vk); return; }
         int x0 = c->sr.xoffset, x1 = x0 + c->sr.width, y0 = c->sr.yoffset, y1 = y0 + c->sr.height, t;
         if (c->flags & NVN_COPY_FLAGS_MIRROR_X_BIT) { t = x0; x0 = x1; x1 = t; }
         if (c->flags & NVN_COPY_FLAGS_MIRROR_Y_BIT) { t = y0; y0 = y1; y1 = t; }
         if (path == T2T_DEPTH_DRAW) {
-            if (!t2t_depth_draw(s, d, ss, ds, x0, y0, x1, y1, (VkRect2D){{c->dr.xoffset, c->dr.yoffset}, {(uint32_t)c->dr.width, (uint32_t)c->dr.height}})) return;
+            if (!t2t_depth_draw(s, d, &sf, &df, ss, ds, x0, y0, x1, y1, (VkRect2D){{c->dr.xoffset, c->dr.yoffset}, {(uint32_t)c->dr.width, (uint32_t)c->dr.height}})) return;
             vka_img_written(d); g_stat_ops++; vka_barrier(g_cb); return;
         }
-        VkImageBlit r = {ss, {{x0, y0, 0}, {x1, y1, 1}}, ds, {{c->dr.xoffset, c->dr.yoffset, 0}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + c->dr.height, 1}}};
-        VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, s->f.vk, &fp);
+        VkImage bsrc = s->img, bdst = d->img;
+        VkImageSubresourceLayers bss = ss, bds = ds;
+        int need_src = plan.src_bridge, need_dst = plan.dst_bridge;
+        if (need_src || need_dst) {
+            int bridge_ok = sa == VK_IMAGE_ASPECT_COLOR_BIT && s->samples == 1 && d->samples == 1 && !s3 && !d3
+                && s->f.bpb == sf.bpb && s->f.bw == sf.bw && s->f.bh == sf.bh
+                && d->f.bpb == df.bpb && d->f.bw == df.bw && d->f.bh == df.bh;
+            if (!bridge_ok) {
+                VRED_ONCE("texture copy %#x → %#x between shared-image formats (images VkFormat %d → %d, effective VkFormat %d → %d): a temporary-image bridge cannot bridge this shape; skipped",
+                          c->src->d.format, c->dst->d.format, s->f.vk, d->f.vk, sf.vk, df.vk); return; }
+            uint32_t lw_s = s->w >> sl ? s->w >> sl : 1, lh_s = s->h >> sl ? s->h >> sl : 1;
+            uint32_t lw_d = d->w >> dl ? d->w >> dl : 1, lh_d = d->h >> dl ? d->h >> dl : 1;
+            int src_new = 0, dst_new = 0;
+            if (need_src && !t2t_bridge_get(0, sf.vk, lw_s, lh_s, 1, ss.layerCount, VK_IMAGE_TYPE_2D, &bsrc, &src_new)) return;
+            if (need_dst && !t2t_bridge_get(1, df.vk, lw_d, lh_d, 1, ds.layerCount, VK_IMAGE_TYPE_2D, &bdst, &dst_new)) return;
+            static _Atomic int nlog;
+            if (!atomic_exchange(&nlog, 1))
+                VLOG("texture copy bridge: %#x → %#x effective VkFormat %d → %d over images VkFormat %d → %d: bridging through temporary image(s)", c->src->d.format, c->dst->d.format, sf.vk, df.vk, s->f.vk, d->f.vk);
+            if (need_src) {
+                if (src_new) vka_img_barrier(g_cb, bsrc, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+                else vka_barrier(g_cb);   // reused bridge: order after a previous blit reading it (WAR)
+                VkImageCopy cp = {ss, {0, 0, 0}, {sa, 0, 0, ss.layerCount}, {0, 0, 0}, {lw_s, lh_s, 1}};
+                vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, bsrc, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+                vka_barrier(g_cb);
+                bss = (VkImageSubresourceLayers){sa, 0, 0, ss.layerCount};
+            }
+            if (need_dst) {
+                if (dst_new) vka_img_barrier(g_cb, bdst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+                else vka_barrier(g_cb);   // reused bridge: order after a previous copy/blit using it (WAR)
+                bds = (VkImageSubresourceLayers){sa, 0, 0, ds.layerCount};
+            }
+        }
+        VkImageBlit r = {bss, {{x0, y0, 0}, {x1, y1, 1}}, bds, {{c->dr.xoffset, c->dr.yoffset, 0}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + c->dr.height, 1}}};
+        VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, sf.vk, &fp);
         VkFilter fl = (c->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) && sa == VK_IMAGE_ASPECT_COLOR_BIT && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-        vk.vkCmdBlitImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r, fl);
+        vk.vkCmdBlitImage(g_cb, bsrc, VK_IMAGE_LAYOUT_GENERAL, bdst, VK_IMAGE_LAYOUT_GENERAL, 1, &r, fl);
+        if (need_dst) {
+            vka_barrier(g_cb);
+            VkImageCopy cp = {{sa, 0, 0, ds.layerCount}, {c->dr.xoffset, c->dr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->dr.width, (uint32_t)c->dr.height, 1}};
+            vk.vkCmdCopyImage(g_cb, bdst, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+        }
     }
     if (mr < 0) {
         if (!vka_tex_copy_wb(d, c->dst, dl_tex, dz0, &c->dr, g_cb)) vka_img_written(d);
@@ -1759,7 +1950,7 @@ static void dlss_eval(const p_dlss *o) {
     if (mode <= 0) return;
     const tex_t *ct = o->tex[DLSS_COLOR], *ot = o->tex[DLSS_OUTPUT];
     if (!ct || !ot) { VRED_ONCE("DLSS evaluation without an input colour or an output texture: skipped"); return; }
-    vka_img *s = vka_tex_get(ct, g_cb), *d = vka_tex_get(ot, g_cb);
+    vka_tex_why("a DLSS input or output"); vka_img *s = vka_tex_get(ct, g_cb), *d = vka_tex_get(ot, g_cb);
     if (!s || !d) return;
     if ((s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) == 0 || (d->aspect & VK_IMAGE_ASPECT_COLOR_BIT) == 0 || d->f.bw > 1 || d->samples > 1) {
         VRED_ONCE("DLSS stand-in: formats %#x → %#x: no colour input or an output a blit cannot write (compressed, depth or multisampled): the output stays unwritten", ct->d.format, ot->d.format); return; }
@@ -1795,7 +1986,7 @@ static void dlss_eval(const p_dlss *o) {
         p_dlss_t2t f = {0};
         f.c.src = ct; f.c.dst = ot; f.c.sr = (NVNcopyRegion){sx, sy, 0, iw, ih, 1}; f.c.dr = (NVNcopyRegion){dx, dy, 0, ow, oh, 1};
         f.depth = o->tex[DLSS_DEPTH]; f.motion = o->tex[DLSS_MOTION]; memcpy(f.jitter, o->jitter, sizeof f.jitter); memcpy(f.mv, o->mv, sizeof f.mv); f.reset = o->reset;
-        vka_img *z = f.depth ? vka_tex_get(f.depth, g_cb) : NULL, *m = f.motion ? vka_tex_get(f.motion, g_cb) : NULL;
+        vka_tex_why("a DLSS input"); vka_img *z = f.depth ? vka_tex_get(f.depth, g_cb) : NULL, *m = f.motion ? vka_tex_get(f.motion, g_cb) : NULL;
         if (!o->base[DLSS_DEPTH][0] && !o->base[DLSS_DEPTH][1] && !o->base[DLSS_MOTION][0] && !o->base[DLSS_MOTION][1] && vka_dlss_fsr3(g_cb, s, sfmt, d, enc, z, m, &f)) { vka_img_written(d); g_stat_ops++; return; }
         mode = 2;
     }
@@ -2089,14 +2280,48 @@ static void scan_mark_clear_tex(vka_pass_hints *out, const p_clear_tex *ct) {
         if (S.rt.color[ci] && !S.rt.has_cview[ci] && S.rt.color[ci]->serial == ct->tex->serial)
             out->store_dc_color |= (uint8_t)(1u << ci);
 }
-static void tbdr_pass_scan(const uint8_t *p) {
+static uint64_t tbdr_hash_bytes(uint64_t h, const void *p, size_t n) {
+    const uint8_t *b = p;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ull; }
+    h ^= h >> 29; h *= 0xbf58476d1ce4e5b9ull; h ^= h >> 32;
+    return h;
+}
+static uint64_t tbdr_rt_sig(const p_set_rt *rt) {
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ (uint64_t)(uint32_t)rt->n;
+    uint64_t ds = rt->depth ? rt->depth->serial : 0;
+    h = tbdr_hash_bytes(h, &ds, sizeof ds);
+    h = tbdr_hash_bytes(h, &rt->has_dview, sizeof rt->has_dview);
+    if (rt->has_dview) h = tbdr_hash_bytes(h, &rt->dview, sizeof rt->dview);
+    for (int i = 0; i < rt->n && i < 8; i++) {
+        uint64_t cs = rt->color[i] ? rt->color[i]->serial : 0;
+        h = tbdr_hash_bytes(h, &cs, sizeof cs);
+        h = tbdr_hash_bytes(h, &rt->has_cview[i], sizeof rt->has_cview[i]);
+        if (rt->has_cview[i]) h = tbdr_hash_bytes(h, &rt->cview[i], sizeof rt->cview[i]);
+    }
+    return h;
+}
+static uint64_t tbdr_state_sig(const ds_st *ds, const chmask_st *chmask, uint32_t st_wm0, uint32_t st_wm1,
+                               uint8_t rast_disc, int has_sc, const p_scissor *sc, int nret, const uint8_t *const *ret) {
+    uint64_t h = 0x243f6a8885a308d3ull;
+    h = tbdr_hash_bytes(h, ds, sizeof *ds);
+    h = tbdr_hash_bytes(h, chmask, sizeof *chmask);
+    h = tbdr_hash_bytes(h, &st_wm0, sizeof st_wm0);
+    h = tbdr_hash_bytes(h, &st_wm1, sizeof st_wm1);
+    h = tbdr_hash_bytes(h, &rast_disc, sizeof rast_disc);
+    h = tbdr_hash_bytes(h, &has_sc, sizeof has_sc);
+    if (has_sc) h = tbdr_hash_bytes(h, sc, sizeof *sc);
+    h = tbdr_hash_bytes(h, &nret, sizeof nret);
+    for (int i = 0; i < nret; i++) { uint64_t v = (uint64_t)(uintptr_t)ret[i]; h = tbdr_hash_bytes(h, &v, sizeof v); }
+    return h;
+}
+static int tbdr_pass_scan(const uint8_t *p) {
     vka_pass_hints out = {0};
     int disc_on = g_tbdr_disc_on;
     int store_dc_on = g_tbdr_store_dc_on;
     int store_none_on = g_tbdr_store_none_on;
     if (!S.has_rt || (!disc_on && !store_dc_on && !store_none_on)) {
         vka_rp_set_hints(&out);
-        return;
+        return 0;
     }
     const uint8_t *ret[17]; int nret = g_nxret;
     if (nret > 16) nret = 16;
@@ -2108,11 +2333,29 @@ static void tbdr_pass_scan(const uint8_t *p) {
     uint32_t st_wm0 = S.d.st_wmask[0], st_wm1 = S.d.st_wmask[1];
     uint8_t rast_disc = S.d.rast_discard;
     uint64_t draws_in = g_stat_draws - g_chunk_d0;
+    uint64_t rt_sig = tbdr_rt_sig(&S.rt);
+    uint64_t st_sig = tbdr_state_sig(&ds, &chmask, st_wm0, st_wm1, rast_disc, has_sc, &cur_sc, nret, ret);
+    {
+        tbdr_cache_ent *ce = &g_tbdr_cache[(((uintptr_t)p >> 3) * 0x9e3779b97f4a7c15ull) >> 55];
+        if (ce->gen == g_tbdr_cache_gen && ce->p == p && ce->rt_sig == rt_sig && ce->st_sig == st_sig && draws_in <= ce->max_draws_in) {
+            vka_rp_set_hints(&ce->out); g_tbdr_hits++; return 0;
+        }
+    }
     int pass_ended = 0, post_ops = 0, clean_end = 0, saw_bar = 0, no_dc = 0, ended_by_rt = 0;   // no_dc: a barrier then a draw, or a UBO update, in the pass: no store-dont-care hint from what follows
     int d_wrote = 0, s_wrote = 0, d_read = 0, s_read = 0;
     uint8_t c_wrote = 0;
     p_set_rt post_rt = S.rt;
+    uint8_t all_c = 0;
+    for (int ci = 0; ci < S.rt.n && ci < 8; ci++) if (S.rt.color[ci]) all_c |= (uint8_t)(1u << ci);
+    int has_ds = S.rt.depth != NULL;
+    int ops = 0;
+    int ckpt_ok = 1, nck = 0, saw_bar_in_seg = 0;
+    const uint8_t *ck_p[VKA_TBDR_CKPT_MAX];
+    uint64_t ck_st[VKA_TBDR_CKPT_MAX], ck_di[VKA_TBDR_CKPT_MAX];
+    vka_tbdr_seg ck_seg[VKA_TBDR_CKPT_MAX];
+    uint8_t tail_dw = 0, tail_sw = 0, tail_cw = 0, tail_no_dc = 0;
     for (int guard = 0; guard < 4096; guard++) {
+        ops++;
         op_hdr h; memcpy(&h, p, sizeof h);
         const void *a = p + 8;
         if (h.op == OP_END) {
@@ -2132,8 +2375,26 @@ static void tbdr_pass_scan(const uint8_t *p) {
         if (h.size < 8) break;
         if (!pass_ended) {
             switch (h.op) {
-            case OP_DRAW: case OP_DRAW_IDX:
+            case OP_DRAW: case OP_DRAW_IDX: {
                 if (saw_bar) { no_dc = 1; saw_bar = 0; }
+                if (nck > 0 && saw_bar_in_seg) ck_seg[nck - 1].no_dc = 1;
+                saw_bar_in_seg = 0;
+                int rec_ck = ckpt_ok && nck < VKA_TBDR_CKPT_MAX;
+                if (ckpt_ok && !rec_ck) ckpt_ok = 0;
+                if (rec_ck) {
+                    ck_p[nck] = p;
+                    ck_st[nck] = tbdr_state_sig(&ds, &chmask, st_wm0, st_wm1, rast_disc, has_sc, &cur_sc, nret, ret);
+                    ck_di[nck] = draws_in;
+                    vka_tbdr_seg sg = {0};
+                    if (!rast_disc) {
+                        if (ds.dt) { sg.d_read = 1; if (ds.dw) sg.d_wrote = 1; }
+                        if (ds.st) { sg.s_read = 1; if (st_wm0 || st_wm1) sg.s_wrote = 1; }
+                        for (int ci = 0; ci < S.rt.n && ci < 8; ci++)
+                            if (S.rt.color[ci] && ((chmask.mask >> (4 * ci)) & 0xfu)) sg.c_wrote |= (uint8_t)(1u << ci);
+                    }
+                    ck_seg[nck] = sg;
+                    nck++;
+                }
                 draws_in++;
                 if (g_chunk_pass > 0 && draws_in >= (uint64_t)g_chunk_pass) { guard = 4096; break; }   // mid-pass chunk split may end pass early
                 if (!rast_disc) {
@@ -2142,7 +2403,7 @@ static void tbdr_pass_scan(const uint8_t *p) {
                     for (int ci = 0; ci < S.rt.n && ci < 8; ci++)
                         if (S.rt.color[ci] && ((chmask.mask >> (4 * ci)) & 0xfu)) c_wrote |= (uint8_t)(1u << ci);
                 }
-                break;
+                break; }
             case OP_BIND_STATE: {
                 const p_bind_state *bs = a;
                 if (bs->kind == 2) memcpy(&chmask, bs->bytes, sizeof chmask);
@@ -2173,6 +2434,13 @@ static void tbdr_pass_scan(const uint8_t *p) {
                     const p_clear_ds *cd = a;
                     if (cd->depth_mask) d_wrote = 1;
                     if (cd->stencil_mask & 0xff) s_wrote = 1;
+                    if (nck > 0) {
+                        if (cd->depth_mask) ck_seg[nck - 1].d_wrote = 1;
+                        if (cd->stencil_mask & 0xff) ck_seg[nck - 1].s_wrote = 1;
+                    } else {
+                        if (cd->depth_mask) tail_dw = 1;
+                        if (cd->stencil_mask & 0xff) tail_sw = 1;
+                    }
                 }
                 break;
             case OP_CLEAR_COLOR: {
@@ -2185,11 +2453,15 @@ static void tbdr_pass_scan(const uint8_t *p) {
                         if (full_sc) out.store_dc_color |= (uint8_t)(1u << cc->index);
                     }
                     pass_ended = 1; clean_end = 1;
-                } else if (cc->index >= 0 && cc->index < S.rt.n && cc->index < 8) c_wrote |= (uint8_t)(1u << cc->index);
+                } else if (cc->index >= 0 && cc->index < S.rt.n && cc->index < 8) {
+                    uint8_t bit = (uint8_t)(1u << cc->index);
+                    c_wrote |= bit;
+                    if (nck > 0) ck_seg[nck - 1].c_wrote |= bit; else tail_cw |= bit;
+                }
                 break;
             }
             case OP_BARRIER:
-                saw_bar = 1;
+                saw_bar = 1; saw_bar_in_seg = 1;
                 break;
             case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BIND_PROGRAM:
             case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_VBUF1: case OP_BIND_UBO:
@@ -2199,7 +2471,10 @@ static void tbdr_pass_scan(const uint8_t *p) {
             case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_COPY_STRIDE: case OP_REPORT_COUNTER: case OP_REPORT_VALUE: case OP_RESET_COUNTER:
             case OP_FENCE_SYNC: case OP_SIGNAL_EVENT: case OP_BEGIN: case OP_RENDER_COND:
                 break;
-            case OP_UPDATE_UB: no_dc = 1; break;
+            case OP_UPDATE_UB:
+                no_dc = 1;
+                if (nck > 0) ck_seg[nck - 1].no_dc = 1; else tail_no_dc = 1;
+                break;
             case OP_DISCARD_COLOR: {
                 const p_discard_color *dc = a;
                 if (disc_on && !no_dc && dc->index >= 0 && dc->index < S.rt.n && dc->index < 8) out.store_dc_color |= (uint8_t)(1u << dc->index);
@@ -2227,6 +2502,7 @@ static void tbdr_pass_scan(const uint8_t *p) {
                 guard = 4096;   // unknown -> conservative abort
                 break;
             }
+            if (no_dc && (!has_ds || (d_wrote && s_wrote)) && (c_wrote & all_c) == all_c) break;
         } else {
             if (no_dc && !ended_by_rt) break;
             if (++post_ops > 128) { if (ended_by_rt) clean_end = 0; break; }
@@ -2244,7 +2520,7 @@ static void tbdr_pass_scan(const uint8_t *p) {
             } else if (h.op == OP_SET_RT) {
                 post_rt = *(const p_set_rt *)a;
                 if (ended_by_rt && scan_rt_same(&S.rt, &post_rt)) {
-                    pass_ended = 0; clean_end = 0; ended_by_rt = 0;
+                    pass_ended = 0; clean_end = 0; ended_by_rt = 0; ckpt_ok = 0;
                 }
             } else if (h.op == OP_SCISSOR) {
                 cur_sc = *(const p_scissor *)a;
@@ -2287,6 +2563,7 @@ static void tbdr_pass_scan(const uint8_t *p) {
             } else {
                 break;   // draw, dispatch, texture/image copy, DLSS, conditional render, wait, unknown -> stop immediately
             }
+            if (no_dc && (!has_ds || (d_wrote && s_wrote)) && (c_wrote & all_c) == all_c) break;
         }
         p += h.size;
     }
@@ -2298,7 +2575,28 @@ static void tbdr_pass_scan(const uint8_t *p) {
         out.s_read = (uint8_t)s_read;
         out.c_wrote = c_wrote;
     }
+    if (clean_end && ckpt_ok && nck > 1) {
+        vka_tbdr_suffix_propagate(ck_seg, nck, tail_dw, tail_sw, tail_cw, tail_no_dc);
+        for (int i = 1; i < nck; i++) {
+            vka_pass_hints ho = {0};
+            ho.ds_ro_ok = 1;
+            ho.d_wrote = ck_seg[i].d_wrote;
+            ho.s_wrote = ck_seg[i].s_wrote;
+            ho.d_read = ck_seg[i].d_read;
+            ho.s_read = ck_seg[i].s_read;
+            ho.c_wrote = ck_seg[i].c_wrote;
+            if (!no_dc && !ck_seg[i].no_dc) { ho.store_dc_color = out.store_dc_color; ho.store_dc_ds = out.store_dc_ds; }
+            tbdr_cache_ent *ce = &g_tbdr_cache[(((uintptr_t)ck_p[i] >> 3) * 0x9e3779b97f4a7c15ull) >> 55];
+            ce->p = ck_p[i];
+            ce->rt_sig = rt_sig;
+            ce->st_sig = ck_st[i];
+            ce->max_draws_in = ck_di[i];
+            ce->out = ho;
+            ce->gen = g_tbdr_cache_gen;
+        }
+    }
     vka_rp_set_hints(&out);
+    return ops;
 }
 // Called by rp_begin (vka_draw.c) for every pass a draw begins (the first of a submission or part, a g_pass_keep transition, a split at a barrier hazard): the pass's hints
 // are scanned from the draw record being replayed. Outside a draw (g_tbdr_p NULL) there is nothing to scan
@@ -2306,7 +2604,20 @@ void vka_exec_tbdr_scan(void) {
     const uint8_t *p = g_tbdr_p;
     if (!p) return;
     g_tbdr_p = NULL;
-    tbdr_pass_scan(p);
+    const uint8_t *dp = NULL; uint64_t dav = 0;
+    if (vka_host_span((uint64_t)(uintptr_t)p, &dp, &dav)) g_tbdr_placed++;
+    uint64_t t0 = now_ns();
+    int ops = tbdr_pass_scan(p);
+    g_tbdr_ns += now_ns() - t0;
+    g_tbdr_scans++;
+    g_tbdr_ops += (uint64_t)ops;
+}
+void vka_exec_tbdr_scan_stats(uint64_t *scans, uint64_t *ops, uint64_t *ns, uint64_t *hits, uint64_t *placed) {
+    if (scans) *scans = g_tbdr_scans;
+    if (ops) *ops = g_tbdr_ops;
+    if (ns) *ns = g_tbdr_ns;
+    if (hits) *hits = g_tbdr_hits;
+    if (placed) *placed = g_tbdr_placed;
 }
 static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk holds where it goes on)
     for (;;) {
@@ -2517,17 +2828,18 @@ void vka_rp_gate(uint64_t g, VkEvent ev) {
         if (!vka_enc_call(gate_ev_wait, &ga, sizeof ga)) gate_ev_wait(&ga);
     }
 }
-void vka_rp_exec(const uint8_t *handle, uint64_t fence) { if (fence) g_cur_fence = fence; if (handle) { g_pk = NULL; g_nxret = 0; exec(handle, 0); } }
+void vka_rp_exec(const uint8_t *handle, uint64_t fence) { if (fence) g_cur_fence = fence; if (handle) { g_pk = NULL; g_nxret = 0; tbdr_cache_reset(); exec(handle, 0); } }
 // The worker's replay of one handle of a submission: 1 when it stopped at a wait that does not hold yet (out: where it goes on)
 int vka_rp_exec_pk(const uint8_t *handle, uint64_t fence, qs_cont *out) {
     if (fence) g_cur_fence = fence;
     if (!handle) return 0;
-    g_pk = out; g_nxret = 0; int r = exec(handle, 0); g_pk = NULL; g_nxret = 0;
+    g_pk = out; g_nxret = 0; tbdr_cache_reset(); int r = exec(handle, 0); g_pk = NULL; g_nxret = 0;
     return r;
 }
 // Goes on where a park stopped (c): the rest of the innermost list, then each caller's rest, outermost last
 int vka_rp_resume(const qs_cont *c, uint64_t fence, qs_cont *out) {
     if (fence) g_cur_fence = fence;
+    tbdr_cache_reset();
     qs_cont k = *c; int r = 0;
     g_pk = out; g_nxret = k.nret; memcpy(g_xret, k.ret, sizeof(g_xret[0]) * (size_t)k.nret);
     if (exec(k.p, k.nret)) r = 1;

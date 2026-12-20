@@ -16,10 +16,14 @@ uint64_t vka_c2_handle(const vka_bstate *s, int st, unsigned b) {
     if (b >= DMSH_C2_SAMP && b < DMSH_C2_SAMP + DMSH_C2_ROW * DMSH_C2_SEP_SLOTS && !((b - DMSH_C2_SAMP) % DMSH_C2_ROW)) return s->samp[st][(b - DMSH_C2_SAMP) / DMSH_C2_ROW];
     return 0;
 }
-static uint64_t ubo_word(const vka_bstate *s, int st, int reg, unsigned off, unsigned n, vka_read_fn rd, void *ctx) {
+static uint64_t ubo_word(const vka_bstate *s, int st, int reg, unsigned off, unsigned n, vka_read_fn rd, void *ctx, const vka_ubo_fast *uf) {
     uint64_t v = 0;
     if (reg < 0 || reg >= 16 || !s->ubo[st][reg].addr || !rd) return 0;
     if (s->ubo[st][reg].size && off + n > s->ubo[st][reg].size) return 0;
+    if (uf && uf->ptr[reg] && (uint64_t)off + n <= uf->len[reg]) {
+        memcpy(&v, uf->ptr[reg] + off, n);
+        return v;
+    }
     if (!rd(ctx, s->ubo[st][reg].addr + off, &v, n)) return 0;
     return v;
 }
@@ -35,12 +39,12 @@ static int tex_id(const vka_bstate *s, uint64_t h) { int t = (int)(h & 0xfffff);
 
 #define SID_OF(h) ((int)((h) >> 20 & 0x3fff))
 // The sampler half of a combined image sampler (skind, sreg, soff); element k of an array
-static int samp_of(const vka_bstate *s, int st, const dmsh_vk_bind *b, unsigned k, vka_read_fn rd, void *ctx) {
+static int samp_of(const vka_bstate *s, int st, const dmsh_vk_bind *b, unsigned k, vka_read_fn rd, void *ctx, const vka_ubo_fast *uf) {
     switch (b->skind) {
     case DMSH_VK_KIND_SAMP_TEX: return b->sreg >= 0 && b->sreg < VKA_NTEX ? SID_OF(s->tex[st][b->sreg]) : 0;
     case DMSH_VK_KIND_SAMP: return b->sreg >= 0 && b->sreg < 128 ? SID_OF(s->samp[st][b->sreg]) : 0;
     case DMSH_VK_KIND_SAMP_ID: return b->sreg > 0 ? b->sreg : 0;   // a constant of the shader (nvn_mtl.m NVN_RB_SAMPI): taken as it is
-    case DMSH_VK_KIND_SAMP_UBO: return ubo_samp_id(s, (uint32_t)ubo_word(s, st, b->sreg, b->soff + ubo_elem(b, k), 4, rd, ctx));
+    case DMSH_VK_KIND_SAMP_UBO: return ubo_samp_id(s, (uint32_t)ubo_word(s, st, b->sreg, b->soff + ubo_elem(b, k), 4, rd, ctx, uf));
     case DMSH_VK_KIND_SAMP_C2A: {   // the handle at c2 byte off + 8 k, ORed with the separate sampler word at soff (nvn_mtl.m NVN_RB_SAMPA)
         uint64_t sw = b->soff != 0xFFFF ? vka_c2_handle(s, st, b->soff) : 0;
         return SID_OF(vka_c2_handle(s, st, b->off + 8u * k) | sw); }
@@ -53,8 +57,8 @@ static int refuse(char *why, size_t n, const char *fmt, ...) {
     return VKA_WALK_REFUSE;
 }
 
-int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_bind *bs, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *ctx,
-             vka_res *out, int max, int *uses_pool, char *why, size_t whyn) {
+int vka_walk_ex(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_bind *bs, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *ctx,
+                vka_res *out, int max, int *uses_pool, char *why, size_t whyn, const vka_ubo_fast *uf) {
     int n = 0;
     if (st < 0 || st >= VKA_NSTAGE) return refuse(why, whyn, "NVN stage %d", st);
     for (unsigned i = 0; i < e->bind_count; i++) {
@@ -79,7 +83,7 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
                 if (u && u->addr) { r.what = VKA_R_BUF; r.addr = u->addr; r.size = u->size; }
                 break; }
             case DMSH_VK_KIND_SBUF_UBO: {
-                uint64_t a = noslot ? 0 : ubo_word(s, st, reg, b->off, 8, rd, ctx);
+                uint64_t a = noslot ? 0 : ubo_word(s, st, reg, b->off, 8, rd, ctx, uf);
                 if (a) { r.what = VKA_R_BUF; r.addr = a; r.size = 0; }   // the size is not known: to the end of the chunk
                 break; }
             case DMSH_VK_KIND_TEX: case DMSH_VK_KIND_TEX_UBO: case DMSH_VK_KIND_TEX_C2A: {
@@ -100,15 +104,15 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
                     // way), never an array's: BindlessToArray always packs the indexed load first. A combined handle
                     // (same reg/off, the else branch) and a standalone SAMP_UBO array do shift: there the sampler sits
                     // in the element's own word/table.
-                    uint32_t w0 = (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx);
-                    uint32_t w1 = (uint32_t)ubo_word(s, st, b->sreg, b->soff, 4, rd, ctx);
+                    uint32_t w0 = (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx, uf);
+                    uint32_t w1 = (uint32_t)ubo_word(s, st, b->sreg, b->soff, 4, rd, ctx, uf);
                     tid = ubo_tex_id(s, w0); sid = ubo_samp_id(s, w1);
                     if (vka_texu_swap) { if (!tid) tid = ubo_tex_id(s, w1); if (!sid) sid = ubo_samp_id(s, w0); }
                 } else {
-                    tid = b->kind == DMSH_VK_KIND_TEX_UBO ? (noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx)))
+                    tid = b->kind == DMSH_VK_KIND_TEX_UBO ? (noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx, uf)))
                             : b->kind == DMSH_VK_KIND_TEX_C2A ? tex_id(s, vka_c2_handle(s, st, b->off + 8u * k))
                             : noslot ? 0 : tex_id(s, vka_tex_slot(s, st, (unsigned)reg));
-                    sid = b->skind ? samp_of(s, st, b, k, rd, ctx) : 0;
+                    sid = b->skind ? samp_of(s, st, b, k, rd, ctx, uf) : 0;
                 }
                 if (b->kind == DMSH_VK_KIND_TEX_C2A) r.flags |= VKA_RF_C2A;
                 if (tid) { r.what = VKA_R_TEX; r.tid = tid; r.sid = sid; }
@@ -134,12 +138,12 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
                 if (tid) { r.what = VKA_R_IMG; r.tid = tid; }
                 break; }
             case DMSH_VK_KIND_IMG_UBO: {   // the image handle the game keeps in its uniform buffer (Unreal Engine 5 on the Switch 2: c[3]), read at bind time as tex_ubo's
-                int tid = noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx));
+                int tid = noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx, uf));
                 if (tid) { r.what = VKA_R_IMG; r.tid = tid; }
                 break; }
             case DMSH_VK_KIND_SAMP: case DMSH_VK_KIND_SAMP_TEX: case DMSH_VK_KIND_SAMP_ID: case DMSH_VK_KIND_SAMP_UBO: case DMSH_VK_KIND_SAMP_C2A: {
                 dmsh_vk_bind sb = *b; sb.skind = b->kind; sb.sreg = b->reg; sb.soff = b->kind == DMSH_VK_KIND_SAMP_C2A ? b->soff : b->off;   // a sampler on its own: its own fields name it
-                int sid = noslot && b->kind != DMSH_VK_KIND_SAMP_C2A ? 0 : samp_of(s, st, &sb, k, rd, ctx);
+                int sid = noslot && b->kind != DMSH_VK_KIND_SAMP_C2A ? 0 : samp_of(s, st, &sb, k, rd, ctx, uf);
                 if ((b->flags & VKA_BF_TABPOOL) && uses_pool) *uses_pool |= VKA_POOL_READS;   // its textures come from the pool (vka_shader.c tabpool)
                 if (sid) { r.what = VKA_R_TEX; r.sid = sid; }
                 break; }
@@ -160,6 +164,10 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
     }
     return n;
 }
+int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_bind *bs, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *ctx,
+             vka_res *out, int max, int *uses_pool, char *why, size_t whyn) {
+    return vka_walk_ex(s, st, e, bs, ssbo_align, dev_align, rd, ctx, out, max, uses_pool, why, whyn, NULL);
+}
 
 // A table of handles read through the pool keeps its place in its sampler's record (vka_bind.h)
 void vka_tabpool_record(dmsh_vk_bind *x) {
@@ -177,7 +185,7 @@ int vka_tabpool_ids(const vka_bstate *s, int st, const dmsh_vk_entry *e, const d
         if (j < i) continue;   // its table was read for an earlier record
         if (!n && dim) *dim = b->dim;
         for (unsigned k = 0, cnt = b->bytes >> 16; k < cnt && n < max; k++) {
-            int tid = ubo_tex_id(s, (uint32_t)ubo_word(s, st, b->reserved - 1, (b->bytes & 0xffff) + 8u * k, 4, rd, ctx));
+            int tid = ubo_tex_id(s, (uint32_t)ubo_word(s, st, b->reserved - 1, (b->bytes & 0xffff) + 8u * k, 4, rd, ctx, NULL));
             if (tid) ids[n++] = tid;
         }
     }

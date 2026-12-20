@@ -566,6 +566,9 @@ final class Prefs {
     /** Unreal Engine performance preset (DM_UE_PERF): 0 = Off (game default), 1 = Balanced (less heat), 2 = Performance (max FPS), 3 = Extreme (potato values, lowest quality) */
     static int uePerf(Context c, String titleId) { int v = of(c).getInt(gameKey("ue_perf", titleId), 0); return v < 0 ? 0 : Math.min(v, 3); }
     static void uePerf(Context c, String titleId, int mode) { of(c).edit().putInt(gameKey("ue_perf", titleId), mode < 0 ? 0 : Math.min(mode, 3)).commit(); }
+    /** MOUSE P.I. For Hire (040094B02455C000) URP performance preset (DM_MOUSE_PERF): 0 = Default (off), 1 = Balanced, 2 = Performance */
+    static int mousePerf(Context c, String titleId) { int v = of(c).getInt(gameKey("mouse_perf", titleId), 0); return v < 0 ? 0 : Math.min(v, 2); }
+    static void mousePerf(Context c, String titleId, int mode) { of(c).edit().putInt(gameKey("mouse_perf", titleId), mode < 0 ? 0 : Math.min(mode, 2)).commit(); }
     /** Game settings › Classic render passes (DM_VK_CLASSIC_RP): VkRenderPasses with imageless framebuffers instead of dynamic rendering. Off by default (a GPU loss on Adreno 830 with Turnip, open) */
     static boolean classicPasses(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_classic_rp", titleId), false); }
     static void classicPasses(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_classic_rp", titleId), on).commit(); }

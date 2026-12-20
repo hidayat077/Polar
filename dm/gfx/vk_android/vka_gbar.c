@@ -14,6 +14,7 @@
 
 static _Atomic(VkCommandBuffer) g_tcb;   // the replay's command buffer being recorded (vka_gbar_cb); the state below is the replay thread's
 static vkgb G; static vkgb_stats GS, GS0;
+static int g_hold;   // a self-contained command sequence (vka_tbuf's pre + copies + post) is running: leave G.pend / G.since alone (Batch 9B)
 
 #define GB_FNS(X) X(vkCmdPipelineBarrier) X(vkCmdCopyBuffer) X(vkCmdUpdateBuffer) X(vkCmdFillBuffer) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) \
     X(vkCmdCopyImage) X(vkCmdBlitImage) X(vkCmdResolveImage) X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkCmdBeginRendering) X(vkCmdBeginRenderPass) \
@@ -38,7 +39,7 @@ static void rec(VkCommandBuffer cb, int b, int ind) {
     N.vkCmdPipelineBarrier(cb, src, dst, 0, 1, &mb, 0, NULL, 0, NULL);
 }
 static inline void pre(VkCommandBuffer cb, int kind) {
-    if (!cb || cb != atomic_load_explicit(&g_tcb, memory_order_relaxed)) return;
+    if (g_hold || !cb || cb != atomic_load_explicit(&g_tcb, memory_order_relaxed)) return;
     int ind, b = vkgb_cmd(&G, kind, &ind, &GS);
     if (b) rec(cb, b, ind);
 }
@@ -86,7 +87,12 @@ void vka_gbar_install(void) {   // vka_dev.c, after vka_enc_install
     GB_FNS(GB_HOOK)
 }
 // The replay's command buffer: a submission's first, or the next part's (vka_exec.c). What came before it is not known until its first full barrier
-void vka_gbar_cb(VkCommandBuffer cb) { vkgb_reset(&G); atomic_store_explicit(&g_tcb, cb, memory_order_relaxed); }
+void vka_gbar_cb(VkCommandBuffer cb) { vkgb_reset(&G); g_hold = 0; atomic_store_explicit(&g_tcb, cb, memory_order_relaxed); }
+// Hold gbar's pending/settle derivation across a self-contained sequence: none of the commands inside
+// may settle a pending game barrier or mark the stretch as non-compute (Batch 9B).
+void vka_gbar_hold(VkCommandBuffer cb, int on) {
+    if (cb && cb == atomic_load_explicit(&g_tcb, memory_order_relaxed)) g_hold = on;
+}
 // Before the command buffer ends (a part of the submission goes to the queue): what is pending or owed, recorded (a barrier in one part covers the parts after it)
 void vka_gbar_settle(VkCommandBuffer cb) { pre(cb, VKGB_C_WORK); }
 void vka_gbar_rp_settled(VkCommandBuffer cb) {

@@ -38,9 +38,9 @@ S=$W/stage; rm -rf $S $W/build; mkdir -p $S/lib $S/bin $S/python/lib $W/build
 cp -R $P/lib/python3.14 $S/python/lib/
 rm -rf $S/python/lib/python3.14/{test,idlelib,tkinter,turtledemo,ensurepip,lib2to3} $S/python/lib/python3.14/lib-dynload/_ctypes_test.$SFX $S/python/lib/python3.14/lib-dynload/*test*.$SFX
 SP=$S/python/lib/python3.14/site-packages; mkdir -p $SP
-# Capstone 5.0.7: the C library (AArch64 only: the rewriter disassembles nothing else) by CMake, the Python package as published (it loads capstone/lib/libcapstone.so with ctypes)
+# Capstone 5.0.7: the C library (ARM and AArch64: the rewriter reads AArch64, the Thumb normalizer of a 32-bit ARM profile reads ARM/Thumb) by CMake, the Python package as published (it loads capstone/lib/libcapstone.so with ctypes)
 cmake -S $W/src/capstone-5.0.7/src -B $W/build/capstone -G Ninja -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31 \
-  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCAPSTONE_ARCHITECTURE_DEFAULT=OFF -DCAPSTONE_ARM64_SUPPORT=ON -DCAPSTONE_BUILD_TESTS=OFF -DCAPSTONE_BUILD_CSTOOL=OFF \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCAPSTONE_ARCHITECTURE_DEFAULT=OFF -DCAPSTONE_ARM_SUPPORT=ON -DCAPSTONE_ARM64_SUPPORT=ON -DCAPSTONE_BUILD_TESTS=OFF -DCAPSTONE_BUILD_CSTOOL=OFF \
   -DCAPSTONE_INSTALL=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384" > $W/build/capstone.log
 ninja -C $W/build/capstone >> $W/build/capstone.log
 cp -R $W/src/capstone-5.0.7/capstone $SP/; mkdir -p $SP/capstone/lib
@@ -67,6 +67,11 @@ if [[ $WHAT == all || $WHAT == python || $WHAT == zbic ]]; then
   sh $HERE/../../dm/third_party/zstd-zbic/build.sh $S/lib/libzbicdec.so $=CC -Wall
   $BIN/llvm-strip --strip-debug $S/lib/libzbicdec.so
   if grep -qaF "$HOME" $S/lib/libzbicdec.so; then echo "[RED] $S/lib/libzbicdec.so names this machine's home folder"; exit 1; fi
+  # libzstdlegacy.so (dm/third_party/zstd-zbic build_legacy.sh): zstd 0.4's decoder for the pre-standard frames some games' archives hold
+  # (Ni no Kuni's VFS3 PACK assets), which shader_split.py loads by name; a PC uses a system libzstd with legacy support or the zstd tool
+  sh $HERE/../../dm/third_party/zstd-zbic/build_legacy.sh $S/lib/libzstdlegacy.so $=CC -Wall
+  $BIN/llvm-strip --strip-debug $S/lib/libzstdlegacy.so
+  if grep -qaF "$HOME" $S/lib/libzstdlegacy.so; then echo "[RED] $S/lib/libzstdlegacy.so names this machine's home folder"; exit 1; fi
   # libcra.so (dm/gfx/tools/cra_unscramble.c): the unscramble of Camelot's archive (Mario Tennis Fever), which cra.py loads through ctypes by its bare name;
   # the phone's split runs in one process, where the Python loop was most of its time
   $=CC -shared -fPIC -O2 -Wall -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libcra.so -Wl,-z,max-page-size=16384 -o $S/lib/libcra.so $HERE/../../dm/gfx/tools/cra_unscramble.c
@@ -80,5 +85,10 @@ if [[ $WHAT == all || $WHAT == tools ]]; then
   zsh $G/build_spirv_tools.sh $W/spvtools > $W/spvtools.log 2>&1 || { tail -20 $W/spvtools.log; echo "[RED] SPIRV-Tools did not build (log: $W/spvtools.log)"; exit 1; }
   cp $W/xlate/lib/libdmsh_xlate.so $W/spvtools/libSPIRV-Tools-shared.so $S/lib/
   python3 $HERE/../../dm/gfx/tools/xlate_tree.py --check-lib $S/lib/libdmsh_xlate.so || exit 1   # built from this tree (build.gradle checks it again at every APK build)
+  # libarm32_xlate.so (dm/tools/arm32_xlate.c, export arm32_xlate_nso): the ARM32 AOT translator as a library, which the phone's
+  # in-process packer calls for a 32-bit game (arm32_thumb.py). A PC compiles the command-line tool instead (pack_android.py)
+  $=CC -shared -fPIC -O2 -Wall -Wextra -Wno-unused-function -I$HERE/../../dm/host -o $S/lib/libarm32_xlate.so $HERE/../../dm/tools/arm32_xlate.c -Wl,-z,max-page-size=16384
+  $BIN/llvm-strip --strip-debug $S/lib/libarm32_xlate.so
+  if grep -qaF "$HOME" $S/lib/libarm32_xlate.so; then echo "[RED] $S/lib/libarm32_xlate.so names this machine's home folder"; exit 1; fi
 fi
 du -sh $S/lib/* $S/python $S/bin/*
