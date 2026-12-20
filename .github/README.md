@@ -39,6 +39,7 @@ The [games table](../dm/games/README.md#games) lists every title the app knows a
 | [Sid Meier's Civilization VII](../dm/games/0100C3601518C000/README.md) | 1.5.1 | `0100C3601518C000` |
 | [LEGO Star Wars: The Skywalker Saga](../dm/games/010042D00D900000/README.md) | 1.10.0 | `010042D00D900000` |
 | [Hellblade: Senua's Sacrifice](../dm/games/010044500CF8E000/README.md) | 1.1.0 | `010044500CF8E000` |
+| [Little Nightmares II](../dm/games/010097100EDD6000/README.md) | 1.4 | `010097100EDD6000` |
 | [Little Nightmares III](../dm/games/010066101A55A000/README.md) | 1.2.1 | `010066101A55A000` |
 | [Live A Live](../dm/games/0100CF801776C000/README.md) | 1.0.1 | `0100CF801776C000` |
 | [No Man's Sky](../dm/games/0100853015E86000/README.md) | v5308416 (7.10.0) | `0100853015E86000` |
