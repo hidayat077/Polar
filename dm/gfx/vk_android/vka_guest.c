@@ -8,6 +8,7 @@
 #include "vka_spvpatch.h"
 #include "game_profile.h"
 #include <dlfcn.h>
+#include <sys/stat.h>
 
 static void *loader;
 static PFN_vkGetInstanceProcAddr gipa;
@@ -16,6 +17,171 @@ static PFN_vkCreateInstance create_instance;
 static PFN_vkEnumerateInstanceExtensionProperties enumerate_extensions;
 static PFN_vkCreateGraphicsPipelines compile_pipelines __attribute__((used));  // read by the entry below
 static int fix_strides_on = 1;
+
+// DM_GUEST_VK_DIAG=1: one-shot deduplicated render diagnostics; =2 also dumps the first 64 post-ArrayStride-fix SPIR-V modules.
+static int diag_on;
+static PFN_vkGetPhysicalDeviceFeatures diag_get_feats;
+static PFN_vkGetPhysicalDeviceProperties diag_get_props;
+static PFN_vkGetPhysicalDeviceFormatProperties diag_get_fmt_props;
+static pthread_mutex_t diag_mu = PTHREAD_MUTEX_INITIALIZER;
+static VkFormat seen_vfmt[128]; static unsigned seen_vfmt_n;
+typedef struct { VkPrimitiveTopology topo; VkBool32 restart; VkShaderStageFlags stages; } diag_ia_t;
+static diag_ia_t seen_ia[64]; static unsigned seen_ia_n;
+static struct { VkCommandBuffer cb; int in_rp; } diag_rp[64];
+static uint64_t seen_spv[64]; static unsigned seen_spv_n;
+static uint32_t diag_max_vb_bindings, diag_max_vb_attrs, diag_max_vb_stride, diag_max_attr_offset;
+static _Atomic unsigned in_rp_copies;
+static _Atomic unsigned diag_bc_shim_events;
+static _Atomic unsigned diag_bad_vi;
+static VkPhysicalDevice last_physical; static VkDevice last_device;
+
+static int diag_is_src1(VkBlendFactor f) { return f >= VK_BLEND_FACTOR_SRC1_COLOR && f <= VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA; }
+
+static void diag_rp_set(VkCommandBuffer cb, int in_rp) {
+    if (!diag_on) return;
+    pthread_mutex_lock(&diag_mu);
+    for (unsigned i = 0; i < 64; i++) if (diag_rp[i].cb == cb) { diag_rp[i].in_rp = in_rp; pthread_mutex_unlock(&diag_mu); return; }
+    for (unsigned i = 0; i < 64; i++) if (!diag_rp[i].cb) { diag_rp[i].cb = cb; diag_rp[i].in_rp = in_rp; pthread_mutex_unlock(&diag_mu); return; }
+    diag_rp[0].cb = cb; diag_rp[0].in_rp = in_rp;
+    pthread_mutex_unlock(&diag_mu);
+}
+static int diag_rp_get(VkCommandBuffer cb) {
+    int in_rp = 0;
+    if (!diag_on) return 0;
+    pthread_mutex_lock(&diag_mu);
+    for (unsigned i = 0; i < 64; i++) if (diag_rp[i].cb == cb) { in_rp = diag_rp[i].in_rp; break; }
+    pthread_mutex_unlock(&diag_mu);
+    return in_rp;
+}
+static void diag_bad_vi_log(const char *what, uint32_t idx, uint32_t val, uint32_t limit) {
+    unsigned k = atomic_fetch_add(&diag_bad_vi, 1) + 1;
+    if (k <= 8) VRED("guest diag: bad vertex input %s[%u]=%u (limit %u)", what, idx, val, limit);
+}
+static void diag_dump_spv(const void *code, size_t bytes) {
+    if (diag_on < 2 || !code || bytes < 20) return;
+    const char *tmp = getenv("DM_TEMP");
+    if (!tmp || !*tmp) {
+        static _Atomic int told;
+        if (atomic_exchange(&told, 1) == 0) VLOG("guest diag: DM_TEMP unset; SPIR-V dump skipped");
+        return;
+    }
+    const uint8_t *p = code;
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < bytes; i++) { h ^= p[i]; h *= 1099511628211ull; }
+    int slot = -1, cap = 0;
+    pthread_mutex_lock(&diag_mu);
+    unsigned i = 0;
+    while (i < seen_spv_n && seen_spv[i] != h) i++;
+    if (i < seen_spv_n) slot = -2;
+    else if (seen_spv_n < 64) { slot = (int)seen_spv_n; seen_spv[seen_spv_n++] = h; }
+    else cap = 1;
+    pthread_mutex_unlock(&diag_mu);
+    if (slot == -2) return;
+    if (cap) {
+        static _Atomic int cap_told;
+        if (atomic_exchange(&cap_told, 1) == 0) VLOG("guest diag: SPIR-V dump cap 64 reached");
+        return;
+    }
+    char dir[512], path[640];
+    snprintf(dir, sizeof dir, "%s/guest_spv", tmp);
+    static _Atomic int mk_told;
+    if (atomic_exchange(&mk_told, 1) == 0) {
+        if (mkdir(dir, 0755) != 0 && errno != EEXIST) VLOG("guest diag: mkdir %s: %s", dir, strerror(errno));
+    }
+    snprintf(path, sizeof path, "%s/%016llx.spv", dir, (unsigned long long)h);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        static _Atomic int fail_told;
+        if (atomic_exchange(&fail_told, 1) == 0) VLOG("guest diag: cannot write %s: %s", path, strerror(errno));
+        return;
+    }
+    size_t wr = fwrite(code, 1, bytes, f);
+    fclose(f);
+    if (wr == bytes) {
+        static _Atomic unsigned dumped;
+        unsigned n = atomic_fetch_add(&dumped, 1) + 1;
+        if (n <= 4 || n == 64) VLOG("guest diag: dumped SPIR-V %u/64 %s (%lu bytes)", n, path, (unsigned long)bytes);
+    }
+}
+static void diag_pipeline(const VkGraphicsPipelineCreateInfo *ci) {
+    if (!diag_on || !ci) return;
+    const VkPipelineVertexInputStateCreateInfo *vi = ci->pVertexInputState;
+    if (vi) {
+        for (uint32_t i = 0; i < vi->vertexAttributeDescriptionCount; i++) {
+            const VkVertexInputAttributeDescription *at = &vi->pVertexAttributeDescriptions[i];
+            int newly = 0;
+            pthread_mutex_lock(&diag_mu);
+            unsigned j = 0;
+            while (j < seen_vfmt_n && seen_vfmt[j] != at->format) j++;
+            if (j == seen_vfmt_n && seen_vfmt_n < 128) { seen_vfmt[seen_vfmt_n++] = at->format; newly = 1; }
+            pthread_mutex_unlock(&diag_mu);
+            if (newly && last_physical && diag_get_fmt_props) {
+                VkFormatProperties fp; memset(&fp, 0, sizeof fp);
+                diag_get_fmt_props(last_physical, at->format, &fp);
+                const VkVertexInputBindingDescription *bd = NULL;
+                for (uint32_t b = 0; b < vi->vertexBindingDescriptionCount; b++)
+                    if (vi->pVertexBindingDescriptions[b].binding == at->binding) { bd = &vi->pVertexBindingDescriptions[b]; break; }
+                VLOG("guest diag: vfmt %d bufFeat 0x%x VB=%d (loc %u bind %u off %u stride %llu rate %u, attrs %u binds %u)",
+                     (int)at->format, fp.bufferFeatures, (fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) != 0,
+                     at->location, at->binding, at->offset, (unsigned long long)(bd ? bd->stride : 0), bd ? (unsigned)bd->inputRate : 0u,
+                     vi->vertexAttributeDescriptionCount, vi->vertexBindingDescriptionCount);
+                if (!(fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT))
+                    VRED("guest diag: UNSUPPORTED vertex format %d (bufFeat 0x%x)", (int)at->format, fp.bufferFeatures);
+            }
+        }
+        for (uint32_t i = 0; i < vi->vertexBindingDescriptionCount; i++) {
+            const VkVertexInputBindingDescription *b = &vi->pVertexBindingDescriptions[i];
+            if (b->stride == 0 || (b->stride & 3u)) {
+                unsigned k = atomic_fetch_add(&diag_bad_vi, 1) + 1;
+                if (k <= 8) VRED("guest diag: bad vertex binding stride %llu at binding %u", (unsigned long long)b->stride, b->binding);
+            }
+            if (diag_max_vb_stride && b->stride > diag_max_vb_stride) diag_bad_vi_log("stride", b->binding, (uint32_t)b->stride, diag_max_vb_stride);
+            if (diag_max_vb_bindings && b->binding >= diag_max_vb_bindings) diag_bad_vi_log("binding", b->binding, b->binding, diag_max_vb_bindings);
+        }
+        for (uint32_t i = 0; i < vi->vertexAttributeDescriptionCount; i++) {
+            const VkVertexInputAttributeDescription *at = &vi->pVertexAttributeDescriptions[i];
+            if (diag_max_vb_attrs && at->location >= diag_max_vb_attrs) diag_bad_vi_log("location", at->location, at->location, diag_max_vb_attrs);
+            if (diag_max_attr_offset && at->offset > diag_max_attr_offset) diag_bad_vi_log("offset", at->location, at->offset, diag_max_attr_offset);
+            if (diag_max_vb_bindings && at->binding >= diag_max_vb_bindings) diag_bad_vi_log("attr-binding", at->location, at->binding, diag_max_vb_bindings);
+        }
+    }
+    VkPrimitiveTopology topo = ci->pInputAssemblyState ? ci->pInputAssemblyState->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkBool32 restart = ci->pInputAssemblyState ? ci->pInputAssemblyState->primitiveRestartEnable : VK_FALSE;
+    VkShaderStageFlags stages = 0;
+    for (uint32_t s = 0; s < ci->stageCount; s++) stages |= ci->pStages[s].stage;
+    int ia_new = 0;
+    pthread_mutex_lock(&diag_mu);
+    unsigned j = 0;
+    while (j < seen_ia_n && !(seen_ia[j].topo == topo && seen_ia[j].restart == restart && seen_ia[j].stages == stages)) j++;
+    if (j == seen_ia_n && seen_ia_n < 64) {
+        seen_ia[seen_ia_n].topo = topo; seen_ia[seen_ia_n].restart = restart; seen_ia[seen_ia_n].stages = stages;
+        seen_ia_n++; ia_new = 1;
+    }
+    pthread_mutex_unlock(&diag_mu);
+    if (ia_new)
+        VLOG("guest diag: ia topo %d restart %u stages 0x%x (geom=%d)", (int)topo, (unsigned)restart, (unsigned)stages, (stages & VK_SHADER_STAGE_GEOMETRY_BIT) != 0);
+    if (stages & VK_SHADER_STAGE_GEOMETRY_BIT) {
+        static _Atomic unsigned geom_pipes;
+        unsigned g = atomic_fetch_add(&geom_pipes, 1) + 1;
+        if (g == 1 || g % 64 == 0) VLOG("guest diag: geometry-stage pipelines %u", g);
+    }
+    const VkPipelineColorBlendStateCreateInfo *cb = ci->pColorBlendState;
+    if (cb) {
+        for (uint32_t a = 0; a < cb->attachmentCount; a++) {
+            const VkPipelineColorBlendAttachmentState *b = &cb->pAttachments[a];
+            if (!b->blendEnable) continue;
+            if (diag_is_src1(b->srcColorBlendFactor) || diag_is_src1(b->dstColorBlendFactor) ||
+                diag_is_src1(b->srcAlphaBlendFactor) || diag_is_src1(b->dstAlphaBlendFactor)) {
+                static _Atomic unsigned diag_dual_pipes;
+                unsigned d = atomic_fetch_add(&diag_dual_pipes, 1) + 1;
+                if (d == 1 || d % 256 == 0)
+                    VLOG("guest diag: dual-source blend pipelines %u (attachment %u: srcC %d dstC %d srcA %d dstA %d)",
+                         d, a, (int)b->srcColorBlendFactor, (int)b->dstColorBlendFactor, (int)b->srcAlphaBlendFactor, (int)b->dstAlphaBlendFactor);
+                break;
+            }
+        }
+    }
+}
 
 // KH2 draws on a 72 KiB nn::os fiber. A cold Android pipeline compile may use
 // more stack than the entire fiber. All six Vulkan arguments are in x0-x5;
@@ -30,7 +196,10 @@ static int fix_strides_on = 1;
 #define FP_OUT vka_fp_leave(fp_)
 static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) __attribute__((used));
 static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) {
-    FP_IN; VkResult r = compile_pipelines(d, c, n, ci, NULL, out); FP_OUT;
+    FP_IN;
+    if (diag_on > 0 && ci) for (uint32_t i = 0; i < n; i++) diag_pipeline(&ci[i]);
+    VkResult r = compile_pipelines(d, c, n, ci, NULL, out);
+    FP_OUT;
     if (r != VK_SUCCESS) { static int fails; if (fails++ < 16) VRED("guest vkCreateGraphicsPipelines: %d (%u pipelines)", (int)r, n); }
     return r;
 }
@@ -77,6 +246,7 @@ static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateIn
             if (n <= 8) VRED("guest vkCreateShaderModule: ArrayStride fix skipped: %s", err);
         }
     }
+    if (diag_on >= 2 && use && use->pCode && use->codeSize >= 20) diag_dump_spv(use->pCode, use->codeSize);
     VkResult r = fpreal_vkCreateShaderModule(d, use, NULL, out);
     free(patched); FP_OUT;
     if (r != VK_SUCCESS) { static _Atomic int fails; if (atomic_fetch_add(&fails, 1) < 16) VRED("guest vkCreateShaderModule: %d", (int)r); }
@@ -104,10 +274,73 @@ static VkResult fp_vkQueueWaitIdle(VkQueue q) {
 GUEST_BIGSTACK(fp_vkQueueWaitIdle)
 // vkCreateDevice also remembers the device's physical device: the swapchain wrapper checks the game's transform and alpha against the Android surface.
 static PFN_vkCreateDevice fpreal_vkCreateDevice;
-static VkPhysicalDevice last_physical; static VkDevice last_device;
 static VkResult fp_vkCreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out) __attribute__((used));
 static VkResult fp_vkCreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out) {
-    FP_IN; VkResult r = fpreal_vkCreateDevice(p, ci, NULL, out); FP_OUT;
+    FP_IN;
+    VkResult r = fpreal_vkCreateDevice(p, ci, NULL, out);
+    if (diag_on > 0 && ci) {
+        static _Atomic int logged;
+        if (atomic_exchange(&logged, 1) == 0) {
+            char exts[512] = "";
+            size_t off = 0;
+            for (uint32_t i = 0; i < ci->enabledExtensionCount && i < 32 && ci->ppEnabledExtensionNames; i++) {
+                const char *nm = ci->ppEnabledExtensionNames[i];
+                if (!nm) continue;
+                int w = snprintf(exts + off, sizeof exts - off, "%s%s", off ? " " : "", nm);
+                if (w < 0 || (size_t)w >= sizeof exts - off) break;
+                off += (size_t)w;
+            }
+            VLOG("guest diag: device extensions %u: %s", ci->enabledExtensionCount, exts);
+            VkPhysicalDeviceFeatures req; memset(&req, 0, sizeof req);
+            if (ci->pEnabledFeatures) req = *ci->pEnabledFeatures;
+            else {
+                const VkBaseInStructure *b = (const VkBaseInStructure *)ci->pNext;
+                while (b) {
+                    if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+                        req = ((const VkPhysicalDeviceFeatures2 *)b)->features;
+                        break;
+                    }
+                    b = b->pNext;
+                }
+            }
+            const VkPhysicalDeviceFeatures *rp = &req;
+            VkPhysicalDeviceFeatures sup; memset(&sup, 0, sizeof sup);
+            int have_sup = 0;
+            if (diag_get_feats) { diag_get_feats(p, &sup); have_sup = 1; }
+#define DF(f) (unsigned)(rp->f), (unsigned)(have_sup ? sup.f : 0)
+            VLOG("guest diag: features req/sup geom %u/%u dualSrc %u/%u indep %u/%u fullDraw %u/%u depthClamp %u/%u depthBiasClamp %u/%u fillNonSolid %u/%u largePts %u/%u wideLines %u/%u multiVP %u/%u logicOp %u/%u clipDist %u/%u fragStores %u/%u vtxStores %u/%u%s",
+                 DF(geometryShader), DF(dualSrcBlend), DF(independentBlend), DF(fullDrawIndexUint32), DF(depthClamp), DF(depthBiasClamp),
+                 DF(fillModeNonSolid), DF(largePoints), DF(wideLines), DF(multiViewport), DF(logicOp), DF(shaderClipDistance),
+                 DF(fragmentStoresAndAtomics), DF(vertexPipelineStoresAndAtomics), have_sup ? "" : " (supported query unavailable)");
+#undef DF
+            if (have_sup) {
+                const VkBool32 *rq = (const VkBool32 *)&req, *sp = (const VkBool32 *)&sup;
+                size_t nf = sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32);
+                for (size_t i = 0; i < nf; i++) if (rq[i] && !sp[i]) {
+                    VRED("guest diag: requested device feature is unsupported by physical device");
+                    break;
+                }
+            }
+            VkPhysicalDeviceProperties props; memset(&props, 0, sizeof props);
+            if (diag_get_props) {
+                diag_get_props(p, &props);
+                VLOG("guest diag: limits minUBOAlign %llu minSSBOAlign %llu maxVB %u maxVBind %u maxAttrOff %u maxVBStride %u maxPush %u maxColorAtt %u maxDualSrc %u maxStageUBO %u maxStageSamplers %u",
+                     (unsigned long long)props.limits.minUniformBufferOffsetAlignment,
+                     (unsigned long long)props.limits.minStorageBufferOffsetAlignment,
+                     props.limits.maxVertexInputAttributes, props.limits.maxVertexInputBindings,
+                     props.limits.maxVertexInputAttributeOffset, props.limits.maxVertexInputBindingStride,
+                     props.limits.maxPushConstantsSize, props.limits.maxColorAttachments,
+                     props.limits.maxFragmentDualSrcAttachments,
+                     props.limits.maxPerStageDescriptorUniformBuffers,
+                     props.limits.maxPerStageDescriptorSamplers);
+                diag_max_vb_bindings = props.limits.maxVertexInputBindings;
+                diag_max_vb_attrs = props.limits.maxVertexInputAttributes;
+                diag_max_vb_stride = props.limits.maxVertexInputBindingStride;
+                diag_max_attr_offset = props.limits.maxVertexInputAttributeOffset;
+            }
+        }
+    }
+    FP_OUT;
     VLOG("guest vkCreateDevice: %d (%u queue families, %u extensions)", r, ci ? ci->queueCreateInfoCount : 0, ci ? ci->enabledExtensionCount : 0);
     if (r == VK_SUCCESS) { last_physical = p; last_device = *out; }
     return r;
@@ -131,6 +364,12 @@ static void open_loader(void) {
     const char *fs_env = getenv("DM_GUEST_VK_FIX_STRIDES");
     fix_strides_on = (!fs_env || !*fs_env || atoi(fs_env) != 0);
     if (!fix_strides_on) VLOG("guest vkCreateShaderModule: DM_GUEST_VK_FIX_STRIDES=0 (disabled)");
+    const char *diag_env = getenv("DM_GUEST_VK_DIAG");
+    diag_on = diag_env ? atoi(diag_env) : 0;
+    if (diag_on > 0) VLOG("guest vk diag: DM_GUEST_VK_DIAG=%d", diag_on);
+    diag_get_feats = (PFN_vkGetPhysicalDeviceFeatures)dlsym(loader, "vkGetPhysicalDeviceFeatures");
+    diag_get_props = (PFN_vkGetPhysicalDeviceProperties)dlsym(loader, "vkGetPhysicalDeviceProperties");
+    diag_get_fmt_props = (PFN_vkGetPhysicalDeviceFormatProperties)dlsym(loader, "vkGetPhysicalDeviceFormatProperties");
     gipa = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
     create_instance = (PFN_vkCreateInstance)dlsym(loader, "vkCreateInstance");
     enumerate_extensions = (PFN_vkEnumerateInstanceExtensionProperties)dlsym(loader, "vkEnumerateInstanceExtensionProperties");
@@ -891,6 +1130,20 @@ static const uint8_t *bc_guest_ptr(VkBuffer buf, uint64_t rel) {   // the guest-
 static VkResult na_vkCreateImage(void *d, const void *ci_, const void *a, void *o) {
     (void)a; const VkImageCreateInfo *ci = ci_;
     int unorm = bc_unorm_equiv((int)ci->format);
+    if (diag_on > 0) {
+        if (unorm) {
+            static _Atomic unsigned nbc;
+            unsigned k = atomic_fetch_add(&nbc, 1) + 1;
+            if (k <= 16) VLOG("guest diag: BC image replaced #%u (fmt %d -> %d tiling %d %ux%u mips %u usage 0x%x)", k, (int)ci->format, unorm,
+                              (int)ci->tiling, ci->extent.width, ci->extent.height, ci->mipLevels, ci->usage);
+        }
+        if (ci->mipLevels > 1 && (ci->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) {
+            static _Atomic unsigned nmip;
+            unsigned k = atomic_fetch_add(&nmip, 1) + 1;
+            if (k <= 16) VLOG("guest diag: tracked mipmapped sampled image #%u (fmt %d tiling %d %ux%u mips %u layers %u usage 0x%x)", k,
+                              (int)ci->format, (int)ci->tiling, ci->extent.width, ci->extent.height, ci->mipLevels, ci->arrayLayers, ci->usage);
+        }
+    }
     VkImageCreateInfo ci2 = *ci; VkResult r;
     if (unorm) {
         ci2.format = (VkFormat)unorm; ci2.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -1400,6 +1653,10 @@ static void bc_unorm_mips(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImage
         for (int gl = 1; gl < imgmip; gl++) { gw = gw > 1 ? gw / 2 : 1; gh = gh > 1 ? gh / 2 : 1; bytes += (((uint64_t)gw * gh * 4 + 255) & ~UINT64_C(255)) * regs[i].imageSubresource.layerCount; total += regs[i].imageSubresource.layerCount; }
     }
     if (!total) return;
+    if (diag_on > 0) {
+        unsigned k = atomic_fetch_add(&diag_bc_shim_events, 1) + 1;
+        if (k <= 8) VLOG("guest diag: bc_unorm_mips runs #%u (dst %p mips %d fmt %u)", k, (void *)(uintptr_t)dst, imgmip, (unsigned)fmt);
+    }
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     VkBuffer buf; if (px_vkCreateBuffer(dev, &bi, NULL, &buf) != VK_SUCCESS) return;
     VkMemoryRequirements mr; px_vkGetBufferMemoryRequirements(dev, buf, &mr);
@@ -1499,6 +1756,17 @@ GUEST_BIGSTACK(guest_vkCmdBlitImage)
 static PFN_vkCmdCopyBufferToImage real_copy_buffer_image;
 static void guest_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage dst, VkImageLayout dl, uint32_t n, const VkBufferImageCopy *regs) __attribute__((used));   // named only from the big-stack entry below
 static void guest_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkImage dst, VkImageLayout dl, uint32_t n, const VkBufferImageCopy *regs) {
+    if (diag_on > 0) {
+        if (diag_rp_get(cb)) {
+            unsigned k = atomic_fetch_add(&in_rp_copies, 1) + 1;
+            if (k <= 8 || k % 1024 == 0)
+                VLOG("guest diag: vkCmdCopyBufferToImage inside render pass #%u (cb %p regions %u)", k, (void *)cb, n);
+        }
+        if (bc_img_unorm(dst)) {
+            unsigned k = atomic_fetch_add(&diag_bc_shim_events, 1) + 1;
+            if (k <= 8) VLOG("guest diag: BC upload decompress path #%u (dst %p regions %u)", k, (void *)(uintptr_t)dst, n);
+        }
+    }
     if (guest_dump_images()) { static _Atomic unsigned nc; unsigned k = atomic_fetch_add(&nc, 1); if (k < 320) for (uint32_t i = 0; i < n; i++) VLOG("guest upload %p: mip%u L%u+%u %ux%ux%u @%d,%d off0x%llx row%u h%u", (void *)dst,
         regs[i].imageSubresource.mipLevel, regs[i].imageSubresource.baseArrayLayer, regs[i].imageSubresource.layerCount, regs[i].imageExtent.width, regs[i].imageExtent.height, regs[i].imageExtent.depth,
         regs[i].imageOffset.x, regs[i].imageOffset.y, (unsigned long long)regs[i].bufferOffset, regs[i].bufferRowLength, regs[i].bufferImageHeight); }
@@ -1521,6 +1789,48 @@ static void guest_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer buf, VkIma
     bc_unorm_mips(cb, buf, dst, dl, n, regs);   // levels past 0 of a sampled UNORM texture are never uploaded by this guest: generate them from the level just copied
 }
 GUEST_BIGSTACK(guest_vkCmdCopyBufferToImage)
+static PFN_vkCmdBeginRenderPass real_cmd_begin_rp;
+static PFN_vkCmdEndRenderPass real_cmd_end_rp;
+static PFN_vkCmdCopyImage real_cmd_copy_image;
+static PFN_vkCmdCopyImageToBuffer real_cmd_copy_image_to_buffer;
+static void guest_vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *bi, VkSubpassContents sc) __attribute__((used));
+static void guest_vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *bi, VkSubpassContents sc) {
+    diag_rp_set(cb, 1);
+    real_cmd_begin_rp(cb, bi, sc);
+}
+GUEST_BIGSTACK(guest_vkCmdBeginRenderPass)
+static void guest_vkCmdEndRenderPass(VkCommandBuffer cb) __attribute__((used));
+static void guest_vkCmdEndRenderPass(VkCommandBuffer cb) {
+    diag_rp_set(cb, 0);
+    real_cmd_end_rp(cb);
+}
+GUEST_BIGSTACK(guest_vkCmdEndRenderPass)
+static void guest_vkCmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageCopy *regs) __attribute__((used));
+static void guest_vkCmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageCopy *regs) {
+    if (diag_rp_get(cb)) {
+        unsigned k = atomic_fetch_add(&in_rp_copies, 1) + 1;
+        if (k <= 8 || k % 1024 == 0)
+            VLOG("guest diag: vkCmdCopyImage inside render pass #%u (cb %p regions %u)", k, (void *)cb, n);
+    }
+    int src_bc = bc_img_unorm(src), dst_bc = bc_img_unorm(dst);
+    if (src_bc || dst_bc) {
+        static _Atomic unsigned nbc;
+        unsigned k = atomic_fetch_add(&nbc, 1) + 1;
+        if (k <= 8) VRED("guest diag: vkCmdCopyImage touches BC-replaced image (src_bc=%d dst_bc=%d regions %u)", src_bc, dst_bc, n);
+    }
+    real_cmd_copy_image(cb, src, sl, dst, dl, n, regs);
+}
+GUEST_BIGSTACK(guest_vkCmdCopyImage)
+static void guest_vkCmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLayout lay, VkBuffer dst, uint32_t n, const VkBufferImageCopy *regs) __attribute__((used));
+static void guest_vkCmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLayout lay, VkBuffer dst, uint32_t n, const VkBufferImageCopy *regs) {
+    if (diag_rp_get(cb)) {
+        unsigned k = atomic_fetch_add(&in_rp_copies, 1) + 1;
+        if (k <= 8 || k % 1024 == 0)
+            VLOG("guest diag: vkCmdCopyImageToBuffer inside render pass #%u (cb %p regions %u)", k, (void *)cb, n);
+    }
+    real_cmd_copy_image_to_buffer(cb, src, lay, dst, n, regs);
+}
+GUEST_BIGSTACK(guest_vkCmdCopyImageToBuffer)
 static void load_noalloc(void) {
     tr_create_pool = (PFN_vkCreateCommandPool)dlsym(loader, "vkCreateCommandPool"); tr_destroy_pool = (PFN_vkDestroyCommandPool)dlsym(loader, "vkDestroyCommandPool");
     tr_reset_pool = (PFN_vkResetCommandPool)dlsym(loader, "vkResetCommandPool"); tr_alloc_cbs = (PFN_vkAllocateCommandBuffers)dlsym(loader, "vkAllocateCommandBuffers");
@@ -1534,6 +1844,10 @@ static void load_noalloc(void) {
     real_pipeline_barrier = (PFN_vkCmdPipelineBarrier)dlsym(loader, "vkCmdPipelineBarrier");
     real_blit_image = (PFN_vkCmdBlitImage)dlsym(loader, "vkCmdBlitImage");
     real_copy_buffer_image = (PFN_vkCmdCopyBufferToImage)dlsym(loader, "vkCmdCopyBufferToImage");
+    real_cmd_begin_rp = (PFN_vkCmdBeginRenderPass)dlsym(loader, "vkCmdBeginRenderPass");
+    real_cmd_end_rp = (PFN_vkCmdEndRenderPass)dlsym(loader, "vkCmdEndRenderPass");
+    real_cmd_copy_image = (PFN_vkCmdCopyImage)dlsym(loader, "vkCmdCopyImage");
+    real_cmd_copy_image_to_buffer = (PFN_vkCmdCopyImageToBuffer)dlsym(loader, "vkCmdCopyImageToBuffer");
     real_bind_buffer = (PFN_vkBindBufferMemory)dlsym(loader, "vkBindBufferMemory");
     real_map_memory = (PFN_vkMapMemory)dlsym(loader, "vkMapMemory");
     real_unmap_memory = (PFN_vkUnmapMemory)dlsym(loader, "vkUnmapMemory");
@@ -1626,6 +1940,10 @@ static void *wrapped(const char *name) {
     if (!strcmp(name, "vkCmdPipelineBarrier")) return real_pipeline_barrier ? (void *)guest_vkCmdPipelineBarrier : NULL;
     if (!strcmp(name, "vkCmdBlitImage")) return (void *)guest_vkCmdBlitImage_bs;
     if (!strcmp(name, "vkCmdCopyBufferToImage")) return (void *)guest_vkCmdCopyBufferToImage_bs;
+    if (diag_on > 0 && real_cmd_begin_rp && !strcmp(name, "vkCmdBeginRenderPass")) return (void *)guest_vkCmdBeginRenderPass_bs;
+    if (diag_on > 0 && real_cmd_end_rp && !strcmp(name, "vkCmdEndRenderPass")) return (void *)guest_vkCmdEndRenderPass_bs;
+    if (diag_on > 0 && real_cmd_copy_image && !strcmp(name, "vkCmdCopyImage")) return (void *)guest_vkCmdCopyImage_bs;
+    if (diag_on > 0 && real_cmd_copy_image_to_buffer && !strcmp(name, "vkCmdCopyImageToBuffer")) return (void *)guest_vkCmdCopyImageToBuffer_bs;
 #define NA_W(f) if (!strcmp(name, #f)) return na_real_##f ? (void *)na_##f : NULL;
     NA_CREATE(NA_W) NA_DESTROY(NA_W) NA_DESTROY_SELF(NA_W)
 #undef NA_W

@@ -129,6 +129,17 @@ int main(void) {
         body = body[:body.index('\n}\n')]
         self.assertIn('if (!strcmp(name, "vkCreateShaderModule")) return (void *)fp_vkCreateShaderModule_bs;', body)
 
+    def test_diag_wrapper_wiring(self):
+        # the diagnostic command wrappers are big-stack entries returned only when DM_GUEST_VK_DIAG is on.
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        body = src[src.index('static void *wrapped(const char *name) {'):]
+        body = body[:body.index('\n}\n')]
+        for fn, ptr in (('vkCmdBeginRenderPass', 'real_cmd_begin_rp'), ('vkCmdEndRenderPass', 'real_cmd_end_rp'),
+                        ('vkCmdCopyImage', 'real_cmd_copy_image'), ('vkCmdCopyImageToBuffer', 'real_cmd_copy_image_to_buffer')):
+            self.assertIn(f'GUEST_BIGSTACK(guest_{fn})', src)
+            self.assertIn(f'if (diag_on > 0 && {ptr} && !strcmp(name, "{fn}")) return (void *)guest_{fn}_bs;', body)
+
 
 if __name__ == '__main__':
     unittest.main()
