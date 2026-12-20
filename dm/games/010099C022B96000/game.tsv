@@ -43,5 +43,10 @@ mem_alias	0x10000000
 mem_stack	0x10000000
 app_pool	0xCD500000
 
+# ---- Runtime ----
+# Check all runnable higher-priority peers after thread SVCs: the JASDriver 560-frame planar
+# ring underruns on Android when its audio/DSP producer is not handed the core in time.
+core_preempt	on
+
 # ---- Shader split ----
 shader_note	Super Mario Galaxy has no NVN shaders (its SPIR-V shaders go through the Vulkan layer)

@@ -645,9 +645,11 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
         const cpu_set_t *to = NULL;
         if (!strncmp(name, "0x", 2)) to = guest_critical(name) ? &guest_crit : &guest;
         else if (!strcmp(name, "vk-psoasync") || !strcmp(name, "vk-psopt") || !strncmp(name, "vk-pre-", 7) || !strncmp(name, "vk-svar-", 8)) to = &bg_async;
+        // dm-audio-ev / dm-audio-feed are deliberately not pinned to LITTLE: they run at user-interactive QoS, and
+        // their release-event latency feeds the guest's AudioOut drift loop (a multi-ms delay shifts the AI timer).
         else if (has_little && (!strcmp(name, "vk-prewarm") || !strcmp(name, "vk-pcache") ||
                                 !strcmp(name, "vk-rss") || !strcmp(name, "dm-lfthreads") ||
-                                !strcmp(name, "nxlog") || !strcmp(name, "dm-audio-feed") || !strcmp(name, "dm-audio-ev"))) to = &little;
+                                !strcmp(name, "nxlog"))) to = &little;
         if (!to) continue;   // vk-replay, vk-enc and vk-upload (pinned by the host, DM_VK_AFF_AUTO), or unplaced thread
         cpu_set_t cur;
         if (!sched_getaffinity(tid, sizeof cur, &cur) && CPU_EQUAL(&cur, to)) continue;
