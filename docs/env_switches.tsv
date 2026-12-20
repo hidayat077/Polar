@@ -388,8 +388,8 @@ DM_PSO_PULL_ALL	diagnostic	`=1`: every draw that has a pulling pipeline draws wi
 DM_PSO_RECORD	path	`=<file>`: appends the shaders and pipelines used in the run to that file, for re-recording the prewarm manifest
 DM_PSO_USER	path	The per-device list of shaders and pipelines built on the spot (default: `pso_user.tsv` in the parent of `DM_SAVE`)
 DM_PSO_WAITLOG	diagnostic	`=1` logs each draw that waited more than 20 ms for its pipeline, with its shader pair and why no stand-in served it
-DM_QOS_EDGES	switch	`=e1,e2`: the Switch priority edges of `DM_QOS_MAP` (default `44,59`)
-DM_QOS_MAP	switch	`=1` maps guest thread priority to QoS class: ≤ 44 user-interactive, 45–59 user-initiated, the rest utility (off by default: every guest thread runs user-interactive)
+DM_QOS_EDGES	switch	`=e1,e2`: overrides the profile's `qos_edges`, the Switch priority edges of `DM_QOS_MAP` (default `44,59`)
+DM_QOS_MAP	switch	`0` / `1` overrides the profile's `qos_map`: maps guest thread priority to QoS class (≤ 44 user-interactive, 45–59 user-initiated, the rest utility; off by default: every guest thread runs user-interactive)
 DM_REC	diagnostic	`=<file>`: writes player 1's physical input (keyboard, mouse touches, controllers; never `DM_KEYS` / `DM_CTL`) to the file as `DM_KEYS` steps in presented frames, for replaying a run (`DM_KEYS=@<file>`)
 DM_REGIONS	diagnostic	`=<file>` writes the table of the SDK's address regions every 2 s (alias offset, size, where the request returns to in the game, bytes mapped, the part opened, the SDK offset the request came through; `hle_svc.c` "Address regions"); the NSP script's address region check sets it
 DM_RENDER_PCT	player	For a game with a profile `render_cfg` row: `33`, `50`, `59`, `67` or `100`, the render size in percent of the output its upscaler takes it to (33 exactly 1/3, 67 exactly 2/3, 100 the output itself; each side rounded to even, 1/3 rounded down), capped at the row's `max_render` (or a profile `rt_pool` row's when its larger pool was written, `DM_RT_POOL_MB`) with the output's aspect kept; unset `50` (`hle_render.c`)

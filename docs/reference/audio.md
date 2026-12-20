@@ -414,3 +414,21 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Cause:** SDK 22 added `nn::audio::ListVirtualInputDevices` and related virtual device query hooks (`auddmg:u`), which were unhandled.
 - **Fix:** implement `ListVirtualInputDevices` (returning 0 devices) and `GetVirtualInputDeviceProperties` (`RES_FAIL`), along with input stream hooks in `dm/host/hle_audio.c`.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
+
+## Hagi (Wii)
+
+### Hagi false "kill DSP channel" watchdog (Android)
+
+- **Symptom:** sound effects cut out or behave abnormally, and long voiceovers (Peach's opening letter `SE_SV_PEACH_OPENING_LETTER` in Galaxy 1) either fail to start or cut off mid-sentence while orchestral BGM keeps playing cleanly; the cutoff is already baked into `DM_AUDIO_DUMP` PCM before `AppendAudioOutBuffer`.
+- **Cause:** `JASDriver::updateDSP()` measures `subframe_ticks[0..9]` and, on subframes `1..6`, checks `subframe_ticks[0] / subframe_ticks[k] < 1.1f`. Whenever the 3-slot AI ring is not full at block end (boot, post-underrun, or any brief stall), `DSP-MAIN` chains the next block immediately instead of waiting for AI-DMA, collapsing `subframe_ticks[0]` to `< 0.66 ms`. Normal `0.6–2.4 ms` subframes then trip the watchdog in bursts and call `JASDsp::killChannel()`, permanently killing active DSP channels.
+- **Fix:** `galaxy_audio_watchdog_apply()` in `dm/host/loader.c` (Android only, build-ID and two-word gated) disables the branch into `JASDsp::killChannel()`:
+  - Super Mario Galaxy 1.3.1 (`9d08cadcbcc1cea428381745291f8bc2`, `ec3177d`): validates `main+0x37570` (`0x1e212000` `fcmp s0, s1`) and `main+0x37574` (`0x54000324` `b.mi 0x375d8`), then patches `main+0x37574` to `nop` (`0xd503201f`).
+  - Super Mario Galaxy 2 1.4.0 (`4c4513d976582b4a7a766401a8ea6dbf`, `553e040`): validates `main+0x53d730` (`0x1e212000` `fcmp s0, s1`) and `main+0x53d734` (`0x540000a5` `b.pl 0x53d748`), then patches `main+0x53d734` to unconditional `b 0x53d748` (`0x14000005`, **not** `nop`, because Galaxy 2's branch polarity is inverted).
+- **Found on:** [Super Mario Galaxy](../../dm/games/010099C022B96000/README.md) (1.3.1), [Super Mario Galaxy 2](../../dm/games/0100FD8022DAA000/README.md) (1.4.0).
+
+### Hagi audio thread scheduling (Android)
+
+- **Symptom:** crackle and BGM dropouts on Android (SD870: 20 JASDriver 560-frame sample-and-hold underruns and 14 AAudio underruns in ~30 s on the Galaxy 1 title menu), with high frame-time spikes.
+- **Cause:** `dm-audio-ev` and `dm-audio-feed` were pinned to LITTLE cores in `android/app/src/main/cpp/nxlaunch.c`, and without `DM_QOS_MAP` every guest thread competes at `PLAT_QOS_USER_INTERACTIVE` (Android `nice -4`, below `vk-replay`'s `nice -8`), so `main` (44) and `subsdk0` (30–31) contend with Hagi's real-time audio/DSP threads (`<= 17`).
+- **Fix:** unpin `dm-audio-ev` and `dm-audio-feed` from LITTLE cores (`9efe8e8`, `android/app/src/main/cpp/nxlaunch.c`), and add per-game `qos_map` / `qos_edges` profile keys (`17eb912`, `dm/games/game.py`, `dm/host/hle_thread.c`; env vars `DM_QOS_MAP` / `DM_QOS_EDGES` still override). Setting `qos_map on` and `qos_edges 18,44` in `game.tsv` keeps audio/DSP/Hagi threads (`<= 18`) at `nice -4` while dropping `main`/`subsdk0` (`19..44`) to `nice 0` and background threads (`> 44`) to `nice +10`. With the watchdog fix and `qos_map` active, `core_preempt on` is unnecessary and was removed from both profiles after SD870 A/B runs showed `DM_PREEMPT=0` preserves clean audio (0 AAudio underruns) while improving Galaxy 1 p95 frame time (25.62 ms → 19.88 ms, max 53.05 ms → 38.10 ms) and eliminating Galaxy 2 drops down to ~42 fps (steady ~59.4–61.0 fps, p95 19.10 ms, max 26.27 ms).
+- **Found on:** [Super Mario Galaxy](../../dm/games/010099C022B96000/README.md) (1.3.1), [Super Mario Galaxy 2](../../dm/games/0100FD8022DAA000/README.md) (1.4.0).

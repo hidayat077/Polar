@@ -45,9 +45,6 @@ mem_stack	0x10000000
 app_pool	0xCD500000
 
 # ---- Runtime ----
-# Check all runnable higher-priority peers after thread SVCs: the JASDriver 560-frame planar
-# ring underruns on Android when its audio/DSP producer is not handed the core in time.
-core_preempt	on
 # Map guest priorities to host QoS / nice so Hagi's real-time audio/DSP threads (<= 18) keep
 # interactive priority above main/subsdk0 (19..44, nice 0) and background threads (> 44, nice +10).
 qos_map	on
