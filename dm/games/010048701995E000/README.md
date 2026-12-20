@@ -6,7 +6,7 @@ Base game v0 (1.0.0; no update), SDK 16.2.4. Next Level Games' engine, rendering
 
 ## Frame rate
 
-The game requests present interval 2 (30 fps at 60 Hz) but advances by elapsed time, so the profile presents every display tick (`present_interval display`, `fps_target 60`) for 60 fps at the same speed. Upstream measured the A-1 arrival sequence at 24.00 s at 30 fps and 23.83 s at 60 on this build, with 59.7–60.0 fps outside Gloomy Manor; the Android run above (before these keys were set) held 30.0 fps with ~10 ms GPU time a frame, so the device has the headroom. Selecting the 30 fps cap in the launcher (or `DM_FPS_TARGET=30`) restores the original cadence. The 60 fps run on the phone is not yet measured.
+The game requests present interval 2 (30 fps at 60 Hz) but advances by elapsed time, so the profile presents every display tick (`present_interval display`, `fps_target 60`) for 60 fps at the same speed. Upstream measured the A-1 arrival sequence at 24.00 s at 30 fps and 23.83 s at 60 on this build, with 59.7–60.0 fps outside Gloomy Manor; the Android run above (before these keys were set) held 30.0 fps with ~10 ms GPU time a frame, so the device has the headroom. `DM_PRESENT_INTERVAL=game` in env.txt restores the original cadence (upstream's launcher cap does too; here the cap is not applied without an engine limiter row, so display pacing presents every tick regardless). The 60 fps run on the phone is not yet measured.
 
 ## What was found
 

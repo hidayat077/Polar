@@ -34,7 +34,8 @@ shader_note	Luigi's Mansion 2 HD shaders
 # The game advances by elapsed time: it asks for present interval 2 (30 fps at 60 Hz) but steps by the time that
 # passed, so presenting every display tick runs it at 60 fps at the same speed. Upstream measured the A-1 arrival
 # sequence at 24.00 s at 30 fps and 23.83 s at 60 on this build, and 59.7-60.0 fps outside Gloomy Manor (M4 Pro).
-# DM_FPS_TARGET=30 (env.txt, or the launcher's frame rate cap) restores the original cadence.
+# DM_PRESENT_INTERVAL=game (env.txt) restores the game's own interval: with no engine limiter row this main's
+# fps cap is not applied (hle_nvn.c fps_present_cap), so a 30 cap alone would still present every tick here.
 present_interval	display
 fps_target	60
 
