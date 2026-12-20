@@ -30,6 +30,14 @@ shader_versions	v0
 shader_groups	/=romfs
 shader_note	Luigi's Mansion 2 HD shaders
 
+# ---- Frame rate ----
+# The game advances by elapsed time: it asks for present interval 2 (30 fps at 60 Hz) but steps by the time that
+# passed, so presenting every display tick runs it at 60 fps at the same speed. Upstream measured the A-1 arrival
+# sequence at 24.00 s at 30 fps and 23.83 s at 60 on this build, and 59.7-60.0 fps outside Gloomy Manor (M4 Pro).
+# DM_FPS_TARGET=30 (env.txt, or the launcher's frame rate cap) restores the original cadence.
+present_interval	display
+fps_target	60
+
 # ---- Files ----
 # load order as on Horizon: main, subsdk*, sdk. subsdk0 is GLSLC (main imports glslcCompile, glslcInitialize, glslcSetAllocator,
 # glslcFinalize), subsdk1 is multimedia (main imports 30 movie functions; SDK 16.2.4's NintendoSDK_movie). rtld is replaced by the host.

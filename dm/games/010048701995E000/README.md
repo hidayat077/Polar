@@ -2,7 +2,11 @@
 
 Base game v0 (1.0.0; no update), SDK 16.2.4. Next Level Games' engine, rendering with **NVN** (`nvnBootstrapLoader`), Wwise sound and NPLN online; the remaster is Tantalus Media's. Modules `main`, `subsdk0` (GLSLC), `subsdk1` (multimedia) and `sdk`; `rtld` is replaced by the host. `main` is a **32-bit ARM program**, so the profile sets `arch 32`: on Android the modules are translated ahead of time to AArch64 (as Ni no Kuni Wrath of the White Witch's are).
 
-**Status (current): provisional profile.** Written from an in-place survey of the `.nup` (nothing extracted), with its memory keys guessed by rule, not measured. It has not been booted anywhere.
+**Status (current): provisional profile, booting on Android.** Written from an in-place survey of the `.nup` (nothing extracted), with its memory keys guessed by rule, not measured. On Android (realme RMX3371, Snapdragon 870 / Adreno 650, Turnip v27.0.0-R3, 2026-12-20) it boots and plays at a stable 30 fps at the game's present interval 2 after the ARM32 codec fix (`hle_codec.c`: the host called the sdk's software OpusDecoder directly, which faulted on the instruction fetch — see `git log`).
+
+## Frame rate
+
+The game requests present interval 2 (30 fps at 60 Hz) but advances by elapsed time, so the profile presents every display tick (`present_interval display`, `fps_target 60`) for 60 fps at the same speed. Upstream measured the A-1 arrival sequence at 24.00 s at 30 fps and 23.83 s at 60 on this build, with 59.7–60.0 fps outside Gloomy Manor; the Android run above (before these keys were set) held 30.0 fps with ~10 ms GPU time a frame, so the device has the headroom. Selecting the 30 fps cap in the launcher (or `DM_FPS_TARGET=30`) restores the original cadence. The 60 fps run on the phone is not yet measured.
 
 ## What was found
 
@@ -28,12 +32,12 @@ Base game v0 (1.0.0; no update), SDK 16.2.4. Next Level Games' engine, rendering
 | `zip_store`, `romfs_marker` | the rule (big or compressed file types; `filemap.txt` at the root) |
 | No `pad_layout`, no `op_mode` | no file decides either: the default 2D layout, docked (upstream's verified profile sets `pad_layout full`) |
 | `shader_groups /=romfs` | one group: all the shaders are in `materials/material_new.dict` (upstream names its group `root`) |
-| No `fps_target`, no `present_interval` | upstream's verified profile sets `fps_target 60` and `present_interval display` (the game asks for interval 2); neither was checked on Android here |
+| `fps_target 60`, `present_interval display` | upstream's verified profile for this build (the game steps by elapsed time, so presenting every tick is 60 fps at the same speed); on Android the game first booted at 30 fps / interval 2 (2026-12-20), the 60 fps run there is pending |
 
 ## Open
 
-- **32-bit ARM.** The AOT translation path (`arch 32`, `arm32_xlate` + `hle_arm32.c`) has not been run on these modules: whether the Tantalus engine's ARM/Thumb code translates and runs was not tried. The survey tools cannot read them.
-- Not booted anywhere. The run-time keys (`render_cond`, `tex_flush_upload`, `tex_dirty_upload`, `core_preempt`, `present_interval`, …) keep their defaults.
+- **32-bit ARM.** The AOT translation path (`arch 32`, `arm32_xlate` + `hle_arm32.c`) now runs these modules on Android (see Status); upstream also plays this build on macOS/iOS. The survey tools cannot read them.
+- Beyond the boot above, the run-time keys (`render_cond`, `tex_flush_upload`, `tex_dirty_upload`, `core_preempt`, …) keep their defaults.
 - The shader library is built but not played: no frame of the game has drawn with it (the 985 stages all translate and validate, which is not that they are the right programs for every draw).
 - Online play (NPLN, `nn::ldn`) and the movie player (`subsdk1`) were not tried.
 - No readiness rows (`readiness.tsv`): the game is not marked as supported on Android, and it is not in `nxGames`.
