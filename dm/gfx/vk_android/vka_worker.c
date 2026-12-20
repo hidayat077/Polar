@@ -74,7 +74,7 @@ static void aff_check(void) {
     static double cpu_win[30]; static int cpu_n, cpu_i;
     unsigned r = (unsigned)VKA_ENV("DM_VK_AFF_REPLAY", 0), a = (unsigned)VKA_ENV("DM_VK_AFF_ALL", 0);
     int auto_on = VKA_ENV("DM_VK_AFF_AUTO", 1);
-    int mid_first = VKA_ENV("DM_VK_AFF_MID_FIRST", 0) != 0;
+    int mid_first = VKA_ENV("DM_VK_AFF_MID_FIRST", 1) != 0;
     if (a != a_was) { a_was = a; if (a) { DIR *d = opendir("/proc/self/task"); struct dirent *e; int n = 0;
             while (d && (e = readdir(d))) if (e->d_name[0] != '.') { aff_set((pid_t)atoi(e->d_name), a); n++; }
             if (d) closedir(d); VLOG("DM_VK_AFF_ALL=%#x: %d threads", a, n); } }
@@ -91,8 +91,9 @@ static void aff_check(void) {
                      init_mask, topo.mid, topo.prime, topo.little);
             }
         }
-        // Opt-in mid-first mode (DM_VK_AFF_MID_FIRST=1): on 3-cluster SoCs start replay on mid, expand to mid | prime
-        // when rolling replay CPU > 65% of budget, and drop back to mid after 60 consecutive frames below 45%.
+        // Mid-first mode (DM_VK_AFF_MID_FIRST, default 1; 0 reverts to exclusive prime-core pinning on 3-cluster SoCs): start replay on mid,
+        // expand to mid | prime when rolling replay CPU > 65% of budget, and drop back to mid after 60 consecutive frames below 45%.
+        // The initial pin happens once at auto_done, so a live change only affects the adaptive block (not the current mask).
         if (mid_first && topo.mid && topo.prime) {
             uint64_t f = vka_frame();
             if (f != last_f) {
