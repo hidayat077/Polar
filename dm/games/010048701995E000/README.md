@@ -2,11 +2,11 @@
 
 Base game v0 (1.0.0; no update), SDK 16.2.4. Next Level Games' engine, rendering with **NVN** (`nvnBootstrapLoader`), Wwise sound and NPLN online; the remaster is Tantalus Media's. Modules `main`, `subsdk0` (GLSLC), `subsdk1` (multimedia) and `sdk`; `rtld` is replaced by the host. `main` is a **32-bit ARM program**, so the profile sets `arch 32`: on Android the modules are translated ahead of time to AArch64 (as Ni no Kuni Wrath of the White Witch's are).
 
-**Status (current): provisional profile, booting on Android.** Written from an in-place survey of the `.nup` (nothing extracted), with its memory keys guessed by rule, not measured. On Android (realme RMX3371, Snapdragon 870 / Adreno 650, Turnip v27.0.0-R3, 2026-12-20) it boots and plays at a stable 30 fps at the game's present interval 2 after the ARM32 codec fix (`hle_codec.c`: the host called the sdk's software OpusDecoder directly, which faulted on the instruction fetch — see `git log`).
+**Status (current): provisional profile, booting on Android.** Written from an in-place survey of the `.nup` (nothing extracted), with its memory keys guessed by rule, not measured. On Android (realme RMX3371, Snapdragon 870 / Adreno 650, Turnip v27.0.0-R3, 2026-12-20) it boots and plays at a stable 30 fps at the game's present interval 2 after the ARM32 codec fix (`hle_codec.c`: the host called the sdk's software OpusDecoder directly, which faulted on the instruction fetch — see `git log`). With the frame-rate profile below (2026-12-21) it presents at 59.5–60.7 fps at normal game speed.
 
 ## Frame rate
 
-The game requests present interval 2 (30 fps at 60 Hz) but advances by elapsed time, so the profile presents every display tick (`present_interval display`, `fps_target 60`) for 60 fps at the same speed. Upstream measured the A-1 arrival sequence at 24.00 s at 30 fps and 23.83 s at 60 on this build, with 59.7–60.0 fps outside Gloomy Manor; the Android run above (before these keys were set) held 30.0 fps with ~10 ms GPU time a frame, so the device has the headroom. `DM_PRESENT_INTERVAL=game` in env.txt restores the original cadence (upstream's launcher cap does too; here the cap is not applied without an engine limiter row, so display pacing presents every tick regardless). The 60 fps run on the phone is not yet measured.
+The game requests present interval 2 (30 fps at 60 Hz) but advances by elapsed time, so the profile presents every display tick (`present_interval display`, `fps_target 60`) for 60 fps at the same speed. Upstream measured the A-1 arrival sequence at 24.00 s at 30 fps and 23.83 s at 60 on this build, with 59.7–60.0 fps outside Gloomy Manor; the Android run above (before these keys were set) held 30.0 fps with ~10 ms GPU time a frame, so the device has the headroom. `DM_PRESENT_INTERVAL=game` in env.txt restores the original cadence (upstream's launcher cap does too; here the cap is not applied without an engine limiter row, so display pacing presents every tick regardless). Measured on the phone the next day (2026-12-21, build eb9bdcec): 59.5–60.7 game frames a second at interval 1 over 15,000+ frames (GPU p50 ~8–11 ms), at normal game speed in play.
 
 ## What was found
 
@@ -32,7 +32,7 @@ The game requests present interval 2 (30 fps at 60 Hz) but advances by elapsed t
 | `zip_store`, `romfs_marker` | the rule (big or compressed file types; `filemap.txt` at the root) |
 | No `pad_layout`, no `op_mode` | no file decides either: the default 2D layout, docked (upstream's verified profile sets `pad_layout full`) |
 | `shader_groups /=romfs` | one group: all the shaders are in `materials/material_new.dict` (upstream names its group `root`) |
-| `fps_target 60`, `present_interval display` | upstream's verified profile for this build (the game steps by elapsed time, so presenting every tick is 60 fps at the same speed); on Android the game first booted at 30 fps / interval 2 (2026-12-20), the 60 fps run there is pending |
+| `fps_target 60`, `present_interval display` | upstream's verified profile for this build (the game steps by elapsed time, so presenting every tick is 60 fps at the same speed); on Android it held 30.0 fps at interval 2 on 2026-12-20 and 59.5–60.7 fps at normal speed on 2026-12-21 |
 
 ## Open
 
