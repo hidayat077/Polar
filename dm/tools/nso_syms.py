@@ -8,42 +8,49 @@ def load(path):   # the module's image without bss (its dynamic tables lie in ro
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import nso
     return bytes(nso.read(path).image)
 
-def dynsyms(img):
+def _dyn(img):
+    """(tags, bytes per symbol, symbol format) of a module's dynamic table. ELF64 entries are 16 bytes
+    (tag q, value Q) and symbols 24 ('<IBBHQQ>'); a 32-bit ARM module (Luigi's Mansion 2 HD) has ELF32
+    entries of 8 (tag i, value I) and 16-byte symbols ('<IIIBBH>'). Both are read and the one whose
+    string and symbol tables lie inside the image is kept: read as 64-bit, an ELF32 entry folds its
+    value into the next tag, so DT_STRTAB / DT_SYMTAB are not found as themselves."""
     mod0 = struct.unpack_from('<I', img, 4)[0]
     assert img[mod0:mod0 + 4] == b'MOD0', 'no MOD0'
     dyn = mod0 + struct.unpack_from('<i', img, mod0 + 4)[0]
-    tags = {}
-    for i in range(4096):
-        t, v = struct.unpack_from('<qQ', img, dyn + i * 16)
-        if t == 0: break
-        tags.setdefault(t, v)
+    for step, fmt, ent, symfmt in ((16, '<qQ', 24, '<IBBHQQ'), (8, '<iI', 16, '<IIIBBH')):
+        tags = {}
+        for i in range(4096):
+            t, v = struct.unpack_from(fmt, img, dyn + i * step)
+            if t == 0: break
+            tags.setdefault(t, v)
+        if 5 in tags and 6 in tags and 0 < tags[5] < len(img) and 0 < tags[6] < len(img):
+            return tags, ent, symfmt
+    raise ValueError('no dynamic symbol and string tables')
+
+def dynsyms(img):
+    tags, ent, symfmt = _dyn(img)
     symtab, strtab = tags[6], tags[5]
-    n = struct.unpack_from('<I', img, tags[4] + 4)[0] if 4 in tags else (strtab - symtab) // 24
+    n = struct.unpack_from('<I', img, tags[4] + 4)[0] if 4 in tags else (strtab - symtab) // ent
     out = []
     for i in range(1, n):
-        name, info, other, shndx, value, size = struct.unpack_from('<IBBHQQ', img, symtab + i * 24)
+        f = struct.unpack_from(symfmt, img, symtab + i * ent)
+        name, info, shndx = (f[0], f[1], f[3]) if ent == 24 else (f[0], f[3], f[5])
         s = img[strtab + name:img.index(b'\0', strtab + name)].decode('latin1')
         if s: out.append((s, shndx != 0, info >> 4))
     return out
 
-def defined(img):   # {name: (offset, size)} of the module's defined dynamic symbols; {} without a symbol table it can read (New Super Mario Bros. U Deluxe's sdk: a 32-bit module, whose dynamic table has 8-byte entries)
+def defined(img):   # {name: (offset, size)} of the module's defined dynamic symbols; {} without a symbol table it can read (a damaged module)
     try:
-        mod0 = struct.unpack_from('<I', img, 4)[0]
-        if img[mod0:mod0 + 4] != b'MOD0': return {}
-        dyn = mod0 + struct.unpack_from('<i', img, mod0 + 4)[0]
-        tags = {}
-        for i in range(4096):
-            t, v = struct.unpack_from('<qQ', img, dyn + i * 16)
-            if t == 0: break
-            tags.setdefault(t, v)
+        tags, ent, symfmt = _dyn(img)
         symtab, strtab = tags[6], tags[5]
-        n = struct.unpack_from('<I', img, tags[4] + 4)[0] if 4 in tags else (strtab - symtab) // 24
+        n = struct.unpack_from('<I', img, tags[4] + 4)[0] if 4 in tags else (strtab - symtab) // ent
         out = {}
         for i in range(1, n):
-            name, info, other, shndx, value, size = struct.unpack_from('<IBBHQQ', img, symtab + i * 24)
+            f = struct.unpack_from(symfmt, img, symtab + i * ent)
+            name, value, size, shndx = (f[0], f[4], f[5], f[3]) if ent == 24 else (f[0], f[1], f[2], f[5])
             if shndx: out[bytes(img[strtab + name:img.index(b'\0', strtab + name)]).decode('latin1')] = (value, size)
         return out
-    except (KeyError, ValueError, IndexError, struct.error): return {}
+    except (AssertionError, KeyError, ValueError, IndexError, struct.error): return {}
 
 def imports(exefs, mod='main'): return {s for s, defined, _ in dynsyms(load(os.path.join(exefs, mod))) if not defined}
 def exports(exefs, mod='sdk'): return {s for s, defined, bind in dynsyms(load(os.path.join(exefs, mod))) if defined and bind in (1, 2)}
