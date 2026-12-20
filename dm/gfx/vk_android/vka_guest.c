@@ -1597,8 +1597,8 @@ static VkResult guest_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice
             r = real_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d, g->real, out);
             uint32_t real_min_images = r == VK_SUCCESS && out ? out->minImageCount : 0, real_max_images = r == VK_SUCCESS && out ? out->maxImageCount : 0;
             uint32_t real_alpha = r == VK_SUCCESS && out ? out->supportedCompositeAlpha : 0;
-            // Super Mario Galaxy (Hagi) asserts INHERIT is listed before creating its swapchain; the real swapchain stays IDENTITY (swap_window).
-            int galaxy = r == VK_SUCCESS && out && DM_GAME_PROGRAM_ID == 0x010099C022B96000ull;
+            // Super Mario Galaxy and Galaxy 2 (Hagi) assert INHERIT is listed before creating their swapchain; the real swapchain stays IDENTITY (swap_window).
+            int galaxy = r == VK_SUCCESS && out && (DM_GAME_PROGRAM_ID == 0x010099C022B96000ull || DM_GAME_PROGRAM_ID == 0x0100FD8022DAA000ull);
             if (r == VK_SUCCESS && out && ((out->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) || galaxy)) {
                 int lw = 0, lh = 0; dm_vi_layer_size(&lw, &lh);
                 if (lw > 0 && lh > 0) out->currentExtent = (VkExtent2D){(uint32_t)lw, (uint32_t)lh};

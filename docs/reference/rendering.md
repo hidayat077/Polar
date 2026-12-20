@@ -1263,8 +1263,8 @@ The Vulkan layer (`dm/gfx/vk/hle_vk.m`) was written for Hades; Super Mario Galax
 
 - **Symptom:** an assert (a stripped trap, `main+0x4d26e0`) when the surface does not list `preTransform` INHERIT.
 - **Cause:** the game asks for `preTransform` INHERIT. In handheld mode it keeps a 1920x1080 swapchain, draws into the top-left 1280x720 and calls `vi::SetLayerCrop` every frame.
-- **Fix:** the surface lists INHERIT; the host keeps the crop (`hle_vi.c`) and the Vulkan present shows only that rectangle.
-- **Found on:** [Super Mario Galaxy](../../dm/games/010099C022B96000/README.md).
+- **Fix:** the surface lists INHERIT; the host keeps the crop (`hle_vi.c`) and the Vulkan present shows only that rectangle. The caps workaround is gated by title ID (`vka_guest.c`), and covers Galaxy 2 as well as Galaxy.
+- **Found on:** [Super Mario Galaxy](../../dm/games/010099C022B96000/README.md); [Super Mario Galaxy 2](../../dm/games/0100FD8022DAA000/README.md) hits the same assert on Android (guest Vulkan, 2026-12-20).
 
 ### Linear images alias their memory
 
