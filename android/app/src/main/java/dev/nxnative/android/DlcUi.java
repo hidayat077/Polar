@@ -55,8 +55,8 @@ final class DlcUi {
             if (!f.isFile() || !Nup.isNup(f)) continue;
             try {
                 for (Nup.Pkg p : Nup.open(f).of(Nup.ADDON)) {
-                    long idx = p.titleId - app - 0x1000;
-                    if (idx <= 0 || idx > 2000 || p.romfsDir == Nup.NONE) continue;
+                    int idx = DlcList.indexOf(app, p.titleId);
+                    if (idx < 0 || p.romfsDir == Nup.NONE) continue;
                     String key = idx + (f.getName().endsWith(Nup.EXT_NSP) ? Nup.EXT_NSP : Nup.EXT);
                     if (!out.containsKey(idx + Nup.EXT) && !out.containsKey(idx + Nup.EXT_NSP)) out.put(key, f.getAbsolutePath());
                 }
@@ -93,16 +93,26 @@ final class DlcUi {
         Entry(int index, String label, File importedFile) { this.index = index; this.label = label; this.importedFile = importedFile; }
     }
 
+    /** The game's title ID as a number, 0 when it is not hex (never: Game title IDs are) */
+    private static long appId(Game g) {
+        try { return Long.parseUnsignedLong(g.titleId, 16); } catch (NumberFormatException e) { return 0; }
+    }
+
+    /** An add-on's row: its index, its title ID (the game's + 0x1000 + the index) and the file it comes from */
+    private static String label(long app, int idx, String file) {
+        return Tx.s(R.string.game_dlc_entry, idx, app == 0 ? "?" : DlcList.hex(DlcList.titleIdOf(app, idx)), file);
+    }
+
     private static List<Entry> listAll(Context c, Game g) {
         Map<Integer, Entry> byIdx = new LinkedHashMap<>();
+        long app = appId(g);
         if (g.packDir != null && g.gameDir != null) {
             try {
                 Map<String, String> base = Pack.read(new File(g.packDir)).aocLinks(new File(g.gameDir), null);
                 for (Map.Entry<String, String> e : base.entrySet()) {
                     int idx = indexOfLink(e.getKey());
                     if (idx <= 0) continue;
-                    String fn = new File(e.getValue()).getName();
-                    byIdx.put(idx, new Entry(idx, "DLC #" + idx + " (" + fn + ")", null));
+                    byIdx.put(idx, new Entry(idx, label(app, idx, new File(e.getValue()).getName()), null));
                 }
             } catch (IOException | RuntimeException ignored) { }
         }
@@ -111,9 +121,11 @@ final class DlcUi {
             int idx = indexOfLink(e.getKey());
             if (idx <= 0 || byIdx.containsKey(idx)) continue;
             File f = new File(e.getValue());
-            byIdx.put(idx, new Entry(idx, "DLC #" + idx + " (" + f.getName() + ")", f));
+            byIdx.put(idx, new Entry(idx, label(app, idx, f.getName()), f));
         }
-        return new ArrayList<>(byIdx.values());
+        List<Entry> out = new ArrayList<>(byIdx.values());
+        out.sort((x, y) -> Integer.compare(x.index, y.index));
+        return out;
     }
 
     /** The row, into Game settings' Game options */
@@ -139,12 +151,12 @@ final class DlcUi {
         new PadFocus.Builder(a).setTitle(Tx.s(R.string.game_title_for, Tx.s(R.string.game_dlc), g.name))
                 .setItems(items.toArray(new String[0]), (d, w) -> {
                     if (w == all.size()) { pick(a, g, again); return; }
-                    entryMenu(a, g, all.get(w), again);
+                    entryMenu(a, g, all, all.get(w), again);
                 })
                 .setNegativeButton(Tx.s(R.string.common_close), null).show();
     }
 
-    private static void entryMenu(MainActivity a, Game g, Entry e, Runnable again) {
+    private static void entryMenu(MainActivity a, Game g, List<Entry> all, Entry e, Runnable again) {
         boolean isOff = Prefs.dlcOff(a, g.titleId).contains(String.valueOf(e.index));
         List<String> actions = new ArrayList<>();
         actions.add(Tx.s(isOff ? R.string.game_dlc_turn_on : R.string.game_dlc_turn_off));
@@ -156,12 +168,29 @@ final class DlcUi {
                         again.run();
                         sheet(a, g, again);
                     } else if (w == 1 && e.importedFile != null) {
-                        e.importedFile.delete();
-                        again.run();
-                        sheet(a, g, again);
+                        // One imported file may hold many add-ons (a DLC pack): removing it turns them all off, so say which and confirm first
+                        List<Entry> same = new ArrayList<>();
+                        for (Entry x : all) if (x.importedFile != null && x.importedFile.equals(e.importedFile)) same.add(x);
+                        if (same.size() > 1) {
+                            StringBuilder idx = new StringBuilder();
+                            for (Entry x : same) { if (idx.length() > 0) idx.append(", "); idx.append('#').append(x.index); }
+                            Ui.confirmDanger(a, e.importedFile.getName(), Tx.s(R.string.game_dlc_remove_many, same.size(), idx.toString()),
+                                    Tx.s(R.string.game_dlc_remove), () -> removeFile(a, g, e, same, again));
+                        } else removeFile(a, g, e, same, again);
                     }
                 })
                 .setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+    }
+
+    /** Removes an imported DLC file and forgets the off state of every add-on it held (the next import of them starts on) */
+    private static void removeFile(MainActivity a, Game g, Entry e, List<Entry> same, Runnable again) {
+        if (!e.importedFile.delete()) {
+            Toast.makeText(a, Tx.s(R.string.game_dlc_remove_failed, e.importedFile.getName()), Toast.LENGTH_LONG).show();
+            return;
+        }
+        for (Entry x : same) Prefs.dlcSetOff(a, g.titleId, String.valueOf(x.index), false);
+        again.run();
+        sheet(a, g, again);
     }
 
     private static void pick(MainActivity a, Game g, Runnable again) {
@@ -204,19 +233,21 @@ final class DlcUi {
             Toast.makeText(a, "DLC import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
             return true;
         }
-        long app;
-        int matched = 0;
+        long app = 0;
+        List<Integer> matched = new ArrayList<>();
+        List<Long> found = new ArrayList<>();
         Nsp.Refused refused = null;
         try {
             app = Long.parseUnsignedLong(g.titleId, 16);
             for (Nup.Pkg p : Nup.open(tmp).of(Nup.ADDON)) {
-                long idx = p.titleId - app - 0x1000;
-                if (idx > 0 && idx <= 2000 && p.romfsDir != Nup.NONE) matched++;
+                found.add(p.titleId);
+                int idx = DlcList.indexOf(app, p.titleId);
+                if (idx >= 0 && p.romfsDir != Nup.NONE && !matched.contains(idx)) matched.add(idx);
             }
         } catch (Nsp.Refused e) {   // an NSP this app does not read (e.g. an encrypted retail one): show why, as Add game does
             refused = e;
         } catch (IOException | RuntimeException e) {
-            matched = 0;
+            matched.clear();
         }
         if (refused != null) {
             tmp.delete();
@@ -224,9 +255,14 @@ final class DlcUi {
                     .setPositiveButton(android.R.string.ok, null).show();
             return true;
         }
-        if (matched == 0) {
+        if (matched.isEmpty()) {
             tmp.delete();
-            Toast.makeText(a, Tx.s(R.string.game_dlc_not_for_game), Toast.LENGTH_LONG).show();
+            StringBuilder have = new StringBuilder();
+            for (long t : found) { if (have.length() > 0) have.append(", "); have.append(DlcList.hex(t)); }
+            Ui.explain(a, Tx.s(R.string.game_dlc_not_for_game),
+                    Tx.s(R.string.game_dlc_expected, g.titleId, app == 0 ? g.titleId : DlcList.hex(app + 0x1000)),
+                    Tx.s(R.string.game_dlc_found, have.length() == 0 ? "?" : have))
+                    .setPositiveButton(android.R.string.ok, null).show();
             return true;
         }
         File dest = new File(dir, safe);
@@ -236,7 +272,10 @@ final class DlcUi {
             Toast.makeText(a, "Cannot save DLC file", Toast.LENGTH_LONG).show();
             return true;
         }
-        Toast.makeText(a, Tx.s(R.string.game_dlc_added, safe, matched), Toast.LENGTH_SHORT).show();
+        java.util.Collections.sort(matched);
+        StringBuilder idx = new StringBuilder();
+        for (int i : matched) { if (idx.length() > 0) idx.append(", "); idx.append(Tx.s(R.string.game_dlc_index, i)); }
+        Toast.makeText(a, Tx.s(R.string.game_dlc_added, safe, idx.toString()), Toast.LENGTH_LONG).show();
         if (after != null) after.run();
         sheet(a, g, after != null ? after : () -> {});
         return true;
