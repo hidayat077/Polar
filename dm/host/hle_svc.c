@@ -22,7 +22,7 @@
 // with an 8 GB reservation, builds from developer accounts that cannot sign that entitlement (free accounts) would exit at this step.
 #define RESERVE DM_GAME_MEM_RESERVE   // SMBW: the heap needs only 1.47 GB, so the block stays at 5 GB (the total proven on a real device; a single 6 GB block can be reserved, but Metal etc. still need address space)
 static uint8_t *g_as;              // ASLR region base = the whole block
-static size_t g_reserve;           // its size: RESERVE, or more with a DM_ALIAS_SIZE alias region (or the Android default floor, mem_init_once)
+static size_t g_reserve;           // its size: RESERVE, or more with a DM_ALIAS_SIZE alias region (or the Android default floor / extra heap for an expanded pool, mem_init_once)
 static uint8_t *g_heap; static _Atomic size_t g_heap_cur; static size_t g_heap_cap;
 // The address range lies entirely within the currently opened (readable and writable) part of the guest heap: such reads need no kernel trap to check, memcpy directly (used where guest memory is read every tick, such as diag.c tk_rd)
 int dm_guest_heap_readable(uint64_t a, size_t n) { uint64_t b = (uint64_t)(uintptr_t)g_heap; size_t cur = g_heap_cur; return g_heap && a >= b && n <= cur && a - b <= cur - n; }
@@ -56,7 +56,8 @@ static void *alias_windows_thread(void *arg);
 static void *regions_thread(void *arg);
 uint64_t app_pool(void);   // defined below; called in mem_init_once before g_as (see there for init-order safety)
 // Dynamic alias sizing (mem_init_once): when app_pool() exceeds the profile's static DM_GAME_APP_POOL, the alias region is grown so the extra
-// pool does not starve address-region allocation. Only ever grows `alias`; never shrinks below DM_GAME_MEM_ALIAS.
+// pool does not starve address-region allocation, and the heap region is grown by the pool delta (mem_init_once) so a SetHeapSize of
+// pool - used fits it. Only ever grows `alias`; never shrinks below DM_GAME_MEM_ALIAS.
 #define ALIAS_EXPAND_MIN UINT64_C(0x200000000)   // 8 GiB: floor for an auto-expanded alias region
 #define ALIAS_EXPAND_MAX UINT64_C(0x400000000)   // 16 GiB: safe upper bound
 #define ALIAS_ALIGN UINT64_C(0x200000)           // 2 MiB: matches GUEST_ALIGN (plat_android.c); a multiple of 4 KiB and 16 KiB host pages
@@ -78,14 +79,17 @@ static size_t alias_auto_expand(uint64_t base_alias, uint64_t pool) {
     return (size_t)target;
 }
 // The alias region Android reserves when DM_ALIAS_SIZE is not set: at least the profile's, raised to the Switch's 64 GiB where the 39-bit guard below leaves
-// room for the whole block beside it (the rest of the profile's block: front pad, stacks, heap cap). Clamped to that room and never below the profile's alias;
-// the reserve itself may still fail on a narrow-VA kernel, and mem_init_once then falls back to the pre-floor alias. Only VA is reserved here (bitmap cost at
-// 64 GiB: a few MiB, mem_init_once below); commits stay bounded by app_pool. Defined on every platform so the sizing is unit-tested (t_svc_memory.c alias probe);
-// applied only under __ANDROID__ (an iPhone has no room for a 64 GiB block beside Metal, a Mac host keeps the profile's alias for its measuring runs).
-static __attribute__((unused)) size_t alias_android_floor(void) {   // unused off Android (the caller below is __ANDROID__-only; t_svc_memory.c's probe calls it there)
+// room for the whole block beside it (the rest of the profile's block: front pad, stacks, heap cap including any extra heap for an expanded pool). Clamped to that
+// room and never below the profile's alias; the reserve itself may still fail on a narrow-VA kernel, and mem_init_once then falls back to the
+// pre-floor alias. Only VA is reserved here (bitmap cost at 64 GiB: a few MiB, mem_init_once below); commits stay bounded by app_pool.
+// Defined on every platform so the sizing is unit-tested (t_svc_memory.c alias probe); applied only under __ANDROID__ (an iPhone has no room for a
+// 64 GiB block beside Metal, a Mac host keeps the profile's alias for its measuring runs).
+static __attribute__((unused)) size_t alias_android_floor(size_t extra_heap) {   // unused off Android (the caller below is __ANDROID__-only; t_svc_memory.c's probe calls it there)
     uint64_t rest = (uint64_t)RESERVE, maxb = ANDROID_GUEST_VA_END - ANDROID_GUEST_VA_MARGIN - 1, want = ALIAS_FLOOR_ANDROID;   // one byte under the guard: mem_init_once dies at >= END - MARGIN, so rest + want must stay strictly below it (the align-down below only shrinks want)
     if (DM_GAME_MEM_ALIAS > RESERVE) return (size_t)DM_GAME_MEM_ALIAS;
     rest -= (uint64_t)DM_GAME_MEM_ALIAS;
+    if ((uint64_t)extra_heap > UINT64_MAX - rest) rest = UINT64_MAX;   // the expanded heap is part of rest beside the alias; saturate instead of overflowing
+    else rest += (uint64_t)extra_heap;
     if (rest >= maxb) return (size_t)DM_GAME_MEM_ALIAS;
     if (want > maxb - rest) want = maxb - rest;
     want &= ~(ALIAS_ALIGN - 1);
@@ -110,7 +114,25 @@ static void mem_init_once(void) {
         DM_GAME_MEM_STACK > RESERVE - 0x10000000 - DM_GAME_MEM_ALIAS ||
         ((RESERVE | DM_GAME_MEM_ALIAS | DM_GAME_MEM_STACK) & (pg - 1)))
         die("guest address-space profile has invalid native boundaries");
-    // DM_ALIAS_SIZE=<bytes>: an alias region of that size instead of the profile's, the heap and stacks as they are; the block grows with it. A Switch-sized one (64 GB) holds what
+    // Effective pool and the heap expansion it needs, computed before any alias choice so DM_ALIAS_SIZE and DM_APP_POOL_MB combine: a pool
+    // above the profile's (Android host-RAM scaling or DM_APP_POOL_MB) grows the heap region by the pool delta rounded up to ALIAS_ALIGN,
+    // and the guest block below grows with it; at or below the profile pool extra_heap stays 0 and the heap cap is the profile remainder.
+    // A title that calls SetHeapSize(pool - used) then fits the heap region instead of failing 0xD001 against a frozen cap.
+    // app_pool() is safe to call here, before g_as is reserved: it reads only the profile constant, the environment, and a cached atomic
+    // host-RAM total; it does not touch g_as / g_alias / g_stack / g_heap, takes no lock, and does not call mem_init() (no recursion into
+    // this pthread_once). Its result is cached, so SetHeapSize / MapPhysicalMemory / GetInfo later see the same pool this layout was sized from.
+    uint64_t pool = app_pool();
+    size_t base_heap = (size_t)(RESERVE - DM_GAME_MEM_ALIAS - DM_GAME_MEM_STACK - 0x10000000);
+    size_t extra_heap = 0;
+    if (pool > (uint64_t)DM_GAME_APP_POOL) {
+        uint64_t delta = pool - (uint64_t)DM_GAME_APP_POOL;
+        if (delta > UINT64_MAX - (ALIAS_ALIGN - 1)) die("app pool %#llx too large to expand the heap region", (unsigned long long)pool);
+        uint64_t rounded = (delta + (ALIAS_ALIGN - 1)) & ~(ALIAS_ALIGN - 1);   // 2 MiB: a multiple of 4 KiB and 16 KiB host pages
+        if (rounded > (uint64_t)SIZE_MAX - base_heap) die("app pool %#llx too large to expand the heap region", (unsigned long long)pool);
+        extra_heap = (size_t)rounded;
+        LOG("[mem] heap region expanded %.2f GB -> %.2f GB (app pool %.2f GB)", base_heap / 1073741824.0, (base_heap + extra_heap) / 1073741824.0, pool / 1073741824.0);
+    }
+    // DM_ALIAS_SIZE=<bytes>: an alias region of that size instead of the profile's, the stacks and (without a larger pool) the heap as they are; the block grows with it. A Switch-sized one (64 GB) holds what
     // a game reserves unchanged, for measuring its address regions on the Mac (the NSP script's heap check); an iPhone has no room for more than the profile's. On Android the
     // 64 GiB size is the default floor when the switch is not set (below), so the switch only overrides it there
     size_t alias = (size_t)DM_GAME_MEM_ALIAS; const char *as = getenv("DM_ALIAS_SIZE");
@@ -121,24 +143,23 @@ static void mem_init_once(void) {
     } else {
         // Dynamic app-pool scaling (app_pool above: Android host-RAM scaling / DM_APP_POOL_MB): a pool larger than the profile's static app_pool
         // needs proportionally more alias virtual-address space, or SDK address regions overflow it (StandardAllocator / Unreal region reservations fail, nninitStartup aborts).
-        // app_pool() is safe to call here, before g_as is reserved: it reads only the profile constant, the environment, and a cached atomic host-RAM total;
-        // it does not touch g_as / g_alias / g_stack / g_heap, takes no lock, and does not call mem_init() (no recursion into this pthread_once). Its result is cached,
-        // so SetHeapSize / MapPhysicalMemory / GetInfo later see the same pool this alias was sized from.
-        size_t pool = app_pool();
-        if (pool > DM_GAME_APP_POOL) alias = alias_auto_expand((uint64_t)alias, (uint64_t)pool);
+        if (pool > (uint64_t)DM_GAME_APP_POOL) alias = alias_auto_expand((uint64_t)alias, pool);
         alias_fallback = alias;
 #if defined(__ANDROID__)
         // Android default when DM_ALIAS_SIZE is not set: the Switch's 64 GiB alias region as a floor, so a title that reserves tens of GB of address space
         // unchanged through nn::os::AllocateAddressRegion (which the host does not shrink, its layout may be fixed) fits without the user setting the switch.
         // An explicit DM_ALIAS_SIZE wins over the floor in either direction (the branch above); commits stay bounded by app_pool, whichever alias is reserved.
-        { size_t floor_alias = alias_android_floor();
+        // extra_heap counts in the floor's rest, so the floor shrinks by it and the block stays under the 39-bit guard below.
+        { size_t floor_alias = alias_android_floor(extra_heap);
           if (floor_alias > alias) { LOG("[mem] alias region expanded %.2f GB -> %.2f GB (Android default floor)", alias / 1073741824.0, floor_alias / 1073741824.0); alias = floor_alias; } }
 #endif
     }
-    // reserve grows by exactly the extra alias; the heap below is unaffected (g_heap_cap stays invariant), explicit overflow check
-    if (alias > SIZE_MAX - (size_t)(RESERVE - DM_GAME_MEM_ALIAS)) die("guest address-space block overflow (%#zx alias)", alias);
-    for (;;) {   // a floor block the kernel cannot reserve (a narrow-VA kernel, fragmented space) falls back to the pre-floor alias instead of dying
-        g_reserve = (size_t)(RESERVE - DM_GAME_MEM_ALIAS) + alias;
+    // reserve grows by exactly the extra alias plus any extra heap, explicit overflow checks before adding
+    size_t base_rest = (size_t)(RESERVE - DM_GAME_MEM_ALIAS);
+    if (extra_heap > SIZE_MAX - base_rest) die("guest address-space block overflow (%#zx extra heap)", extra_heap);
+    if (alias > SIZE_MAX - base_rest - extra_heap) die("guest address-space block overflow (%#zx alias)", alias);
+    for (;;) {   // a floor block the kernel cannot reserve (a narrow-VA kernel, fragmented space) falls back to the pre-floor alias instead of dying (extra_heap stays: the heap expansion is the pool's, not the floor's)
+        g_reserve = base_rest + extra_heap + alias;
 #if defined(__ANDROID__)
         // Android reserves the block at a fixed address inside the 39-bit user space (plat_android.c GUEST_VA_END = 1 << 39, 256 GiB start);
         // keep the whole block comfortably below that so placed Vulkan memory and the guest heap still fit
@@ -160,7 +181,8 @@ static void mem_init_once(void) {
     g_alias = g_as + 0x10000000; g_alias_cap = alias;
     g_stack = g_alias + g_alias_cap; g_stack_cap = DM_GAME_MEM_STACK;
     g_heap  = g_stack + g_stack_cap;
-    // g_heap_cap is invariant under the alias size: g_reserve grew by exactly `alias - DM_GAME_MEM_ALIAS` and g_heap moved up the same; verify no underflow
+    // g_heap_cap is base_heap + extra_heap: alias growth alone leaves it invariant (g_reserve grew by exactly `alias - DM_GAME_MEM_ALIAS`
+    // and g_heap moved up the same), and extra_heap was added to g_reserve without moving g_heap, so it lands in the heap cap; verify no underflow
     if ((size_t)(g_heap - g_as) > g_reserve) die("guest heap partition underflow (%#zx > %#zx)", (size_t)(g_heap - g_as), g_reserve);
     g_heap_cap  = g_reserve - (size_t)(g_heap - g_as);
     if (!(g_alias_bits = calloc((g_alias_cap >> 18) + 1, sizeof *g_alias_bits))) die("alias region page bitmap calloc");
@@ -190,21 +212,26 @@ static void mem_init(void) {
 //   * Android host-RAM scaling (DM_APP_POOL_MB unset): a pool too small for an 8 GB device is raised, because the game's
 //     Unity/SDK sizing reads this total and then writes to what it expects mapped; a SIGSEGV results when a map is refused
 //     past a too-small cap. Raise the profile's pool toward a host-RAM share, never above a safe share of RAM so Android's
-//     lmkd, the GPU driver, the host process and the system keep headroom. The cap is never lowered below the profile's
-//     value here (lowering on low-RAM devices stays the separate reported-total `low_ram_app_pool_mb`, and mem_map_limit
-//     keeps physical use at or under the cap regardless). Nothing changes on a non-Android host or when total RAM is unknown.
+//     lmkd, the GPU driver, the host process and the system keep headroom, and never above the Switch 1 hardware pool
+//     (APP_POOL_SCALE_MAX below) for the raised value. The cap is never lowered below the profile's value here (lowering
+//     on low-RAM devices stays the separate reported-total `low_ram_app_pool_mb`, and mem_map_limit keeps physical use at
+//     or under the cap regardless). Nothing changes on a non-Android host or when total RAM is unknown.
 //   * Result is 2 MB-aligned (Horizon granularity), at least 2 MB. `mem_reserve` (address space) and `mem_map_limit` bound it further.
 // Read once (the environment and /proc/meminfo do not change); cached.
 #define APP_POOL_MIN UINT64_C(0x200000)   // 2 MB
+#define APP_POOL_SCALE_MAX UINT64_C(0xCD400000)   // Switch 1's 0xCD500000 hardware pool aligned down to APP_POOL_MIN (3284 MiB): host-RAM scaling never raises a pool past Switch 1 hardware; a larger profile pool (Switch 2) or DM_APP_POOL_MB is untouched
 // explicit cap override, in bytes; 0 = not set
 static uint64_t env_app_pool_mb(void) { const char *e = getenv("DM_APP_POOL_MB"); long long mb = (e && *e) ? atoll(e) : 0; return mb > 0 ? (uint64_t)mb << 20 : 0; }
 
 // Android host-RAM scaling of the pool (app_pool): raise a too-small profile pool toward a safe share of RAM --
-// target = MemTotal*3/8, never above the ceiling MemTotal - max(MemTotal/4, 1 GiB) -- but never lower the
-// profile's pool: the reported total is the hardware's (a Switch 2 profile's 9 GB pool on a 7.3 GB phone
-// still reports 9 GB, and nninitStartup sizes its heap from that total; lowering it here shrank Mewgenics'
-// heap to the clamped pool minus used minus 2 GB and its allocator ran out). Lowering stays with
-// DM_APP_POOL_MB and the separate reported-total low_ram_app_pool_mb. 0 total (unknown RAM) leaves eff as is.
+// target = MemTotal*3/8, never above the ceiling MemTotal - max(MemTotal/4, 1 GiB) and never above
+// APP_POOL_SCALE_MAX (the Switch 1 hardware pool: scaling was only to lift overly small provisional pools toward a
+// Switch 1-sized pool, and on a 12-24 GB phone MemTotal*3/8 would otherwise inflate a standard Switch 1 profile to
+// 4.5-9 GiB, past its heap region) -- but never lower the profile's pool: the reported total is the hardware's (a
+// Switch 2 profile's 9 GB pool on a 7.3 GB phone still reports 9 GB, and nninitStartup sizes its heap from that
+// total; lowering it here shrank Mewgenics' heap to the clamped pool minus used minus 2 GB and its allocator ran
+// out). Lowering stays with DM_APP_POOL_MB and the separate reported-total low_ram_app_pool_mb. 0 total (unknown
+// RAM) leaves eff as is.
 static __attribute__((unused)) uint64_t app_pool_scaled(uint64_t eff, uint64_t total) {
     if (!total) return eff;
     uint64_t reserve = total / 4; if (reserve < (UINT64_C(1) << 30)) reserve = UINT64_C(1) << 30;
@@ -212,6 +239,7 @@ static __attribute__((unused)) uint64_t app_pool_scaled(uint64_t eff, uint64_t t
     uint64_t target = total * 3 / 8;       // ~3 GB on an 8 GB device, leaving ~5 GB; scales with RAM
     target -= target % APP_POOL_MIN;
     uint64_t scaled = target < ceiling ? target : ceiling;   // the ceiling bounds only the raised value
+    if (scaled > APP_POOL_SCALE_MAX) scaled = APP_POOL_SCALE_MAX;   // cap the raised value at Switch 1 hardware (eff above it stays: never lowered)
     return scaled > eff ? scaled : eff;
 }
 
