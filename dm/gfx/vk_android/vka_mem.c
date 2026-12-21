@@ -1328,7 +1328,7 @@ int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
 // so a granule no buffer or texture lies in is one the GPU is never sent to. A range given to the GPU across a granule placed earlier and one placed now lies in two
 // segments, and lookups over the whole range would fail there (vka_addr: index buffers, indirect arguments, storage buffers): the segments are joined into one at the
 // replay's next submission (Joining parts, below)
-typedef struct { uintptr_t mem; uint64_t size; seglist segs; int lazy, part; uint64_t id, pbytes; uint32_t nparts, nspan; uint64_t *gmap; } pool_ent;   // gmap: a pool placed by parts, one bit a granule placed (under g_pmu)   // lazy: 1 not (wholly) placed yet, 2 being placed (mtl_pool_need); part: placed by parts (pbytes placed so far, in nparts placements); id: unique (two pools may share a start)
+typedef struct { uintptr_t mem; uint64_t size; seglist segs; int lazy, part; uint64_t id, pbytes; uint32_t nparts, nspan; uint64_t *gmap; uint64_t oom_until; uint32_t oom_count; } pool_ent;   // gmap: a pool placed by parts, one bit a granule placed (under g_pmu)   // lazy: 1 not (wholly) placed yet, 2 being placed (mtl_pool_need); part: placed by parts (pbytes placed so far, in nparts placements); id: unique (two pools may share a start); oom_until/oom_count: per-pool -2 backoff (under g_pmu)
 static pool_ent *g_pool; static int g_npool, g_poolcap;
 static pthread_mutex_t g_pmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_lzcv = PTHREAD_COND_INITIALIZER;   // g_lzcv: a placement by mtl_pool_need ended
 static _Atomic int g_nlazy; static uint64_t g_lazy_bytes, g_pool_id;   // pools not (wholly) placed yet and their bytes not placed (g_lazy_bytes, g_pool_id under g_pmu)
@@ -1350,6 +1350,11 @@ static uint64_t part_gran(void) {
     if (v < 0) { int64_t m = VKA_ENV("DM_VK_PLACE_GRANULE_MB", 64); if (m < 1) m = 1; v = m << 20; uintptr_t al = pg_align(); v = (v + (int64_t)al - 1) & ~(int64_t)(al - 1); }
     return (uint64_t)v;
 }
+// On a whole-pool VK_ERROR_OUT_OF_DEVICE_MEMORY, downgrade the pool to placement by parts so only the granules the GPU is
+// given are allocated (DM_VK_OOM_DOWNGRADE=0 keeps whole-pool retries). Per-pool backoff after a failed -2
+// (DM_VK_OOM_BACKOFF_MS, 1000; 0 = off) avoids retrying the same allocation every 250 ms.
+static int oom_downgrade_on(void) { static int v = -1; if (v < 0) v = VKA_ENV("DM_VK_OOM_DOWNGRADE", 1) != 0; return v; }
+static uint64_t oom_backoff_ms(void) { static int64_t v = -1; if (v < 0) { int m = VKA_ENV("DM_VK_OOM_BACKOFF_MS", 1000); v = m < 0 ? 0 : m; } return (uint64_t)v; }
 static int can_place(uint64_t size) { return size && vka_ok() && placed_on() && (V.placed || V.fd_alias); }
 // Place [mem, mem+size) (page aligned out): its segments into *l (which may list some already: they take no second reference). Caller holds g_pl. *lg: the placed total
 // crossed a 256 MiB step since the last line (*tot). *mine: the bytes this call placed
@@ -1384,7 +1389,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     else placed = vka_addr((uintptr_t)mem, size, NULL, NULL, NULL);   // the selftest's mapped allocation
     pthread_mutex_lock(&g_pmu);
     if (g_npool == g_poolcap) { g_poolcap = g_poolcap ? g_poolcap * 2 : 64; g_pool = realloc(g_pool, (size_t)g_poolcap * sizeof *g_pool); }
-    g_pool[g_npool++] = (pool_ent){(uintptr_t)mem, size, l, lazy, part, ++g_pool_id, 0, 0, 0, part ? calloc((size_t)(size / part_gran() / 64 + 1), 8) : NULL};
+    g_pool[g_npool++] = (pool_ent){(uintptr_t)mem, size, l, lazy, part, ++g_pool_id, 0, 0, 0, part ? calloc((size_t)(size / part_gran() / 64 + 1), 8) : NULL, 0, 0};
     if (lazy) { atomic_fetch_add(&g_nlazy, 1); g_lazy_bytes += size; atomic_fetch_add(&g_lzgen, 1); }
     static int nlog; int first = nlog++ < 8;
     pthread_mutex_unlock(&g_pmu);
@@ -1480,16 +1485,23 @@ static void pool_need_phys(const void *addr, uint64_t len, const char *why, int 
     int oom_failed = 0;   // a placement in this call ran out of device memory: its pool stays lazy (below) and the negative record it leaves expires, so a later need retries it after the texture prune the failure asked for
     for (;;) {
         pthread_mutex_lock(&g_pmu);
-        int k = -1, busy = 0; pool_ent cp = {0};   // cp: a pool whose parts [a, e) lies in are all placed (one segment, or a join to queue)
+        int k = -1, busy = 0; pool_ent cp = {0}; uint64_t backoff_until = 0;   // cp: a pool whose parts [a, e) lies in are all placed (one segment, or a join to queue)
+        uint64_t now = mono_ns();
         for (int i = 0; i < g_npool; i++) if (g_pool[i].lazy && g_pool[i].mem < e && a < g_pool[i].mem + (g_pool[i].size ? g_pool[i].size : 1)) {
             int skip = 0; for (int j = 0; j < ndone; j++) if (done[j] == g_pool[i].id) skip = 1;
             if (skip) continue;
             if (parts_placed(&g_pool[i], a, e)) { if (!cp.id && g_pool[i].lazy == 1) cp = g_pool[i]; continue; }
-            if (g_pool[i].lazy == 2) busy = 1; else { k = i; break; }
+            if (g_pool[i].lazy == 2) busy = 1;
+            else if (g_pool[i].oom_until && now < g_pool[i].oom_until) { if (g_pool[i].oom_until > backoff_until) backoff_until = g_pool[i].oom_until; }
+            else { k = i; break; }
         }
         if (k < 0 && busy) { pthread_cond_wait(&g_lzcv, &g_pmu); pthread_mutex_unlock(&g_pmu); continue; }
         if (k < 0) {
-            if (allow_join || !cp.id) *ng = (negent){gen, a, e, oom_failed ? mono_ns() + 250ull * 1000 * 1000 : UINT64_MAX};   // a multi-segment ask with allow_join == 0 must not hide a later single-segment ask over the same range (an OOM failure's record expires: the purge it asked for runs at the next texture prune, and the retry after it is what the expiry is for)
+            if (allow_join || !cp.id) {
+                uint64_t until = backoff_until;
+                if (oom_failed) { uint64_t t = mono_ns() + 250ull * 1000 * 1000; if (t > until) until = t; }
+                *ng = (negent){gen, a, e, until ? until : UINT64_MAX};
+            }   // a multi-segment ask with allow_join == 0 must not hide a later single-segment ask over the same range (an OOM failure's record expires: the purge it asked for runs at the next texture prune, and the retry after it is what the expiry is for; a pool's backoff holds until its oom_until)
             pthread_mutex_unlock(&g_pmu);
             if (allow_join && cp.id) join_placed(&cp, a, e, why);
             return;
@@ -1507,6 +1519,31 @@ static void pool_need_phys(const void *addr, uint64_t len, const char *why, int 
         int placed = place_pool(plo, phi - plo, &l, &lg, &tot, &mine); int oom = t_place_oom;
         if (placed && !whole && allow_join) span = !vka_addr(sa, se - sa, NULL, NULL, NULL);
         pthread_mutex_unlock(&g_pl);
+        int downgraded = 0; uintptr_t dplo = 0, dphi = 0;
+        if (!placed && oom && whole && !pe.part && oom_downgrade_on() && pe.size >= 2 * part_gran() &&
+            vkp_part(pe.mem, pe.size, a, e, part_gran(), &dplo, &dphi)) {
+            pthread_mutex_lock(&g_pmu);
+            for (int i = 0; i < g_npool; i++) if (g_pool[i].id == pe.id) {
+                pool_ent *p = &g_pool[i];
+                if (!p->part) {
+                    if (!p->gmap) p->gmap = calloc((size_t)(p->size / part_gran() / 64 + 1), 8);
+                    if (p->gmap) { p->part = 1; downgraded = 1; }
+                }
+                break;
+            }
+            pthread_mutex_unlock(&g_pmu);
+            if (downgraded) {
+                VLOG("memory pool %#lx+%#llx: whole placement ran out of device memory; placing by parts of %llu MiB from now on (DM_VK_OOM_DOWNGRADE)",
+                     (unsigned long)pe.mem, (unsigned long long)pe.size, (unsigned long long)(part_gran() >> 20));
+                pe.part = 1; whole = 0; plo = dplo; phi = dphi;
+                pthread_mutex_lock(&g_pl);
+                uint64_t mine2 = 0;
+                placed = place_pool(plo, phi - plo, &l, &lg, &tot, &mine2); oom = t_place_oom;
+                mine += mine2;
+                if (placed && allow_join) span = !vka_addr(sa, se - sa, NULL, NULL, NULL);
+                pthread_mutex_unlock(&g_pl);
+            }
+        }
         pthread_mutex_lock(&g_pmu);   // (mtl_pool_del waits while the pool is being placed: it is still in the table)
         uint32_t nparts = 0, nspan = 0;
         for (int i = 0; i < g_npool; i++) if (g_pool[i].id == pe.id) {
@@ -1517,6 +1554,17 @@ static void pool_need_phys(const void *addr, uint64_t len, const char *why, int 
                 if (placed && !whole) parts_mark(p, plo, phi);
             }
             if (mine) p->nparts++;
+            if (placed) { p->oom_until = 0; p->oom_count = 0; }
+            else if (oom) {
+                uint64_t base = oom_backoff_ms();
+                if (base) {
+                    int shift = p->oom_count > 3 ? 3 : (int)p->oom_count;
+                    uint64_t delay = base << shift;
+                    if (delay > 5000 || delay < base) delay = 5000;
+                    p->oom_until = mono_ns() + delay * 1000000ull;
+                    if (p->oom_count != 0xffffffffu) p->oom_count++;
+                }
+            }
             if (span) { p->nspan++; joinq = join_queue(pe.id, sa, se, why); }
             nparts = p->nparts; nspan = span ? p->nspan : 0;
             break;

@@ -1199,9 +1199,11 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     }
     R.full_w = w; R.full_h = h; R.area_cut = 0;
     uint32_t aw = w, ah = h;
-    // Passes on very large targets (>= 16M pixels: Splatoon Raiders' 6400x6400 ink map) that load the attachments (no pending clears) and draw inside a scissor covering at most
-    // half the target area bound their renderArea to the scissor's far corner (DM_VK_RP_AREA, default 1); a later draw or clear outside that area ends the pass
-    if (g_rp_area && (uint64_t)w * h >= (16ull << 20) && !(g_miss_n >= 2 && has_rt && rt_same(rt, 1, &g_miss_rt, 1)) && !PC.n && has_sc && !d->rast_discard) {
+    // Passes on large targets (DM_VK_RP_AREA_MIN_PX pixels, default 16M: Splatoon Raiders' 6400x6400 ink map) that load the attachments (no pending clears) and draw
+    // inside a scissor covering at most half the target area bound their renderArea to the scissor's far corner (DM_VK_RP_AREA, default 1); a later draw or clear
+    // outside that area ends the pass. DM_VK_RP_AREA_MIN_PX=0 removes the pixel-count floor while DM_VK_RP_AREA is on.
+    int rp_area_min_px = VKA_ENV("DM_VK_RP_AREA_MIN_PX", 16777216); if (rp_area_min_px < 0) rp_area_min_px = 0;
+    if (g_rp_area && (uint64_t)w * h >= (uint64_t)rp_area_min_px && !(g_miss_n >= 2 && has_rt && rt_same(rt, 1, &g_miss_rt, 1)) && !PC.n && has_sc && !d->rast_discard) {
         int64_t x0 = sc->x < 0 ? 0 : sc->x, y0 = sc->y < 0 ? 0 : sc->y, x1 = (int64_t)sc->x + sc->w, y1 = (int64_t)sc->y + sc->h;
         if (x1 > w) x1 = w; if (y1 > h) y1 = h;
         if (x1 > x0 && y1 > y0 && (uint64_t)x1 * y1 * 2 <= (uint64_t)w * h && ((uint32_t)x1 < w || (uint32_t)y1 < h)) {
@@ -1317,7 +1319,8 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = R.area, .layerCount = layers, .colorAttachmentCount = (uint32_t)n, .pColorAttachments = ca,
                           .pDepthAttachment = dp, .pStencilAttachment = sp};
     if (vka_gp_active) {   // DM_VK_GPUPROF: what the pass is, for the step it ends
-        char b[96]; size_t bn = (size_t)snprintf(b, sizeof b, "%ux%ux%u", w, h, layers);
+        char b[128]; size_t bn = (size_t)snprintf(b, sizeof b, "%ux%ux%u", w, h, layers);
+        if (R.area_cut && bn < sizeof b) bn += (size_t)snprintf(b + bn, sizeof b - bn, " area %ux%u+%d,%d", R.area.extent.width, R.area.extent.height, R.area.offset.x, R.area.offset.y);
         for (int i = 0; i < n && bn < sizeof b; i++) if (ca[i].imageView) bn += (size_t)snprintf(b + bn, sizeof b - bn, " c%d:%d%s", i, R.cf[i], ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
         if (dp || sp) snprintf(b + bn, bn < sizeof b ? sizeof b - bn : 0, " d:%d%s", R.df ? R.df : R.sf, (dp ? dp : sp)->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
         vka_gp_pass(b);
