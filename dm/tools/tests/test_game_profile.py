@@ -1,7 +1,7 @@
 # dm/games/game.py's profile-key validation, on a synthetic profile: pso_gpu (the GPU architectures the app's offline pipeline archive is made for, beside pso_mtl4) takes, none and no others,
 # and a profile without the key generates its header unchanged; romfs_check (a RomFS file line that tells a version's data apart) takes <path> <line> <expected | main>;
 # scene_arg (a 3D scene choice passed as game arguments) takes <name> <scale | -> <arguments> <label>;
-# the low-RAM keys (low_ram_place_part_mb, low_ram_img_cache_max_mb, low_ram_app_pool_mb: Android, devices of 12 GB or less) take MiB in their ranges and generate 0 when unset;
+# the low-RAM keys (low_ram_place_part_mb, low_ram_place_granule_mb, low_ram_img_cache_max_mb, low_ram_app_pool_mb: Android, devices of 12 GB or less) take MiB in their ranges and generate 0 when unset;
 # low_ram_app_pool_mb from 1024 MiB to below the profile's app_pool; rt_pool (a render target pool's movz, loader.c) takes a checked word and needs render_cfg and a low-RAM key
 from pathlib import Path
 import os
@@ -202,6 +202,7 @@ class RtPool(unittest.TestCase):   # rt_pool (loader.c rt_pool_apply, rt_pool.h)
         rc, out = header(RC + RQ + RP)
         self.assertNotEqual(rc, 0)
         self.assertIn(': rt_pool needs a low-RAM key', out)
+        self.assertEqual(header(RC + RQ + 'low_ram_place_granule_mb\t16\n' + RP), (0, ''), 'the granule key is a low-RAM key too')
         rc, out = header(RC + RQ + LR + RP + RP)
         self.assertNotEqual(rc, 0)
         self.assertIn(': rt_pool: one row per build and module', out)
@@ -218,17 +219,22 @@ class LowRam(unittest.TestCase):
         return [ln for ln in h.splitlines() if 'LOW_RAM' in ln]
 
     def test_unset_is_zero(self):
-        self.assertEqual(self.macros(''), ['#define DM_GAME_LOW_RAM_PLACE_PART_MB 0', '#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB 0', '#define DM_GAME_LOW_RAM_APP_POOL_MB 0'])
+        self.assertEqual(self.macros(''), ['#define DM_GAME_LOW_RAM_PLACE_PART_MB 0', '#define DM_GAME_LOW_RAM_PLACE_GRANULE_MB 0', '#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB 0', '#define DM_GAME_LOW_RAM_APP_POOL_MB 0'])
 
     def test_valid(self):
-        self.assertEqual(self.macros('low_ram_place_part_mb\t256\nlow_ram_img_cache_max_mb\t1024\n'),
-                         ['#define DM_GAME_LOW_RAM_PLACE_PART_MB 256', '#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB 1024', '#define DM_GAME_LOW_RAM_APP_POOL_MB 0'])
-        for rows in ('low_ram_place_part_mb\t16\n', 'low_ram_place_part_mb\t0\n', 'low_ram_img_cache_max_mb\t512\n', 'low_ram_img_cache_max_mb\t65536\n'):
+        self.assertEqual(self.macros('low_ram_place_part_mb\t256\nlow_ram_place_granule_mb\t16\nlow_ram_img_cache_max_mb\t1024\n'),
+                         ['#define DM_GAME_LOW_RAM_PLACE_PART_MB 256', '#define DM_GAME_LOW_RAM_PLACE_GRANULE_MB 16', '#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB 1024', '#define DM_GAME_LOW_RAM_APP_POOL_MB 0'])
+        for rows in ('low_ram_place_part_mb\t16\n', 'low_ram_place_part_mb\t0\n', 'low_ram_place_granule_mb\t16\n', 'low_ram_place_granule_mb\t512\n',
+                     'low_ram_place_granule_mb\t65536\n', 'low_ram_place_granule_mb\t0\n', 'low_ram_img_cache_max_mb\t512\n', 'low_ram_img_cache_max_mb\t65536\n'):
             self.assertEqual(header(rows), (0, ''), rows)
 
     def test_rejected(self):
         for rows, msg in (('low_ram_place_part_mb\t8\n', 'low_ram_place_part_mb must be'), ('low_ram_place_part_mb\t0x100\n', 'low_ram_place_part_mb must be'),
-                          ('low_ram_place_part_mb\t-1\n', 'low_ram_place_part_mb must be'), ('low_ram_img_cache_max_mb\t256\n', 'low_ram_img_cache_max_mb must be'),
+                          ('low_ram_place_part_mb\t-1\n', 'low_ram_place_part_mb must be'),
+                          ('low_ram_place_granule_mb\t8\n', 'low_ram_place_granule_mb must be'), ('low_ram_place_granule_mb\t0x10\n', 'low_ram_place_granule_mb must be'),
+                          ('low_ram_place_granule_mb\t-1\n', 'low_ram_place_granule_mb must be'), ('low_ram_place_granule_mb\t1 GB\n', 'low_ram_place_granule_mb must be'),
+                          ('low_ram_place_granule_mb\t70000\n', 'low_ram_place_granule_mb must be'),
+                          ('low_ram_img_cache_max_mb\t256\n', 'low_ram_img_cache_max_mb must be'),
                           ('low_ram_img_cache_max_mb\t1 GB\n', 'low_ram_img_cache_max_mb must be'), ('low_ram_img_cache_max_mb\t70000\n', 'low_ram_img_cache_max_mb must be')):
             rc, out = header(rows)
             self.assertNotEqual(rc, 0, rows)

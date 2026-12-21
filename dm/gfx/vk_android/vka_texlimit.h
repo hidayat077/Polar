@@ -72,15 +72,21 @@ static inline double vktl_psi_shrink(const vktl_cfg *c, uint64_t mem_total) {
 static inline uint64_t vktl_sub(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
 // What RAM keeps free for the game's own growth, the rest of the process and the system.
 //   DM_VK_IMG_RESERVE_MB > 0   that many MiB
-//   DM_VK_IMG_RESERVE_MB = 0   adaptive (the default): a 32nd, at least 512 MiB; on <= 8.5 GiB devices max(MemTotal / 8, 768 MiB) (clamped to <= MemTotal / 4, >= 512 MiB)
-//                              even at rest to avoid kswapd/zram thrashing; on 8.5-12 GiB devices an eighth while the system stalls on memory (pressed, vktl_psi_update).
+//   DM_VK_IMG_RESERVE_MB = 0   adaptive (the default): a 32nd, at least 512 MiB; on <= 8.5 GiB devices with PSI enabled and not pressed
+//                              576 MiB at rest (clamped to <= MemTotal / 4, >= 512 MiB), so the cache can hold an 8 GB scene's working set; under pressure
+//                              (pressed) or with PSI off it keeps the defensive max(MemTotal / 8, 768 MiB) (clamped to <= MemTotal / 4, >= 512 MiB),
+//                              so a real kswapd/zram stall or missing PSI immediately re-engages full OOM/lmkd protection; on 8.5-12 GiB devices an
+//                              eighth while the system stalls on memory (pressed, vktl_psi_update).
 static inline uint64_t vktl_reserve(uint64_t mem_total, const vktl_cfg *c, int pressed) {
     uint64_t small = mem_total / 32; if (small < 512 * VKTL_MIB) small = 512 * VKTL_MIB;
     if (c->mb > 0) return (uint64_t)c->mb << 20;
     if (!c->psi) return mem_total && mem_total <= VKTL_12GB ? mem_total / 8 : small;
     if (vktl_is_8gb(mem_total)) {
-        uint64_t r8 = mem_total / 8;
-        if (r8 < 768 * VKTL_MIB) r8 = 768 * VKTL_MIB;
+        uint64_t r8 = 576 * VKTL_MIB;
+        if (pressed) {
+            r8 = mem_total / 8;
+            if (r8 < 768 * VKTL_MIB) r8 = 768 * VKTL_MIB;
+        }
         uint64_t max_r = mem_total / 4;
         if (r8 > max_r) r8 = max_r;
         return r8 > small ? r8 : small;

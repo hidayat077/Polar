@@ -211,6 +211,8 @@ def _profile_data(g):
     # Android, devices of 12 GB or less (MemTotal up to 12 GiB; vka_lowram.h): defaults the Vulkan replay takes there only, for a profile that sets them. 0 = not set
     lpp = g.get('low_ram_place_part_mb', '0')   # memory pools of at least this many MiB placed by parts (vka_mem.c part_min; the default elsewhere 1024, DM_VK_PLACE_PART_MB overrides)
     if not lpp.isdigit() or int(lpp) and not 16 <= int(lpp) <= 65536: sys.exit(f'{g.id}: low_ram_place_part_mb must be 0 (not set) or 16 to 65536 MiB: {lpp}')
+    lpg = g.get('low_ram_place_granule_mb', '0')   # granule size in MiB for pools placed by parts (vka_mem.c part_gran; the default elsewhere 64, DM_VK_PLACE_GRANULE_MB overrides)
+    if not lpg.isdigit() or int(lpg) and not 16 <= int(lpg) <= 65536: sys.exit(f'{g.id}: low_ram_place_granule_mb must be 0 (not set) or 16 to 65536 MiB: {lpg}')
     lic = g.get('low_ram_img_cache_max_mb', '0')   # a ceiling on the texture cache's measured limit, MiB (vka_tex.c img_limit_update; DM_VK_IMG_LIMIT_MB replaces both)
     if not lic.isdigit() or int(lic) and not 512 <= int(lic) <= 65536: sys.exit(f'{g.id}: low_ram_img_cache_max_mb must be 0 (not set) or 512 to 65536 MiB: {lic}')
     lap = g.get('low_ram_app_pool_mb', '0')   # the total GetInfo reports, MiB, below the profile's app_pool, which stays the pool (hle_svc.c reported_total; DM_APP_POOL_MB sets the pool itself, app_pool())
@@ -354,8 +356,8 @@ def _profile_data(g):
         cm = dict(x.split('=', 1) for x in rc[0][7:] if '=' in x).get('max_render', '0x0').split('x')
         if ws[0] < int(cm[0]) or hs[0] < int(cm[1]):
             sys.exit(f"{g.id}: rt_pool max_render must be at least render_cfg's {'x'.join(cm)}: {r}")
-        if not (int(lpp) or int(lic) or int(lap)):
-            sys.exit(f"{g.id}: rt_pool needs a low-RAM key (low_ram_place_part_mb, low_ram_img_cache_max_mb or low_ram_app_pool_mb), the device gate: a device of 12 GB or less gets a larger pool only when the starting setting needs it, a larger device at least the first larger size")
+        if not (int(lpp) or int(lpg) or int(lic) or int(lap)):
+            sys.exit(f"{g.id}: rt_pool needs a low-RAM key (low_ram_place_part_mb, low_ram_place_granule_mb, low_ram_img_cache_max_mb or low_ram_app_pool_mb), the device gate: a device of 12 GB or less gets a larger pool only when the starting setting needs it, a larger device at least the first larger size")
         if any(x.startswith('{' + q(r[0]) + ', ' + q(r[1]) + ',') for x in rtp): sys.exit(f'{g.id}: rt_pool: one row per build and module: {r}')
         arr = lambda v: '{' + ', '.join(map(str, v)) + '}'
         rtp.append('{' + q(r[0]) + f', {q(r[1])}, {r[2]}, 0x{r[3]}u, {base}, {len(mbs)}, {arr(mbs)}, {arr(ws)}, {arr(hs)}, {outh[0] if outh else 0}' + '}')
@@ -472,7 +474,7 @@ def _profile_data(g):
          f'#define DM_GAME_DRAW_BARRIERS_GAME {int(dbr == "game")}',
          f'#define DM_GAME_VCONV_RANGE {int(vcr == "on")}',
          f'#define DM_GAME_AV1_DAV1D {int(av1 == "dav1d")}',
-         f'#define DM_GAME_LOW_RAM_PLACE_PART_MB {int(lpp)}', f'#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB {int(lic)}', f'#define DM_GAME_LOW_RAM_APP_POOL_MB {int(lap)}',
+         f'#define DM_GAME_LOW_RAM_PLACE_PART_MB {int(lpp)}', f'#define DM_GAME_LOW_RAM_PLACE_GRANULE_MB {int(lpg)}', f'#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB {int(lic)}', f'#define DM_GAME_LOW_RAM_APP_POOL_MB {int(lap)}',
          f'#define DM_GAME_ROMFS_SUBST {q(rsub)}',
          '#define DM_GAME_WINDOW_FN {' + (', '.join(wfn) or '{"", 0, 0, 0, 0}') + '}', f'#define DM_GAME_NWINDOW_FN {len(wfn)}',
          '#define DM_GAME_SHAPE_TABLE {' + (', '.join(shp) or '{"", "", {0}}') + '}', f'#define DM_GAME_NSHAPE_TABLE {len(shp)}',
@@ -496,7 +498,7 @@ def _profile_data(g):
         'pi': pi, 'ft': ft, 'fl': fl, 'fh': fh, 'utp': utp, 'ufc': ufc, 'ps': ps, 'p4': p4,
         'et': et, 'cp': cp, 'qm': qm, 'qe1': qe1, 'qe2': qe2, 'aba': aba, 'sf': sf, 'aw': aw, 'pl': pl, 'sko': sko, 'skl': skl,
         'rcd': rcd, 'tfu': tfu, 'tdu': tdu, 'tds': tds, 'tsf': tsf, 'rss': rss, 'oqs': oqs,
-        'evw': evw, 'arn': arn, 'av1': av1, 'lpp': lpp, 'lic': lic, 'lap': lap, 'vcr': vcr, 'mml': mml,
+        'evw': evw, 'arn': arn, 'av1': av1, 'lpp': lpp, 'lpg': lpg, 'lic': lic, 'lap': lap, 'vcr': vcr, 'mml': mml,
         'gts': gts, 'rsub': rsub, 'dbr': dbr, 'om': om, 'langs': langs, 'pm': pm,
         'wfn': wfn, 'shp': shp, 'sol': sol, 'skf': skf, 'vegetation': vegetation, 'mpc': mpc,
         'fst': fst, 'fhd': fhd, 'drs': drs, 'rcf': rcf, 'rq': rq, 'rtp': rtp, 'rlv': rlv,
@@ -550,7 +552,7 @@ def bundle(games, out_dir):
         '    uint64_t shader_key_skip_off, shader_key_skip_len;',
         '    int render_cond, tex_dirty_upload, tex_dyn_slots, tex_soft, ram_saver_soft, occlusion_split_pass, event_wait, audren_noblock;',
         '    int gpu_ts_segment, draw_barriers_game, vconv_range, av1_dav1d;',
-        '    int low_ram_place_part_mb, low_ram_img_cache_max_mb, low_ram_app_pool_mb;',
+        '    int low_ram_place_part_mb, low_ram_place_granule_mb, low_ram_img_cache_max_mb, low_ram_app_pool_mb;',
         '    const char *romfs_subst;',
         '    const dm_window_fn_t *window_fn; int nwindow_fn;',
         '    const dm_shape_row_t *shape_table; int nshape_table;',
@@ -623,6 +625,7 @@ def bundle(games, out_dir):
         '#define DM_GAME_VCONV_RANGE (g_dm_profile->vconv_range)',
         '#define DM_GAME_AV1_DAV1D (g_dm_profile->av1_dav1d)',
         '#define DM_GAME_LOW_RAM_PLACE_PART_MB (g_dm_profile->low_ram_place_part_mb)',
+        '#define DM_GAME_LOW_RAM_PLACE_GRANULE_MB (g_dm_profile->low_ram_place_granule_mb)',
         '#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB (g_dm_profile->low_ram_img_cache_max_mb)',
         '#define DM_GAME_LOW_RAM_APP_POOL_MB (g_dm_profile->low_ram_app_pool_mb)',
         '#define DM_GAME_ROMFS_SUBST (g_dm_profile->romfs_subst)',
@@ -708,7 +711,7 @@ def bundle(games, out_dir):
             f'        {q(" ".join(d["langs"]))}, {int(d["tfu"] == "on")}, {d["sko"]:#x}, {d["skl"]:#x},',
             f'        {int(d["rcd"] == "on")}, {int(d["tdu"] == "on")}, {int(d["tds"] == "on")}, {int(d["tsf"] == "on")}, {int(d["rss"] == "on")}, {int(d["oqs"] == "on")}, {int(d["evw"] == "on")}, {int(d["arn"] == "on")},',
             f'        {int(d["gts"] == "segment")}, {int(d["dbr"] == "game")}, {int(d["vcr"] == "on")}, {int(d["av1"] == "dav1d")},',
-            f'        {int(d["lpp"])}, {int(d["lic"])}, {int(d["lap"])}, {q(d["rsub"])},',
+            f'        {int(d["lpp"])}, {int(d["lpg"])}, {int(d["lic"])}, {int(d["lap"])}, {q(d["rsub"])},',
             f'        wfn_{gid}, {len(d["wfn"])}, shp_{gid}, {len(d["shp"])}, sol_{gid}, {len(d["sol"])}, skf_{gid}, {len(d["skf"])},',
             f'        veg_{gid}, {len(d["vegetation"])}, mpc_{gid}, {len(d["mpc"])},',
             f'        fst_{gid}, {len(d["fst"])}, fhd_{gid}, {len(d["fhd"])}, drs_{gid}, {len(d["drs"])},',

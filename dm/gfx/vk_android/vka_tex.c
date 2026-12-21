@@ -2325,7 +2325,7 @@ int vka_low_ram(void) {
     static _Atomic int on = -1;
     int r = atomic_load(&on);
     if (r >= 0) return r;
-    int has = DM_GAME_LOW_RAM_PLACE_PART_MB || DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB || DM_GAME_LOW_RAM_APP_POOL_MB, force = VKA_ENV("DM_VK_LOW_RAM", -1);
+    int has = (DM_GAME_LOW_RAM_PLACE_PART_MB | DM_GAME_LOW_RAM_PLACE_GRANULE_MB | DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB | DM_GAME_LOW_RAM_APP_POOL_MB) != 0, force = VKA_ENV("DM_VK_LOW_RAM", -1);
     uint64_t total = 0;
     if (has) {
         int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
@@ -2334,12 +2334,13 @@ int vka_low_ram(void) {
     r = vklr_applies(has, total, force);
     int exp = -1;
     if (atomic_compare_exchange_strong(&on, &exp, r) && has)
-        VLOG("low-RAM profile keys %s: MemTotal %.0f MiB%s (placed parts from %d MiB, image cache at most %d MiB, reported memory total %d MiB; DM_VK_LOW_RAM=0 / 1 overrides)", r ? "apply" : "do not apply",
+        VLOG("low-RAM profile keys %s: MemTotal %.0f MiB%s (placed parts from %d MiB, granule %d MiB (0 = default 64), image cache at most %d MiB, reported memory total %d MiB; DM_VK_LOW_RAM=0 / 1 overrides)", r ? "apply" : "do not apply",
              total / 1048576.0, force >= 0 ? (force ? ", DM_VK_LOW_RAM=1" : ", DM_VK_LOW_RAM=0") : total && total <= VKLR_MEM_TOTAL_MAX ? ", 12 GiB or less" : ", over 12 GiB",
-             DM_GAME_LOW_RAM_PLACE_PART_MB, DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB, DM_GAME_LOW_RAM_APP_POOL_MB);
+             DM_GAME_LOW_RAM_PLACE_PART_MB, DM_GAME_LOW_RAM_PLACE_GRANULE_MB, DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB, DM_GAME_LOW_RAM_APP_POOL_MB);
     return atomic_load(&on);
 }
 int vka_low_ram_place_part_mb(void) { return DM_GAME_LOW_RAM_PLACE_PART_MB && vka_low_ram() ? DM_GAME_LOW_RAM_PLACE_PART_MB : 0; }
+int vka_low_ram_place_granule_mb(void) { return DM_GAME_LOW_RAM_PLACE_GRANULE_MB && vka_low_ram() ? DM_GAME_LOW_RAM_PLACE_GRANULE_MB : 0; }
 // Read by hle_svc.c at the SDK's start, before the Vulkan device: vka_low_ram needs only /proc/meminfo, the switches (vka_ctl.c, getenv until the control thread sets one) and LOG
 int vka_low_ram_app_pool_mb(void) { return DM_GAME_LOW_RAM_APP_POOL_MB && vka_low_ram() ? DM_GAME_LOW_RAM_APP_POOL_MB : 0; }
 // The `image cache pressure` line (DM_VK_IMG_DIAG seconds, 0 = off): the numbers the eviction policy decides on, and what it has cost so far. The `ctl stats` line prints the same
@@ -2369,7 +2370,7 @@ void vka_tex_cache_stats(char *b, size_t n) {   // the `ctl stats` line's textur
     int pressed = g_psi.pressed;
     snprintf(b, n, "texture cache: limit %.0f MiB, images %.0f MiB in %d (working set %.0f MiB), MemAvailable %.0f of %.0f MiB (reserve %.0f, %s), PSI some avg10 %.1f %% / full %.1f %% (%s); made %llu images (%.0f MiB), evicted %llu (%.0f MiB)",
              g_img_lim / 1048576.0, in.img_bytes / 1048576.0, g_nlive, g_img_ws / 1048576.0, in.mem_avail / 1048576.0, in.mem_total / 1048576.0,
-             vktl_reserve(in.mem_total, &c, pressed) / 1048576.0, c.mb > 0 ? "DM_VK_IMG_RESERVE_MB" : !c.psi ? "an eighth: no pressure term" : pressed ? "an eighth: under pressure" : "a 32nd: no pressure",
+             vktl_reserve(in.mem_total, &c, pressed) / 1048576.0, c.mb > 0 ? "DM_VK_IMG_RESERVE_MB" : !c.psi ? "an eighth: no pressure term" : pressed ? "an eighth: under pressure" : vktl_is_8gb(in.mem_total) ? "576 MiB: 8 GB at rest" : "a 32nd: no pressure",
              in.psi_some10 < 0 ? 0 : in.psi_some10, full < 0 ? 0 : full, c.psi == 0 ? "pressure term off" : pressed ? "pressed" : "the RAM rule",
              (unsigned long long)g_img_made_n, g_img_made_b / 1048576.0, (unsigned long long)g_img_evict_n, g_img_evict_b / 1048576.0);
     pthread_mutex_unlock(&g_tmu);

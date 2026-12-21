@@ -42,9 +42,11 @@ app_pool	0x240000000
 sys_resource	0x0
 # nninitStartup asks for pool - used memory and does not check the answer; the rewritten modules take 82 MB, more than the default 64 MB SetHeapSize checks the request against
 mem_used	0x5600000
-# Android, devices of 12 GB or less only (MemTotal up to 12 GiB): memory pools of 256 MiB or more placed by parts, and the texture cache at most
-# 1024 MiB on top of the limit it measures. DM_VK_LOW_RAM=0 turns both off, =1 applies them on any device
+# Android, devices of 12 GB or less only (MemTotal up to 12 GiB): memory pools of 256 MiB or more placed by parts of 16 MiB, and the texture cache at most
+# 1024 MiB on top of the limit it measures. 16 MiB granules placed 1,936 MiB of pools against 2,688 MiB with the 64 MiB default on 8 GB (the cost is loading-time segment joins).
+# DM_VK_LOW_RAM=0 turns them off, =1 applies them on any device
 low_ram_place_part_mb	256
+low_ram_place_granule_mb	16
 low_ram_img_cache_max_mb	1024
 
 # ---- Render size ----

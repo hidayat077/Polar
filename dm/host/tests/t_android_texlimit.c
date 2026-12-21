@@ -135,7 +135,8 @@ int main(void) {
     CHECK(vktl_reserve(11 * GIB, &pin, 0) == 800 * MIB && vktl_reserve(11 * GIB, &pin, 1) == 800 * MIB, "DM_VK_IMG_RESERVE_MB replaces the rule, pressure or not");
     // with the pressure term off there is nothing to tell the reserve when to grow: the eighth is permanent on the class, as the build before this rule had it
     CHECK(vktl_reserve(11 * GIB, &off, 0) == 11 * GIB / 8, "DM_VK_IMG_PSI=0 keeps the eighth always (%llu MiB)", (unsigned long long)(vktl_reserve(11 * GIB, &off, 0) >> 20));
-    CHECK(vktl_reserve(3 * GIB, &off, 0) == 3 * GIB / 8 && vktl_reserve(3 * GIB, &fix, 0) == 768 * MIB, "3 GiB: upstream 384 MiB with PSI=0, 8 GB tier clamps to 768 MiB (3 GiB / 4)");
+    CHECK(vktl_reserve(3 * GIB, &off, 0) == 3 * GIB / 8 && vktl_reserve(3 * GIB, &fix, 0) == 576 * MIB && vktl_reserve(3 * GIB, &fix, 1) == 768 * MIB,
+          "3 GiB: upstream 384 MiB with PSI=0, 8 GB tier 576 MiB at rest, pressed clamps to MemTotal/4 = 768 MiB");
     CHECK(vktl_reserve(15 * GIB, &off, 1) == 512 * MIB, "above the class edge, 0 and 1 keep the same reserve");
 
     // ---- the limit: images plus what RAM can still give past the reserve, the budget's share past other usage, the floor ----
@@ -345,12 +346,30 @@ int main(void) {
       vktl_in lowavail = {.mem_total = 15 * GIB, .mem_avail = 2 * GIB, .img_bytes = 966 * MIB, .ws_bytes = 900 * MIB};
       CHECK(vktl_limit(&lowavail, &sv, 0) == 966 * MIB + 2 * GIB - 512 * MIB, "low MemAvailable: the saver's limit grows as without it (%llu MiB)", (unsigned long long)(vktl_limit(&lowavail, &sv, 0) >> 20)); }
 
-    // ---- <= 8.5 GiB (8 GB RAM) tier: proactive reserve, tighter PSI (5% hold / 15% shrink), MemTotal/3 soft cap, 12 GB+ untouched ----
+    // ---- <= 8.5 GiB (8 GB RAM) tier: 576 MiB reserve at rest with PSI, defensive max(MemTotal/8, 768) under pressure or PSI off, tighter PSI (5% hold / 15% shrink), MemTotal/3 soft cap, 12 GB+ untouched ----
     { uint64_t sd870 = 7475 * MIB;
       CHECK(vktl_is_8gb(sd870) && vktl_is_8gb(VKTL_8GB) && !vktl_is_8gb(VKTL_8GB + MIB), "8.5 GiB tier edge");
-      CHECK(vktl_reserve(sd870, &fix, 0) == sd870 / 8 && vktl_reserve(6 * GIB, &fix, 0) == 768 * MIB,
-            "8 GB tier reserve at rest: max(MemTotal/8, 768 MiB) (7.3 GiB -> %llu MiB, 6 GiB -> %llu MiB)",
+      CHECK(vktl_reserve(sd870, &fix, 0) == 576 * MIB && vktl_reserve(6 * GIB, &fix, 0) == 576 * MIB,
+            "8 GB tier reserve at rest with PSI: 576 MiB (7.3 GiB -> %llu MiB, 6 GiB -> %llu MiB)",
             (unsigned long long)(vktl_reserve(sd870, &fix, 0) >> 20), (unsigned long long)(vktl_reserve(6 * GIB, &fix, 0) >> 20));
+      CHECK(vktl_reserve(sd870, &fix, 1) == sd870 / 8 && vktl_reserve(6 * GIB, &fix, 1) == 768 * MIB,
+            "8 GB tier under pressure: defensive max(MemTotal/8, 768 MiB) (7.3 GiB -> %llu MiB, 6 GiB -> %llu MiB)",
+            (unsigned long long)(vktl_reserve(sd870, &fix, 1) >> 20), (unsigned long long)(vktl_reserve(6 * GIB, &fix, 1) >> 20));
+      CHECK(vktl_reserve(sd870, &off, 0) == sd870 / 8 && vktl_reserve(6 * GIB, &off, 0) == 768 * MIB,
+            "8 GB tier with PSI off: defensive max(MemTotal/8, 768 MiB) (7.3 GiB -> %llu MiB, 6 GiB -> %llu MiB)",
+            (unsigned long long)(vktl_reserve(sd870, &off, 0) >> 20), (unsigned long long)(vktl_reserve(6 * GIB, &off, 0) >> 20));
+      CHECK(vktl_reserve(2 * GIB, &fix, 0) == 512 * MIB && vktl_reserve(1 * GIB, &fix, 0) == 512 * MIB && vktl_reserve(2 * GIB, &fix, 1) == 512 * MIB,
+            "8 GB tier tiny RAM: at rest 576 MiB clamps to MemTotal/4 or the 512 MiB floor (2 GiB -> %llu, 1 GiB -> %llu, 2 GiB pressed -> %llu)",
+            (unsigned long long)(vktl_reserve(2 * GIB, &fix, 0) >> 20), (unsigned long long)(vktl_reserve(1 * GIB, &fix, 0) >> 20),
+            (unsigned long long)(vktl_reserve(2 * GIB, &fix, 1) >> 20));
+      vktl_cfg pin8 = vktl_cfg_default(); pin8.mb = 700;
+      CHECK(vktl_reserve(sd870, &pin8, 0) == 700 * MIB && vktl_reserve(sd870, &pin8, 1) == 700 * MIB,
+            "DM_VK_IMG_RESERVE_MB still overrides the 8 GB tier at rest and under pressure");
+      // 7.3 GiB device, 640 MiB of images, 750 MiB MemAvailable: 576 MiB at-rest reserve leaves 640 + (750 - 576) = 814 MiB, not the 512 MiB floor
+      vktl_in t8 = {.mem_total = sd870, .mem_avail = 750 * MIB, .img_bytes = 640 * MIB, .ws_bytes = 512 * MIB};
+      CHECK(vktl_limit(&t8, &fix, 0) == 640 * MIB + 750 * MIB - 576 * MIB && vktl_limit(&t8, &fix, 0) == 814 * MIB,
+            "8 GB tier at rest: 640 MiB images + 750 MiB available with a 576 MiB reserve -> %llu MiB limit",
+            (unsigned long long)(vktl_limit(&t8, &fix, 0) >> 20));
       CHECK(vktl_reserve(VKTL_8GB + MIB, &fix, 0) == 512 * MIB, "above 8.5 GiB stays at 512 MiB at rest");
       // Tighter PSI marks on <= 8.5 GiB: hold 5%, shrink 15%, while explicit overrides are preserved
       CHECK(vktl_psi_hold(&fix, sd870) == 5.0 && vktl_psi_shrink(&fix, sd870) == 15.0, "8 GB tier default PSI marks 5%% / 15%%");

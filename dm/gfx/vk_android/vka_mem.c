@@ -1322,7 +1322,7 @@ int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
 // 1,183 MiB of physical pools (GPU_NO_ACCESS) that only back virtual pools, 371 MiB of CPU_NO_ACCESS texture pools; placed at Initialize, all of it was committed
 // (docs/reference/memory.md "Placed pools commit what the game only reserved"). DM_VK_PLACE_LAZY=0 places every pool at Initialize, as before.
 // Large pools are placed by parts (vka_place.h): a pool of at least DM_VK_PLACE_PART_MB (1024; 0 = whole pools, as before) becomes placed memory granule by granule
-// (DM_VK_PLACE_GRANULE_MB, 32, counted from the pool's start): the granules the GPU is given an address in, not the whole pool. Pokemon Pokopia makes a 3.4 GiB pool
+// (DM_VK_PLACE_GRANULE_MB, 64, or the profile's low_ram_place_granule_mb on a low-RAM device, counted from the pool's start): the granules the GPU is given an address in, not the whole pool. Pokemon Pokopia makes a 3.4 GiB pool
 // before its first frame and gives the GPU a buffer 38 MiB into it: placed whole, its 3.4 GiB of driver memory (committed when allocated) and the rest made the low-memory
 // killer end the game before its first frame. NVN gives the GPU an address only by a buffer, a texture or the pool's own address (which places the rest of the pool),
 // so a granule no buffer or texture lies in is one the GPU is never sent to. A range given to the GPU across a granule placed earlier and one placed now lies in two
@@ -1347,7 +1347,14 @@ static uint64_t part_min(void) {
 }
 static uint64_t part_gran(void) {
     static int64_t v = -1;
-    if (v < 0) { int64_t m = VKA_ENV("DM_VK_PLACE_GRANULE_MB", 64); if (m < 1) m = 1; v = m << 20; uintptr_t al = pg_align(); v = (v + (int64_t)al - 1) & ~(int64_t)(al - 1); }
+    if (v < 0) {
+        int env = VKA_ENV("DM_VK_PLACE_GRANULE_MB", -1), lr = 0;
+        int64_t m = env >= 0 ? (int64_t)env : 64;
+        if (env < 0) { lr = vka_low_ram_place_granule_mb(); if (lr > 0) m = lr; }
+        if (m < 1) m = 1;
+        v = m << 20; uintptr_t al = pg_align(); v = (v + (int64_t)al - 1) & ~(int64_t)(al - 1);
+        if (env < 0 && lr > 0) VLOG("memory pool parts are %llu MiB (the profile's low_ram_place_granule_mb on a low-RAM device)", (unsigned long long)(v >> 20));
+    }
     return (uint64_t)v;
 }
 // On a whole-pool VK_ERROR_OUT_OF_DEVICE_MEMORY, downgrade the pool to placement by parts so only the granules the GPU is
