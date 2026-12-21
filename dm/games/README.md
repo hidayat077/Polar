@@ -213,6 +213,7 @@ One row per profile; the notes are each profile's `README.md`.
 | [Ni no Kuni Wrath of the White Witch](0100E5600D446000/README.md) | `0100E5600D446000` | 1.0.2 | 9.3.1 | Level-5 / Engine Software (ARM32, AOT-translated) | NVN |
 | [NieR:Automata The End of YoRHa Edition](010056B015FE8000/README.md) | `010056B015FE8000` | 1.0.3 | 12.3.9 | PlatinumGames' engine | NVN |
 | [NieR:Automata The End of YoRHa Edition, Asian release](0100B8E016F76000/README.md) | `0100B8E016F76000` | 1.0.3 | 12.3.9 | PlatinumGames' engine | NVN |
+| [Nine Sols](0100D810170D0000/README.md) | `0100D810170D0000` | 1.5 | 18.3.2 | Unity 2022.3.33f1 IL2CPP, Wwise | NVN |
 | [Nintendo Switch 2 Welcome Tour](040057C02159A000/README.md) | `040057C02159A000` | v262144 (Switch 2) | 20.5.29 (Ounce) | NintendoWare Bezel Engine | NVN2 |
 | [Nintendo Switch Sports Resort](04008E001F098000/README.md) | `04008E001F098000` | v65536 (Switch 2) | 22.2.10 (Ounce) | sead / agl / gsys, Havok | NVN2 |
 | [No Man's Sky](0100853015E86000/README.md) | `0100853015E86000` | v5308416 | 20.5.17 | Hello Games' engine, Havok, Wwise | NVN |

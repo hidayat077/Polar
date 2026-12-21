@@ -79,6 +79,7 @@ The [games table](../dm/games/README.md#games) lists every title the app knows a
 | [Ni no Kuni Wrath of the White Witch](../dm/games/0100E5600D446000/README.md) | 1.0.2 | `0100E5600D446000` |
 | [Luigi's Mansion 2 HD](../dm/games/010048701995E000/README.md) | 1.0.0 | `010048701995E000` |
 | [Super Mario Galaxy 2](../dm/games/0100FD8022DAA000/README.md) | 1.4.0 | `0100FD8022DAA000` |
+| [Nine Sols](../dm/games/0100D810170D0000/README.md) | 1.5 | `0100D810170D0000` |
 
 ## Licence and credits
 
