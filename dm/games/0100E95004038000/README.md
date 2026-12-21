@@ -1,8 +1,11 @@
 # Xenoblade Chronicles 2
 
-Base title ID `0100E95004038000`, update 2.1.0 (`v983040`), SDK 3.5.0,
-Monolith's engine, NVN. Modules: `main`, `subsdk0` (NintendoSDK_movie), `sdk`.
-The build IDs are in [game.tsv](game.tsv).
+Base title ID `0100E95004038000`, updates 2.1.0 (`v983040`) and 3.0.1
+(`v1114112`), SDK 3.5.0, Monolith's engine, NVN. Modules: `main`, `subsdk0`
+(NintendoSDK_movie), `sdk`. The build IDs are in [game.tsv](game.tsv). The
+2.1.0 build is the one brought up below; the 3.0.1 build (main
+`4f5c96e2d97f45ac288bc67613ebef0a`) is registered from its dump and is not yet
+tested on the host, and the shader tables are still 2.1.0's.
 
 ## Current status
 
