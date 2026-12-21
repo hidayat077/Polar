@@ -891,11 +891,11 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Symptom:** a game cannot open a local-wireless session or exchange datagrams with a compatible host while `nn::ldn` and `nn::socket` receive the host's offline answers.
 - **Cause:** the platform's local-wireless service and its BSD datagram sockets need a shared session transport; allowing parental-control communication alone does not provide one.
 - **Fix:** the optional portable co-op module connects `nn::ldn` state, session and event calls with virtual UDP BSD descriptors (`hle_coop.c`, `hle_offline.c`, `hle_net.c`). Only an explicitly enabled, valid `DM_COOP` creates a node. Unset, empty, `off` or `0` leaves the existing offline answers, including `ENETDOWN`; a build without the module also stays offline. Configuration is read once per process, so restart the game to apply changes. This is local wireless over IP, not general Internet access, and the host has no title-ID gate.
-- **Settings:** `DM_COOP=auto[:<port>]`, `join:<IPv4>[:<port>]` or `host:<port>` selects the protocol role. The Android launcher exposes only joining on profiles that opt in. `DM_COOP_INTERNET=1` permits non-LAN endpoints, including Tailscale; a joining peer also needs `DM_COOP_ROOM`. The module authenticates with the room code but does not encrypt game traffic. See the [game instructions and verification limits](../../dm/games/0400A3A01EE4C000/README.md#link-play-on-android) before using a mode.
-- **Compatibility:** peers check the game build and gameplay-mod fingerprint during discovery and joining. Mismatched hosts are filtered and joins are refused; the [Pokopia instructions](../../dm/games/0400A3A01EE4C000/README.md#joining-a-pc-host) describe the vanilla PC settings needed by the Android adapter.
+- **Settings:** `DM_COOP=auto[:<port>]`, `join:<IPv4>[:<port>]` or `host:<port>` selects the protocol role. The Android launcher exposes only joining on profiles that opt in. `DM_COOP_INTERNET=1` permits non-LAN endpoints, including Tailscale; a joining peer also needs `DM_COOP_ROOM`. The module authenticates with the room code but does not encrypt game traffic. See the game instructions and verification limits before using a mode.
+- **Compatibility:** peers check the game build and gameplay-mod fingerprint during discovery and joining. Mismatched hosts are filtered and joins are refused; the Android adapter needs the PC host on its vanilla settings.
 - **Existing descriptors:** mixed `Poll` and `Select` serve both the virtual sockets (from descriptor `0x100`) and host eventfds; eventfd-only and empty waits retain their offline behavior. State-event bindings retain their event lifetime so a delayed co-op callback cannot signal an event object reused after destruction. Free-communication permission is granted only while a co-op node exists (`hle_misc.c`).
-- **Dependency:** Android host CMake takes `NX_COOP_VENDOR_DIR`; no `coop.h` builds with `NX_COOP_VENDOR=0`, while a header with a missing required source file fails configuration. The module is pinned and supplied separately; the [Pokopia note](../../dm/games/0400A3A01EE4C000/README.md#optional-module-and-provenance) records the tested source. Its diagnostic logs can expose addresses, room codes and node IDs; redact them before sharing.
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#link-play-on-android) (update 655360): earlier Android-to-PC joins over Wi-Fi and Tailscale; on `android` base `0bac816c` (2026-11-12), the Fold 7 on Turnip joined a Recompia 0.10.3 PC host over LAN with room authentication. Movement in both directions, normal visitor return home and subsequent host session shutdown were verified. Reconnection and current-source WAN/Tailscale traversal were not retested.
+- **Dependency:** Android host CMake takes `NX_COOP_VENDOR_DIR`; no `coop.h` builds with `NX_COOP_VENDOR=0`, while a header with a missing required source file fails configuration. The module is pinned and supplied separately; the Pokopia note records the tested source. Its diagnostic logs can expose addresses, room codes and node IDs; redact them before sharing.
+- **Found on:** Pokémon Pokopia (update 655360): earlier Android-to-PC joins over Wi-Fi and Tailscale; on `android` base `0bac816c` (2026-11-12), the Fold 7 on Turnip joined a Recompia 0.10.3 PC host over LAN with room authentication. Movement in both directions, normal visitor return home and subsequent host session shutdown were verified. Reconnection and current-source WAN/Tailscale traversal were not retested.
 
 
 ### LAN play over `DM_NETWORK=lan` (Polar)
@@ -1049,14 +1049,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Symptom:** Pokopia shows OFFLINE and hides an event that needs a first online connection although `nifm::IsNetworkAvailable` and the network clock report online.
 - **Cause:** the game's checks go through more than nifm: a monitor thread polling `IsNetworkAvailable` every 3 s, a request task (Submit, on-hold query, availability, `HandleNetworkRequestErrorResult`), and an HTTP layer asking `nifm::GetCurrentProxySetting` and `nsd::ResolveEx` before each request. Which of them the label reads is open; a label that follows a server answer cannot be faked here.
 - **Fix:** with `DM_ONLINE=1` the proxy query succeeds with no proxy and `nsd::Resolve` / `ResolveEx` keep the name (sockets still fail, nothing is sent). `DM_NET_TRACE=1` logs each such call with its result (`[net]` lines) so a phone run shows the order. Open: the decision path.
-- **Found on:** [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md).
+- **Found on:** Pokemon Pokopia.
 
 ### DM_ONLINE: what a game's online check reads
 
 - **Symptom:** Pokopia shows OFFLINE and hides an event that needs a first online connection although `nifm::IsNetworkAvailable` and the network clock report online.
 - **Cause:** the game's checks go through more than nifm: a monitor thread polling `IsNetworkAvailable` every 3 s, a request task (Submit, on-hold query, availability, `HandleNetworkRequestErrorResult`), and an HTTP layer asking `nifm::GetCurrentProxySetting` and `nsd::ResolveEx` before each request. Which of them the label reads is open; a label that follows a server answer cannot be faked here.
 - **Fix:** with `DM_ONLINE=1` the proxy query succeeds with no proxy and `nsd::Resolve` / `ResolveEx` keep the name (sockets still fail, nothing is sent). `DM_NET_TRACE=1` logs each such call with its result (`[net]` lines) so a phone run shows the order. Open: the decision path.
-- **Found on:** [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md).
+- **Found on:** Pokemon Pokopia.
 
 ### Steady clock, clock snapshots and user clocks
 
@@ -1294,7 +1294,7 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Symptom:** a crash at boot in `nn::vi` under `nn::streamplay::CreateIndividualDisplays`.
 - **Cause:** a game can create its guest displays at boot, before any session, and the call starts a second display service the host does not have.
 - **Fix:** `CreateIndividualDisplays`, `DestroyIndividualDisplays` and `GetNativeWindowHandle` answer that there is no guest (`hle_misc.c`; upstream seedds/nxnative 03d92a9f).
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md).
+- **Found on:** Pokémon Pokopia.
 
 ### GameChat at boot
 

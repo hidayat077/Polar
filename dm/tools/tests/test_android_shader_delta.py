@@ -574,7 +574,7 @@ class Launcher(unittest.TestCase):
         (d / 'shader_seen.tsv').write_text('key\tstage\n00000000000000bb\tvertex\n00000000000000dd\tpixel\n')
         self.assertEqual(','.join(pack_android.selected_keys(d)), self.java('selection', d))
         seen = sorted(p.parent for p in (REPO / 'dm/games').glob('*/shader_seen.tsv') if (p.parent / 'shader_map.tsv').is_file())
-        self.assertTrue(seen, 'Pokopia (0400A3A01EE4C000) has a selected set')
+        self.assertTrue(seen, 'a profile with a selected set')
         for p in seen:
             with self.subTest(profile=p.name):
                 self.assertEqual(','.join(pack_android.selected_keys(p)), self.java('selection', p))

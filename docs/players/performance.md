@@ -12,8 +12,6 @@ generation off:
 
 Both drivers are held at 30 fps by the CPU (recording the frame's GPU work); 60 fps is planned.
 
-Pokémon Pokopia (`0400A3A01EE4C000`): about 60 fps on the system driver and Turnip.
-
 Mario Kart World (`0400C3F00006E000`): not measured yet.
 
 Splatoon Raiders (`0400380020056000`, experimental): not playable yet, a very low frame rate.

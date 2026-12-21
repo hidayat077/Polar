@@ -181,7 +181,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Symptom:** the split finds almost none of a KTGL Switch 2 game's shaders: the G2S containers in its RDB entries yield nothing, and its programs name no packaged shader.
 - **Cause:** the Switch 2's GLSLC writes a longer output header (the output's length at +0x5c, the section count at +0x64, section headers from +0xa8, 0x98 apart; GPU code version 0xc9 at +0x30), its NVN2 control sections are too short for the Switch 1 rule, and the game keeps more outputs in a LINKDATA pair named `LD_<name>.BIN` / `LI_<name>.IDX`, whose larger entries use zlib chunks above 0x10000 bytes.
 - **Fix:** `glslc_layout` reads either header, `linkdata_index` names the index of either pair, and `kt_gz` takes any power of two from 0x10000 as its chunk size (`shader_split.py`).
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md): 131,426 shaders on update v655360.
+- **Found on:** Pokémon Pokopia: 131,426 shaders on update v655360.
 - **Note:** nine more shaders exist only at run time ([Built-in shaders compiled with the game's own GLSLC](#built-in-shaders-compiled-with-the-games-own-glslc)).
 
 ### GLSLC outputs in base64 in Heaps' shader cache
@@ -1127,7 +1127,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Symptom:** `BRX with no target found in the c1 jump table`, although the shader's `LDC` of the table's base is on the only path to the BRX.
 - **Cause:** `Block.Split` gives the right half the left half's successors but leaves their predecessor lists naming the left half. `FindBrxTableAmpere` walks those lists back to the `LDC`, so when the block holding the `LDC` was split after its successors were linked (a later branch lands inside it), the walk from the BRX started in the left half, before the load, and met another write of the register or the program's start.
 - **Fix:** `Block.Split` points the moved successors' predecessor entries at the right half, for both decoders: the Maxwell decoder's walk from a BRX (`FindBrxTargetRange`) reads the same lists. No other code reads them except for their count.
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md): 16 pixel shaders (an `LDC c[0x1][R20+0x790]`, then a conditional BRA to the BRX).
+- **Found on:** Pokémon Pokopia: 16 pixel shaders (an `LDC c[0x1][R20+0x790]`, then a conditional BRA to the BRX).
 - **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_control_flow.py` (`test_table_loaded_in_a_block_split_later`).
 
 ### Goto elimination forcing loops around a whole program
@@ -1145,7 +1145,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** `dmsh_xlate/Program.cs` wrote a shader's 1D-fetch slots (`fetch1d`) with `JsonArray.Add(int)`, which C# binds to the generic `JsonArray.Add<T>(T)`. That method creates a `JsonValue` through `System.Text.Json`'s reflection-based type info, which the NativeAOT phone translator (`dmsh_xlate_android`) does not have, so every shader with a 1D texel fetch failed. The NativeAOT publish warned about it (IL3050, IL2026), and the three `Add(new JsonObject …)` calls bound to the same generic method (those worked, because a `JsonNode` is added as it is).
 - **Fix:** every `JsonArray.Add` call takes a `JsonNode` (`f1.Add((JsonNode)h)`), and `dmsh_xlate_android.csproj` makes the analyzer's trim and AOT codes (IL2026, IL3050, IL3002) and ILC's own warnings (`IlcTreatWarningsAsErrors`) errors, so a call of this kind no longer builds. The Mac translator's output is byte-identical (the cast changes only which overload runs). Chain `f2eab9068684`, Android `e1df98a9c83c`.
 - **Check:** with the old line put back, `dotnet publish dmsh_xlate_android.csproj` stops at `Program.cs(282): error IL3050` (and IL2026). Pokémon Pokopia's selected library built on the Mac with the NativeAOT library form (`XLATE=libdmsh_xlate.dylib`, the phone's translator for macOS): before (`ee1892cd`), `shaders 8157: ok 4773, translation failed 3384` with the players' `NoMetadataForType, System.Int#` line, and a library written although `DMSH_VK_REQUIRE_ALL=1`; after, `shaders 8161: ok 8161` (the 8,157 and the four Pokédex keys, read from a `DM_SPLIT_SELECTED` package), every module valid for `spirv-val`.
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#android) (GitHub issue #35).
+- **Found on:** Pokémon Pokopia (GitHub issue #35).
 
 ### Expression propagation moved loads past writes to the same memory
 
@@ -1163,7 +1163,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Symptom:** a compute shader's results in shared memory land in the wrong elements, or only part of its memory is cleared. An exposure histogram came back with its bins at about four times their index, the scene several stops too dark.
 - **Cause:** LDS and STS with a register carry a stride at 78..79, so the register counts elements of 4, 8 or 16 bytes (stride 1, 2, 3), not bytes. The decoder ignored it. The field is a scale, not the access size: stride 3 occurs on 4, 8 and 16-byte accesses alike.
 - **Fix:** `AStride` in `InstEmitAmpereMem.cs`, for LDL, LDS, STL, STS and ATOMS.
-- **Found on:** Fire Emblem Fortune's Weave (upstream seedds/nxnative): 2 LDS and 2 STS with a register in its 16,888 shaders, all in the Lighting compute shaders; `d5bc99ffd183fa20` bounds its register by the element count (0x20) before `[R2 * 8]`. [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md): 921 accesses with stride 1, 68 with 2 and 3,312 with 3, among its 131,426 shaders; `2118ab534fac88c6`'s histogram increments `[R3 * 4]`.
+- **Found on:** Fire Emblem Fortune's Weave (upstream seedds/nxnative): 2 LDS and 2 STS with a register in its 16,888 shaders, all in the Lighting compute shaders; `d5bc99ffd183fa20` bounds its register by the element count (0x20) before `[R2 * 8]`. Pokémon Pokopia: 921 accesses with stride 1, 68 with 2 and 3,312 with 3, among its 131,426 shaders; `2118ab534fac88c6`'s histogram increments `[R3 * 4]`.
 - **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_ampere_mem.py`.
 
 ### InverseSqrt of zero on the Vulkan replay
@@ -1179,7 +1179,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Symptom:** the GPU hangs (`kIOGPUCommandBufferCallbackErrorHang`) from the first 3D scene on, or frames of about 88 ms, in a shader with a half-float loop.
 - **Cause:** the two-source half-pair operations took their second source from the operand order HFMA2 needs: in forms 2, 3 and 7 that is the unused register field at bit 64, not the immediate, constant or uniform register. A blur stepping its loop with `HADD2 Rd, Rd, imm` stepped by whatever R0 held. An immediate also took modifiers from its own bits 62 and 63, flipping the sign of a negative constant.
 - **Fix:** `AHalfSecond` in `InstEmitAmpereAlu.cs` for HADD2, HMUL2, HSETP2, HSET2 and HMNMX2; `AHalfSrcs` leaves an immediate's bits alone.
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md): 25,726 of its shaders use those forms; `85446a6753300fc8` is the blur.
+- **Found on:** Pokémon Pokopia: 25,726 of its shaders use those forms; `85446a6753300fc8` is the blur.
 - **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_ampere_mem.py`.
 
 ### HFMA2 .H0_NH1
@@ -1187,7 +1187,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Symptom:** wrong shading where a shader needs a cross product or a 2D rotation of half pairs; on Eden-NS2, which first read the mode as a plain negation of the high lane, sun and cloud shadows were lost.
 - **Cause:** bit 86 of HFMA2 rotates B: the name gives the lanes high first, so the high lane reads B's low half and the low lane B's high half negated. The decoder ignored the bit.
 - **Fix:** `AHfma2` in `InstEmitAmpereAlu.cs`. The lane order comes from Eden-NS2's fix (checked there against Switch 2 footage), not from a shader that proves it here.
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md): 10,177 instructions in 7,590 programs. The fix made no visible difference in its tutorial area.
+- **Found on:** Pokémon Pokopia: 10,177 instructions in 7,590 programs. The fix made no visible difference in its tutorial area.
 - **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_ampere_mem.py`.
 
 ### TXD through a uniform register kept no handle
@@ -1235,7 +1235,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
   - F2I from a half (source size 1): the half that bits 60..61 select.
   - ATOMS.POPC.INC (0xf8c): an add of 1 with no source register, also counted as using shared memory. The game's one encoding is accepted; any other stops the shader.
   - UP2UR (0x883): `URd = UP0 ? 1 : 0` in the game's one encoding (URZ, mask 1); this branch takes any mask in P2R's form (see UP2UR above).
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md).
+- **Found on:** Pokémon Pokopia.
 - **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_ampere_mem.py`.
 
 ### ATOMG.CAS and multisample fetches with offsets
@@ -1259,7 +1259,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Symptom:** `Ampere b82 at 0x…: LDC with a bindless bank or an address mode (…00008a00…7b82)` in the shader build; those shaders are left out.
 - **Cause:** LDC's address mode 2 (`.IS`, bits 78..79; 3 is `.ISL`) takes the bank as the instruction's plus Ra's upper 16 bits, and the offset from Ra's lower 16 bits plus the instruction's, as Maxwell's LDC does. The compiler uses it for an indexed read of c1 with the bank folded into the address (`(index * stride) + 0x10000`). The Ampere path refused the mode, and the shared load picks a run-time bank only among the banks the accessor reports, none here, so even the Maxwell path reads 0 for it.
 - **Fix:** `ALdc` lowers `.IS` / `.ISL` to that bank and offset, and the load selects among the banks the shader can reach: its own constant segment c1, the instruction's bank and every bank its other constant reads name, but not c0 (`ARuntimeBanks`, from a scan of the decoded program; `InstEmitAmpereAlu.cs`). The host fills the driver segment only at offsets known when the shader is built and does not load a shader that indexes it at run time (`dmsh_build.py` `unfillable`): with c0 among the candidates, the pixel shader below, which reads c0 elsewhere, translated but was not loaded. Maxwell shaders are unchanged. A run-time bank 0 in a compute shader is not remapped as a constant one is (`AMapC0`).
-- **Found on:** Hyrule Warriors: Age of Imprisonment (upstream seedds/nxnative): vertex shader `cc679c7b4d3e703c` reads its quad corners (−1,1), (1,1), (0,0), (−1,−1), (1,−1) from c1 by vertex index % 5, and pixel shader `059a0a910ff87a26` reads c1 from 0x60 (chain 316fb82e2f22). The vertex shader is also [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#shaders)'s.
+- **Found on:** Hyrule Warriors: Age of Imprisonment (upstream seedds/nxnative): vertex shader `cc679c7b4d3e703c` reads its quad corners (−1,1), (1,1), (0,0), (−1,−1), (1,−1) from c1 by vertex index % 5, and pixel shader `059a0a910ff87a26` reads c1 from 0x60 (chain 316fb82e2f22). The vertex shader is also Pokémon Pokopia's.
 - **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_ampere_mem.py` (`LdcIndexedBank`; it fails on the translator before).
 
 ### Ampere HMMA through simdgroup_matrix
@@ -1891,7 +1891,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** `dmsh_build.py` read each package whole and kept its records as separate copies for the whole build: 105,118 of them for Pokopia's 4.25 GB `ps_rdb.bin`, leaving the process at 8.7 GB. Every child process (spirv-cross, `metal`, `metallib`, several per shader) starts with a fork of the builder, which then took 75 ms instead of 3, and Python forks with the GIL held, so the `J` workers queued behind each other. The same bytes in one buffer fork in 3 ms: the cost comes from the many separate allocations.
 - **Fix:** `record_index` scans a package for its record markers through a read-only mapping it closes again, and keeps only the offsets; `rec_of` reads one record with `pread` when the build needs it and keeps none. The outputs are byte-identical.
 - **Measurement:** a cold build of 1,001 Pokopia shaders on an M4 Pro (`J=10`): 528 s before, 240 s after (1.9 to 4.2 shaders a second); the builder's Python went from 100% to about 46% of a core, and 8 to 10 Metal compiles ran at once instead of about 3. At that rate the whole map would take about 9 hours on that Mac (not run). The largest packages of the other local games are 241 MB (Splatoon Raiders) and less, where a fork costs a few milliseconds.
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game) (resolved).
+- **Found on:** Pokémon Pokopia (resolved).
 - **Check:** `test_shader_toolchain_cache.py` (`test_package_records_are_read_from_the_file_at_their_offsets`).
 
 ### Concurrent warm tasks prepare each shader once
@@ -2008,7 +2008,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Symptom:** the Android library build translates every shader, then stops in `write_library` with `struct.error: 'I' format requires 0 <= number <= 4294967295` and writes no `dmsh_vk.lib`; before that the build's memory grows with the blob (about 10 GB held at once for the game below, which a 16 GB machine may not have).
 - **Cause:** the module record's offset and the entry's c1 offset were 32-bit byte offsets into the blob, so a blob stopped at 4 GiB; the game below has 131,426 shaders and a 9.8 GB blob. `write_library` also built the whole blob in memory, from result files `read_result` had read whole.
 - **Fix:** the high bits of both offsets go in reserved fields, `dmsh_vk_module.off_hi` (bits 32-47) and `dmsh_vk_entry.c1_off_hi`, which are 0 in every smaller library, so those are written and read as before and the format stays version 1 ([android/SHADERS.md, Library format](../../android/SHADERS.md#library-format)). The replay reads them through `vka_shlib_mod_off` / `vka_shlib_c1_off`, the tools through `vk_android_delta.py` `mod_off` / `c1_off`; `c1_off_hi` is one of the positions the delta update's entry hash leaves out. `read_result` leaves the stored modules in their result files (`Stored`), `write_library` lays out the tables first and then copies the pieces one at a time, and `--check` maps the library. Checks: `t_android_shlib` (the high bits refused past a small blob, the offsets they give), `test_android_shader_delta` (`test_high_offset_bits`).
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game): the full library, 131,426 shaders.
+- **Found on:** Pokémon Pokopia: the full library, 131,426 shaders.
 
 ### A library with failed shaders passed as finished (Android)
 
@@ -2016,7 +2016,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** the phone's step sets `DMSH_VK_REQUIRE_ALL=1` (a library without every shader is a failed step), but `vk_android_build.py` applied it only to full builds (`if _bad and not want …`). A profile with a selected set (`shader_seen.tsv`, [Selected shaders](../../android/SHADERS.md#selected-shaders)) passes its keys, so its failures were written into a library and the step finished.
 - **Fix:** the check holds for a key list too. The profile's manifest of this version (`vk_delta.tsv`) still excuses its `-` shaders (those that did not build on the Mac either), read for a key list as well. (A key list reused nothing from older libraries then; it does now: [A selected profile's shader update translates its whole selection again](packing.md#a-selected-profiles-shader-update-translates-its-whole-selection-again).)
 - **Check:** `dm/tools/tests/test_android_shader_delta.py` (`RequireAll`).
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#android): 3,384 of 8,157 failed ([A translator call that needs reflection fails only on the phone](#a-translator-call-that-needs-reflection-fails-only-on-the-phone-android)) and the card said Ready (GitHub issue #35).
+- **Found on:** Pokémon Pokopia: 3,384 of 8,157 failed ([A translator call that needs reflection fails only on the phone](#a-translator-call-that-needs-reflection-fails-only-on-the-phone-android)) and the card said Ready (GitHub issue #35).
 
 ### A texture query loads a sampled image from an image pointer (Android)
 
@@ -2133,7 +2133,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** the prepared library holds the shaders the profile's map or selected set named (`shader_map.tsv`, `shader_seen.tsv`); a shader outside it (content play went past, a variant the Mac scan never saw) has no SPIR-V, so the program's draws are skipped.
 - **Fix:** general (`vka_shader.c`, `hle_nvn.c`, `shader_layer.py`, `LayerWatch`, `LayerService`). `DM_VK_LAYER` (default on): the host copies each stage's control section at `nvnProgramSetShaders` (+1.3 KB a program) and, for a program with a missing shader, writes the stages as requests under `$DM_TEMP/shader_layer/req/`; the packer's process builds them with the same chain into a layer library the host maps when it appears and resolves the skipped programs again. The prepared library is never changed and its entries win; no chain version, profile input or player cache changes, so old libraries stay usable. `DM_VK_LAYER=0` returns to skipped draws. Details: [Shaders the library lacks](../../android/SHADERS.md#shaders-the-library-lacks).
 - **Open:** the watcher stops asking after 5 runs that settle nothing (a packer killed under battery or RAM-saver limits) and clears its label; build time on the phone while a game runs, frame pacing and heat during it; a Maxwell control section is not copied (list only).
-- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) (faked misses with `DM_VK_LAYER_DROP`).
+- **Found on:** Pokémon Pokopia (faked misses with `DM_VK_LAYER_DROP`).
 
 ### Texture arrays indexed per pixel carry NonUniform
 

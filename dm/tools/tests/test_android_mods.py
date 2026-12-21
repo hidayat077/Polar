@@ -18,7 +18,6 @@ class Mods(unittest.TestCase):
         self.assertIn('ModsUi.row(a, g, options::add, again)', (SRC / 'GameSettings.java').read_text(encoding='utf-8'))
         self.assertIn('ModsUi.documentResult(this, request, data.getData())', (SRC / 'MainActivity.java').read_text(encoding='utf-8'))
         self.assertIn('Mods.addTo(env, ModsUi.overlay(this, id));', (SRC / 'GameActivity.java').read_text(encoding='utf-8'))
-        self.assertIn('\nmods\t1\n', (REPO / 'dm/games/0400A3A01EE4C000/game.tsv').read_text(encoding='utf-8'))
 
     @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'no JDK')
     def test_jvm(self):

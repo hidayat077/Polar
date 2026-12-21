@@ -88,8 +88,6 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | offline recv packet construction: skip the online-subsystem calls on a null argument | runtime | blocked: one build on hand; the constructors lie in a stretch of text with no unwind entries (no FDE covers main+0x7efc48..0x21d0f2c), so no function fingerprint can locate them in another build | checked: v524288 main 2167621035d65f3ef051134f64a9fec5 disassembled 2026-12-12: both constructors, the singleton getter (main+0xc0e960, virtual at +0x58), the pair store (main+0xc0dc24) and the three call sites with their insertions; device runs of 2026-12-11 23:58 and 2026-12-12 00:04 fault at main+0xc337f0, the 00:27 run with the inner guard faults at the next site, main+0xc0df94, the 00:46 run with the three site guards faults at the first registration (main+0x802e38 from main+0xc0e368, container at +0x188), the 05:51 run with the registration guards faults at the tail's lobby fetch (main+0xc0e898, EOS_Platform_GetLobbyInterface on the null platform), and the 05:58 runs with the dummy handle pass the whole constructor chain to the friends blocked-list check (main+0xc37614, cut in the host since by the nn::friends hooks); the 06:02 run reached gameplay (107 s, frame 3740, stopped by the user) | 1 | [Guilty Gear Strive](../../dm/games/0100AB401F136000/README.md) | the recv packet thread constructors call virtuals on the online-subsystem object their getter returned (and the outer constructor on the pair it stores); with EOS refused that object is null (the platform was never created) and each call faults on its first load; the platform create returns a dummy opaque handle so the wrapper builds its objects, and the guards skip the calls that still see null |
 | `build` → `game` | Outlast 2 view aspect callback in main 1.0.0 | rendering | blocked: one build on hand; the divisions could be found by function fingerprint (CalcSceneView's rect aspect fdiv feeding the two tanf projection arms) | judgement | 1 | [Outlast 2](../../dm/games/0100DE70085E8000/README.md) | ULocalPlayer::CalcSceneView (main+0x760b1c) builds the projection matrix each frame: the default arm divides the view rect width/height at main+0x761100 (sx = (1.6/aspect)/tan, sy = 1.6/tan), the constrained arm (PlayerCamera flag at camera+0x26c bit 1) scales x by 1.0/tan at main+0x7611b4 and y by the custom aspect at camera+0x274; the gates adjust only the aspect divisor and the sx dividend on a frame ratio, so fov and the clip planes keep their shipped form (Hor+) |
 | `build` → `game` | Persona 5 Royal's present interval at the end of a fixed pointer chain | frame rate | blocked: one build on hand, and the function that builds the chain is not located yet | checked: main d4b150b29a931cd3 (1.0.2): the chain is that of a community cheat for this build, its first pointer lies in bss; the code that makes the chain was not found | 1 | [Persona 5 Royal](../../dm/games/01005CA01580E000/README.md) | the game's own display object behind a global of main, at offsets of this build |
-| `build` → `game` | Pokopia camera aspect hooks in main v2.0.1 | rendering | blocked: future game builds require exact offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | camera layout/offsets are specific to this exact game build |
-| `build` → `game` | Pokopia native 4:3 UI and camera variant (VARIANT_CUTS['43'] and OBS 30|3..5 in main v2.0.1) | rendering | blocked: one build on hand; future updates require offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (kg175 disassembly & rewriter validation) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | hook offsets (0x9131a8, 0x1f853dc, 0x1f71dc0, 0x1f72270, 0x1f84fac/b4) and ScreenLayout pane offsets belong to this exact build |
 | `build` → `game` | scene size: the scenes drawn below the smallest size the graphics scales give (Game settings > Resolution, Phone 540p) | rendering | blocked: one build on hand; the join could be found by function fingerprint (the 4/5 and 2/3 multiplies after GetCurrentGraphicsScale) | judgement | 1 | [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md) | the size function is the game's own code at a fixed address of this build; no Horizon query gives a smaller size |
 | `build` → `game` | shadow range: the dynamic shadow's last cascade split capped (Game settings > Advanced > Shadow range, DM_OOT_SHADOW_RANGE) | frame rate | blocked: one build on hand; the cascade fit is plain agl code and could be found by function fingerprint | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | a per-game rule because no general one can do it: the host sees the depth passes' draws, not the slices the game fits its cascades to; the split array is agl's, the gate a fixed address of this build |
 | `build` → `game` | Super Mario Galaxy 2 Android audio watchdog skip in main 1.4.0 | runtime | blocked: one build on hand; future updates require offset and original-word verification | judgement | 1 | [Super Mario Galaxy 2](../../dm/games/0100FD8022DAA000/README.md) | JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x53d730/+0x53d734 are validated before patching b.pl to unconditional b (inverted polarity vs SMG1) |
@@ -150,7 +148,6 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Paper Mario: The Thousand-Year Door](#paper-mario-the-thousand-year-door) | 1 | 0 | 1 | 0 | 0 | `build` → `game` |
 | [Persona 5 Royal](#persona-5-royal) | 0 | 0 | 0 | 0 | 1 | `build` → `game` |
 | [Persona 5 Strikers](#persona-5-strikers) | 0 | 0 | 0 | 1 | 0 | `game` |
-| [Pokemon Pokopia](#pokemon-pokopia) | 0 | 8 | 0 | 0 | 1 | `build` → `game` ×2 |
 | [Pokémon Brilliant Diamond](#pokémon-brilliant-diamond) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [Pokémon Legends: Arceus](#pokémon-legends-arceus) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Pokémon Shield](#pokémon-shield) | 4 | 0 | 0 | 0 | 1 | `build` → `game` ×2 |
@@ -846,24 +843,6 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **function-matched** (`main` of builds without CUTS): 60 Hz gameplay timing and presentation: 7 functions, 24 cuts
 
-### Pokemon Pokopia
-
-[Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md), `0400A3A01EE4C000`, [patches.py](../../dm/games/0400A3A01EE4C000/patches.py).
-
-- **`build` → `game`**, rendering, blocked: future game builds require exact offset and original-word validation, checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11): Pokopia camera aspect hooks in main v2.0.1. Camera layout/offsets are specific to this exact game build
-- **`build` → `game`**, rendering, blocked: one build on hand; future updates require offset and original-word validation, checked: main 76a489f3bd3642fa5e18bd83d32c98ba (kg175 disassembly & rewriter validation): Pokopia native 4:3 UI and camera variant (VARIANT_CUTS['43'] and OBS 30|3..5 in main v2.0.1). Hook offsets (0x9131a8, 0x1f853dc, 0x1f71dc0, 0x1f72270, 0x1f84fac/b4) and ScreenLayout pane offsets belong to this exact build
-
-- **v655360 `main`** `76a489f3…` ([patches.py:23](../../dm/games/0400A3A01EE4C000/patches.py#L23))
-  - gate 28 at `+0x8cc128`: scene camera enters render view; x20 camera
-  - gate 29 at `+0x1f12130`: projection builder entry; x0 camera
-  - gate 30 at `+0x1f12354`: perspective projection exit; x19 camera
-  - gate 286 at `+0x1f1230c`: orthographic projection exit (the UI 2D cameras); x19 camera
-  - gate 542 at `+0x17b9804`: 2D batch constants just stored (text in screen pixels); x8 the four words
-  - gate 798 at `+0x1f72270`: ScreenLayout pane transform update, global matrix final, children next; x19 pane, x20 what changed
-  - gate 1054 at `+0x1f84fac`: ScreenLayout pre-bake before bl 0x1f85000; x0 scaleobj, x1 pane
-  - gate 1310 at `+0x1f84fb4`: ScreenLayout post-bake after bl 0x1f85000; x19 scaleobj
-  - host [pkp_aspect.c:42](../../dm/host/android/pkp_aspect.c#L42): build check
-
 ### Pokémon Brilliant Diamond
 
 [Pokémon Brilliant Diamond](../../dm/games/0100000011D90000/README.md), `0100000011D90000`.
@@ -1221,6 +1200,12 @@ Applied to the `sdk` of any build without CUTS, found by function fingerprint ([
 - regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 11.4.0 (Pokémon Legends: Arceus, Kirby and the Forgotten Land): the next rule's size classes with 8 more bytes of body; the 4 GB StandardAllocator region of Arceus's nninitStartup (the host's cap) fits after the 62 MB node area only with it
 - regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 12.3.2 (OCTOPATH TRAVELER II), 12.3.9 (Xenoblade Chronicles 3), 13.3.5 (Mario + Rabbids Sparks of Hope), 14.3.0 (Batman: Arkham Knight), 15.3.2 (Paper Mario: The Thousand-Year Door)
 - regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 16.2.0 (Sea of Stars), 18.3.2 (Absolum), 18.3.5 (Super Mario Galaxy)
+
+## Host rows of builds no profile registers
+
+Dead code unless such a build is run; a candidate for removal, or for a build row in its profile.
+
+- `76a489f3…`: [pkp_aspect.c:42](../../dm/host/android/pkp_aspect.c#L42): build check (a build no profile registers)
 
 ## Translator rules keyed by a shader's code
 

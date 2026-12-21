@@ -13,10 +13,10 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
+GAME = '0400245021D2C000'
+os.environ.setdefault('DM_GAME', GAME)   # shader_layer's imports read a profile of DM_GAME
 sys.path.insert(0, str(REPO / 'dm/gfx/tools')); sys.path.insert(0, str(REPO / 'dm/games'))
 import shader_layer as L   # noqa: E402
-
-GAME = '0400A3A01EE4C000'
 
 
 def nvn2(stage_byte, seed):

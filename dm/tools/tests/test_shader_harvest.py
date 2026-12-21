@@ -11,7 +11,7 @@ sys.path.insert(0, str(REPO / 'scripts'))
 import shader_harvest as H   # noqa: E402
 
 A, B, C, D = '1111111111111111', '2222222222222222', '3333333333333333', '4444444444444444'
-TID = '0400A3A01EE4C000'
+TID = '040074A01BF12000'
 
 
 class Harvest(unittest.TestCase):

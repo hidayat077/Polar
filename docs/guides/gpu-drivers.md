@@ -10,7 +10,6 @@ Back to the [guides](README.md).
 |---|---|
 | Donkey Kong Bananza (`040074A01BF12000`) | both: about 30 fps on each |
 | Mario Kart World (`0400C3F00006E000`) | not compared yet |
-| Pokémon Pokopia (`0400A3A01EE4C000`) | both: about 60 fps on each |
 | The Legend of Zelda: Ocarina of Time (`0400486024DEC000`, experimental) | **System only** |
 | Splatoon Raiders (`0400380020056000`, experimental) | a white scene was seen on System: if you see it, try Turnip |
 

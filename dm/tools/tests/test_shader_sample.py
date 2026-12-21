@@ -15,7 +15,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / 'dm/gfx/tools')); sys.path.insert(0, str(REPO / 'dm/games')); sys.path.insert(0, str(REPO / 'dm/tools/tests'))
-GAME = '0400A3A01EE4C000'
+GAME = '0400245021D2C000'
 os.environ.setdefault('DM_GAME', GAME)
 import vk_android_delta as delta   # noqa: E402
 import shader_sample as SS         # noqa: E402
