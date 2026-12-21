@@ -1,4 +1,4 @@
-# Xenoblade Chronicles 2 2.1.0 and 3.0.1 (SDK 3.5.0, Monolith engine, NVN).
+# Xenoblade Chronicles 2 3.0.1 (SDK 3.5.0, Monolith engine, NVN).
 # See README.md for the measured bring-up status.
 
 # ---- Identity ----
@@ -12,11 +12,9 @@ app_category	public.app-category.role-playing-games
 pad_layout	full
 
 # ---- Versions ----
-build	v983040	2.1.0	main=f77f1559371c0ec6d50e78774ac59d95	subsdk0=2201bb705408ef610e9aac23195011d1	sdk=867b345248124ef3d70e3202e221e978
 build	v1114112	3.0.1	main=4f5c96e2d97f45ac288bc67613ebef0a	subsdk0=2201bb705408ef610e9aac23195011d1	sdk=867b345248124ef3d70e3202e221e978
-package	v983040
-shader_versions	v983040
-# The 3.0.1 build is registered from its dump; the shader tables are still 2.1.0's.
+package	v1114112
+shader_versions	v1114112
 
 # ---- Files ----
 # every module main imports from
