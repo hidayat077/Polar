@@ -80,6 +80,7 @@ The [games table](../dm/games/README.md#games) lists every title the app knows a
 | [Luigi's Mansion 2 HD](../dm/games/010048701995E000/README.md) | 1.0.0 | `010048701995E000` |
 | [Super Mario Galaxy 2](../dm/games/0100FD8022DAA000/README.md) | 1.4.0 | `0100FD8022DAA000` |
 | [Nine Sols](../dm/games/0100D810170D0000/README.md) | 1.5 | `0100D810170D0000` |
+| [Xenoblade Chronicles 2](../dm/games/0100E95004038000/README.md) | 3.0.1 | `0100E95004038000` |
 
 ## Licence and credits
 
