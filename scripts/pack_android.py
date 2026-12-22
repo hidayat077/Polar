@@ -544,11 +544,31 @@ def rewriter_src(src, out, m):
     f = d / src.name; f.write_bytes(src.read_bytes()); return f
 
 
+def _rewrite_workers(cpus, max_procs, active_and_pending):
+    """DM_REWRITE_J for a spawned patch_nso.py process: honor an explicit env override; otherwise give
+    a lone module all CPUs instead of dividing by the total module count (e.g. 2 // 3 -> 1 on a 2-core host)."""
+    if (explicit := os.environ.get('DM_REWRITE_J')):
+        return explicit
+    cpus = max(1, cpus)
+    if active_and_pending <= 1 or max_procs <= 1:
+        return str(cpus)
+    return str(max(1, cpus // max(1, max_procs)))
+
+
+def _module_sort_size(src):
+    try:
+        if '.nup:' in str(src) or '.nsp:' in str(src):
+            return src.stat().st_size
+        return nso_text_size(src) or Path(src).stat().st_size
+    except OSError:
+        return 0
+
+
 def rewrite(py, srcs, out, jobs, g, in_process=False):
     """patch_nso.py --target android on each module into out (each its own <module>.* files); a module whose key file matches is kept. Each module is
     rewritten into a staging folder and swapped in when it is complete (swap_in), so a run stopped part way never leaves new code with old tables.
     in_process: each in this process (run_in_process) with one worker, one module after the other"""
-    env = child_env(DM_GAME=g.id, DM_REWRITE_J=str(max(1, (os.cpu_count() or 4) // max(1, len(srcs)))))
+    cpus = max(1, os.cpu_count() or 4)
     arm32 = is_arm32_profile(g)
     xlate = None   # the compiled translator, built on first use (ensure_arm32_xlate)
     todo = {}
@@ -596,12 +616,16 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
         if todo: print('progress 1000 1000 code', flush=True)
         return
     procs = {}
+    max_procs = 1 if cpus <= 2 or len(todo) <= 1 else max(1, min(jobs, len(todo), cpus))
     try:
-        pending = list(todo)
+        # Largest module first so main does not sit alone at the tail on multi-core hosts.
+        pending = sorted(todo, key=lambda m: (-_module_sort_size(todo[m][0]), m))
         while pending or procs:
-            while pending and len(procs) < jobs:
+            while pending and len(procs) < max_procs:
                 m = pending.pop(0); kf = out / f'{m}.android.key'; kf.unlink(missing_ok=True); shutil.rmtree(staging(out, m), ignore_errors=True)
-                print(f'  {m}: rewriting {todo[m][0]}', flush=True)
+                rw_j = _rewrite_workers(cpus, max_procs, len(procs) + 1 + len(pending))
+                env = child_env(DM_GAME=g.id, DM_REWRITE_J=rw_j)
+                print(f'  {m}: rewriting {todo[m][0]} (DM_REWRITE_J={rw_j})', flush=True)
                 log = open(out / f'rewrite_{m}.log', 'w')
                 if arm32 and not m.startswith('nro'):
                     if xlate is None: xlate = ensure_arm32_xlate(out.parent)

@@ -1323,12 +1323,16 @@ def branch_entries(ranges):
     return out
 def code_ok(a): return any(s_ <= a < e_ for s_, e_ in CODE_RANGES)
 solved, entries_in, pad_starts, pads_at = {}, {}, [], {}
+_entries_ready = False
 fde_starts = set(starts)
-def solve_fn(fa, fb, insl, outside=()):
-    global pad_starts
-    if not solved and not entries_in:
+def _ensure_entries():
+    global pad_starts, _entries_ready
+    if not _entries_ready:
         entries_in.update(branch_entries(funcs))
         pads_at.update(nso_code.landing_pads(IMG)); pad_starts = sorted(pads_at)   # C++ exception landing pads and the calls they catch
+        _entries_ready = True
+def solve_fn(fa, fb, insl, outside=()):
+    _ensure_entries()
     i, j = bisect.bisect_left(pad_starts, fa), bisect.bisect_left(pad_starts, fb)
     landing = {a: pads_at[a] for a in pad_starts[i:j]}
     unwound = (fa, fb) == func_of(fa) and fa in fde_starts   # a function its FDE describes, not a piece of text without unwind entries
@@ -1347,21 +1351,44 @@ def half_pads(fa, fb, insl, at, base):
     return max(t - base for t in tgt) // 4 + 1
 selects = {}
 function_ends = dict(nso_code.fde_ranges(IMG))
-progress('functions')
-for n_fn, (fa, fb) in enumerate(funcs):
-    progress('functions', n_fn, len(funcs))
+def fn_needs_disasm(fa, fb, check_csel):
+    """Fast raw-uint32 pre-filter before Capstone disasm_fn(fa, fb). Returns (needs_disasm, has_br18).
+    A function can only emit windows, selects, jumps, tabjumps, tailcalls, or retry blocks if it holds
+    an exclusive load/store (ldxr*/ldaxr*/stxr*/stlxr*/pair), br x18 (0xD61F0240), or a csel touching x18/w18."""
+    n = (fb - fa) // 4
+    if n <= 0: return False, False
+    words = memoryview(bytes(IMG[fa:fa + 4 * n])).cast('I')
+    need = False
+    for w in words:
+        if w == 0xD61F0240: return True, True
+        if (w & 0x3F800000) == 0x08000000: need = True   # AArch64 load/store exclusive (excludes ldar/stlr where bit 23 == 1)
+        elif check_csel and (w & 0x7FE00C00) == 0x1A800000:
+            rd, rn, rm, cond = w & 31, (w >> 5) & 31, (w >> 16) & 31, (w >> 12) & 15
+            if rd not in (18, 31) and (rn == 18) != (rm == 18) and cond < 14: need = True
+    return need, False
+def _reconstruct_ins(addrs):
+    return [dis(struct.unpack_from('<I', IMG, a)[0], a) for a in addrs]
+def analyse_fn(fa, fb):
+    """Analyse one function (or piece) and return plain picklable data so in_parallel can run it across forked workers."""
     insl = disasm_fn(fa, fb)
     by_address = None
     ws = find_windows(insl)
+    fn_done = set()
+    fn_new = set()
+    fn_selects = {}
+    fn_jumps = {}
+    fn_tabjumps = {}
+    fn_tailcalls = set()
+    fn_retries = []
     for wseg in ws:
-        windows.append(wseg); done |= {x.address for x in wseg}
-        if any(x.mnemonic == 'b' for x in wseg): newly_accepted.add(wseg[0].address)
+        fn_done |= {x.address for x in wseg}
+        if any(x.mnemonic == 'b' for x in wseg): fn_new.add(wseg[0].address)
     for j, ins in enumerate(insl):
-        if ins.mnemonic == 'csel' and fa in function_ends and ins.address < function_ends[fa] <= fb and ins.address not in done:
+        if ins.mnemonic == 'csel' and fa in function_ends and ins.address < function_ends[fa] <= fb and ins.address not in fn_done:
             if args := select_x18(ins):
                 if by_address is None: by_address = {p.address: p for p in insl}
                 temp = select_scratch(ins.address, by_address, function_ends[fa], args[0])
-                if temp is not None: selects[ins.address] = args, temp
+                if temp is not None: fn_selects[ins.address] = args, temp
         if ins.mnemonic == 'br' and ins.op_str == 'x18':
             base = width = None
             # 16 instructions back, as for the offset-table form: Hades main+0x1135d0 has six vector moves between the add and the br, which put its adr x18 nine back
@@ -1378,39 +1405,65 @@ for n_fn, (fa, fb) in enumerate(funcs):
                         if width: break
                     break
             if not (base and width):
-                if (far := jump_bytes_far(insl, j, lambda b, fa=fa, fb=fb, insl=insl, at=ins.address: half_pads(fa, fb, insl, at, b))): jumps[ins.address] = far; continue   # a byte or halfword table keeps its pads wherever its add is
+                if (far := jump_bytes_far(insl, j, lambda b, fa=fa, fb=fb, insl=insl, at=ins.address: half_pads(fa, fb, insl, at, b))): fn_jumps[ins.address] = far; continue   # a byte or halfword table keeps its pads wherever its add is
                 tgt, why = table_at(fa, fb, insl, ins.address)
-                if not tgt and tail_call(insl, j): tailcalls.add(ins.address); continue
+                if not tgt and tail_call(insl, j): fn_tailcalls.add(ins.address); continue
                 assert tgt, f'jump table {ins.address:x}: {why}'
-                tabjumps[ins.address] = tgt; continue
-            jumps[ins.address] = (base, width)
+                fn_tabjumps[ins.address] = tgt; continue
+            fn_jumps[ins.address] = (base, width)
     # No jump may land in the middle of a window, except a retry block's branch onto the window's store-exclusive (retry_block), which gets a copy of its own
     inwin = {x.address for wseg in ws for x in wseg}; heads = {wseg[0].address for wseg in ws}
     rmid = set()
-    for k, x in enumerate(insl):
-        if x.mnemonic in ('b', 'bl', 'cbz', 'cbnz', 'tbz', 'tbnz') or x.mnemonic.startswith('b.'):
-            t = x.operands[-1].imm
-            if t in inwin and t not in heads:
-                wseg = next(w for w in ws if any(y.address == t for y in w))
-                if x.mnemonic != 'bl' and any(y.address == x.address for y in wseg):
-                    newly_accepted.add(wseg[0].address)
-                    continue
-                rb = retry_block(insl, k, wseg) if x.mnemonic not in ('b', 'bl') else None
-                assert rb, f'branch into window {x.address:x}'
-                assert not any(y.address in done for y in rb[0]), f'retry block overlaps a window {rb[0][0].address:x}'
-                tail_addrs = {y.address for y in rb[1]}
-                for y in rb[1]:
-                    if y.mnemonic in ('cbz', 'cbnz', 'tbz', 'tbnz') or y.mnemonic.startswith('b.'):
-                        dest = y.operands[-1].imm
-                        assert dest not in inwin or dest in heads or dest in tail_addrs, f'retry copy branches into window {y.address:x}'
-                retries.append([(rb[0], x.address + 4), (rb[1], wseg[-1].address + 4)])
-                done |= {y.address for y in rb[0]}; rmid |= {y.address for y in rb[0][1:]}
-    for x in insl:
-        if x.mnemonic in ('b', 'bl', 'cbz', 'cbnz', 'tbz', 'tbnz') or x.mnemonic.startswith('b.'):
-            assert x.operands[-1].imm not in rmid, f'branch into retry block {x.address:x}'
-    for a_, tgt in tabjumps.items():
-        if fa <= a_ < fb: assert not any(t in inwin and t not in heads for t in tgt), f'jump table target into window {a_:x}'
+    if inwin:
+        for k, x in enumerate(insl):
+            if x.mnemonic in ('b', 'bl', 'cbz', 'cbnz', 'tbz', 'tbnz') or x.mnemonic.startswith('b.'):
+                t = x.operands[-1].imm
+                if t in inwin and t not in heads:
+                    wseg = next(w for w in ws if any(y.address == t for y in w))
+                    if x.mnemonic != 'bl' and any(y.address == x.address for y in wseg):
+                        fn_new.add(wseg[0].address)
+                        continue
+                    rb = retry_block(insl, k, wseg) if x.mnemonic not in ('b', 'bl') else None
+                    assert rb, f'branch into window {x.address:x}'
+                    assert not any(y.address in fn_done for y in rb[0]), f'retry block overlaps a window {rb[0][0].address:x}'
+                    tail_addrs = {y.address for y in rb[1]}
+                    for y in rb[1]:
+                        if y.mnemonic in ('cbz', 'cbnz', 'tbz', 'tbnz') or y.mnemonic.startswith('b.'):
+                            dest = y.operands[-1].imm
+                            assert dest not in inwin or dest in heads or dest in tail_addrs, f'retry copy branches into window {y.address:x}'
+                    fn_retries.append(([y.address for y in rb[0]], x.address + 4, [y.address for y in rb[1]], wseg[-1].address + 4))
+                    fn_done |= {y.address for y in rb[0]}; rmid |= {y.address for y in rb[0][1:]}
+        if rmid:
+            for x in insl:
+                if x.mnemonic in ('b', 'bl', 'cbz', 'cbnz', 'tbz', 'tbnz') or x.mnemonic.startswith('b.'):
+                    assert x.operands[-1].imm not in rmid, f'branch into retry block {x.address:x}'
+        for a_, tgt in fn_tabjumps.items():
+            assert not any(t in inwin and t not in heads for t in tgt), f'jump table target into window {a_:x}'
+    fn_ws = [[x.address for x in wseg] for wseg in ws]
+    return fn_ws, fn_done, fn_new, fn_selects, fn_jumps, fn_tabjumps, fn_tailcalls, fn_retries, rmid, solved.get((fa, fb))
+progress('functions')
+cand_funcs, any_br18 = [], False
+for fa, fb in funcs:
+    need, has_br18 = fn_needs_disasm(fa, fb, fa in function_ends)
+    if need:
+        cand_funcs.append((fa, fb))
+        if has_br18: any_br18 = True
+# Pre-compute shared read-only tables once in the parent before forking so workers share them via COW.
+if any_br18 and WORKERS >= 2 and 'fork' in multiprocessing.get_all_start_methods() and len(cand_funcs) >= 2:
+    _ensure_entries()
+fn_results = in_parallel(analyse_fn, cand_funcs, 'functions') if cand_funcs else []
+for (fa, fb), (fn_ws, fn_done, fn_new, fn_selects, fn_jumps, fn_tabjumps, fn_tailcalls, fn_retries, rmid, fn_solved) in zip(cand_funcs, fn_results):
+    for waddrs in fn_ws: windows.append(_reconstruct_ins(waddrs))
+    done |= fn_done
+    newly_accepted |= fn_new
+    selects.update(fn_selects)
+    jumps.update(fn_jumps)
+    tabjumps.update(fn_tabjumps)
+    tailcalls |= fn_tailcalls
+    for rb0, next0, rb1, next1 in fn_retries:
+        retries.append([(_reconstruct_ins(rb0), next0), (_reconstruct_ins(rb1), next1)])
     rmid_all |= rmid
+    if fn_solved is not None: solved[(fa, fb)] = fn_solved
 if far_into:   # functions analysed in pieces (pieces above): their far b / bl, and every jump table's targets (a cut may follow a br x18), may not land inside a window or a retry block
     win_mid = {x.address for wseg in windows for x in wseg[1:]}
     for at, to in far_into: assert to not in win_mid and to not in rmid_all, f'far branch into a window or retry block {at:x}'
