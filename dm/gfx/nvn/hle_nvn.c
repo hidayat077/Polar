@@ -13,6 +13,7 @@
 #include "nvn_count.h"
 #include "nvn_tex.h"
 #include "nvn_dpool.h"
+#include "nvn_vrun.h"
 #include "../tex/nvn_deswizzle.h"
 #include "nvn_mtl.h"
 #include "nvn_pace.h"
@@ -3296,9 +3297,9 @@ _Static_assert(sizeof(map_req) == 0x28, "NVNmappingRequest");
 // sparse. OCTOPATH TRAVELER (Unreal Engine 4) gives each streamed texture a virtual pool of its own (0x20000 to 0x560000 bytes, flags 0x2a1), creates the texture in it, maps its mip
 // tail from a 4 MB physical pool and later the higher mips from other pages of it, after writing their texels there on the CPU: aliased, the texture had no storage (created before any
 // mapping) and the later mappings were refused (`[RED] MapVirtual: non-contiguous mapping`). A pool larger than the application pool is sparse from the start
-enum { NVRUN = 1024, VPT_LEAF = 512 };   // a page-table leaf covers 2 MB
+enum { VPT_LEAF = 512 };   // a page-table leaf covers 2 MB
 typedef struct { const uint8_t *phys; uint64_t gen; } vpte;
-struct vpool { const pool_t *pool; uint8_t *base; uint64_t len, size, top; int nrun; struct { uint64_t lo, hi; } run[NVRUN]; vpte **pt; };   // len: reserved; size: the pool's; top: highest mapped end so far (logged per 128 MB)
+struct vpool { const pool_t *pool; uint8_t *base; uint64_t len, size, top; nvn_vrun_tab runs; vpte **pt; };   // len: reserved; size: the pool's; top: highest mapped end so far (logged per 128 MB)
 static struct vpool **g_vp; static int g_nvp, g_cvp;   // the pools with a range of their own, under g_vp_mu
 static pthread_mutex_t g_vp_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_vp_gen;   // bumped per mapping request
@@ -3328,45 +3329,35 @@ static uint8_t *vpool_reserve(pool_t *o) {   // → the reserved range, or NULL
 static void vpool_drop(pool_t *o) {   // caller holds g_vp_mu
     struct vpool *v = o->vp; if (!v) return;
 #if !PLAT_APPLE
-    for (int k = 0; k < v->nrun; k++) mtl_vpool_map((uint64_t)(uintptr_t)(v->base + v->run[k].lo), 0, v->run[k].hi - v->run[k].lo);
+    for (int k = 0; k < v->runs.n; k++) mtl_vpool_map((uint64_t)(uintptr_t)(v->base + v->runs.run[k].lo), 0, v->runs.run[k].hi - v->runs.run[k].lo);
 #else
-    for (int k = 0; k < v->nrun; k++) mtl_pool_del(v->base + v->run[k].lo);
+    for (int k = 0; k < v->runs.n; k++) mtl_pool_del(v->base + v->runs.run[k].lo);
 #endif
     munmap(v->base, v->len);
     for (uint64_t l = 0; l < (v->size + (2u << 20) - 1) >> 21; l++) free(v->pt[l]);
     for (int i = 0; i < g_nvp; i++) if (g_vp[i] == v) { memmove(&g_vp[i], &g_vp[i + 1], (size_t)(g_nvp - 1 - i) * sizeof *g_vp); g_nvp--; break; }
+    nvn_vrun_free(&v->runs);
     free(v->pt); free(v); o->vp = NULL;
 }
 static void vpool_release(pool_t *o) { pthread_mutex_lock(&g_vp_mu); vpool_drop(o); pthread_mutex_unlock(&g_vp_mu); }
-// Mapped runs of a sparse pool: [lo, hi) sorted, disjoint, adjacent runs merged. Caller holds g_vp_mu
+#if PLAT_APPLE
+static void vrun_apple_del(void *ctx, uint64_t lo, uint64_t hi) { (void)hi; mtl_pool_del(((struct vpool *)ctx)->base + lo); }
+static void vrun_apple_add(void *ctx, uint64_t lo, uint64_t hi) { mtl_pool_add(((struct vpool *)ctx)->base + lo, hi - lo); }
+#endif
+// Mapped runs of a sparse pool: [lo, hi) sorted, disjoint, adjacent runs merged (nvn_vrun.h). Caller holds g_vp_mu
 static void vrun_set(struct vpool *v, uint64_t lo, uint64_t hi, int mapped) {
-    uint64_t nl[NVRUN][2]; int nn = 0; uint64_t mlo = lo, mhi = hi;
-    for (int k = 0; k < v->nrun; k++) {
-        uint64_t a = v->run[k].lo, b = v->run[k].hi;
-        if (b < lo || a > hi || (!mapped && (b == lo || a == hi))) { if (nn < NVRUN) { nl[nn][0] = a; nl[nn][1] = b; nn++; } continue; }   // untouched (an unmap leaves adjacent runs alone)
 #if PLAT_APPLE
-        mtl_pool_del(v->base + a);
+    int r = nvn_vrun_set(&v->runs, lo, hi, mapped, NVN_VRUN_MAX, vrun_apple_del, vrun_apple_add, v);
+#else
+    int r = nvn_vrun_set(&v->runs, lo, hi, mapped, NVN_VRUN_MAX, NULL, NULL, NULL);
 #endif
-        if (mapped) { if (a < mlo) mlo = a; if (b > mhi) mhi = b; continue; }   // joins the new run
-        if (a < lo && nn < NVRUN) { nl[nn][0] = a; nl[nn][1] = lo; nn++;
-#if PLAT_APPLE
-            mtl_pool_add(v->base + a, lo - a);
-#endif
-        }   // what the unmap leaves on either side
-        if (b > hi && nn < NVRUN) { nl[nn][0] = hi; nl[nn][1] = b; nn++;
-#if PLAT_APPLE
-            mtl_pool_add(v->base + hi, b - hi);
-#endif
-        }
+    if (r < 0) {
+        static _Atomic uint64_t nwarn;
+        uint64_t k = atomic_fetch_add(&nwarn, 1) + 1;
+        if (k == 1 || !(k & (k - 1)) || (k & 1023) == 0)
+            LOG("[RED] virtual pool %p: cannot exceed %d separate mapped runs (%llu hit%s so far)",
+                (const void *)v->pool, NVN_VRUN_MAX, (unsigned long long)k, k == 1 ? "" : "s");
     }
-    if (mapped && nn < NVRUN) { nl[nn][0] = mlo; nl[nn][1] = mhi; nn++;
-#if PLAT_APPLE
-        mtl_pool_add(v->base + mlo, mhi - mlo);
-#endif
-    }
-    if (nn == NVRUN) LOG("[RED] virtual pool %p: more than %d separate mapped runs", (const void *)v->pool, NVRUN);
-    for (int a = 1; a < nn; a++) for (int b = a; b > 0 && nl[b][0] < nl[b - 1][0]; b--) { uint64_t t0 = nl[b][0], t1 = nl[b][1]; nl[b][0] = nl[b - 1][0]; nl[b][1] = nl[b - 1][1]; nl[b - 1][0] = t0; nl[b - 1][1] = t1; }
-    v->nrun = nn; for (int k = 0; k < nn; k++) { v->run[k].lo = nl[k][0]; v->run[k].hi = nl[k][1]; }
 }
 // Page table of a sparse pool (see above). Caller holds g_vp_mu
 static const vpte *vpt_get(const struct vpool *v, uint64_t o) { const vpte *l = v->pt[o >> 21]; return l ? &l[(o >> 12) & (VPT_LEAF - 1)] : NULL; }
@@ -3406,7 +3397,7 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
     mtl_vpool_map((uint64_t)to, (uint64_t)from, r->size);
     vrun_set(v, (uint64_t)r->voff, (uint64_t)r->voff + r->size, 1);
     uint64_t end = (uint64_t)r->voff + r->size;
-    if (end >> 27 > v->top >> 27) LOG("[nvn] virtual pool %p: mapped up to %#llx (%d runs)", (const void *)v->pool, (unsigned long long)end, v->nrun);
+    if (end >> 27 > v->top >> 27) LOG("[nvn] virtual pool %p: mapped up to %#llx (%d runs)", (const void *)v->pool, (unsigned long long)end, v->runs.n);
     if (end > v->top) v->top = end;
     return 1;
 #else
@@ -3416,7 +3407,7 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
     mprotect((void *)to, r->size, PROT_READ | PROT_WRITE);   // the source may be write-protected by the dirty tracker at this moment; the alias itself is plain memory
     vrun_set(v, (uint64_t)r->voff, (uint64_t)r->voff + r->size, 1);
     uint64_t end = (uint64_t)r->voff + r->size;
-    if (end >> 27 > v->top >> 27) LOG("[nvn] virtual pool %p: mapped up to %#llx (%d runs)", (const void *)v->pool, (unsigned long long)end, v->nrun);
+    if (end >> 27 > v->top >> 27) LOG("[nvn] virtual pool %p: mapped up to %#llx (%d runs)", (const void *)v->pool, (unsigned long long)end, v->runs.n);
     if (end > v->top) v->top = end;
     return 1;
 #endif
@@ -3889,8 +3880,7 @@ NVN(nvnCommandBufferMultiDrawArraysIndirectCount, void, NVNcommandBuffer *c, NVN
 int nvn_host_readable(uint64_t a, uint64_t n) {
     int ok = 1; pthread_mutex_lock(&g_vp_mu);
     for (int k = 0; k < g_nvp; k++) { struct vpool *v = g_vp[k]; if (a < (uint64_t)(uintptr_t)v->base || a >= (uint64_t)(uintptr_t)v->base + v->len) continue;
-        uint64_t o = a - (uint64_t)(uintptr_t)v->base; ok = 0;
-        for (int r = 0; r < v->nrun; r++) if (o >= v->run[r].lo && o + n <= v->run[r].hi) { ok = 1; break; }
+        uint64_t o = a - (uint64_t)(uintptr_t)v->base; ok = nvn_vrun_contains(&v->runs, o, n);
         break; }
     pthread_mutex_unlock(&g_vp_mu); return ok;
 }

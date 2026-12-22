@@ -53,10 +53,12 @@ static seg_t *g_sg; static int g_nsg, g_sgcap;   // sorted by lo, disjoint
 // lookups (vka_addr, vka_addr_run, vka_read, vka_mem_chunks) resolve virtual addresses to the underlying placed physical segment.
 typedef struct { uintptr_t vlo, vhi, plo; } vmap_t;
 static vmap_t *g_vm; static int g_nvm, g_vmcap; static _Atomic int g_nvm_a;
-typedef struct { uintptr_t lo, hi, cpu; VkBuffer buf; VkDeviceAddress bda; VkDeviceSize boff; } vseg_t;
-// Bumped (under g_rw for writing) whenever a segment comes or goes: the replay's per-thread lookup cache (vka_addr, vka_addr_run) holds while it stands
-static _Atomic uint64_t g_sg_gen = 1;
-uint64_t vka_mem_gen(void) { return atomic_load_explicit(&g_sg_gen, memory_order_acquire); }   // (vka_draw.c gmem_map: the table is kept while it stands)
+typedef struct { uintptr_t lo, hi, cpu; VkBuffer buf; VkDeviceAddress bda; VkDeviceSize boff; uint8_t is_vm; } vseg_t;
+// g_sg_gen bumps whenever physical segments change (wipes every thread's lcache).
+// g_vm_gen bumps only when virtual-pool mappings actually change (invalidates only virtual lcache entries in O(1)).
+// vka_mem_gen() returns their sum, so callers tracking both physical and virtual changes (gmem_map, stage_writes, vin_bind) stay exact.
+static _Atomic uint64_t g_sg_gen = 1, g_vm_gen = 1;
+uint64_t vka_mem_gen(void) { return atomic_load_explicit(&g_sg_gen, memory_order_acquire) + atomic_load_explicit(&g_vm_gen, memory_order_acquire); }   // (vka_draw.c gmem_map: the table is kept while it stands)
 static pthread_rwlock_t g_rw = PTHREAD_RWLOCK_INITIALIZER;
 static pthread_mutex_t g_pl = PTHREAD_MUTEX_INITIALIZER;   // table changes and placements, one at a time (see Locks above)
 static int lock_whole(void) { static int v = -1; if (v < 0) { v = VKA_ENV("DM_VK_MEM_LOCK_WHOLE", 0) != 0; if (v) VLOG("DM_VK_MEM_LOCK_WHOLE=1: placements hold the segment table's write lock (lookups wait for them)"); } return v; }
@@ -88,28 +90,59 @@ static int vm_find(uintptr_t a) {   // the last virtual run with vlo <= a, or -1
     while (lo <= hi) { int m = (lo + hi) / 2; if (g_vm[m].vlo <= a) { hit = m; lo = m + 1; } else hi = m - 1; }
     return hit;
 }
-static void vm_set_locked(uintptr_t vlo, uintptr_t vhi, uintptr_t plo) {   // caller holds g_rw for writing
-    vmap_t *nw = malloc((size_t)(g_nvm + 3) * sizeof *nw); int nn = 0, ins = 0;
-    if (!nw) return;
-    for (int i = 0; i < g_nvm; i++) {
-        vmap_t e = g_vm[i];
-        if (e.vhi <= vlo) { nw[nn++] = e; continue; }
-        if (e.vlo >= vhi) { if (plo && !ins) { nw[nn++] = (vmap_t){vlo, vhi, plo}; ins = 1; } nw[nn++] = e; continue; }
-        if (e.vlo < vlo) nw[nn++] = (vmap_t){e.vlo, vlo, e.plo};
-        if (plo && !ins) { nw[nn++] = (vmap_t){vlo, vhi, plo}; ins = 1; }
-        if (e.vhi > vhi) nw[nn++] = (vmap_t){vhi, e.vhi, e.plo + (vhi - e.vlo)};
+static int vm_set_locked(uintptr_t vlo, uintptr_t vhi, uintptr_t plo) {   // caller holds g_rw for writing; -> 1 if g_vm changed, 0 on no-op
+    if (vhi <= vlo) return 0;
+    // Binary search strict overlap [ov0, ov1): g_vm[i].vhi > vlo && g_vm[i].vlo < vhi.
+    int lo = 0, hi = g_nvm;
+    while (lo < hi) { int m = lo + ((hi - lo) >> 1); if (g_vm[m].vhi <= vlo) lo = m + 1; else hi = m; }
+    int ov0 = lo;
+    lo = ov0; hi = g_nvm;
+    while (lo < hi) { int m = lo + ((hi - lo) >> 1); if (g_vm[m].vlo < vhi) lo = m + 1; else hi = m; }
+    int ov1 = lo;
+    // Early no-op checks: skip allocation, memmove, g_vm_gen bump, and downstream invalidators when unchanged.
+    if (!plo && ov0 == ov1) return 0;
+    if (plo && ov1 - ov0 == 1 && g_vm[ov0].vlo <= vlo && g_vm[ov0].vhi >= vhi &&
+        g_vm[ov0].plo + (vlo - g_vm[ov0].vlo) == plo) return 0;
+    vmap_t rep[3]; int nrep = 0;
+    if (ov0 < ov1 && g_vm[ov0].vlo < vlo) rep[nrep++] = (vmap_t){g_vm[ov0].vlo, vlo, g_vm[ov0].plo};
+    if (plo) rep[nrep++] = (vmap_t){vlo, vhi, plo};
+    if (ov0 < ov1 && g_vm[ov1 - 1].vhi > vhi) rep[nrep++] = (vmap_t){vhi, g_vm[ov1 - 1].vhi, g_vm[ov1 - 1].plo + (vhi - g_vm[ov1 - 1].vlo)};
+    // Coalesce within rep[]
+    int rk = 0;
+    for (int i = 0; i < nrep; i++) {
+        if (rk && rep[rk - 1].vhi == rep[i].vlo && rep[rk - 1].plo + (rep[rk - 1].vhi - rep[rk - 1].vlo) == rep[i].plo)
+            rep[rk - 1].vhi = rep[i].vhi;
+        else rep[rk++] = rep[i];
     }
-    if (plo && !ins) nw[nn++] = (vmap_t){vlo, vhi, plo};
-    int k = 0;
-    for (int i = 0; i < nn; i++) {
-        if (k && nw[k - 1].vhi == nw[i].vlo && nw[k - 1].plo + (nw[k - 1].vhi - nw[k - 1].vlo) == nw[i].plo) nw[k - 1].vhi = nw[i].vhi;
-        else nw[k++] = nw[i];
+    nrep = rk;
+    int lo_i = ov0, hi_i = ov1;
+    // Coalesce with immediate left / right neighbours when contiguous in both virtual and physical space.
+    if (nrep && lo_i > 0 && g_vm[lo_i - 1].vhi == rep[0].vlo &&
+        g_vm[lo_i - 1].plo + (g_vm[lo_i - 1].vhi - g_vm[lo_i - 1].vlo) == rep[0].plo) {
+        rep[0].vlo = g_vm[lo_i - 1].vlo;
+        rep[0].plo = g_vm[lo_i - 1].plo;
+        lo_i--;
     }
-    if (k > g_vmcap) { g_vmcap = k < 64 ? 64 : k * 2; g_vm = realloc(g_vm, (size_t)g_vmcap * sizeof *g_vm); }
-    if (g_vm && k) memcpy(g_vm, nw, (size_t)k * sizeof *g_vm);
-    g_nvm = k; atomic_store_explicit(&g_nvm_a, k, memory_order_release);
-    atomic_fetch_add(&g_sg_gen, 1);
-    free(nw);
+    if (nrep && hi_i < g_nvm && rep[nrep - 1].vhi == g_vm[hi_i].vlo &&
+        rep[nrep - 1].plo + (rep[nrep - 1].vhi - rep[nrep - 1].vlo) == g_vm[hi_i].plo) {
+        rep[nrep - 1].vhi = g_vm[hi_i].vhi;
+        hi_i++;
+    }
+    int new_n = g_nvm - (hi_i - lo_i) + nrep;
+    if (new_n > g_vmcap) {
+        int nc = g_vmcap ? g_vmcap : 64;
+        while (nc < new_n) nc *= 2;
+        vmap_t *nr = realloc(g_vm, (size_t)nc * sizeof *g_vm);
+        if (!nr) return 0;
+        g_vm = nr; g_vmcap = nc;
+    }
+    if (hi_i - lo_i != nrep && hi_i < g_nvm)
+        memmove(&g_vm[lo_i + nrep], &g_vm[hi_i], (size_t)(g_nvm - hi_i) * sizeof *g_vm);
+    if (nrep) memcpy(&g_vm[lo_i], rep, (size_t)nrep * sizeof *rep);
+    g_nvm = new_n;
+    atomic_store_explicit(&g_nvm_a, new_n, memory_order_release);
+    atomic_fetch_add_explicit(&g_vm_gen, 1, memory_order_release);
+    return 1;
 }
 
 // ---------- Swaps and the threads that meet them ----------
@@ -967,7 +1000,7 @@ int vka_mem_release(uintptr_t lo, uintptr_t hi) {
 // A segment is unplaced only after the last fence reserved has completed (unplace), so one still in a cache that the generation has not caught yet is not freed under
 // a submission that uses it
 enum { NLC = 1024 };   // direct-mapped by 64 KiB block of the address: the level's ~8,000 draws read buffers in ~1,000 segments
-typedef struct { uint64_t gen; vseg_t last; vseg_t s[NLC]; } lcache;
+typedef struct { uint64_t gen, last_vgen, svgen[NLC]; vseg_t last; vseg_t s[NLC]; } lcache;
 static __thread lcache *t_lc;
 // The recording thread's cache outside TLS: a __thread variable of a dlopen'ed library is reached through the dynamic TLS descriptor resolver at every access, and the
 // lookups run ~10 times a draw (profile p2: the lookup 8 % of the replay thread, the resolver in it). The first thread that records a submission (vka_mem_rec_thread) owns it
@@ -980,7 +1013,7 @@ void vka_mem_rec_thread(void) {
 static int resolve_locked(uintptr_t a, vseg_t *out) {   // caller holds g_rw
     int i = sg_find(a);
     if (i >= 0 && a < g_sg[i].hi) {
-        *out = (vseg_t){g_sg[i].lo, g_sg[i].hi, g_sg[i].lo, g_sg[i].buf, g_sg[i].bda, 0};
+        *out = (vseg_t){g_sg[i].lo, g_sg[i].hi, g_sg[i].lo, g_sg[i].buf, g_sg[i].bda, 0, 0};
         return 1;
     }
     if (!atomic_load_explicit(&g_nvm_a, memory_order_relaxed)) return 0;
@@ -994,7 +1027,7 @@ static int resolve_locked(uintptr_t a, vseg_t *out) {   // caller holds g_rw
     uintptr_t phi = vm_phi < g_sg[pi].hi ? vm_phi : g_sg[pi].hi;
     uintptr_t vlo = g_vm[vi].vlo + (plo - g_vm[vi].plo), vhi = g_vm[vi].vlo + (phi - g_vm[vi].plo);
     VkDeviceSize boff = (VkDeviceSize)(plo - g_sg[pi].lo);
-    *out = (vseg_t){vlo, vhi, plo, g_sg[pi].buf, g_sg[pi].bda ? g_sg[pi].bda + boff : 0, boff};
+    *out = (vseg_t){vlo, vhi, plo, g_sg[pi].buf, g_sg[pi].bda ? g_sg[pi].bda + boff : 0, boff, 1};
     return 1;
 }
 static const vseg_t *lookup(uintptr_t a, vseg_t *tmp) {   // the segment (physical or virtual alias) holding a, or NULL
@@ -1002,14 +1035,16 @@ static const vseg_t *lookup(uintptr_t a, vseg_t *tmp) {   // the segment (physic
     if (__builtin_thread_pointer() == atomic_load_explicit(&g_rlc_tp, memory_order_relaxed)) c = &g_rlc;
     else { c = t_lc; if (!c) c = t_lc = calloc(1, sizeof *c); }
     uint64_t gen = atomic_load_explicit(&g_sg_gen, memory_order_relaxed);
+    uint64_t vgen = atomic_load_explicit(&g_vm_gen, memory_order_relaxed);
+    unsigned slot = (unsigned)((a >> 16) & (NLC - 1));
     vseg_t *e = NULL;
     if (c) {
         if (c->gen == gen) {
-            if (a >= c->last.lo && a < c->last.hi) return &c->last;
-            e = &c->s[(a >> 16) & (NLC - 1)];
-            if (a >= e->lo && a < e->hi) { c->last = *e; return e; }
+            if (a >= c->last.lo && a < c->last.hi && (!c->last.is_vm || c->last_vgen == vgen)) return &c->last;
+            e = &c->s[slot];
+            if (a >= e->lo && a < e->hi && (!e->is_vm || c->svgen[slot] == vgen)) { c->last = *e; c->last_vgen = c->svgen[slot]; return e; }
         } else {
-            e = &c->s[(a >> 16) & (NLC - 1)];
+            e = &c->s[slot];
         }
     }
     if (pthread_rwlock_tryrdlock(&g_rw)) {   // contended: a table edit (or, under DM_VK_MEM_LOCK_WHOLE, a placement) holds it
@@ -1017,10 +1052,14 @@ static const vseg_t *lookup(uintptr_t a, vseg_t *tmp) {   // the segment (physic
         atomic_fetch_add_explicit(c == &g_rlc ? &g_lkw_rec_ns : &g_lkw_oth_ns, mono_ns() - t0, memory_order_relaxed);
     }
     gen = atomic_load_explicit(&g_sg_gen, memory_order_relaxed);
+    vgen = atomic_load_explicit(&g_vm_gen, memory_order_relaxed);
     const vseg_t *r = NULL;
     if (resolve_locked(a, tmp)) {
         r = tmp;
-        if (c) { if (c->gen != gen) { memset(&c->last, 0, sizeof c->last); memset(c->s, 0, sizeof c->s); c->gen = gen; } *e = *tmp; c->last = *tmp; }
+        if (c) {
+            if (c->gen != gen) { memset(&c->last, 0, sizeof c->last); memset(c->s, 0, sizeof c->s); c->gen = gen; }
+            *e = *tmp; c->svgen[slot] = vgen; c->last = *tmp; c->last_vgen = vgen;
+        }
     }
     pthread_rwlock_unlock(&g_rw);
     return r;
@@ -1618,8 +1657,9 @@ void mtl_vpool_map(uint64_t vaddr, uint64_t paddr, uint64_t size) {
     if (!size) return;
     if (paddr) pool_need_phys((const void *)(uintptr_t)paddr, size, "a virtual pool mapping", 1);
     pthread_rwlock_wrlock(&g_rw);
-    vm_set_locked((uintptr_t)vaddr, (uintptr_t)(vaddr + size), (uintptr_t)paddr);
+    int changed = vm_set_locked((uintptr_t)vaddr, (uintptr_t)(vaddr + size), (uintptr_t)paddr);
     pthread_rwlock_unlock(&g_rw);
+    if (!changed) return;
     vka_tbuf_vmap(vaddr, size, paddr == 0);
     vka_ib_vmap(vaddr, size);
 }

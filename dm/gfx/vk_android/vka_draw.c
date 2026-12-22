@@ -479,6 +479,8 @@ void vka_dstate_reset(vka_dstate *d) {   // NVN's defaults (nvn_mtl.m state_rese
 static _Atomic uint64_t g_stamp;
 uint64_t vka_stamp(void) { return atomic_fetch_add_explicit(&g_stamp, 1, memory_order_relaxed) + 1; }
 int nvn_dpool_base(const void *pool, int tex);   // hle_nvn.c: where a descriptor pool's IDs start in the host table
+static uint64_t g_tex_defer_reads;   // OP_BIND_TEX deferred binds that fell back to plat_mem_read (DM_VK_OTHER_PROF)
+uint64_t vka_state_tex_defer_reads(void) { return g_tex_defer_reads; }
 int vka_state_op(vka_dstate *d, uint32_t op, const void *a) {
     if (!d->inited) vka_dstate_reset(d);
     if (op != OP_BIND_UBO && op != OP_BIND_UBO_SMALL) { d->bind_gen++; }
@@ -503,7 +505,12 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a) {
         // The bind replaces the attribute state, as the Metal backend does (S.nattr = b->n): shader inputs past its count read the zero buffer (vin_build).
         // Merging kept the attributes past the count from earlier binds, so such an input read another mesh's format and offset from this mesh's stream.
         if (b->first >= 0 && b->first + b->n <= 32) {   // NVN2's 32 attributes (Fast Fusion binds all 32; the record and this state now hold them)
-            if (g_vattr_clear) { memset(d->attr, 0, sizeof d->attr); d->nattr = 0; }
+            if (g_vattr_clear) {
+                int end = b->first + b->n, prev = d->nattr > 32 ? 32 : d->nattr;
+                if (b->first > 0 && prev > 0) memset(&d->attr[0], 0, 4 * (size_t)(b->first < prev ? b->first : prev));
+                if (end < prev) memset(&d->attr[end], 0, 4 * (size_t)(prev - end));
+                d->nattr = 0;
+            }
             memcpy(&d->attr[b->first], b->st, 4 * (size_t)b->n); if (b->first + b->n > d->nattr) d->nattr = b->first + b->n;
         }
         break; }
@@ -517,8 +524,8 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a) {
         if (b->defer && b->src && b->n) {   // BindTexturesDeferred: the handles as memory holds them now (nvn_mtl.m bh_fresh); placed guest memory read directly, else word by word through the fault-safe read
             uint32_t w[32];
             if (vka_read(b->src, w, 4u * (uint64_t)b->n)) { for (int k = 0; k < b->n; k++) h[k] = w[k]; }
-            else if (!plat_mem_read(b->src, w, 4 * (size_t)b->n)) for (int k = 0; k < b->n; k++) h[k] = w[k];   // one read for the run (they are in the game's heap; profile p2: 3.4 % in process_vm_readv)
-            else for (int k = 0; k < b->n; k++) if (!plat_mem_read(b->src + 4u * k, &w[k], 4)) h[k] = w[k];   // a run across an unreadable page: word by word
+            else { g_tex_defer_reads++; if (!plat_mem_read(b->src, w, 4 * (size_t)b->n)) for (int k = 0; k < b->n; k++) h[k] = w[k];   // one read for the run (they are in the game's heap; profile p2: 3.4 % in process_vm_readv)
+            else for (int k = 0; k < b->n; k++) if (!plat_mem_read(b->src + 4u * k, &w[k], 4)) h[k] = w[k]; }   // a run across an unreadable page: word by word
         }
         if (b->stage >= 0 && b->stage < VKA_NSTAGE && b->first >= 0 && b->first + b->n <= VKA_NTEX && memcmp(&d->b.tex[b->stage][b->first], h, 8 * (size_t)b->n)) { memcpy(&d->b.tex[b->stage][b->first], h, 8 * (size_t)b->n); d->s_tex[b->stage] = vka_stamp(); }
         break; }
