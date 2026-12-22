@@ -656,6 +656,9 @@ $(B)/t_android_tbuf_hash: t_android_tbuf_hash.c $(VKA)/vka_tbuf_hash.h | $(B)
 # The gw re-upload scan's range coalescing and unchanged-skip decision (dm/gfx/vk_android/vka_gw_opt.h; vka_tex.c)
 $(B)/t_android_gw_opt: t_android_gw_opt.c $(VKA)/vka_gw_opt.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_gw_opt.c
+run: $(B)/t_android_tsquery
+$(B)/t_android_tsquery: t_android_tsquery.c $(VKA)/vka_rcm.h $(VKA)/vka_gw_opt.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_tsquery.c
 # The dirty-page tracker's 64 KiB (16-page) generation summary sgen[] (dm/gfx/nvn/nvn_dirty.c):
 # block-skipping equivalence against a per-page scan across partial blocks, GEN_UNPROT and re-registration
 $(B)/t_nvn_dirty_sgen: t_nvn_dirty_sgen.c ../../gfx/nvn/nvn_dirty.c ../../gfx/nvn/nvn_dirty.h memory_profile/game_profile.h | $(B)

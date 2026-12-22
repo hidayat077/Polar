@@ -18,6 +18,7 @@
 #include <string.h>
 #include "vka_tstick.h"
 #include "vka_tbdr_ckpt.h"
+#include "vka_rcm.h"
 
 typedef struct { uint64_t serial; p_set_rt rt; int has_rt; p_scissor sc; int has_sc; int64_t copy_stride, copy_img_stride; int rc_skip; vka_dstate d; } qstate;   // what a queue keeps between submissions (d: the draw state, vka_draw.c)
 static qstate S;
@@ -76,32 +77,20 @@ static double ms_now(void) { return (now_ns() % 1000000000000ull) / 1e6; }
 // read 0 (an earlier submission's still on the GPU read old memory) and every address a non-timestamp report had ever written read unknown for good; before that a pair of
 // samples-passed reports both read the constant 1 and a RENDER_IF_NOT_EQUAL block on an occlusion query was skipped, and a table of 64 timestamp reports dropped the rest
 // (nvn_mtl.m: Splatoon Raiders' 285 ink queries came before its conditional clears, and the clears wiped the lit scene)
-enum { RCK_TS = 1, RCK_CONST = 2, RCK_OQ = 3 };   // a timestamp report; a counter written as a constant; a counted samples-passed report
-typedef struct { uint64_t addr, sub, oq_q0, oq_q1; uint32_t kind, oq_fresh, oq_lost; } rc_ent;
-enum { RCM_MAX = 1u << 20 };   // addresses kept at most (24 MB): a condition on a report at an address past it reads memory
-static rc_ent *g_rcm; static uint32_t g_rcm_cap, g_rcm_n;
+enum { RCK_TS = VKA_RCK_TS, RCK_CONST = VKA_RCK_CONST, RCK_OQ = VKA_RCK_OQ };   // a timestamp report; a counter written as a constant; a counted samples-passed report
+typedef vka_rc_ent rc_ent;
+enum { RCM_MAX = VKA_RCM_MAX };   // addresses kept at most (512 Ki slots * 32 B = 16 MiB)
+static vka_rcm_tab g_rcm;
 static uint64_t g_n_sub;   // (the submission count, below)
 static int g_rc_rec;       // a submission (number g_n_sub) is being recorded: mtl_sub_begin to its commit
 static struct { uint64_t sub, fence; } g_rc_subf[64];   // the fences of the latest submissions by number (sub_commit)
 _Static_assert(NSLOT <= 64, "g_rc_subf[64] requires NSLOT <= 64");   // rc_sub_done: a submission absent from the ring is >=64 old, hence past its slot reuse wait (done)
-static rc_ent *rcm_find(uint64_t a) {
-    if (!g_rcm_cap || !a) return NULL;
-    for (uint32_t i = (uint32_t)(a >> 4) & (g_rcm_cap - 1);; i = (i + 1) & (g_rcm_cap - 1)) { if (g_rcm[i].addr == a) return &g_rcm[i]; if (!g_rcm[i].addr) return NULL; }
-}
+static inline rc_ent *rcm_find(uint64_t a) { return vka_rcm_find(&g_rcm, a); }
 static void rc_note(uint64_t a, uint32_t kind, uint64_t q0, uint64_t q1, uint32_t fresh, uint32_t lost) {   // a report recorded at a
-    if (!a) return;
-    rc_ent *e = rcm_find(a);
-    if (!e) {
-        if ((g_rcm_n + 1) * 2 > g_rcm_cap) {
-            uint32_t nc = g_rcm_cap ? g_rcm_cap * 2 : 4096; rc_ent *t = nc <= 2 * RCM_MAX ? calloc(nc, sizeof *t) : NULL;
-            if (!t) { VRED_ONCE("render conditions: the report table cannot grow past %u addresses: conditions on reports at new addresses read memory", g_rcm_n); return; }
-            for (uint32_t k = 0; k < g_rcm_cap; k++) if (g_rcm[k].addr) { uint32_t i = (uint32_t)(g_rcm[k].addr >> 4) & (nc - 1); while (t[i].addr) i = (i + 1) & (nc - 1); t[i] = g_rcm[k]; }
-            free(g_rcm); g_rcm = t; g_rcm_cap = nc;
-        }
-        uint32_t i = (uint32_t)(a >> 4) & (g_rcm_cap - 1); while (g_rcm[i].addr) i = (i + 1) & (g_rcm_cap - 1);
-        e = &g_rcm[i]; e->addr = a; g_rcm_n++;
+    if (!vka_rcm_upsert(&g_rcm, a, g_n_sub, kind, q0, q1, fresh, lost, 64, DM_GAME_RENDER_COND) && !g_rcm.full_warned) {
+        g_rcm.full_warned = 1;
+        VRED_ONCE("render conditions: the report table cannot grow past %u addresses: conditions on reports at new addresses read memory", g_rcm.n);
     }
-    e->sub = g_n_sub; e->kind = kind; e->oq_q0 = q0; e->oq_q1 = q1; e->oq_fresh = fresh; e->oq_lost = lost;
 }
 static int rc_sub_done(uint64_t s) {   // submission s has completed (its reports are in memory)
     if (g_rc_rec && s == g_n_sub) return 0;
@@ -420,22 +409,33 @@ static struct {
     uint64_t submitted_q_hi; // query indices < submitted_q_hi have been submitted to the queue (earlier submission or earlier part)
 } CR;
 static uint64_t g_cr_gpu, g_cr_gpu_same_cb, g_cr_gpu_busy, g_cr_cpu_skip, g_cr_cpu_draw, g_cr_fallback;
-static int cr_enabled(void) { return VKA_ENV("DM_VK_CONDITIONAL_RENDER", 1) != 0; }
+static int g_cr_on = -1;
+static int cr_refresh(void) { g_cr_on = VKA_ENV("DM_VK_CONDITIONAL_RENDER", 1) != 0; return g_cr_on; }
+static inline int cr_enabled(void) { return g_cr_on >= 0 ? g_cr_on : cr_refresh(); }
 static int cr_cpu_skip_enabled(void) { return VKA_ENV("DM_VK_COND_CPU_SKIP", 1) != 0; }
 static void cr_stats(char *b, size_t n, double frames) {
-    static uint64_t g0, gs0, gb0, cs0, cd0, fb0;
+    static uint64_t g0, gs0, gb0, cs0, cd0, fb0, rp0, ro0;
     uint64_t dg = g_cr_gpu - g0, dgs = g_cr_gpu_same_cb - gs0, dgb = g_cr_gpu_busy - gb0;
     uint64_t dcs = g_cr_cpu_skip - cs0, dcd = g_cr_cpu_draw - cd0, dfb = g_cr_fallback - fb0;
+    uint64_t drp = g_rcm.probes - rp0, dro = g_rcm.ops - ro0;
+    uint32_t rmax = g_rcm.max_probe; g_rcm.max_probe = 0;
     g0 = g_cr_gpu; gs0 = g_cr_gpu_same_cb; gb0 = g_cr_gpu_busy; cs0 = g_cr_cpu_skip; cd0 = g_cr_cpu_draw; fb0 = g_cr_fallback;
-    if (frames <= 0 || !(dg + dcs + dcd + dfb)) { if (n) b[0] = 0; return; }
+    rp0 = g_rcm.probes; ro0 = g_rcm.ops;
+    if (frames <= 0 || (!(dg + dcs + dcd + dfb) && !g_rcm.n)) { if (n) b[0] = 0; return; }
+    size_t o = 0;
     if (dg > 0) {
-        snprintf(b, n, "conditional rendering per frame (%s): gpu_blocks %.1f (same_cb %.1f, busy %.1f), cpu_skipped %.1f, cpu_drawn %.1f, fallback %.1f",
-                 CR.ok ? "VK_EXT_conditional_rendering" : (DM_GAME_RENDER_COND ? "CPU" : "draw-anyway"),
-                 dg / frames, dgs / frames, dgb / frames, dcs / frames, dcd / frames, dfb / frames);
-    } else {
-        snprintf(b, n, "conditional rendering per frame (%s): gpu_blocks %.1f, cpu_skipped %.1f, cpu_drawn %.1f, fallback %.1f",
-                 CR.ok ? "VK_EXT_conditional_rendering" : (DM_GAME_RENDER_COND ? "CPU" : "draw-anyway"),
-                 dg / frames, dcs / frames, dcd / frames, dfb / frames);
+        o = (size_t)snprintf(b, n, "conditional rendering per frame (%s): gpu_blocks %.1f (same_cb %.1f, busy %.1f), cpu_skipped %.1f, cpu_drawn %.1f, fallback %.1f",
+                             CR.ok ? "VK_EXT_conditional_rendering" : (DM_GAME_RENDER_COND ? "CPU" : "draw-anyway"),
+                             dg / frames, dgs / frames, dgb / frames, dcs / frames, dcd / frames, dfb / frames);
+    } else if (dcs + dcd + dfb > 0) {
+        o = (size_t)snprintf(b, n, "conditional rendering per frame (%s): gpu_blocks %.1f, cpu_skipped %.1f, cpu_drawn %.1f, fallback %.1f",
+                             CR.ok ? "VK_EXT_conditional_rendering" : (DM_GAME_RENDER_COND ? "CPU" : "draw-anyway"),
+                             dg / frames, dcs / frames, dcd / frames, dfb / frames);
+    }
+    if (g_rcm.n > 0 && o < n) {
+        double avg = dro ? (double)drp / (double)dro : 0.0;
+        snprintf(b + o, n - o, "%srcm %u/%u (avg %.2f, max %u probes, pruned %llu)",
+                 o ? "; " : "render condition table: ", g_rcm.n, g_rcm.cap, avg, rmax, (unsigned long long)g_rcm.pruned);
     }
 }
 static int cr_init(void) {
@@ -514,7 +514,8 @@ static void cr_sub_commit(void) {
 static inline int rc_oq_settled(const rc_ent *e, uint64_t min_live) {
     if (!e) return 1;
     if (rc_sub_done(e->sub)) return 1;
-    return e->kind == RCK_OQ && e->sub < g_n_sub && e->oq_q1 > e->oq_q0 && e->oq_q1 <= min_live;
+    uint64_t q1 = vka_rc_q1(e);
+    return vka_rc_kind(e) == RCK_OQ && e->sub < g_n_sub && q1 > e->oq_q0 && q1 <= min_live;
 }
 static int cr_peek_enabled(void) { return VKA_ENV("DM_VK_CR_CPU_PEEK", 1) != 0; }
 enum { CR_PEEK_MAX = 2048 };
@@ -1002,6 +1003,7 @@ void vka_rp_sub_begin(void) {
     g_tbdr_store_dc_on = VKA_ENV("DM_VK_TBDR_STORE_DC", 1) != 0;
     g_tbdr_store_none_on = V.has_store_op_none && VKA_ENV("DM_VK_DS_STORE_NONE", 1) != 0;
     g_other_prof = VKA_ENV("DM_VK_OTHER_PROF", 0) != 0;
+    cr_refresh();
     g_tbdr_p = NULL;
     tbdr_cache_reset();
     g_t_begin += now_ns() - tb0;
@@ -2026,9 +2028,9 @@ static void not_yet(uint32_t op) {
 }
 static int rc_known(uint64_t a, uint64_t *v) {   // a counter at a: 1 = known (*v), 0 = unknown (the condition draws; Render conditions, above)
     const rc_ent *e = rcm_find(a);
-    if (e && (e->kind == RCK_TS || VKA_ENV("DM_VK_RC_QUERY_MEM", 0) == 0)) {   // DM_VK_RC_QUERY_MEM=1: other counters' records read from memory, as before a9f7d1ac (A/B only)
-        if (e->kind == RCK_CONST) return 0;
-        if (!rc_sub_done(e->sub)) { if (e->kind != RCK_TS) return 0; *v = 0; return 1; }
+    if (e && (vka_rc_kind(e) == RCK_TS || VKA_ENV("DM_VK_RC_QUERY_MEM", 0) == 0)) {   // DM_VK_RC_QUERY_MEM=1: other counters' records read from memory, as before a9f7d1ac (A/B only)
+        if (vka_rc_kind(e) == RCK_CONST) return 0;
+        if (!rc_sub_done(e->sub)) { if (vka_rc_kind(e) != RCK_TS) return 0; *v = 0; return 1; }
     }
     if (!vka_read(a, v, 8)) return 0;
     return 1;
@@ -2046,7 +2048,7 @@ static void rcl_side(char *b, size_t n, uint64_t a) {
     if (i < 0 || !g_rcr[i].addr) { snprintf(b, n, "%#llx mem %llu%s, no report seen", (unsigned long long)a, (unsigned long long)v, mem ? "" : " (unmapped)"); return; }
     uint64_t d = atomic_load(&g_rc_done);
     snprintf(b, n, "%#llx mem %llu%s, last report type %u in sub %llu (%s)%s", (unsigned long long)a, (unsigned long long)v, mem ? "" : " (unmapped)", g_rcr[i].type, (unsigned long long)g_rcr[i].sub,
-             g_rcr[i].sub == g_n_sub ? "this submission" : d >= g_rcr[i].sub ? "written" : "PENDING", !e ? "" : e->kind == RCK_CONST ? " [constant counter: unknown]" : !pend ? " [done: memory]" : e->kind == RCK_TS ? " [timestamp in flight: reads 0]" : " [counted query in flight: unknown]");
+             g_rcr[i].sub == g_n_sub ? "this submission" : d >= g_rcr[i].sub ? "written" : "PENDING", !e ? "" : vka_rc_kind(e) == RCK_CONST ? " [constant counter: unknown]" : !pend ? " [done: memory]" : vka_rc_kind(e) == RCK_TS ? " [timestamp in flight: reads 0]" : " [counted query in flight: unknown]");
 }
 static void rcl_key(const prog_t *pr, uint64_t *k) {
     vka_progsh ps; if (!pr || !vka_prog_shaders(pr, &ps)) return;
@@ -2725,13 +2727,14 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                 }
             } else if (cpu_skip_on) {
                 e0 = rcm_find(rc->addr); e1 = rcm_find(rc->addr + 16); e_loaded = 1;
-                int has_oq = (e0 && e0->kind == RCK_OQ) || (e1 && e1->kind == RCK_OQ);
-                int bad = (e0 && (e0->kind == RCK_TS || e0->kind == RCK_CONST)) || (e1 && (e1->kind == RCK_TS || e1->kind == RCK_CONST));
+                int has_oq = (e0 && vka_rc_kind(e0) == RCK_OQ) || (e1 && vka_rc_kind(e1) == RCK_OQ);
+                int bad = (e0 && (vka_rc_kind(e0) == RCK_TS || vka_rc_kind(e0) == RCK_CONST)) || (e1 && (vka_rc_kind(e1) == RCK_TS || vka_rc_kind(e1) == RCK_CONST));
                 uint64_t ready = atomic_load_explicit(&g_oq_ready, memory_order_acquire);
                 uint64_t min_live = ready > OQ_N ? ready - OQ_N : 0;
                 if (has_oq && !bad && rc_oq_settled(e0, min_live) && rc_oq_settled(e1, min_live) && !vka_tex_gw_pending(rc->addr, 24)) {
-                    uint64_t x, y;
-                    if (vka_cpu_read(rc->addr, &x, 8) && vka_cpu_read(rc->addr + 16, &y, 8)) {
+                    uint64_t words[3];
+                    if (vka_cpu_read(rc->addr, words, sizeof words)) {
+                        uint64_t x = words[0], y = words[2];
                         S.rc_skip = (rc->mode ? x == y : x != y);
                         if (S.rc_skip) g_cr_cpu_skip++; else g_cr_cpu_draw++;
                         OPROF_END(3); break;
@@ -2743,14 +2746,14 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                 if (!e_loaded) { e0 = rcm_find(rc->addr); e1 = rcm_find(rc->addr + 16); }
                 uint64_t q = UINT64_MAX;
                 int gw_pend = -1;
-                if (e0 && e0->kind == RCK_OQ && e0->oq_fresh && !e0->oq_lost && e0->oq_q1 == e0->oq_q0 + 1 && !e1) {
+                if (e0 && vka_rc_kind(e0) == RCK_OQ && vka_rc_fresh(e0) && !vka_rc_lost(e0) && e0->oq_delta == 1 && !e1) {
                     uint64_t y = 1;
                     gw_pend = vka_tex_gw_pending(rc->addr, 24);
                     if (!gw_pend && vka_cpu_read(rc->addr + 16, &y, 8) && y == 0) q = e0->oq_q0;
-                } else if (e0 && e1 && e0->kind == RCK_OQ && e1->kind == RCK_OQ && !e1->oq_fresh && !e1->oq_lost &&
-                           e1->oq_q0 == e0->oq_q1 && e1->oq_q1 == e1->oq_q0 + 1) {
+                } else if (e0 && e1 && vka_rc_kind(e0) == RCK_OQ && vka_rc_kind(e1) == RCK_OQ && !vka_rc_fresh(e1) && !vka_rc_lost(e1) &&
+                           e1->oq_q0 == vka_rc_q1(e0) && e1->oq_delta == 1) {
                     q = e1->oq_q0;
-                } else if (e1 && e1->kind == RCK_OQ && e1->oq_fresh && !e1->oq_lost && e1->oq_q1 == e1->oq_q0 + 1 && !e0) {
+                } else if (e1 && vka_rc_kind(e1) == RCK_OQ && vka_rc_fresh(e1) && !vka_rc_lost(e1) && e1->oq_delta == 1 && !e0) {
                     uint64_t x = 1;
                     gw_pend = vka_tex_gw_pending(rc->addr, 24);
                     if (!gw_pend && vka_cpu_read(rc->addr, &x, 8) && x == 0) q = e1->oq_q0;

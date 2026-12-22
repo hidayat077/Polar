@@ -1008,7 +1008,92 @@ static _Atomic uint32_t g_gw_known_seq;   // Batch 8B: seqlock (even = stable, o
 static _Atomic int g_gw_known_n;
 static _Atomic uint64_t g_gw_known_lo, g_gw_known_hi;
 static _Atomic uint64_t g_gw_known_rlo[VKA_GWO_KNOWN_MAX], g_gw_known_rhi[VKA_GWO_KNOWN_MAX];
+static _Atomic uint32_t g_gw_all_seq;     // Lockless seqlock summary for vka_tex_gw_pending (covers known + GW_OPAQUE)
+static _Atomic int g_gw_all_n;
+static _Atomic uint64_t g_gw_all_lo, g_gw_all_hi;
+static _Atomic uint64_t g_gw_all_rlo[VKA_GWO_ALL_MAX], g_gw_all_rhi[VKA_GWO_ALL_MAX];
+static void gw_all_sync(int n) {   // (g_tmu held): distinct ranges + outer [lo,hi) box over g_gw[0..n)
+    uint32_t s = atomic_load_explicit(&g_gw_all_seq, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_all_seq, s + 1u, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    int an = 0; uint64_t lo = 0, hi = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t wlo = g_gw[i].lo, whi = g_gw[i].hi;
+        if (!an || wlo < lo) lo = wlo;
+        if (!an || whi > hi) hi = whi;
+        if (an <= VKA_GWO_ALL_MAX) {
+            int dup = 0;
+            int lim = an < VKA_GWO_ALL_MAX ? an : VKA_GWO_ALL_MAX;
+            for (int j = 0; j < lim; j++) {
+                if (atomic_load_explicit(&g_gw_all_rlo[j], memory_order_relaxed) == wlo &&
+                    atomic_load_explicit(&g_gw_all_rhi[j], memory_order_relaxed) == whi) { dup = 1; break; }
+            }
+            if (!dup) {
+                if (an < VKA_GWO_ALL_MAX) {
+                    atomic_store_explicit(&g_gw_all_rlo[an], wlo, memory_order_relaxed);
+                    atomic_store_explicit(&g_gw_all_rhi[an], whi, memory_order_relaxed);
+                }
+                an++;
+            }
+        }
+    }
+    atomic_store_explicit(&g_gw_all_lo, lo, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_all_hi, hi, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_all_n, an, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_all_seq, s + 2u, memory_order_release);
+}
+static void gw_all_push_locked(uint64_t dst, uint64_t hi) {   // (g_tmu held): O(1) incremental publish for appends
+    int an = atomic_load_explicit(&g_gw_all_n, memory_order_relaxed);
+    if (an > 0 && an <= VKA_GWO_ALL_MAX) {
+        int lim = an < VKA_GWO_ALL_MAX ? an : VKA_GWO_ALL_MAX;
+        for (int j = 0; j < lim; j++) {
+            if (atomic_load_explicit(&g_gw_all_rlo[j], memory_order_relaxed) == dst &&
+                atomic_load_explicit(&g_gw_all_rhi[j], memory_order_relaxed) == hi) return;
+        }
+    }
+    uint32_t s = atomic_load_explicit(&g_gw_all_seq, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_all_seq, s + 1u, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    uint64_t blo = dst, bhi = hi;
+    if (an > 0) {
+        uint64_t olo = atomic_load_explicit(&g_gw_all_lo, memory_order_relaxed);
+        uint64_t ohi = atomic_load_explicit(&g_gw_all_hi, memory_order_relaxed);
+        if (olo < blo) blo = olo;
+        if (ohi > bhi) bhi = ohi;
+    }
+    if (an < VKA_GWO_ALL_MAX) {
+        atomic_store_explicit(&g_gw_all_rlo[an], dst, memory_order_relaxed);
+        atomic_store_explicit(&g_gw_all_rhi[an], hi, memory_order_relaxed);
+    }
+    atomic_store_explicit(&g_gw_all_lo, blo, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_all_hi, bhi, memory_order_relaxed);
+    if (an <= VKA_GWO_ALL_MAX) atomic_store_explicit(&g_gw_all_n, an + 1, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_all_seq, s + 2u, memory_order_release);
+}
+static int gw_all_may_pending(uint64_t addr, uint64_t n) {   // lockless: 0 = provably no pending write overlaps [addr, addr+n)
+    uint32_t s0 = atomic_load_explicit(&g_gw_all_seq, memory_order_acquire);
+    if (s0 & 1u) return 1;
+    int an = atomic_load_explicit(&g_gw_all_n, memory_order_relaxed);
+    uint64_t blo = atomic_load_explicit(&g_gw_all_lo, memory_order_relaxed);
+    uint64_t bhi = atomic_load_explicit(&g_gw_all_hi, memory_order_relaxed);
+    int hit = 0;
+    if (vka_gwo_known_range_overlaps(an, blo, bhi, addr, n)) {
+        if (an > VKA_GWO_ALL_MAX) hit = 1;
+        else {
+            uint64_t rlo[VKA_GWO_ALL_MAX], rhi[VKA_GWO_ALL_MAX];
+            for (int i = 0; i < an; i++) {
+                rlo[i] = atomic_load_explicit(&g_gw_all_rlo[i], memory_order_relaxed);
+                rhi[i] = atomic_load_explicit(&g_gw_all_rhi[i], memory_order_relaxed);
+            }
+            hit = vka_gwo_all_may_overlap(an, blo, bhi, rlo, rhi, VKA_GWO_ALL_MAX, addr, n);
+        }
+    }
+    atomic_thread_fence(memory_order_acquire);
+    if (atomic_load_explicit(&g_gw_all_seq, memory_order_relaxed) != s0) return 1;
+    return hit;
+}
 static int gw_known_sync(int n) {   // (g_tmu held): exact known count, outer [lo,hi) box and first VKA_GWO_KNOWN_MAX ranges over g_gw[0..n); returns the count
+    gw_all_sync(n);
     uint32_t s = atomic_load_explicit(&g_gw_known_seq, memory_order_relaxed);
     atomic_store_explicit(&g_gw_known_seq, s + 1u, memory_order_relaxed);
     atomic_thread_fence(memory_order_release);
@@ -1063,8 +1148,12 @@ static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t va
     pthread_mutex_lock(&g_tmu);
     if (g_ngw == g_gwcap) { g_gwcap = g_gwcap ? 2 * g_gwcap : 256; g_gw = realloc(g_gw, (size_t)g_gwcap * sizeof *g_gw); }
     if (kind == GW_OPAQUE)   // the same range again in this submission (a storage buffer bound by draw after draw): one entry, at the newest place
-        for (int i = g_ngw - 1; i >= 0 && i >= g_ngw - 16 && !g_gw[i].fence; i--) if (g_gw[i].kind == GW_OPAQUE && g_gw[i].lo == dst && g_gw[i].hi == dst + n) {
-            gw_t w = g_gw[i]; memmove(&g_gw[i], &g_gw[i + 1], (size_t)(g_ngw - 1 - i) * sizeof *g_gw); w.seq = g_gwseq++; g_gw[g_ngw - 1] = w; pthread_mutex_unlock(&g_tmu); return; }
+        for (int i = g_ngw - 1; i >= 0 && i >= g_ngw - 64 && !g_gw[i].fence; i--) {
+            if (g_gw[i].kind == GW_OPAQUE && g_gw[i].lo == dst && g_gw[i].hi == dst + n) {
+                gw_t w = g_gw[i]; memmove(&g_gw[i], &g_gw[i + 1], (size_t)(g_ngw - 1 - i) * sizeof *g_gw); w.seq = g_gwseq++; g_gw[g_ngw - 1] = w; pthread_mutex_unlock(&g_tmu); return;
+            }
+            if (g_gw[i].kind != GW_OPAQUE && g_gw[i].lo < dst + n && dst < g_gw[i].hi) break;   // never reorder past an overlapping known write
+        }
     if (kind == GW_UPDATE)   // the same inline update range again in this submission (Splatoon Raiders' 1,550 occlusion queries: 11,010 updates to 7 ranges): overwrite in place
         for (int i = g_ngw - 1; i >= 0 && i >= g_ngw - 16 && !g_gw[i].fence; i--) {
             if (g_gw[i].kind == GW_COPY) break;
@@ -1077,6 +1166,7 @@ static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t va
         }
     uint8_t *cp = NULL; if (kind == GW_UPDATE && (cp = malloc(n))) memcpy(cp, data, n); else if (kind == GW_UPDATE) kind = GW_OPAQUE;
     g_gw[g_ngw++] = (gw_t){dst, dst + n, src, g_gwseq++, 0, (uint32_t)kind, value, cp};
+    gw_all_push_locked(dst, dst + n);
     if (kind != GW_OPAQUE) {   // Batch 8B: publish the new known range + widened outer box under the seqlock
         uint32_t s = atomic_load_explicit(&g_gw_known_seq, memory_order_relaxed);
         atomic_store_explicit(&g_gw_known_seq, s + 1u, memory_order_relaxed);
@@ -1129,11 +1219,11 @@ static void gml_entry(void *arg, int k) {   // the bitmap: table entry k (1 + th
     if (k - 1 >= c->nchunks) return;
     uint64_t a = c->lo[k - 1], b = c->hi[k - 1];
     for (int j = g_ngw - 1; j >= 0 && j >= g_ngw - 32; j--) if (g_gw[j].kind == GW_OPAQUE && g_gw[j].lo <= a && g_gw[j].hi >= b) return;
-    gw_grow(); g_gw[g_ngw++] = (gw_t){a, b, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; g_gml_pages += (b - a) >> 12;
+    gw_grow(); g_gw[g_ngw++] = (gw_t){a, b, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; gw_all_push_locked(a, b); g_gml_pages += (b - a) >> 12;
 }
 static void gml_page(void *arg, uint64_t a) {   // the page-hash set of an older ABI: the 4 KiB page at a was written
     gml_ctx *c = arg;
-    gw_grow(); g_gw[g_ngw++] = (gw_t){a, a + 4096, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; g_gml_pages++;
+    gw_grow(); g_gw[g_ngw++] = (gw_t){a, a + 4096, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; gw_all_push_locked(a, a + 4096); g_gml_pages++;
 }
 static void gml_poll(void) {   // caller holds g_tmu
     uint64_t done = vka_done();
@@ -1299,6 +1389,7 @@ int vka_tex_gw_read(uint64_t addr, uint64_t n, void *out) {
 }
 int vka_tex_gw_pending(uint64_t addr, uint64_t n) {
     if (!n) return 0;
+    if (!gw_all_may_pending(addr, n)) return 0;   // lockless O(1) fast path: provably no pending write overlaps [addr, addr + n)
     pthread_mutex_lock(&g_tmu);
     uint64_t a = addr, b = a + n, done = vka_done();
     int r = 0;

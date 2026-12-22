@@ -158,6 +158,7 @@ static inline int vka_gwo_known_range_overlaps(int known_n, uint64_t known_lo, u
 // vka_tex.c). First rejects with the outer box; known_n > cap means the small table overflowed, so an outer-box hit is
 // conservatively 1. Pure (unit-tested in t_android_gw_opt.c).
 enum { VKA_GWO_KNOWN_MAX = 16 };
+enum { VKA_GWO_ALL_MAX = 64 };
 static inline int vka_gwo_known_any_overlap(int known_n, uint64_t blo, uint64_t bhi, const uint64_t *rlo, const uint64_t *rhi, int cap, uint64_t addr, uint64_t n) {
     if (!vka_gwo_known_range_overlaps(known_n, blo, bhi, addr, n)) return 0;
     if (known_n > cap) return 1;   // overflowed small table: conservative outer-box hit
@@ -165,4 +166,10 @@ static inline int vka_gwo_known_any_overlap(int known_n, uint64_t blo, uint64_t 
     if (end < addr) return 1;
     for (int i = 0; i < known_n; i++) if (end > rlo[i] && addr < rhi[i]) return 1;
     return 0;
+}
+// Lockless pending-any overlap test for vka_tex_gw_pending() (same semantics as vka_gwo_known_any_overlap,
+// sized for up to VKA_GWO_ALL_MAX distinct pending ranges across both known and GW_OPAQUE writes).
+// Returns 0 iff [addr, addr+n) provably does not overlap any pending write; 1 means fall back to exact locked scan.
+static inline int vka_gwo_all_may_overlap(int all_n, uint64_t blo, uint64_t bhi, const uint64_t *rlo, const uint64_t *rhi, int cap, uint64_t addr, uint64_t n) {
+    return vka_gwo_known_any_overlap(all_n, blo, bhi, rlo, rhi, cap, addr, n);
 }
