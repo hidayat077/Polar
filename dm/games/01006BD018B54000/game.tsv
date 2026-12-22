@@ -1,0 +1,55 @@
+# The Plucky Squire: All Possible Futures / Devolver Digital, Unreal Engine 4, SDK 16.2.6, NVN, NintendoSDK_movie
+# (subsdk0); base game 1.0.8 (v0). Surveyed from its .nup (dm/games/profile_guess.py); not yet brought up on a device.
+# Format: see dm/games/README.md
+
+# ---- Identity ----
+title_id	01006BD018B54000
+program_id	01006BD018B54000
+
+# ---- App ----
+# Game name: only a label for profile listings and the Mac window title; the iOS app name is the game name in the base NSP, and the bundle ID comes from the base game title ID (build_ipa.sh / NSP script)
+name	The Plucky Squire
+ipa	ThePluckySquire.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+# The .nup holds the base package only (1.0.8); the code modules' build IDs are from offset 0x40 of each NSO
+build	v0	1.0.8	main=892e6c4fe0d850b5fb9f764719fbc073	subsdk0=220d36873cbb6d5dc39a9a37127ea80d	sdk=a5cb2175cad2ca2afdd4c13577dbd079
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# load order as on Horizon: main, subsdk*, sdk (subsdk0 = NintendoSDK_movie)
+modules	main subsdk0 sdk
+romfs_marker	Storybook/Content/Paks/Storybook-Switch.ucas
+zip_store	.pak:.ttf:.ucas:.utoc
+
+# ---- Graphics ----
+# 60 fps: as the other Unreal games, the host writes 1 into rhi.SyncInterval (hle_fpslock.c), so the game asks for
+# present interval 1 itself instead of the Switch's 2. Unverified for this game (no device run yet).
+fps_target	60
+
+# ---- Memory ----
+# Unreal Engine 4: as DRAGON QUEST III HD-2D Remake (01003E601E324000/game.tsv), on the same sdk build a5cb2175…,
+# nninitStartup needs virtual address memory and reserves a 62 GB region for the engine. The rewriter's engine-wide
+# rules cut the FMallocBinned3 constructor call (dm/tools/ue_malloc.py, hle_uemalloc.c) and give the region what the
+# alias region has room for (dm/tools/ue_region.py, hle_svc.c); the SDK's node area is cut by sdk_patches.py.
+# Carried over from that shared Unreal layout, not measured for this game: alias region = node area + the engine
+# region + 256 MB for regions made later; 256 MB stacks, 384 MB heap region.
+mem_reserve	0xF0000000
+mem_alias	0xC8000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares 80 MB of system resource
+sys_resource	0x5000000
+
+# ---- Input ----
+# A 3D game with a free camera on the right stick: the 3D pad layout. Unverified for this game.
+pad_layout	full
+
+# ---- Shader split ----
+# The shader code archives of Storybook-Switch.pak / the IoStore containers (ShaderArchive-*.ushaderbytecode):
+# the engine's global shaders and the game's material shaders. Unreal combines vertex and pixel shaders per draw from
+# its pipeline state, so every vertex shader is made to link with any pixel shader (shader_split.py separable_pairs)
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_note	The Plucky Squire shaders
