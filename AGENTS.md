@@ -42,6 +42,7 @@ Read the relevant guide before modifying a subsystem:
 ## Shaders, Builds & Verification
 
 - **Android-first shader workflow:** Android work does **not** require building or testing macOS/iOS Metal libraries (`dmsh_build.py`). Use `vk_android_build.py` or `scripts/shader_fast_rebuild.py` for Android shader work.
+- **Verify on-device shader prep on Linux:** Before pushing shader or split fixes, run `python3 scripts/test_ondevice_shaders.py --game <ID> <android-shaders>` (default `audit`, `<1s`, checks `DMSH_VK_REQUIRE_ALL=1` against `vk_delta.tsv`, `pkg/*.bin` headers, and `shader_map.tsv` parity); use `--mode smoke` or `--mode aot-check` after C#/translator changes ([android/SHADERS.md#on-device-simulation](android/SHADERS.md#on-device-simulation)). `pack_android.py` also warns if `_vk_build.json` holds unexcused failures.
 - **Shader chain source of truth:** Do not rely on hardcoded file lists. Check `dmsh_chain.py`, `vk_android_build.py --digest`, and `android/SHADERS.md#versions` for the current chain inputs.
 - **Chain headers (Direct work vs. External PRs):**
   - *Direct repo work (maintainer/agent):* After modifying shader chain tools, regenerate and commit the updated chain header (`vk_android_build.py --header` / `dmsh_chain.py --header`).

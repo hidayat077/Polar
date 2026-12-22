@@ -892,6 +892,30 @@ def shader_work(a, work):
     return a.shader_cache.resolve().parent / 'work' if a.shader_cache else work / 'android-shaders' / 'work'
 
 
+def warn_ondevice_failures(g, lib, version):
+    """Non-blocking check after vk_android_build.py: if _vk_build.json holds failed shaders that are not excused as '-' in the profile's
+    vk_delta.tsv of this chain version, warn that the APK's Prepare step (DMSH_VK_REQUIRE_ALL=1) will fail on them."""
+    summary = lib / '_vk_build.json'
+    if not summary.is_file(): return
+    try:
+        import json, vk_android_delta
+        rows = json.loads(summary.read_text(encoding='utf-8'))
+        failed = [r for r in rows if r.get('st') != 'ok']
+        if not failed: return
+        mf = g.dir / 'vk_delta.tsv'
+        manifest = vk_android_delta.parse_manifest(mf.read_text(encoding='utf-8')) if mf.is_file() else None
+        excused = vk_android_delta.not_built_there(manifest, [r['key'] for r in failed]) if manifest and manifest.get('version') == version else set()
+        bad = [r for r in failed if r['key'] not in excused]
+        if not bad: return
+        eg = bad[0]
+        print(f'[RED] on-device warning: {len(bad)} of {len(rows)} shader(s) failed and are not excused in vk_delta.tsv '
+              f'(e.g. {eg["key"]}: {eg["st"]}: {eg.get("err", "")}).\n'
+              f'      The APK\'s Prepare step uses DMSH_VK_REQUIRE_ALL=1 and WILL FAIL on these shaders.\n'
+              f'      Run: python3 scripts/test_ondevice_shaders.py --mode audit --game {g.id} "{lib.parent.parent}"', flush=True)
+    except Exception as e:
+        print(f'[RED] on-device warning check failed: {type(e).__name__}: {e}', flush=True)
+
+
 def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
     """shaders/v-<V>/ in the pack: an up-to-date library from the cache (built there first when it is missing or stale, from the shader package, split from the dump
     first when there is none and --shader-pkg names none). → the library path in the pack, or None"""
@@ -930,6 +954,7 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
             r = subprocess.run([py, str(VK_BUILD_WIN if WINDOWS or sys.platform.startswith('linux') else VK_BUILD), '--target', 'vulkan', str(pkg), str(cache), *args], env=env)   # on Linux too, for the translator's start (the repository's apphost is the Mac's; vk_android_win.py starts the dlls with dotnet)
         if r.returncode: raise Error(f'vk_android_build.py exit code {r.returncode} (a package that lacks the profile\'s shaders stops it: delete {pkg} and the split runs again)')
         if not library_current(lib, g): raise Error(f'vk_android_build.py finished but {lib} is not a full library of {g.id} with the current inputs')
+        warn_ondevice_failures(g, lib, v)
     else: print(f'shaders: {lib} is current (game {g.id}, inputs {dmsh_chain.inputs(g)})')
     kept = pack_library_to_keep(dst, lib, g)
     if kept:

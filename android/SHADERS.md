@@ -60,6 +60,17 @@ Where one Pokopia shader's time goes (`cProfile`, one thread, 1,022 shaders, 180
 
 About 70 % of the step holds the GIL, so one interpreter's threads ran it on about one core; DKB's shaders spend ~30 ms there (ONDEVICE.md), Pokopia's ~110. The largest single cost is `promote_locals`; a faster form that writes the same modules would keep the library version (a `vk_android_same.tsv` row) and helps on every core count. Not done.
 
+### On-device simulation
+
+PC `scripts/pack_android.py` does not set `DMSH_VK_REQUIRE_ALL=1`, runs the JIT `dmsh_xlate.dll` as subprocesses, and only warns when `shader_map.tsv` differs from the profile—so a build can succeed on PC while failing in the APK's `PackService`. `scripts/test_ondevice_shaders.py` replicates the APK's shader preparation checks on Linux without modifying `vk_android_build.py` or `DMSH_VK_CHAIN`:
+
+- **`--mode audit` (default, `<1s`):** Checks an existing `android-shaders/` directory without re-translation—flags unexcused failures in `_vk_build.json` (or `results/*.r`) against `vk_delta.tsv` (`-` rows for the current `DMSH_VK_CHAIN`), scans `pkg/*.bin` for `BTCDBTCD` truncation and shifted `CS_MAGIC` / `GFX_MAGIC` (e.g. Ys X `main#GLSLC@0x9d56a4`'s `+0x180` offset), and checks `shader_map.tsv` parity (`same_map` / `absent_optional`).
+- **`--mode aot-check`:** Builds and caches a host Linux x64 NativeAOT `libdmsh_xlate.so` from `dm/gfx/tools/dmsh_xlate_android/dmsh_xlate_android.csproj` under `~/.cache/polar-ondevice-sim/xlate/<tree_sha>/` (same `IL2026`/`IL3050`/`IL3002`, `InvariantGlobalization`, `UseSystemResourceKeys`, non-concurrent 16 MB GC, `Entry.cs`, `Sha256.cs`), validated with `xlate_tree.py --check-lib`.
+- **`--mode smoke`:** Runs `vk_android_build.py` with the cached NativeAOT `libdmsh_xlate.so` (`XlateLib`), in-process `libSPIRV-Tools-shared.so` (`SpirvValLib`), `DMSH_VK_REQUIRE_ALL=1`, `DMSH_VK_PROCS=2` (Python sub-interpreters), and `DMSH_VK_XLATE_J=2` on a deterministic sample (all failed/flagged keys, largest per stage, shared-memory compute shaders, plus hash sample).
+- **`--mode full`:** Same APK-mode environment for all keys (or `shader_seen.tsv`); add `--split --dump <game.nup>` to also test `shader_split.py` with `J=1`, `DM_SPLIT_TARGETED=1`, `DM_SPLIT_SELECTED`, `DM_SPLIT_RESUME`, and strict `same_map` / `absent_optional` parity.
+
+`scripts/pack_android.py` also runs a non-blocking `warn_ondevice_failures()` check after building a library and prints `[RED] on-device warning:` if `_vk_build.json` contains failures not excused by `vk_delta.tsv`. Note that host NativeAOT (`linux-x64`) checks managed AOT/trimming/globalization/ctypes behavior, not ARM64 Bionic instructions, Android storage quirks, or 8 GB RAM limits.
+
 ### Versions
 
 `DMSH_VK_CHAIN` (`dm/gfx/nvn/dmsh_chain_vk.h`) is the library version: the hash of `DMSH_CHAIN`, `vk_android_build.py`, `vk_android_spv.py`, `vk_android_delta.py` and `dmsh_abi_vk.h` (the tools digest, `vk_android_build.py --digest`), or the earlier version that `dm/gfx/tools/vk_android_same.tsv` names for that digest. After changing any of the files, or after `DMSH_CHAIN` changes, run `vk_android_build.py --header` and commit the header (`dm/tools/tests/test_vk_android_abi.py` fails on a stale one).
