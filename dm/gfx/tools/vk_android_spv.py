@@ -2186,7 +2186,8 @@ def tf_capture(m, tf):
         m.ins[k] = m.ins[k] + [ctl, *bufs.values()]; m.ins[k][0] = len(m.ins[k]) << 16 | OP_ENTRY_POINT
     m.index()
     outs = m.io(SC_OUTPUT)
-    for v in (*range(13), 2, 0x3f800000, *(e['stride'] // 4 for e in tf if e)): c(v)   # the constants first: adding one moves the instructions the loop walks
+    tf_words = {w for e in tf if e for w in range(sum(comps for _, comps in e['outputs']))}
+    for v in (*range(13), 2, 0x3f800000, *sorted(tf_words), *(e['stride'] // 4 for e in tf if e)): c(v)   # the constants first: adding one moves the instructions the loop walks
     a, e = m.function_range(m.entry_function())
     out, n = [], 0
     for k, x in enumerate(list(m.ins)):
