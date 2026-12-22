@@ -17,6 +17,24 @@ static inline guest_crop_rect guest_buffer_crop(const int xywh[4], uint32_t widt
     return (guest_crop_rect){x, y, x + w, y + h};
 }
 
+typedef struct { uint32_t x, y, w, h; } guest_fit_rect;
+
+// Aspect-fit the guest swapchain's display shape (guest_w x guest_h) into the real window
+// (win_w x win_h), centred with black bars. Horizon VI scales the cropped source sub-rectangle
+// to fill the output layer, so anamorphic DRS crops (e.g. 1088x720 or 928x688 inside a 1920x1080
+// guest swapchain) must keep the swapchain's display aspect ratio instead of the crop's pixel ratio.
+// A widened guest swapchain (e.g. 2400x1080) fills a matching window.
+static inline guest_fit_rect guest_present_fit(uint32_t guest_w, uint32_t guest_h, uint32_t win_w, uint32_t win_h) {
+    uint32_t aw = guest_w ? guest_w : 1, ah = guest_h ? guest_h : 1;
+    uint32_t rw = win_w ? win_w : aw, rh = win_h ? win_h : ah;
+    uint32_t dw, dh;
+    if ((uint64_t)rw * ah <= (uint64_t)rh * aw) { dw = rw; dh = (uint32_t)((uint64_t)ah * rw / aw); }
+    else { dh = rh; dw = (uint32_t)((uint64_t)aw * rh / ah); }
+    if (!dw) dw = 1;
+    if (!dh) dh = 1;
+    return (guest_fit_rect){(rw - dw) / 2, (rh - dh) / 2, dw, dh};
+}
+
 // AOSP frameworks/native/libs/nativewindow/include/system/window.h: native_window_set_crop
 // is an inline call to perform(NATIVE_WINDOW_SET_CROP, rect), not an NDK export. EGL drivers
 // use this binary-compatible window prefix. Check its magic and size before reading a slot;
