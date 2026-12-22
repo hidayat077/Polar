@@ -2,7 +2,7 @@
 
 # Polar
 
-Polar is a fork of [Banana Native](https://github.com/moceure/BananaNative), based on [nxnative](https://github.com/seedds/nxnative).
+Polar is a fork of [Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative), based on [nxnative](https://github.com/seedds/nxnative).
 
 It runs Switch and Switch 2 games on Android phones from your own console dumps. Like Wine, it does not emulate hardware: the game's ARM64 code runs natively on the phone's CPU while Polar handles Horizon OS system services and translates NVN graphics to Vulkan (with ahead-of-time shader translation to SPIR-V).
 
@@ -17,12 +17,12 @@ It runs Switch and Switch 2 games on Android phones from your own console dumps.
 ## Setup
 
 1. Install the Android APK (package name `dev.polar.android`) and grant **All files access**.
-2. Prepare a game pack on PC/Mac (`scripts/polar.bat` or `scripts/polar.command`) or directly on the phone via **Add game** → **Prepare**.
+2. Prepare a game pack on Windows/Linux (`scripts/polar.bat` or `scripts/shader_rebuild_gui.py`) or directly on the phone via **Add game** → **Prepare**.
 3. Launch the game from the app.
 
 ## Games
 
-The [games table](../dm/games/README.md#games) lists every title the app knows and links to its note. Each note says what was tested and what is still open; check your game's note for known problems before filming a video.
+The [games table](../dm/games/README.md#games) lists every title the app knows and links to its note. Each note says what was tested and what is still open; check your game's note for known problems.
 
 | Game | Version | Title ID |
 | --- | --- | --- |
@@ -67,7 +67,7 @@ The [games table](../dm/games/README.md#games) lists every title the app knows a
 | [Persona 4 Golden](../dm/games/010062B01525C000/README.md) | 1.0.2 | `010062B01525C000` |
 | [Outlast: Bundle of Terror](../dm/games/01008D4007A1E000/README.md) | 1.0.1 | `01008D4007A1E000` |
 | [Unravel Two](../dm/games/0100E5D00CC0C000/README.md) | 1.0.1 | `0100E5D00CC0C000` |
-| [Mewgenics](../dm/games/04009B802881A000/README.md) | 1.1.21220 | `04009B802881A000` |
+| [Mewgenics](../dm/games/04009B802881A000/README.md) | 1.1.21220 (Switch 2)| `04009B802881A000` |
 | [Fast Fusion](../dm/games/040041E0212AE000/README.md) | v262144 (Switch 2) | `040041E0212AE000` |
 | [Outlast 2](../dm/games/0100DE70085E8000/README.md) | 1.0.0 | `0100DE70085E8000` |
 | [Persona 3 Reload](../dm/games/040091C0232EE000/README.md) | v262144 (Switch 2) | `040091C0232EE000` |
@@ -82,8 +82,4 @@ The [games table](../dm/games/README.md#games) lists every title the app knows a
 | [Nine Sols](../dm/games/0100D810170D0000/README.md) | 1.5 | `0100D810170D0000` |
 | [Xenoblade Chronicles 2](../dm/games/0100E95004038000/README.md) | 3.0.1 | `0100E95004038000` |
 
-## Licence and credits
 
-- Android build & internals: [android/README.md](../android/README.md)
-- Player guides: [docs/guides/getting-started.md](../docs/guides/getting-started.md) · [docs/guides/troubleshooting.md](../docs/guides/troubleshooting.md)
-- Built on [Banana Native](https://github.com/moceure/BananaNative) and [nxnative](https://github.com/seedds/nxnative) by seedds (MIT). The Android app is **GPL-3.0-or-later** as a whole ([android/NOTICE.md](../android/NOTICE.md)).
