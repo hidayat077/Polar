@@ -8,6 +8,7 @@
 3cc1518d1093ba08	{"local":[8,8,1],"shared":0}
 43c78171b0bd556e	{"local":[64,1,1],"shared":0}
 5289ce357e612f9a	{"local":[22,1,1],"shared":0}
+531584bb37f2eeea	{"local":[128,1,1],"shared":32256}
 572a22b46e0eb78d	{"local":[512,1,1],"shared":0}
 5e8784a5764f73f9	{"local":[64,1,1],"shared":0}
 61cd608edd474d13	{"local":[64,1,1],"shared":256}
@@ -21,7 +22,6 @@
 7858c2f18b8c8090	{"local":[64,1,1],"shared":0}
 7f3d6bca0a98f25e	{"local":[1024,1,1],"shared":16384}
 8a0c380e9fba270c	{"local":[8,2,4],"shared":0}
-8aa74780ca24ff4c	{"local":[128,1,1],"shared":32256}
 8e579467d3b5b1b1	{"local":[64,1,1],"shared":2304}
 909fecacf70f9f2a	{"local":[8,8,1],"shared":0}
 958c2fc4c12c9d55	{"local":[64,1,1],"shared":0}

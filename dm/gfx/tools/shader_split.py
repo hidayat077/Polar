@@ -571,13 +571,15 @@ def glslc_shaders(d, label, need=True, skip=(), sink=None, ranges=None):
         nctl, ncode = (struct.unpack_from('<I', d, c + 0x20)[0], struct.unpack_from('<I', d, c + 0x704)[0]) if c + 0x708 <= h + size else (0, 0)   # 0: a control section the output does not hold
         ctl, code = d[c:c + nctl], d[c + nctl:c + nctl + ncode]
         st = glslc_stage(ctl, code) if nctl >= 0x760 and not nctl & 3 and c + nctl + ncode <= h + size else None
-        if not st or check(label, st, ctl, code):
+        if not st or code[:4] not in (CS_MAGIC, GFX_MAGIC) or check(label, st, ctl, code):
             # SDK 4's GLSLC (output version 0x20.4, Dark Souls Remastered: 44 of main's 72 outputs and the pixel shaders in its archives) writes control sections whose +0x20 is
-            # 12 bytes short of their length, so the code area is not right after it; the output's own section header says where both are (glslc_section). Only outputs the rule
-            # above rejects are read this way: on every output it keeps (1,073 in 13 Sentinels, Three Houses, FINAL FANTASY TACTICS, Engage and Age of Calamity) both give the same key
+            # 12 bytes short of their length, so the code area is not right after it; and SDK 17's Ys X: Nordics (main#GLSLC@0x9d56a4) has 0x180 bytes of constant data between
+            # control +0x20 and the code area, so slicing at c + nctl misaligned a compute shader into looking headerless and passing check(). The output's own section header
+            # says where both are (glslc_section); keep the direct slice only when the section header cannot supply a valid single-stage output.
             sec = glslc_section(d, h, size)
-            if not sec or len(sec) != 1: continue
-            (ctl, code), = sec; st = glslc_stage(ctl, code)
+            if sec and len(sec) == 1:
+                sctl, scode = sec[0]; sst = glslc_stage(sctl, scode)
+                if sst and not check(label, sst, sctl, scode): ctl, code, st = sctl, scode, sst
             if not st or check(label, st, ctl, code): continue
         accept(h, size, [(f'{label}#GLSLC@{h:#x}', st, ctl, code)])
     if not out and need: red(f'{label}: no GLSLC output')
