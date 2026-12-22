@@ -227,7 +227,7 @@ ARM32_LIB = os.environ.get('ARM32_XLATE_LIB', 'libarm32_xlate.so')   # the libra
 
 def is_arm32_profile(g):
     """The profile's `arch 32` row: its modules are 32-bit ARM, translated to AArch64 at pack time instead of rewritten"""
-    v = g.values('arch')
+    v = g.values('arch') if hasattr(g, 'values') else None
     return bool(v and v[0] and v[0][0] in ('32', '0x32'))
 
 
@@ -876,8 +876,17 @@ def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: th
         if cand.is_file(): lz5 = str(cand)
         else:
             lz5 = shutil.which('lz5unoodle') or ''
+    # Mirror PackService: keep only shader_seen.tsv (+ paired pixel shaders) when a profile defines a selected set,
+    # and cap split workers instead of shader_split.py's default J=8 (Pokopia's full split takes 6.41 GB vs 0.91 GB selected).
+    split_sel = os.environ.get('DM_SPLIT_SELECTED')
+    if split_sel is None and selected_keys(g.dir):
+        split_sel = '1'
+        print('shaders: DM_SPLIT_SELECTED=1 (keeping only shader_seen.tsv + paired pixel shader code to save RAM/disk)', flush=True)
+    split_j = os.environ.get('J') or str(max(1, min(os.cpu_count() or 2, 4)))
     # DM_UE_DECODE makes shader_split.py decode Unreal archives on this PC with the ooz worker (dm/third_party/ooz); the folders are beside the other shader work
-    env = child_env(DM_GAME=g.id, DM_SPLIT_TARGETED='1', **({'DM_NRO_DIR': str(nros)} if nros else {}),
+    env = child_env(DM_GAME=g.id, DM_SPLIT_TARGETED='1', J=split_j,
+                    **({'DM_SPLIT_SELECTED': split_sel} if split_sel is not None else {}),
+                    **({'DM_NRO_DIR': str(nros)} if nros else {}),
                     **({'DM_UE_DECODE': str(pkg.parent / 'ue_shaders')} if ooz else {}),
                     **({'DM_LZ5_DECODER': lz5} if lz5 else {}))
     # a program n > 0 keeps its shaders in the application's add-ons (pack_dump.split_addons): a Switch 2 Edition's NVN2 archives are in its add-on (Wonder's 010015100B515001)
