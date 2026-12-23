@@ -2297,21 +2297,18 @@ static void scan_mark_clear_tex(vka_pass_hints *out, const p_clear_tex *ct) {
             out->store_dc_color |= (uint8_t)(1u << ci);
 }
 static uint64_t tbdr_hash_bytes(uint64_t h, const void *p, size_t n) {
-    const uint8_t *b = p;
-    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ull; }
-    h ^= h >> 29; h *= 0xbf58476d1ce4e5b9ull; h ^= h >> 32;
-    return h;
+    return vka_tbdr_hash_bytes(h, p, n);
 }
 static uint64_t tbdr_rt_sig(const p_set_rt *rt) {
     uint64_t h = 0x9e3779b97f4a7c15ull ^ (uint64_t)(uint32_t)rt->n;
     uint64_t ds = rt->depth ? rt->depth->serial : 0;
-    h = tbdr_hash_bytes(h, &ds, sizeof ds);
-    h = tbdr_hash_bytes(h, &rt->has_dview, sizeof rt->has_dview);
+    h = vka_tbdr_hash_u64(h, ds);
+    h = vka_tbdr_hash_u64(h, (uint64_t)(uint8_t)rt->has_dview);
     if (rt->has_dview) h = tbdr_hash_bytes(h, &rt->dview, sizeof rt->dview);
     for (int i = 0; i < rt->n && i < 8; i++) {
         uint64_t cs = rt->color[i] ? rt->color[i]->serial : 0;
-        h = tbdr_hash_bytes(h, &cs, sizeof cs);
-        h = tbdr_hash_bytes(h, &rt->has_cview[i], sizeof rt->has_cview[i]);
+        h = vka_tbdr_hash_u64(h, cs);
+        h = vka_tbdr_hash_u64(h, (uint64_t)(uint8_t)rt->has_cview[i]);
         if (rt->has_cview[i]) h = tbdr_hash_bytes(h, &rt->cview[i], sizeof rt->cview[i]);
     }
     return h;
@@ -2321,13 +2318,11 @@ static uint64_t tbdr_state_sig(const ds_st *ds, const chmask_st *chmask, uint32_
     uint64_t h = 0x243f6a8885a308d3ull;
     h = tbdr_hash_bytes(h, ds, sizeof *ds);
     h = tbdr_hash_bytes(h, chmask, sizeof *chmask);
-    h = tbdr_hash_bytes(h, &st_wm0, sizeof st_wm0);
-    h = tbdr_hash_bytes(h, &st_wm1, sizeof st_wm1);
-    h = tbdr_hash_bytes(h, &rast_disc, sizeof rast_disc);
-    h = tbdr_hash_bytes(h, &has_sc, sizeof has_sc);
+    h = vka_tbdr_hash_u64(h, ((uint64_t)st_wm1 << 32) | st_wm0);
+    h = vka_tbdr_hash_u64(h, ((uint64_t)(uint32_t)has_sc << 8) | rast_disc);
     if (has_sc) h = tbdr_hash_bytes(h, sc, sizeof *sc);
-    h = tbdr_hash_bytes(h, &nret, sizeof nret);
-    for (int i = 0; i < nret; i++) { uint64_t v = (uint64_t)(uintptr_t)ret[i]; h = tbdr_hash_bytes(h, &v, sizeof v); }
+    h = vka_tbdr_hash_u64(h, (uint64_t)(uint32_t)nret);
+    for (int i = 0; i < nret; i++) h = vka_tbdr_hash_u64(h, (uint64_t)(uintptr_t)ret[i]);
     return h;
 }
 static int tbdr_pass_scan(const uint8_t *p) {
@@ -2374,12 +2369,14 @@ static int tbdr_pass_scan(const uint8_t *p) {
     uint64_t ck_st[VKA_TBDR_CKPT_MAX], ck_di[VKA_TBDR_CKPT_MAX];
     vka_tbdr_seg ck_seg[VKA_TBDR_CKPT_MAX];
     uint8_t tail_dw = 0, tail_sw = 0, tail_cw = 0, tail_no_dc = 0;
+    uint64_t cached_st_sig = st_sig;
+    int st_dirty = 0;
     for (int guard = 0; guard < 4096; guard++) {
         ops++;
         op_hdr h; memcpy(&h, p, sizeof h);
         const void *a = p + 8;
         if (h.op == OP_END) {
-            if (nret > 0) { p = ret[--nret]; continue; }
+            if (nret > 0) { p = ret[--nret]; st_dirty = 1; continue; }
             break;
         }
         if (h.op == OP_CALL) {
@@ -2387,6 +2384,7 @@ static int tbdr_pass_scan(const uint8_t *p) {
                 uint64_t t; memcpy(&t, a, 8);
                 ret[nret++] = p + h.size;
                 p = (const uint8_t *)(uintptr_t)t;
+                st_dirty = 1;
                 continue;
             }
             break;
@@ -2402,8 +2400,12 @@ static int tbdr_pass_scan(const uint8_t *p) {
                 int rec_ck = ckpt_ok && nck < VKA_TBDR_CKPT_MAX;
                 if (ckpt_ok && !rec_ck) ckpt_ok = 0;
                 if (rec_ck) {
+                    if (st_dirty) {
+                        cached_st_sig = tbdr_state_sig(&ds, &chmask, st_wm0, st_wm1, rast_disc, has_sc, &cur_sc, nret, ret);
+                        st_dirty = 0;
+                    }
                     ck_p[nck] = p;
-                    ck_st[nck] = tbdr_state_sig(&ds, &chmask, st_wm0, st_wm1, rast_disc, has_sc, &cur_sc, nret, ret);
+                    ck_st[nck] = cached_st_sig;
                     ck_di[nck] = draws_in;
                     vka_tbdr_seg sg = {0};
                     if (!rast_disc) {
@@ -2426,20 +2428,20 @@ static int tbdr_pass_scan(const uint8_t *p) {
                 break; }
             case OP_BIND_STATE: {
                 const p_bind_state *bs = a;
-                if (bs->kind == 2) memcpy(&chmask, bs->bytes, sizeof chmask);
-                else if (bs->kind == 5) memcpy(&ds, bs->bytes, sizeof ds);
+                if (bs->kind == 2) { memcpy(&chmask, bs->bytes, sizeof chmask); st_dirty = 1; }
+                else if (bs->kind == 5) { memcpy(&ds, bs->bytes, sizeof ds); st_dirty = 1; }
                 break;
             }
             case OP_STENCIL: {
                 const p_stencil *st = a;
                 if (st->which == 1) {
-                    if (st->face & 1) st_wm0 = (uint32_t)st->mask;
-                    if (st->face & 2) st_wm1 = (uint32_t)st->mask;
+                    if (st->face & 1) { st_wm0 = (uint32_t)st->mask; st_dirty = 1; }
+                    if (st->face & 2) { st_wm1 = (uint32_t)st->mask; st_dirty = 1; }
                 }
                 break;
             }
-            case OP_RAST_DISCARD: rast_disc = ((const p_rast_discard *)a)->on != 0; break;
-            case OP_SCISSOR: cur_sc = *(const p_scissor *)a; has_sc = 1; break;
+            case OP_RAST_DISCARD: rast_disc = ((const p_rast_discard *)a)->on != 0; st_dirty = 1; break;
+            case OP_SCISSOR: cur_sc = *(const p_scissor *)a; has_sc = 1; st_dirty = 1; break;
             case OP_CLEAR_DS:
                 if (saw_bar && !no_dc) {
                     const p_clear_ds *cd = a;
@@ -2545,6 +2547,7 @@ static int tbdr_pass_scan(const uint8_t *p) {
             } else if (h.op == OP_SCISSOR) {
                 cur_sc = *(const p_scissor *)a;
                 has_sc = 1;
+                st_dirty = 1;
             } else if (h.op == OP_CLEAR_DS && store_dc_on && !no_dc) {
                 ended_by_rt = 0;
                 const p_clear_ds *cd = a;
@@ -2633,8 +2636,11 @@ void vka_exec_tbdr_scan(void) {
     const uint8_t *p = g_tbdr_p;
     if (!p) return;
     g_tbdr_p = NULL;
-    const uint8_t *dp = NULL; uint64_t dav = 0;
-    if (vka_host_span((uint64_t)(uintptr_t)p, &dp, &dav)) g_tbdr_placed++;
+    // Sample placed-memory attribution 1-in-16 to avoid 400+ vka_host_span() lookups/frame.
+    if ((g_tbdr_scans & 15u) == 0) {
+        const uint8_t *dp = NULL; uint64_t dav = 0;
+        if (vka_host_span((uint64_t)(uintptr_t)p, &dp, &dav)) g_tbdr_placed += 16;
+    }
     uint64_t t0 = now_ns();
     int ops = tbdr_pass_scan(p);
     g_tbdr_ns += now_ns() - t0;

@@ -8,8 +8,9 @@ void nvn_dirty_stat(int *live, int *peak, int *cap);                // number of
 void nvn_dirty_remove_range(const void *mem);                     // Pool destruction: restore protected pages to writable and mark invalid
 int nvn_dirty_tracked(const void *addr, size_t len);
 void nvn_dirty_protect(const void *addr, size_t len);              // Set the covered pages read-only
-void nvn_dirty_hold(const void *addr, size_t len);                 // Unprotect (and stamp) every protected page of [addr, addr+len) and protect nothing more until nvn_dirty_unhold
-void nvn_dirty_unhold(void);                                      // (a placement swapping those pages, vka_mem.c place: the tracker's protections must not change under it)
+int nvn_dirty_hold(const void *addr, size_t len);                  // Unprotect (and stamp) every protected page of [addr, addr+len) and block overlapping protects until nvn_dirty_unhold(token) (-1 = no-op)
+void nvn_dirty_unhold(int token);                                  // Release the range hold token returned by nvn_dirty_hold
+void nvn_dirty_prot_tls_read(uint64_t *mu_wait_ns, uint64_t *hold_wait_ns, uint64_t *busy_wait_ns, uint64_t *mp_ns); // Per-thread cumulative nvn_dirty_protect() breakdown (ns)
 void nvn_dirty_release_all(void);                                  // Unprotect all pages of all live ranges back to PROT_READ | PROT_WRITE (allows OS to merge split VMAs)
 size_t nvn_dirty_block_at_least(size_t bytes);                     // Protection changes in blocks of at least bytes from now on (a power of two; only grows); the block size in force
 size_t nvn_dirty_block_bytes(void);                                // The block size in force (0 = by the page)

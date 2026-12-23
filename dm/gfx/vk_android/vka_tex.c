@@ -3043,6 +3043,8 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
         int soft = 0;
         uint64_t t_new = 0, tn_prune = 0, tn_create = 0, tn_up_beg = 0, tn_first = 0, tn_up_end = 0;
         uint64_t tn_prot0 = t_prot_ns, tn_mt0 = t_up_mt_ns;
+        uint64_t tn_mu0 = 0, tn_hold0 = 0, tn_busy0 = 0, tn_mp0 = 0;
+        nvn_dirty_prot_tls_read(&tn_mu0, &tn_hold0, &tn_busy0, &tn_mp0);
         if (!im) {
             t_new = now_ns();
             linger_prune_locked();   // lingering images past their frames go
@@ -3107,11 +3109,16 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             atomic_fetch_add_explicit(&g_new_ns, dt_new, memory_order_relaxed);
             atomic_fetch_add_explicit(&g_new_n, 1, memory_order_relaxed);
             if (dt_new >= 30000000ull) {
-                VLOG("slow new-image (f%llu): %.1f ms (prune %.1f, create %.1f, up_begin %.1f, first_use %.1f [prot %.1f, up_mt %.1f], up_end %.1f) serial %llu %ux%u lv%u fmt %#x %.1f KiB mode %d",
+                uint64_t tn_mu1 = 0, tn_hold1 = 0, tn_busy1 = 0, tn_mp1 = 0;
+                nvn_dirty_prot_tls_read(&tn_mu1, &tn_hold1, &tn_busy1, &tn_mp1);
+                VLOG("slow new-image (f%llu): %.1f ms (prune %.1f, create %.1f, up_begin %.1f, first_use %.1f [prot %.1f [mu %.1f, hold %.1f, busy %.1f, mp %.1f], up_mt %.1f], up_end %.1f) serial %llu %ux%u lv%u fmt %#x %.1f KiB mode %d",
                      (unsigned long long)vka_frame(), dt_new / 1e6,
                      (tn_prune - t_new) / 1e6, (tn_create - tn_prune) / 1e6,
                      tn_up_beg / 1e6, tn_first / 1e6,
-                     (t_prot_ns - tn_prot0) / 1e6, (t_up_mt_ns - tn_mt0) / 1e6,
+                     (t_prot_ns - tn_prot0) / 1e6,
+                     (tn_mu1 - tn_mu0) / 1e6, (tn_hold1 - tn_hold0) / 1e6,
+                     (tn_busy1 - tn_busy0) / 1e6, (tn_mp1 - tn_mp0) / 1e6,
+                     (t_up_mt_ns - tn_mt0) / 1e6,
                      tn_up_end / 1e6,
                      (unsigned long long)t->serial, t->d.width, t->d.height, t->d.levels ? t->d.levels : 1,
                      t->d.format, t->L.size / 1024.0, mode);
@@ -3166,9 +3173,8 @@ void vka_tex_drop_pool(const void *pool) {
 }
 
 static _Thread_local int t_view_strict;   // set by id_view's class reinterpretation: a format outside the image's list gives NULL (after it is learned) instead of the image's own format, whose class the shader does not read
-VkImageView vka_view(vka_img *im, VkFormat fmt, VkImageViewType type, VkImageAspectFlags asp, uint32_t level, uint32_t nlevels, uint32_t layer, uint32_t nlayers, const VkComponentMapping *swz) {
+static VkImageView vka_view_locked(vka_img *im, VkFormat fmt, VkImageViewType type, VkImageAspectFlags asp, uint32_t level, uint32_t nlevels, uint32_t layer, uint32_t nlayers, const VkComponentMapping *swz) {
     VkComponentMapping id = {0}; if (!swz) swz = &id;
-    pthread_mutex_lock(&g_tmu);
     int listed = img_lists(im, fmt) || fmt == raw_unorm_twin(im->f.vk);
     if (!listed) {   // a format outside the image's format list (img_create): its own format instead; the pair is learned for the images made from now on (Learned view formats)
         int learned = 0;   // (only uncompressed colour formats of one texel size: vl_learn checks the pair)
@@ -3180,14 +3186,14 @@ VkImageView vka_view(vka_img *im, VkFormat fmt, VkImageViewType type, VkImageAsp
             if (k == ns && ns < 32) { seen[ns].a = im->f.vk; seen[ns++].b = fmt;
                 VRED("image VkFormat %d (NVN %#x, %ux%u) asked for a view as VkFormat %d, which its format list does not have: viewed in its own format%s", im->f.vk, im->d.format, im->w, im->h, fmt,
                      VKA_ENV("DM_VK_VIEW_LEARN", 1) ? " (an image made before the pair was learned, or the table is full)" : " (DM_VK_VIEW_LEARN=0)"); } }
-        if (t_view_strict) { pthread_mutex_unlock(&g_tmu); return VK_NULL_HANDLE; }
+        if (t_view_strict) return VK_NULL_HANDLE;
         fmt = im->f.vk;
     }
     // Moved to the front when found: an image shared by many textures (one storage, many views) has a long list, and the draws ask for the same few views again and again
     for (view_ent **pv = &VIEWS(im), *v; (v = *pv); pv = &v->next)
         if (v->f == fmt && v->t == type && v->asp == asp && v->l0 == level && v->nl == nlevels && v->a0 == layer && v->na == nlayers && !memcmp(&v->swz, swz, sizeof *swz)) {
             if (pv != &VIEWS(im)) { *pv = v->next; v->next = VIEWS(im); VIEWS(im) = v; }
-            pthread_mutex_unlock(&g_tmu); return v->v; }
+            return v->v; }
     // A view in a format without storage use (an sRGB twin, or the image's own format when its storage use comes through a listed format: EXTENDED_USAGE, img_create)
     // leaves storage out; a view in another format that has it (R32_UINT over RGB9E5, R11G11B10 or RGBA8, bound as a shader image) keeps it (vka_fmtlist.h vkfl_view_usage)
     _Static_assert(VKFL_USAGE_STORAGE == VK_IMAGE_USAGE_STORAGE_BIT && VKFL_FEAT_STORAGE_IMAGE == VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, "vka_fmtlist.h usage bits");
@@ -3196,8 +3202,46 @@ VkImageView vka_view(vka_img *im, VkFormat fmt, VkImageViewType type, VkImageAsp
     VkImageView view = VK_NULL_HANDLE; VkResult r = vk.vkCreateImageView(V.dev, &ci, NULL, &view);
     if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("image view of serial %llu format %d type %d levels %u+%u layers %u+%u: %d", (unsigned long long)im->serial, fmt, type, level, nlevels, layer, nlayers, r); }
     else { view_ent *v = malloc(sizeof *v); *v = (view_ent){VIEWS(im), view, fmt, type, asp, level, nlevels, layer, nlayers, *swz}; VIEWS(im) = v; }
+    return view;
+}
+VkImageView vka_view(vka_img *im, VkFormat fmt, VkImageViewType type, VkImageAspectFlags asp, uint32_t level, uint32_t nlevels, uint32_t layer, uint32_t nlayers, const VkComponentMapping *swz) {
+    pthread_mutex_lock(&g_tmu);
+    VkImageView view = vka_view_locked(im, fmt, type, asp, level, nlevels, layer, nlayers, swz);
     pthread_mutex_unlock(&g_tmu);
     return view;
+}
+vka_img *vka_tex_rt_attach(const tex_t *t, const view_t *vw, int has_vw, int is_depth, uint32_t req_samples, VkFormat col_fmt,
+                           VkImageView *out_view, uint32_t *out_lv, uint32_t *out_l0, uint32_t *out_nl) {
+    if (!t || !t->serial || !vka_ok()) return NULL;
+    pthread_mutex_lock(&g_tmu);
+    smap_ent *e = map_get(t->serial);
+    vka_img *im = e ? e->im : NULL;
+    if (!im || !im->inited || im->m.z || im->cpu_lazy) { pthread_mutex_unlock(&g_tmu); return NULL; }
+    uint64_t vep = !im->is_video && im->mem ? dm_codec_video_epoch() : 0;
+    if (vep && im->vep != vep) { pthread_mutex_unlock(&g_tmu); return NULL; }
+    if (is_depth) {
+        if (im->f.kind < 3 || !(im->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) { pthread_mutex_unlock(&g_tmu); return NULL; }
+    } else {
+        if (!(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) { pthread_mutex_unlock(&g_tmu); return NULL; }
+    }
+    if (req_samples && im->samples != req_samples) { pthread_mutex_unlock(&g_tmu); return NULL; }
+    VkFormat vf = is_depth ? im->f.vk : col_fmt;
+    if (!im->fl.any && !img_lists(im, vf)) { pthread_mutex_unlock(&g_tmu); return NULL; }
+    uint32_t lv = has_vw && vw->set_levels ? vw->base_level : 0;
+    uint32_t l0 = has_vw && vw->set_layers ? vw->min_layer : 0;
+    if (!vka_img_lv(im, &lv)) { pthread_mutex_unlock(&g_tmu); return NULL; }
+    uint32_t all = vka_img_slices(im, lv);
+    uint32_t rem = l0 < all ? all - l0 : 0;
+    uint32_t nl = has_vw && vw->set_layers && vw->nlayers ? (vw->nlayers < rem ? vw->nlayers : rem) : rem;
+    if (lv >= im->levels || !nl) { pthread_mutex_unlock(&g_tmu); return NULL; }
+    VkImageView v = vka_view_locked(im, vf, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D,
+                                    is_depth ? im->aspect : VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, l0, nl, NULL);
+    if (!v) { pthread_mutex_unlock(&g_tmu); return NULL; }
+    im->last_frame = vka_frame();
+    im->last_fence = vka_fence_last();
+    pthread_mutex_unlock(&g_tmu);
+    *out_view = v; *out_lv = lv; *out_l0 = l0; *out_nl = nl;
+    return im;
 }
 
 // Guest storage → image: every level and layer deswizzled (block-linear) or copied by rows (LINEAR, pitch d.stride) into scratch memory, then one copy per piece
@@ -6127,6 +6171,8 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     uint64_t cur_fr = vka_frame();
     int rows = VKA_ENV("DM_VK_ROWS", 1);   // read once per scan, not per texture
     uint64_t tp_prot0 = t_prot_ns, tp_mt0 = t_up_mt_ns, tp_up_ns = 0, tp_hot_ns = 0, tp_cmp_ns = 0;
+    uint64_t tp_mu0 = 0, tp_hold0 = 0, tp_busy0 = 0, tp_mp0 = 0;
+    nvn_dirty_prot_tls_read(&tp_mu0, &tp_hold0, &tp_busy0, &tp_mp0);
     uint64_t prev_dr_now = dr_seen.now;
     int tp_nreup = 0, tp_nlazy = 0, tp_hot_only = 0, tp_ndrm = 0;
     if (full_scan || g_wbf_wait || g_hot_n > 0) {
@@ -6399,9 +6445,14 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     }
     uint64_t pt5 = now_ns(); g_prep_ns[4] += pt5 - pt4;
     if (pt5 - pt4 >= 30000000ull) {
-        VLOG("slow tex-prepare (f%llu): %.1f ms (prot %.1f, up %.1f [up_mt %.1f], hot %.1f, cmp %.1f; reup %d, lazy_def %d, hot_n %d, hot_only %d, ndrm %d, full %d)",
+        uint64_t tp_mu1 = 0, tp_hold1 = 0, tp_busy1 = 0, tp_mp1 = 0;
+        nvn_dirty_prot_tls_read(&tp_mu1, &tp_hold1, &tp_busy1, &tp_mp1);
+        VLOG("slow tex-prepare (f%llu): %.1f ms (prot %.1f [mu %.1f, hold %.1f, busy %.1f, mp %.1f], up %.1f [up_mt %.1f], hot %.1f, cmp %.1f; reup %d, lazy_def %d, hot_n %d, hot_only %d, ndrm %d, full %d)",
              (unsigned long long)cur_fr, (pt5 - pt4) / 1e6,
-             (t_prot_ns - tp_prot0) / 1e6, tp_up_ns / 1e6, (t_up_mt_ns - tp_mt0) / 1e6,
+             (t_prot_ns - tp_prot0) / 1e6,
+             (tp_mu1 - tp_mu0) / 1e6, (tp_hold1 - tp_hold0) / 1e6,
+             (tp_busy1 - tp_busy0) / 1e6, (tp_mp1 - tp_mp0) / 1e6,
+             tp_up_ns / 1e6, (t_up_mt_ns - tp_mt0) / 1e6,
              tp_hot_ns / 1e6, tp_cmp_ns / 1e6,
              tp_nreup, tp_nlazy, g_hot_n, tp_hot_only, tp_ndrm, full_scan);
     }

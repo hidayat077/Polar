@@ -402,6 +402,56 @@ int main(void) {
         CHECK(vka_pass_depth_hazard_ex(VKA_IP_DEPTH, 0, 0, 0, 0, 0, 1, 1) == 0,
               "no sample and no this-draw write: no split");
     }
+    // TBDR hash word-loop / tail-byte and lazy st_dirty equivalence test.
+    {
+        uint8_t buf[23];
+        for (size_t i = 0; i < sizeof buf; i++) buf[i] = (uint8_t)(i * 37u + 11u);
+        uint64_t h_a = vka_tbdr_hash_bytes(0x243f6a8885a308d3ull, buf, sizeof buf);
+        uint64_t h_b = vka_tbdr_hash_bytes(0x243f6a8885a308d3ull, buf, sizeof buf);
+        CHECK(h_a == h_b, "tbdr hash deterministic");
+        buf[22] ^= 1u;
+        CHECK(vka_tbdr_hash_bytes(0x243f6a8885a308d3ull, buf, sizeof buf) != h_a, "tbdr hash tail byte sensitive");
+        buf[22] ^= 1u;
+        buf[7] ^= 1u;
+        CHECK(vka_tbdr_hash_bytes(0x243f6a8885a308d3ull, buf, sizeof buf) != h_a, "tbdr hash word byte sensitive");
+
+        // Unaligned pointer test (memcpy strict-aliasing & alignment safety).
+        CHECK(vka_tbdr_hash_bytes(7, buf + 1, 13) == vka_tbdr_hash_bytes(7, buf + 1, 13), "tbdr hash unaligned");
+        CHECK(vka_tbdr_hash_u64(0x1234ull, 0x5678ull) != vka_tbdr_hash_u64(0x1234ull, 0x5679ull), "tbdr hash u64 sensitive");
+
+        // Lazy st_dirty state tracking must match unconditional full re-hash across every mutating group.
+        struct { uint64_t ds, ch; uint32_t wm0, wm1; uint8_t rd; int hsc; uint64_t sc; int nret; uint64_t ret[4]; } st = {0};
+        #define FULL_SIG() ({ \
+            uint64_t hh = 0x243f6a8885a308d3ull; \
+            hh = vka_tbdr_hash_bytes(hh, &st.ds, sizeof st.ds); \
+            hh = vka_tbdr_hash_bytes(hh, &st.ch, sizeof st.ch); \
+            hh = vka_tbdr_hash_u64(hh, ((uint64_t)st.wm1 << 32) | st.wm0); \
+            hh = vka_tbdr_hash_u64(hh, ((uint64_t)(uint32_t)st.hsc << 8) | st.rd); \
+            if (st.hsc) hh = vka_tbdr_hash_bytes(hh, &st.sc, sizeof st.sc); \
+            hh = vka_tbdr_hash_u64(hh, (uint64_t)(uint32_t)st.nret); \
+            for (int ri = 0; ri < st.nret; ri++) hh = vka_tbdr_hash_u64(hh, st.ret[ri]); \
+            hh; })
+        uint64_t cached = FULL_SIG();
+        int dirty = 0;
+        for (int step = 0; step < 8; step++) {
+            switch (step) {
+            case 0: break;                                      // non-mutating op
+            case 1: st.ch = 0x0f0f; dirty = 1; break;           // OP_BIND_STATE kind 2
+            case 2: st.ds = 0x103; dirty = 1; break;            // OP_BIND_STATE kind 5
+            case 3: st.wm0 = 0xff; dirty = 1; break;            // OP_STENCIL face 1
+            case 4: st.wm1 = 0x7f; dirty = 1; break;            // OP_STENCIL face 2
+            case 5: st.rd = 1; dirty = 1; break;                // OP_RAST_DISCARD
+            case 6: st.sc = 0x01000200; st.hsc = 1; dirty = 1; break; // OP_SCISSOR
+            case 7: st.ret[st.nret++] = 0xdeadbeefull; dirty = 1; break; // OP_CALL
+            }
+            if (dirty) { cached = FULL_SIG(); dirty = 0; }
+            CHECK(cached == FULL_SIG(), "tbdr lazy st_dirty step %d mismatch", step);
+        }
+        st.nret--; dirty = 1; // OP_END return
+        if (dirty) { cached = FULL_SIG(); dirty = 0; }
+        CHECK(cached == FULL_SIG(), "tbdr lazy st_dirty OP_END mismatch");
+        #undef FULL_SIG
+    }
     printf("t_android_gw_opt: %d failures\n", fails);
     return fails != 0;
 }

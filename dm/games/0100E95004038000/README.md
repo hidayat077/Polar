@@ -74,10 +74,19 @@ v27.0.0-R3 (`a0b2a995`):
   `0.5/frame`). Raising `DM_VK_TEX_UNCHANGED_MAX_KB` to `1024` added
   +300–500 MiB RAM and hit a `201.2 ms` on-CPU spike at f3076, so the default
   `128 KiB` cap is kept.
+- **Batch 3 Run 1** (`fe1db071`, `game.tsv` defaults, `DM_VK_TEX_LAZY_IDLE=0`):
+  visually clean; `re-uploads` `9,708` at f2700, GPU max `40.9 ms`,
+  `3` `slow tex-prepare` lines.
+- **Batch 3 Run 2** (`fe1db071`, `DM_VK_TEX_LAZY_IDLE=1`): visually clean
+  (also verified visually clean on South Park for 4,800 frames); re-uploads
+  dropped **-92%** vs Run 1 (`9,708 -> 816` at f2700; **-95%** vs Batch 2),
+  `track` stayed flat at `0.16–0.22 ms/frame` through f3001, GPU max dropped
+  `40.9 -> 26.4–30.2 ms`, and `slow tex-prepare` dropped `3 -> 0`.
 
 The profile sets `low_ram_place_part_mb 256` (leaving the 64 MiB default
 granule: 16/32 MiB caused 29–117 ms segment joins in XC2 while 64 MiB had
 0 joins and 0 whole-pool freezes) and
-`game_env DM_VK_RP_BAR_NARROW=2 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64`
-to match the verified Test A configuration. `game.py header` and the
-repository's profile and docs tests pass.
+`game_env DM_VK_RP_BAR_NARROW=2 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64 DM_VK_TEX_LAZY_IDLE=1`
+to match the verified Batch 3 Run 2 configuration (`DM_VK_TEX_LAZY_IDLE` stays
+global default `0`). `game.py header` and the repository's profile and docs
+tests pass.

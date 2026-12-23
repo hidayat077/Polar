@@ -633,7 +633,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
         vk.vkBindBufferMemory(V.dev, s.buf, s.mem, 0);
     }
     p1 = mono_ns(); g_ph[0] += p1 - p0;
-    nvn_dirty_hold((const void *)lo, n);   // (see the note above prot_known; released after swap_end)
+    int htok = nvn_dirty_hold((const void *)lo, n);   // (see the note above prot_known; released after swap_end)
     prun pr[MAXRUN]; int npr = prot_runs(lo, hi, pr, MAXRUN), exact = prot_known(pr, &npr, lo, hi);
     p2 = mono_ns(); g_ph[1] += p2 - p1; p1 = p2;
     void *p = NULL, *q_placed = NULL; int ok = 0, replaced = 0;   // (q_placed: where the driver says it mapped, for the log: p is the plain map taken down before it)
@@ -671,7 +671,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
     else prot_apply(pr, npr);   // the placed map is read-write: the protections the range had
     swap_end_ok(ok && exact);   // (marked if it failed, a call failed, the runs were not all known or a snapshot was read meanwhile)
     swap_end();
-    nvn_dirty_unhold();
+    nvn_dirty_unhold(htok);
     if (ok && pf) prefault_line();
     if (replaced) fb_placed(lo, hi);   // (a file-backed piece under it: its pages were replaced with its bytes; its file range is punched)
     p5 = mono_ns();
@@ -1709,10 +1709,10 @@ static int join(int k0, int k1, seglist *l) {
     if (vk.vkMapMemory(V.dev, s.mem, 0, VK_WHOLE_SIZE, 0, &p) || !p) { VRED("joining pool memory %#lx+%#zx: vkMapMemory failed", (unsigned long)lo, n); vk.vkDestroyBuffer(V.dev, s.buf, NULL); vk.vkFreeMemory(V.dev, s.mem, NULL); return 0; }
     seg_t *old = malloc((size_t)cnt * sizeof *old); if (!old) { vk.vkUnmapMemory(V.dev, s.mem); vk.vkDestroyBuffer(V.dev, s.buf, NULL); vk.vkFreeMemory(V.dev, s.mem, NULL); return 0; }
     memcpy(old, &g_sg[k0], (size_t)cnt * sizeof *old);
-    nvn_dirty_hold((const void *)lo, n);   // (as place: no protection of the tracker's in the range until the swap ends)
+    int htok = nvn_dirty_hold((const void *)lo, n);   // (as place: no protection of the tracker's in the range until the swap ends)
     prun pr[MAXRUN]; int npr = prot_runs(lo, hi, pr, MAXRUN);
     if (!prot_known(pr, &npr, lo, hi)) {   // every page is placed memory, so every run is mapped: runs not known are not copied blind (a page with no access would fault here)
-        nvn_dirty_unhold(); free(old); vk.vkUnmapMemory(V.dev, s.mem); vk.vkDestroyBuffer(V.dev, s.buf, NULL); vk.vkFreeMemory(V.dev, s.mem, NULL);
+        nvn_dirty_unhold(htok); free(old); vk.vkUnmapMemory(V.dev, s.mem); vk.vkDestroyBuffer(V.dev, s.buf, NULL); vk.vkFreeMemory(V.dev, s.mem, NULL);
         VRED("joining pool memory %#lx+%#zx: its protections could not be read: its %d parts stay apart", (unsigned long)lo, n, cnt); return 0;
     }
     // Out of the table first: a lookup meanwhile misses (and a CPU access waits in the swap's fault hook) rather than taking a buffer about to be freed
@@ -1744,7 +1744,7 @@ static int join(int k0, int k1, seglist *l) {
     prot_apply(pr, npr);
     swap_end_ok(0);   // (the read-only pass over pages with no access is not in a snapshot: marked)
     swap_end();
-    nvn_dirty_unhold();
+    nvn_dirty_unhold(htok);
     prefault_line();
     join_finish(&s, old, cnt, l);
     return 1;
@@ -1787,10 +1787,10 @@ static int join_alias(int k0, int k1, seglist *l) {
     seg_t s = {lo, hi, .mem = ex.mem, .buf = ex.buf, .refs = 1, .fd_alias = 1};
     seg_t *old = malloc((size_t)cnt * sizeof *old); if (!old) { vka_fd_destroy(&vk, V.dev, &ex); return 0; }
     memcpy(old, &g_sg[k0], (size_t)cnt * sizeof *old);
-    nvn_dirty_hold((const void *)lo, n);
+    int htok = nvn_dirty_hold((const void *)lo, n);
     prun pr[MAXRUN]; int npr = prot_runs(lo, hi, pr, MAXRUN);
     if (!prot_known(pr, &npr, lo, hi)) {
-        nvn_dirty_unhold(); free(old); vka_fd_destroy(&vk, V.dev, &ex);
+        nvn_dirty_unhold(htok); free(old); vka_fd_destroy(&vk, V.dev, &ex);
         VRED("joining pool memory %#lx+%#zx (exported alias): its protections could not be read: its %d parts stay apart", (unsigned long)lo, n, cnt); return 0;
     }
     pthread_rwlock_wrlock(&g_rw);
@@ -1810,7 +1810,7 @@ static int join_alias(int k0, int k1, seglist *l) {
     prot_apply(pr, npr);
     swap_end_ok(0);
     swap_end();
-    nvn_dirty_unhold();
+    nvn_dirty_unhold(htok);
     prefault_line();
     join_finish(&s, old, cnt, l);
     return 1;
@@ -2062,7 +2062,7 @@ static int compact(uintptr_t lo, uintptr_t hi) {
     // down and a placed map is not what the alias is (on a driver without placed maps it lands elsewhere and the host stops). The maps thread never picks one
     if (g_sg[k].fd_alias) return 0;
     VkDeviceMemory mem = g_sg[k].mem; size_t n = hi - lo;
-    nvn_dirty_hold((const void *)lo, n);   // (as place: no protection of the tracker's in the range until the swap ends)
+    int htok = nvn_dirty_hold((const void *)lo, n);   // (as place: no protection of the tracker's in the range until the swap ends)
     prun pr[MAXRUN]; int npr = prot_runs(lo, hi, pr, MAXRUN), exact = prot_known(pr, &npr, lo, hi);
     swap_begin(lo, hi);
     unmap_placed(mem);   // (the bytes stay in the memory: nothing to copy, and a write before this is not lost)
@@ -2081,7 +2081,7 @@ static int compact(uintptr_t lo, uintptr_t hi) {
     prot_apply(pr, npr);
     swap_end_ok(exact);
     swap_end();
-    nvn_dirty_unhold();
+    nvn_dirty_unhold(htok);
     return 1;
 }
 // The largest groups of maps outside the guest block (vka_mapbudget.h vkmb_hist), from DM_VK_MAPS_HIST percent of vm.max_map_count (40, the share where the dirty
@@ -2357,7 +2357,7 @@ void dm_gfx_pool_fileback(const void *mem, uint64_t size, int kind) {   // hle_n
         else if (g_fb_fd >= 0) { g_fbs.fails++; static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("file-backed pools: pool %#lx+%#llx (%s): the file did not grow (%s): stays anonymous memory", (unsigned long)lo, (unsigned long long)size, what, strerror((int)-off)); }
         return;
     }
-    nvn_dirty_hold(mem, size);   // (as place: the tracker's protections must not change under the swap)
+    int htok = nvn_dirty_hold(mem, size);   // (as place: the tracker's protections must not change under the swap)
     prun pr[MAXRUN]; vkfb_run rr[MAXRUN]; int npr, nrr, r = -EFAULT, lost = 0; uint64_t copied = 0;
     int known = fb_runs(lo, hi, pr, &npr, rr, &nrr), exact = known;
     if (known) {
@@ -2370,7 +2370,7 @@ void dm_gfx_pool_fileback(const void *mem, uint64_t size, int kind) {   // hle_n
         swap_end_ok(exact && !lost);
         swap_end();
     }
-    nvn_dirty_unhold();
+    nvn_dirty_unhold(htok);
     pthread_mutex_unlock(&g_pl);
     char st[400];
     pthread_mutex_lock(&g_fbmu);

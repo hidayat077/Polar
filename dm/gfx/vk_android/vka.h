@@ -393,6 +393,11 @@ static inline int vka_img_lv(const vka_img *im, uint32_t *lv) { if (!vksoft_lv(i
 // The layers a render target view of level lv can name: a 3D texture's slices at that level (drawn into through 2D / 2D-array views, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT), else the array layers
 static inline uint32_t vka_img_slices(const vka_img *im, uint32_t lv) { return im->d.target == NVN_TEXTURE_TARGET_3D ? (im->depth >> lv ? im->depth >> lv : 1) : im->layers; }
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb);   // the texture's image, made (and filled from guest memory, or cleared) on first use in cb; NULL = no image
+// Single-lock fast path for render-pass attachments (rp_begin_impl): looks up im by t->serial, verifies attachment preconditions
+// (inited, !m.z, !cpu_lazy, !stale video epoch, usage/kind/samples/format list, valid level/slices), stamps last_frame/last_fence,
+// and fetches/creates the attachment VkImageView under one g_tmu acquisition. Returns NULL to fall back to the full slow path.
+vka_img *vka_tex_rt_attach(const tex_t *t, const view_t *vw, int has_vw, int is_depth, uint32_t req_samples, VkFormat col_fmt,
+                           VkImageView *out_view, uint32_t *out_lv, uint32_t *out_l0, uint32_t *out_nl);
 void vka_tex_why(const char *why);   // (diagnostic) names the operation in the buffer-texture refusal line ("texture buffers are not images yet")
 uint64_t vka_tex_mem(int *n, uint64_t *gpu_written);   // bytes of image memory now: n images, of which gpu_written bytes the GPU wrote (the rest copies pool storage)
 void vka_tex_alias_stats(char *b, size_t n);        // image bytes by content (cleared, filled once, tracked) and how many of them could live on their pool storage

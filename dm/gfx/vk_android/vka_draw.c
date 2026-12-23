@@ -86,7 +86,8 @@ void vka_rp_tbdr_stats(char *b, size_t n, double frames) {
     snprintf(b, n, "TBDR load/store opts per frame: load_clear %.1f, load_dont_care %.1f, store_dont_care %.1f, ds_store_none %.1f, color_store_none %.1f"
              "; pass_cpu: rp_begin %.2f ms (tbdr_scan %.2f ms, %.0f ops/scan, %.1f scans, hit %.1f, placed %.1f), rp_end %.2f ms",
              dc / frames, dl / frames, ds / frames, dn / frames, dcn / frames,
-             dpb_ns / (1e6 * frames), dts_ns / (1e6 * frames), ops_per_scan, dscans / frames, dhits / frames, dplaced / frames, dpe_ns / (1e6 * frames));
+             dpb_ns / (1e6 * frames), dts_ns / (1e6 * frames), ops_per_scan, dscans / frames, dhits / frames,
+             (dplaced > dscans ? dscans : dplaced) / frames, dpe_ns / (1e6 * frames));
 }
 static int g_sb_peek_on = -1, g_ub_peek_on = -1, g_tex_peek_on = -1;
 static uint64_t g_ub_gen, g_sub_id;
@@ -1144,10 +1145,15 @@ static int rp_area_fits(const p_scissor *sc, int has_sc, const vka_dstate *d, co
     if (rt && has_rt) { if (g_miss_n && rt_same(rt, 1, &g_miss_rt, 1)) g_miss_n++; else { g_miss_rt = *rt; g_miss_n = 1; } }
     return 0;
 }
-// Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
-static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
+// Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged.
+// same_rt_known: 0 = unknown, 1 = caller verified rt_same(rt, &R.rt), -1 = caller verified different.
+static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d, int same_rt_known) {
     vka_clear_flush(g_cb);   // DM_VK_CLEAR_BAR_COALESCE: a pass never opens over a deferred clear (also when the pass stays open, above the early return)
-    if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; g_rpe_setrt++; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
+    if (R.on) {
+        int sr = same_rt_known > 0 ? 1 : (same_rt_known < 0 ? 0 : rt_same(rt, has_rt, &R.rt, R.has_rt));
+        if (!g_pass_keep || (sr && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1;
+        g_rpe_setrt++; vka_rp_end();
+    }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
     if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();                             // clears of other targets: done before
     vka_clear_flush(g_cb);   // DM_VK_CLEAR_BAR_COALESCE: clears pc_flush just emitted (deferred) are barriered here, before the pass begins (second flush; the one at the top covers pendings from before this call — both are one load when idle)
     VkRenderingAttachmentInfo ca[8], da = {0}, sa; uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 0;
@@ -1160,27 +1166,34 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         ca[i] = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
         R.cf[i] = VK_FORMAT_UNDEFINED;
         const tex_t *t = rt->color[i]; if (!t) continue;
-        vka_tex_why("a colour render target"); vka_img *im = vka_tex_get(t, g_cb); vka_fmt f;
-        if (!im || !vka_fmt_of(rt->has_cview[i] && rt->cview[i].set_format ? rt->cview[i].format : t->d.format, &f)) continue;
-        if (!(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || f.kind >= 3) {
-            uint32_t bw, bh, bnl; vka_img *sh = NULL; VkImageView bv = f.kind < 3 ? bcrt_attach(rt, i, im, &f, &bw, &bh, &bnl, &sh) : VK_NULL_HANDLE;
-            if (bv) {   // a block-compressed texture drawn into through an uncompressed view: its shadow (bcrt_attach)
-                ca[i].imageView = bv; R.cf[i] = f.view; R.ckind[i] = f.kind; samples = 1; fb_im[nfb] = sh; fb_lv[nfb] = 0; fb_slot[nfb++] = (uint8_t)i; s_im[i] = sh; s_lv[i] = 0; s_nl[i] = bnl;
-                R.cnl[i] = bnl; R.cext[i] = (VkExtent2D){bw, bh};
-                if (bw < w) w = bw; if (bh < h) h = bh; if (bnl < layers) layers = bnl;
-                rt_peek("compressed colour", i, t, im, R.bc[R.nbc - 1].lv, R.bc[R.nbc - 1].l0, bnl);
-                continue;
-            }
-            VRED_ONCE("colour target %d (format %#x) cannot be a Vulkan colour attachment: not drawn into", i, t->d.format); rt_peek("refused colour", i, t, im, 0, 0, 0); continue; }
-        if (im->depth > 1 && !(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) continue;   // its slices are drawn into through 2D-array views (img_create)
-        uint32_t lv, l0, nl; rt_range(im, &rt->cview[i], rt->has_cview[i], &lv, &l0, &nl);
-        if (lv >= im->levels || !nl) continue;
-        if (samples && im->samples != samples) { VRED_ONCE("colour targets of different sample counts"); continue; }
-        vka_tex_own(im, g_cb);   // (a zero-shared image gets memory of its own before it is drawn into: no pass is open here)
-        if (im->cpu_lazy) vka_tex_wake_cpu_lazy(im, g_cb);   // DM_VK_TEX_LAZY_IDLE: wake before LOAD_OP_LOAD renders over it
-        vka_tex_ensure_fmt(im, g_cb, f.view);   // fallback to mutable if UBWC image lacked this view format (outside render pass)
-        VkImageView v = vka_view(im, f.view, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, l0, nl, NULL);
-        if (!v) continue;
+        vka_fmt f;
+        int f_ok = vka_fmt_of(rt->has_cview[i] && rt->cview[i].set_format ? rt->cview[i].format : t->d.format, &f);
+        uint32_t lv = 0, l0 = 0, nl = 0;
+        VkImageView v = VK_NULL_HANDLE;
+        vka_img *im = (f_ok && f.kind < 3) ? vka_tex_rt_attach(t, &rt->cview[i], rt->has_cview[i], 0, samples, f.view, &v, &lv, &l0, &nl) : NULL;
+        if (!im) {
+            vka_tex_why("a colour render target"); im = vka_tex_get(t, g_cb);
+            if (!im || !f_ok) continue;
+            if (!(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || f.kind >= 3) {
+                uint32_t bw, bh, bnl; vka_img *sh = NULL; VkImageView bv = f.kind < 3 ? bcrt_attach(rt, i, im, &f, &bw, &bh, &bnl, &sh) : VK_NULL_HANDLE;
+                if (bv) {   // a block-compressed texture drawn into through an uncompressed view: its shadow (bcrt_attach)
+                    ca[i].imageView = bv; R.cf[i] = f.view; R.ckind[i] = f.kind; samples = 1; fb_im[nfb] = sh; fb_lv[nfb] = 0; fb_slot[nfb++] = (uint8_t)i; s_im[i] = sh; s_lv[i] = 0; s_nl[i] = bnl;
+                    R.cnl[i] = bnl; R.cext[i] = (VkExtent2D){bw, bh};
+                    if (bw < w) w = bw; if (bh < h) h = bh; if (bnl < layers) layers = bnl;
+                    rt_peek("compressed colour", i, t, im, R.bc[R.nbc - 1].lv, R.bc[R.nbc - 1].l0, bnl);
+                    continue;
+                }
+                VRED_ONCE("colour target %d (format %#x) cannot be a Vulkan colour attachment: not drawn into", i, t->d.format); rt_peek("refused colour", i, t, im, 0, 0, 0); continue; }
+            if (im->depth > 1 && !(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) continue;   // its slices are drawn into through 2D-array views (img_create)
+            rt_range(im, &rt->cview[i], rt->has_cview[i], &lv, &l0, &nl);
+            if (lv >= im->levels || !nl) continue;
+            if (samples && im->samples != samples) { VRED_ONCE("colour targets of different sample counts"); continue; }
+            vka_tex_own(im, g_cb);   // (a zero-shared image gets memory of its own before it is drawn into: no pass is open here)
+            if (im->cpu_lazy) vka_tex_wake_cpu_lazy(im, g_cb);   // DM_VK_TEX_LAZY_IDLE: wake before LOAD_OP_LOAD renders over it
+            vka_tex_ensure_fmt(im, g_cb, f.view);   // fallback to mutable if UBWC image lacked this view format (outside render pass)
+            v = vka_view(im, f.view, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, l0, nl, NULL);
+            if (!v) continue;
+        }
         ca[i].imageView = v; R.cf[i] = f.view; R.ckind[i] = f.kind; samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = (uint8_t)i; s_im[i] = im; s_lv[i] = lv; s_nl[i] = nl;
         R.cim[R.nci] = im; R.clv[R.nci] = lv; R.cl0[R.nci] = l0; R.cln[R.nci++] = nl;
         rt_peek("colour", i, t, im, lv, l0, nl);
@@ -1193,35 +1206,50 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     R.ncolor = (uint32_t)n;
     VkRenderingAttachmentInfo *dp = NULL, *sp = NULL;
     if (has_rt && rt->depth) {
-        vka_tex_why("a depth render target"); vka_img *im = vka_tex_get(rt->depth, g_cb);
-        if (im && im->f.kind >= 3 && (im->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
-            uint32_t lv, l0, nl; rt_range(im, &rt->dview, rt->has_dview, &lv, &l0, &nl);
+        uint32_t lv = 0, l0 = 0, nl = 0;
+        VkImageView v = VK_NULL_HANDLE;
+        vka_img *im = vka_tex_rt_attach(rt->depth, &rt->dview, rt->has_dview, 1, samples, VK_FORMAT_UNDEFINED, &v, &lv, &l0, &nl);
+        if (im) {
             uint32_t lw = im->w >> lv ? im->w >> lv : 1, lh = im->h >> lv ? im->h >> lv : 1;
-            int mixed_cand = samples == 1 && im->samples > 1 && lv < im->levels && nl;
-            if (!samples || im->samples == samples || mixed_cand) {
-                if (lv < im->levels && nl) { vka_tex_own(im, g_cb); if (im->cpu_lazy) vka_tex_wake_cpu_lazy(im, g_cb); }
-                VkImageView v = lv < im->levels && nl ? vka_view(im, im->f.vk, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, im->aspect, lv, 1, l0, nl, NULL) : VK_NULL_HANDLE;
-                int mixed_ok = v && (!mixed_cand || (V.mixed_samples && !vka_classic_rp()) || msrt_upgrade(rt, n, im->samples, lw, lh, nl, ca, s_im, s_lv, fb_im, fb_lv, nfb));
-                if (v && mixed_ok) {
-                    da = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-                    if (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) { dp = &da; R.df = im->f.vk; }
-                    if (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) { sp = &da; R.sf = im->f.vk; }
-                    samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = 8; s_im[8] = im; s_lv[8] = lv; s_nl[8] = nl;
-                    R.dnl = nl; R.dext = (VkExtent2D){lw, lh};
-                    rt_peek("depth", 0, rt->depth, im, lv, l0, nl);
-                    if (mixed_cand && !R.nms) {
-                        static _Atomic int mln; if (atomic_fetch_add(&mln, 1) < 4)
-                            VLOG("mixed-sample render pass: 1x colour with %ux depth (serial %llu, %ux%u)", im->samples, (unsigned long long)rt->depth->serial, lw, lh);
-                    }
-                    if (lw < w) w = lw; if (lh < h) h = lh; if (nl < layers) layers = nl;
-                    vka_img_written(im);
-                } else if (mixed_cand && !mixed_ok)
-                    VRED_ONCE("depth target (format %#x, VkFormat %d, target %d, %ux%u, samples %u vs pass %u, usage %#x) cannot be a Vulkan depth attachment: drawn without depth",
-                              rt->depth->d.format, im->f.vk, rt->depth->d.target, im->w, im->h, im->samples, samples, im->usage);
-            } else VRED_ONCE("depth target (format %#x, VkFormat %d, target %d, %ux%u, samples %u vs pass %u, usage %#x) cannot be a Vulkan depth attachment: drawn without depth",
-                             rt->depth->d.format, im->f.vk, rt->depth->d.target, im->w, im->h, im->samples, samples, im->usage);
-        } else if (im) VRED_ONCE("depth target (format %#x, VkFormat %d, target %d, %ux%u, samples %u vs pass %u, usage %#x) cannot be a Vulkan depth attachment: drawn without depth",
+            da = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+            if (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) { dp = &da; R.df = im->f.vk; }
+            if (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) { sp = &da; R.sf = im->f.vk; }
+            samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = 8; s_im[8] = im; s_lv[8] = lv; s_nl[8] = nl;
+            R.dnl = nl; R.dext = (VkExtent2D){lw, lh};
+            rt_peek("depth", 0, rt->depth, im, lv, l0, nl);
+            if (lw < w) w = lw; if (lh < h) h = lh; if (nl < layers) layers = nl;
+            vka_img_written(im);
+        } else {
+            vka_tex_why("a depth render target"); im = vka_tex_get(rt->depth, g_cb);
+            if (im && im->f.kind >= 3 && (im->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+                rt_range(im, &rt->dview, rt->has_dview, &lv, &l0, &nl);
+                uint32_t lw = im->w >> lv ? im->w >> lv : 1, lh = im->h >> lv ? im->h >> lv : 1;
+                int mixed_cand = samples == 1 && im->samples > 1 && lv < im->levels && nl;
+                if (!samples || im->samples == samples || mixed_cand) {
+                    if (lv < im->levels && nl) { vka_tex_own(im, g_cb); if (im->cpu_lazy) vka_tex_wake_cpu_lazy(im, g_cb); }
+                    v = lv < im->levels && nl ? vka_view(im, im->f.vk, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, im->aspect, lv, 1, l0, nl, NULL) : VK_NULL_HANDLE;
+                    int mixed_ok = v && (!mixed_cand || (V.mixed_samples && !vka_classic_rp()) || msrt_upgrade(rt, n, im->samples, lw, lh, nl, ca, s_im, s_lv, fb_im, fb_lv, nfb));
+                    if (v && mixed_ok) {
+                        da = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+                        if (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) { dp = &da; R.df = im->f.vk; }
+                        if (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) { sp = &da; R.sf = im->f.vk; }
+                        samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = 8; s_im[8] = im; s_lv[8] = lv; s_nl[8] = nl;
+                        R.dnl = nl; R.dext = (VkExtent2D){lw, lh};
+                        rt_peek("depth", 0, rt->depth, im, lv, l0, nl);
+                        if (mixed_cand && !R.nms) {
+                            static _Atomic int mln; if (atomic_fetch_add(&mln, 1) < 4)
+                                VLOG("mixed-sample render pass: 1x colour with %ux depth (serial %llu, %ux%u)", im->samples, (unsigned long long)rt->depth->serial, lw, lh);
+                        }
+                        if (lw < w) w = lw; if (lh < h) h = lh; if (nl < layers) layers = nl;
+                        vka_img_written(im);
+                    } else if (mixed_cand && !mixed_ok)
+                        VRED_ONCE("depth target (format %#x, VkFormat %d, target %d, %ux%u, samples %u vs pass %u, usage %#x) cannot be a Vulkan depth attachment: drawn without depth",
+                                  rt->depth->d.format, im->f.vk, rt->depth->d.target, im->w, im->h, im->samples, samples, im->usage);
+                } else VRED_ONCE("depth target (format %#x, VkFormat %d, target %d, %ux%u, samples %u vs pass %u, usage %#x) cannot be a Vulkan depth attachment: drawn without depth",
                                  rt->depth->d.format, im->f.vk, rt->depth->d.target, im->w, im->h, im->samples, samples, im->usage);
+            } else if (im) VRED_ONCE("depth target (format %#x, VkFormat %d, target %d, %ux%u, samples %u vs pass %u, usage %#x) cannot be a Vulkan depth attachment: drawn without depth",
+                                     rt->depth->d.format, im->f.vk, rt->depth->d.target, im->w, im->h, im->samples, samples, im->usage);
+        }
     }
     if (w == UINT32_MAX) {   // no attachment at all (rasterizer discard, or targets Vulkan cannot take): the viewport's size, for side effects
         if (!d->has_vp) { VRED_ONCE("a draw with no render target and no viewport: skipped"); return 0; }
@@ -1422,9 +1450,9 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     vka_cr_pass_begin();
     return 1;
 }
-static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
+static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d, int same_rt_known) {
     uint64_t t0 = now_ns();
-    int r = rp_begin_impl(rt, has_rt, sc, has_sc, d);
+    int r = rp_begin_impl(rt, has_rt, sc, has_sc, d, same_rt_known);
     g_rp_begin_ns += now_ns() - t0; g_rp_begin_n++;
     return r;
 }
@@ -4686,7 +4714,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         diag_snap_record(sh[1]->key, ind, 39u * 20u, 0, 0, 0, 1);
     }
     if (!(R.on && (!g_pass_keep || (same_rt && rp_area_fits(sc, has_sc, d, rt, has_rt))))) {   // the steady state of rp_begin, inline: the pass stays open
-        if (!rp_begin(rt, has_rt, sc, has_sc, d)) { g_skipped++; return; }
+        int srk = (R.on && (g_pass_keep || R.df || R.sf)) ? (same_rt ? 1 : -1) : 0;
+        if (!rp_begin(rt, has_rt, sc, has_sc, d, srk)) { g_skipped++; return; }
     }
     if (R.df || R.sf) {
         uint32_t m = ds_checked ? ds_mask : (((R.df && !R.dread) || (R.sf && !R.sread)) ? ds_sampled_mask(sh, d) : 0u);

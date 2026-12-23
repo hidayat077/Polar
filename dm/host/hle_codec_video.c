@@ -129,19 +129,20 @@ static void cv_img_free(vpx_image_t *im) { if (!im) return; free(im->user_priv);
 // faults once per page. A 2560x1440 picture took about 2,500 faults and 16-17 ms a frame on the releasing thread (Fire Emblem Fortune's Weave, Pad 3: 8.3 million faults in one
 // 110 s movie). With hold (frame-parallel dav1d's pictures) the pages are released (and stamped written) in one go first, as a host read into guest memory does
 #ifdef __ANDROID__
-__attribute__((weak)) void nvn_dirty_hold(const void *addr, size_t len);
-__attribute__((weak)) void nvn_dirty_unhold(void);
-#define CV_HOLD_PAGES(a, n) do { if (&nvn_dirty_hold) nvn_dirty_hold((a), (n)); } while (0)
-#define CV_UNHOLD_PAGES() do { if (&nvn_dirty_unhold) nvn_dirty_unhold(); } while (0)
+__attribute__((weak)) int nvn_dirty_hold(const void *addr, size_t len);
+__attribute__((weak)) void nvn_dirty_unhold(int token);
+#define CV_HOLD_PAGES(tok, a, n) do { (tok) = (&nvn_dirty_hold) ? nvn_dirty_hold((a), (n)) : -1; } while (0)
+#define CV_UNHOLD_PAGES(tok) do { if ((tok) >= 0 && &nvn_dirty_unhold) nvn_dirty_unhold(tok); } while (0)
 #else   // Mach-O has no undefined weak reference without -U (as MD_SWAP_RB): the Mac's replay tracks no pages this way
-#define CV_HOLD_PAGES(a, n) ((void)0)
-#define CV_UNHOLD_PAGES() ((void)0)
+#define CV_HOLD_PAGES(tok, a, n) ((tok) = -1)
+#define CV_UNHOLD_PAGES(tok) ((void)(tok))
 #endif
 static void pool_native_write(cv_pool *p, uint32_t i, const vpx_image_t *im, int hold) {
     if (!p->mem || (i + 1) * native_size(p->w, p->h) > p->size) return;
     uint8_t *dst = p->mem + i * native_size(p->w, p->h);
     uint32_t stride = native_stride(p->w);
-    if (hold) CV_HOLD_PAGES(dst, (size_t)stride * p->h);
+    int htok = -1;
+    if (hold) CV_HOLD_PAGES(htok, dst, (size_t)stride * p->h);
     if (im->user_priv && im->d_w == p->w && im->d_h == p->h) {   // converted already (rgba_early)
         if (stride == (uint32_t)p->w * 4) memcpy(dst, im->user_priv, (size_t)p->w * p->h * 4);
         else for (uint32_t y = 0; y < p->h; y++) memcpy(dst + (size_t)y * stride, (uint8_t *)im->user_priv + (size_t)y * p->w * 4, (size_t)p->w * 4);
@@ -149,12 +150,12 @@ static void pool_native_write(cv_pool *p, uint32_t i, const vpx_image_t *im, int
     else if (stride == (uint32_t)p->w * 4) { md_rgba(im, dst, p->w, p->h); }
     else {
         uint8_t *tmp = malloc((size_t)p->w * p->h * 4);
-        if (!tmp) return;
+        if (!tmp) { if (hold) CV_UNHOLD_PAGES(htok); return; }
         md_rgba(im, tmp, p->w, p->h);
         for (uint32_t y = 0; y < p->h; y++) memcpy(dst + (size_t)y * stride, tmp + (size_t)y * p->w * 4, (size_t)p->w * 4);
         free(tmp);
     }
-    if (hold) CV_UNHOLD_PAGES();
+    if (hold) CV_UNHOLD_PAGES(htok);
     atomic_fetch_add_explicit(&p->gen, 1, memory_order_release);
     atomic_fetch_add_explicit(&g_vpool_writes, 1, memory_order_release);
 }
