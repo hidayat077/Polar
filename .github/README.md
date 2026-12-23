@@ -22,7 +22,7 @@ It runs Switch and Switch 2 games on Android phones from your own console dumps.
 
 ## Games
 
-The [games table](../dm/games/README.md#games) lists every title the app knows and links to its note. Each note says what was tested and what is still open; check your game's note for known problems.
+Currently supported games:
 
 | Game | Version | Title ID |
 | --- | --- | --- |
