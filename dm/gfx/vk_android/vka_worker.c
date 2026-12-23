@@ -20,6 +20,7 @@
 #if defined(__ANDROID__)
 #include "vka.h"
 #include "vka_qsched.h"
+#include "vka_sub_coalesce.h"
 #include "../nvn/nvn_mtl.h"
 #include <stdlib.h>
 #include <string.h>
@@ -41,7 +42,7 @@ typedef struct {
     uint64_t serial, fence, frame; int origin_ll;   // J_SUB: the queue, its window origin, the fence reserved for it, the game's frame when it submitted; J_WAIT: the queue, the fence it waits for
     const uint8_t **h; int nh;                   // J_SUB: the command handles, in order
     qs_wsnap *ws; int nws;                       // J_SUB: what the syncs of its WAIT_SYNC records held when it was submitted
-    int w0done, w0kind; volatile uint32_t *w0word; uint32_t w0mode, w0value; uint64_t w0fence;   // J_SUB: its first wait, when no event signal comes before it (qs_sub.w0kind)
+    int w0done, w0kind, has_any_wait; volatile uint32_t *w0word; uint32_t w0mode, w0value; uint64_t w0fence;   // J_SUB: its first wait, when no event signal comes before it (qs_sub.w0kind); has_any_wait: any WAIT_EVENT/WAIT_SYNC in the lists (disables coalescing)
     uint64_t ticket; tex_t t; double period; int has_crop, crop[4];   // J_PRESENT
 } job_t;
 enum { NJOB = 256 };
@@ -143,6 +144,7 @@ static void aff_check(void) {
 }
 // ---------- Queue dependencies (vka_qsched.h), on the worker thread ----------
 uint64_t vka_rp_sub_commit_sig(uint64_t reserved, uint64_t signal);   // vka_exec.c
+void vka_rp_sub_merge_add(uint64_t prev_fence, uint64_t next_fence);   // vka_exec.c
 int vka_rp_exec_pk(const uint8_t *handle, uint64_t fence, qs_cont *out);
 int vka_rp_resume(const qs_cont *c, uint64_t fence, qs_cont *out);
 static qs g_qs;
@@ -379,18 +381,79 @@ static void *worker_main(void *arg) {
         if (qon) qs_step(have);
         if (!have) continue;
         aff_check();
-        if (j.kind == J_SUB && qon) {
-            qs_sub *q = calloc(1, sizeof *q);
-            q->serial = j.serial; q->fence = j.fence; q->frame = j.frame; q->origin_ll = j.origin_ll; q->h = j.h; q->nh = j.nh; q->ws = j.ws; q->nws = j.nws;
-            q->w0kind = j.w0kind; q->w0word = j.w0word; q->w0mode = j.w0mode; q->w0value = j.w0value; q->w0fence = j.w0fence;
-            vka_qtrace(QT_SUB, j.serial, j.fence, j.frame, (uint32_t)j.w0kind, j.w0mode, j.w0value, 0, j.w0word);
-            qs_submit(&g_qs, q); qs_poll(&g_qs); qs_publish();
-        } else if (j.kind == J_SUB) {
-            vka_rp_queue_activate(j.serial); vka_rp_set_queue_origin(j.origin_ll);
-            vka_gp_sub_frame(j.frame); vka_exec_sub_frame(j.frame); vka_rp_sub_begin();
-            for (int i = 0; i < j.nh; i++) vka_rp_exec(j.h[i], j.fence);
-            vka_rp_sub_commit(j.fence);
-            free(j.h); free(j.ws);
+        uint64_t step_n = 1;
+        if (j.kind == J_SUB) {
+            int coal_on = VKA_ENV("DM_VK_SUB_COALESCE", 1) != 0;
+            int can_coal = coal_on && !j.has_any_wait && !j.w0kind && !j.nws && (!qon || !qs_queue_parked(&g_qs, j.serial));
+            if (can_coal) {
+                // Same-queue submission coalescing (vka_sub_coalesce.h): keep one Vulkan command buffer, encoder stream
+                // and render pass open across consecutive wait-free J_SUBs on the same (serial, origin_ll, frame).
+                if (qon) qs_room(&g_qs);
+                const uint8_t **h_ptrs[VKA_SUB_COALESCE_MAX];
+                qs_wsnap *ws_ptrs[VKA_SUB_COALESCE_MAX];
+                uint64_t fences[VKA_SUB_COALESCE_MAX];
+                int nbatch = 0;
+                uint64_t last_fence = j.fence;
+                vka_sub_meta head_meta = {j.serial, j.fence, j.frame, j.origin_ll, 1, 0};
+                vka_rp_queue_activate(j.serial); vka_rp_set_queue_origin(j.origin_ll);
+                vka_gp_sub_frame(j.frame); vka_exec_sub_frame(j.frame); vka_rp_sub_begin();
+                job_t cur_j = j;
+                for (;;) {
+                    if (nbatch > 0) vka_rp_sub_merge_add(last_fence, cur_j.fence);
+                    qs_sub qs_cur = {0};
+                    if (qon) {
+                        qs_cur.serial = cur_j.serial; qs_cur.fence = cur_j.fence; qs_cur.frame = cur_j.frame;
+                        qs_cur.origin_ll = cur_j.origin_ll; qs_cur.h = cur_j.h; qs_cur.nh = cur_j.nh;
+                        qs_cur.ws = cur_j.ws; qs_cur.nws = cur_j.nws;
+                        vka_qtrace(QT_SUB, cur_j.serial, cur_j.fence, cur_j.frame, 0, 0, 0, 0, NULL);
+                        g_qs.cur = &qs_cur;
+                    }
+                    for (int i = 0; i < cur_j.nh; i++) vka_rp_exec(cur_j.h[i], cur_j.fence);
+                    if (qon) g_qs.cur = NULL;
+                    h_ptrs[nbatch] = cur_j.h; ws_ptrs[nbatch] = cur_j.ws; fences[nbatch] = cur_j.fence;
+                    last_fence = cur_j.fence; nbatch++;
+                    if (nbatch >= VKA_SUB_COALESCE_MAX) break;
+                    if (qon && g_qs.ndef + nbatch >= QS_DEFER_MAX) break;
+                    uint64_t cpu_want = vka_worker_cpu_blocked();
+                    if (cpu_want && cpu_want <= last_fence) break;
+                    int take_next = 0; job_t next_j = {0};
+                    pthread_mutex_lock(&g_mu);
+                    if (g_qout + (uint64_t)nbatch != g_qin) {
+                        job_t *cand = &g_q[(g_qout + (uint64_t)nbatch) % NJOB];
+                        vka_sub_meta nm = {cand->serial, cand->fence, cand->frame, cand->origin_ll,
+                                           cand->kind == J_SUB, cand->has_any_wait || cand->w0kind || cand->nws};
+                        if (vka_sub_can_coalesce(coal_on, nbatch, VKA_SUB_COALESCE_MAX, &head_meta, &nm, cpu_want, last_fence)) {
+                            next_j = *cand; take_next = 1;
+                        }
+                    }
+                    pthread_mutex_unlock(&g_mu);
+                    if (!take_next) break;
+                    cur_j = next_j;
+                }
+                if (qon) {
+                    uint64_t sig = vka_sub_commit_fences(&g_qs, fences, nbatch, 1);
+                    vka_rp_sub_commit_sig(last_fence, sig);
+                    vka_qtrace(QT_COMMIT, j.serial, last_fence, sig, 1, (uint32_t)vka_done(), (uint32_t)vka_fence_queued(), 0, NULL);
+                    g_last_serial = j.serial; g_last_fence = last_fence;
+                    qs_poll(&g_qs); qs_publish();
+                } else {
+                    vka_rp_sub_commit(last_fence);
+                }
+                for (int i = 0; i < nbatch; i++) { free(h_ptrs[i]); free(ws_ptrs[i]); }
+                step_n = (uint64_t)nbatch;
+            } else if (qon) {
+                qs_sub *q = calloc(1, sizeof *q);
+                q->serial = j.serial; q->fence = j.fence; q->frame = j.frame; q->origin_ll = j.origin_ll; q->h = j.h; q->nh = j.nh; q->ws = j.ws; q->nws = j.nws;
+                q->w0kind = j.w0kind; q->w0word = j.w0word; q->w0mode = j.w0mode; q->w0value = j.w0value; q->w0fence = j.w0fence;
+                vka_qtrace(QT_SUB, j.serial, j.fence, j.frame, (uint32_t)j.w0kind, j.w0mode, j.w0value, 0, j.w0word);
+                qs_submit(&g_qs, q); qs_poll(&g_qs); qs_publish();
+            } else {
+                vka_rp_queue_activate(j.serial); vka_rp_set_queue_origin(j.origin_ll);
+                vka_gp_sub_frame(j.frame); vka_exec_sub_frame(j.frame); vka_rp_sub_begin();
+                for (int i = 0; i < j.nh; i++) vka_rp_exec(j.h[i], j.fence);
+                vka_rp_sub_commit(j.fence);
+                free(j.h); free(j.ws);
+            }
         } else if (j.kind == J_WAIT) {
             if (qon) { qs_sub *q = calloc(1, sizeof *q); q->serial = j.serial; q->wait_fence = j.fence; q->frame = j.frame; vka_qtrace(QT_SUB, j.serial, 0, j.frame, 3, 0, 0, 0, NULL); qs_submit(&g_qs, q); qs_publish(); }
         } else if (j.kind == J_PRESENT) {
@@ -413,7 +476,7 @@ static void *worker_main(void *arg) {
             g_busy_ns = g_idle_ns = g_room_ns = g_sub_ns = 0;
             if (qon) qs_stats(j.ticket); }
         pthread_mutex_lock(&g_mu);
-        g_qout++; if (j.kind == J_PRESENT) g_pres_out++;
+        g_qout += step_n; if (j.kind == J_PRESENT) g_pres_out++;
         pthread_cond_broadcast(&g_cv);
         pthread_mutex_unlock(&g_mu);
     }
@@ -446,15 +509,19 @@ static void fence_syncs(const uint8_t *p, uint64_t fence, int depth, job_t *j, i
         const void *a = p + 8;
         if (h.op == OP_END) return;
         if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL) { uint64_t t; memcpy(&t, a, 8); if (depth < 16) fence_syncs((const uint8_t *)(uintptr_t)t, fence, depth + 1, j, cap); }
+        if (h.op == OP_CALL) { uint64_t t; memcpy(&t, a, 8); if (depth < 16) fence_syncs((const uint8_t *)(uintptr_t)t, fence, depth + 1, j, cap); else if (j) j->has_any_wait = 1; }
         if (h.op == OP_FENCE_SYNC) { sync_t *s; memcpy(&s, a, 8); s->fence = fence; s->fenced = 1; }
         if (h.op == OP_WAIT_SYNC && j) {
             const sync_t *s; memcpy(&s, a, 8);
+            j->has_any_wait = 1;
             if (j->nws == *cap) { *cap = *cap ? 2 * *cap : 8; j->ws = realloc(j->ws, (size_t)*cap * sizeof *j->ws); }
             j->ws[j->nws++] = (qs_wsnap){p, s && s->fenced ? s->fence : 0};
             if (!j->w0done) { j->w0done = 1; j->w0kind = 2; j->w0fence = j->ws[j->nws - 1].fence; }
         }
-        if (h.op == OP_WAIT_EVENT && j && !j->w0done) { p_wait_event w; memcpy(&w, a, sizeof w); j->w0done = 1; if (w.val) { j->w0kind = 1; j->w0word = w.val; j->w0mode = w.mode; j->w0value = w.value; } }
+        if (h.op == OP_WAIT_EVENT && j) {
+            j->has_any_wait = 1;
+            if (!j->w0done) { p_wait_event w; memcpy(&w, a, sizeof w); j->w0done = 1; if (w.val) { j->w0kind = 1; j->w0word = w.val; j->w0mode = w.mode; j->w0value = w.value; } }
+        }
         if (h.op == OP_SIGNAL_EVENT && j) j->w0done = 1;   // a wait after a signal of its own: another queue may wait for that signal, so it is cut at the wait instead
         if (h.size < 8) return;
         p += h.size;

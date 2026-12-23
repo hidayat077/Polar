@@ -824,6 +824,7 @@ DM_VK_STORAGE_FIRST_USE	switch	`=0` (Android): an uncompressed texture first use
 DM_VK_STRETCH	player	`1` (Android, live, off) the game's picture is stretched over the whole window instead of fitted with its aspect ratio kept (`vka_present_fit.h`); Game settings › Display › Stretch to screen and the in-game panel's Picture › Fit / Stretch set it, per game; the panel's change reaches the running game through `DM_CTL` and the launcher maps touches to the same rectangle
 DM_VK_SUBGROUP_GS	switch	`0` / `1` (Android, restart) `0`: the geometry stage runs one-lane subgroups; `1`: as the device reports; default 0 on Turnip (which computes subgroup operations wrong there), 1 on other drivers
 DM_VK_SUBGROUP_PIN	switch	`=<stage mask>` (Android, restart, default 1 = every stage that can) the stages (`VkShaderStageFlags`) whose subgroup size is pinned to the shader library's; `0` none
+DM_VK_SUB_COALESCE	switch	`0` / `1` (Android, live, default 1) merges consecutive wait-free `J_SUB` submissions on the same NVN queue, origin, and frame (up to 16 per batch) into one Vulkan command buffer / encoder stream and commits them under the last fence (`vka_worker.c`, `vka_sub_coalesce.h`); stops before `J_PRESENT`, `J_WAIT`, `J_FORGET`, `J_PROG_FORGET`, any job with waits, a parked queue, or any CPU-blocked fence `<= last_fence`
 DM_VK_SUBMIT_WAIT	diagnostic	`1` (Android, diagnostic, `0` = off) after every successful `vkQueueSubmit`, call `vkQueueWaitIdle` while holding `V.qmu`; `0`/unset no change
 DM_VK_SVAR_CACHE	diagnostic	
 DM_VK_SVAR_SAVE_S	diagnostic	

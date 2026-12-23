@@ -1060,7 +1060,8 @@ static uint64_t mem_hash(const uint8_t *p, uint64_t n) { uint64_t h = 1469598103
 // Images whose content is the GPU's (gpu_owned: render targets, copy destinations) keep it, as for CPU writes
 enum { GW_COPY, GW_FILL, GW_UPDATE, GW_OPAQUE };
 typedef struct { uint64_t lo, hi, src, seq, fence; uint32_t kind, value; uint8_t *data; } gw_t;
-static gw_t *g_gw; static int g_ngw, g_gwcap; static uint64_t g_gwseq = 1, g_gw_over, g_gw_late, g_gw_skip, g_gw_skip_bytes;   // g_gw_skip*: DM_VK_GW_UNCHANGED_SKIP re-uploads avoided (and their bytes)
+static gw_t *g_gw; static int g_ngw, g_gwcap; static _Atomic uint64_t g_gwseq = 1; static uint64_t g_gw_over, g_gw_late, g_gw_skip, g_gw_skip_bytes;   // g_gwseq: atomic so vka_tex_gw_hash reads lock-free; g_gw_skip*: DM_VK_GW_UNCHANGED_SKIP re-uploads avoided (and their bytes)
+static inline uint64_t gwseq_next_locked(void) { return atomic_fetch_add_explicit(&g_gwseq, 1, memory_order_release); }
 static _Atomic uint32_t g_gw_known_seq;   // Batch 8B: seqlock (even = stable, odd = writer updating under g_tmu)
 static _Atomic int g_gw_known_n;
 static _Atomic uint64_t g_gw_known_lo, g_gw_known_hi;
@@ -1207,7 +1208,7 @@ static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t va
     if (kind == GW_OPAQUE)   // the same range again in this submission (a storage buffer bound by draw after draw): one entry, at the newest place
         for (int i = g_ngw - 1; i >= 0 && i >= g_ngw - 64 && !g_gw[i].fence; i--) {
             if (g_gw[i].kind == GW_OPAQUE && g_gw[i].lo == dst && g_gw[i].hi == dst + n) {
-                gw_t w = g_gw[i]; memmove(&g_gw[i], &g_gw[i + 1], (size_t)(g_ngw - 1 - i) * sizeof *g_gw); w.seq = g_gwseq++; g_gw[g_ngw - 1] = w; pthread_mutex_unlock(&g_tmu); return;
+                gw_t w = g_gw[i]; memmove(&g_gw[i], &g_gw[i + 1], (size_t)(g_ngw - 1 - i) * sizeof *g_gw); w.seq = gwseq_next_locked(); g_gw[g_ngw - 1] = w; pthread_mutex_unlock(&g_tmu); return;
             }
             if (g_gw[i].kind != GW_OPAQUE && g_gw[i].lo < dst + n && dst < g_gw[i].hi) break;   // never reorder past an overlapping known write
         }
@@ -1216,13 +1217,13 @@ static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t va
             if (g_gw[i].kind == GW_COPY) break;
             if (g_gw[i].kind == GW_UPDATE && g_gw[i].lo == dst && g_gw[i].hi == dst + n && g_gw[i].data) {
                 memcpy(g_gw[i].data, data, (size_t)n);
-                gw_t w = g_gw[i]; memmove(&g_gw[i], &g_gw[i + 1], (size_t)(g_ngw - 1 - i) * sizeof *g_gw); w.seq = g_gwseq++; g_gw[g_ngw - 1] = w;
+                gw_t w = g_gw[i]; memmove(&g_gw[i], &g_gw[i + 1], (size_t)(g_ngw - 1 - i) * sizeof *g_gw); w.seq = gwseq_next_locked(); g_gw[g_ngw - 1] = w;
                 pthread_mutex_unlock(&g_tmu); return;
             }
             if (g_gw[i].lo < dst + n && dst < g_gw[i].hi) break;
         }
     uint8_t *cp = NULL; if (kind == GW_UPDATE && (cp = malloc(n))) memcpy(cp, data, n); else if (kind == GW_UPDATE) kind = GW_OPAQUE;
-    g_gw[g_ngw++] = (gw_t){dst, dst + n, src, g_gwseq++, 0, (uint32_t)kind, value, cp};
+    g_gw[g_ngw++] = (gw_t){dst, dst + n, src, gwseq_next_locked(), 0, (uint32_t)kind, value, cp};
     gw_all_push_locked(dst, dst + n);
     if (kind != GW_OPAQUE) {   // Batch 8B: publish the new known range + widened outer box under the seqlock
         uint32_t s = atomic_load_explicit(&g_gw_known_seq, memory_order_relaxed);
@@ -1276,11 +1277,11 @@ static void gml_entry(void *arg, int k) {   // the bitmap: table entry k (1 + th
     if (k - 1 >= c->nchunks) return;
     uint64_t a = c->lo[k - 1], b = c->hi[k - 1];
     for (int j = g_ngw - 1; j >= 0 && j >= g_ngw - 32; j--) if (g_gw[j].kind == GW_OPAQUE && g_gw[j].lo <= a && g_gw[j].hi >= b) return;
-    gw_grow(); g_gw[g_ngw++] = (gw_t){a, b, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; gw_all_push_locked(a, b); g_gml_pages += (b - a) >> 12;
+    gw_grow(); g_gw[g_ngw++] = (gw_t){a, b, 0, gwseq_next_locked(), c->fence, GW_OPAQUE, 0, NULL}; gw_all_push_locked(a, b); g_gml_pages += (b - a) >> 12;
 }
 static void gml_page(void *arg, uint64_t a) {   // the page-hash set of an older ABI: the 4 KiB page at a was written
     gml_ctx *c = arg;
-    gw_grow(); g_gw[g_ngw++] = (gw_t){a, a + 4096, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; gw_all_push_locked(a, a + 4096); g_gml_pages++;
+    gw_grow(); g_gw[g_ngw++] = (gw_t){a, a + 4096, 0, gwseq_next_locked(), c->fence, GW_OPAQUE, 0, NULL}; gw_all_push_locked(a, a + 4096); g_gml_pages++;
 }
 static void gml_poll(void) {   // caller holds g_tmu
     uint64_t done = vka_done();
@@ -1394,7 +1395,7 @@ void vka_tex_gw_commit(uint64_t fence) {   // the writes recorded since the last
 // The storage [mem, mem + n) as the GPU sees it after the writes recorded so far: NULL = memory as it is (no pending write over it), else a malloc'd copy with the pending writes
 // applied in order. *seen = the newest write the content includes with every older one (the writes not done and not applied, opaque ones, cap it). Caller holds g_tmu
 static uint8_t *gw_content(const uint8_t *mem, uint64_t n, uint64_t *seen) {
-    uint64_t a = (uint64_t)(uintptr_t)mem, b = a + n, done = vka_done(), cap = g_gwseq - 1; uint8_t *c = NULL;
+    uint64_t a = (uint64_t)(uintptr_t)mem, b = a + n, done = vka_done(), cap = atomic_load_explicit(&g_gwseq, memory_order_relaxed) - 1; uint8_t *c = NULL;
     for (int i = 0; i < g_ngw; i++) {
         gw_t *w = &g_gw[i];
         if (w->fence && w->fence <= done) continue;   // landed: memory has it
@@ -1503,13 +1504,10 @@ int vka_tex_gw_hash(uint64_t addr, uint64_t bytes, uint64_t *out_hash, uint64_t 
         vktb_hash_st st;
         vktb_hash_init(&st, bytes);
         if (!pend) {
-            pthread_mutex_lock(&g_tmu);
-            uint64_t seq0 = g_gwseq;
-            pthread_mutex_unlock(&g_tmu);
+            uint64_t seq0 = atomic_load_explicit(&g_gwseq, memory_order_acquire);
             vktb_hash_update(&st, (const void *)(uintptr_t)addr, (size_t)bytes);
-            pthread_mutex_lock(&g_tmu);
-            uint64_t seq1 = g_gwseq;
-            pthread_mutex_unlock(&g_tmu);
+            atomic_thread_fence(memory_order_seq_cst);   // prevent prior hash reads from sinking past seq1 load
+            uint64_t seq1 = atomic_load_explicit(&g_gwseq, memory_order_relaxed);
             if (seq1 != seq0) goto out;   // a write was recorded over the range while hashing: bytes are torn, do not trust it
         } else {
             static _Thread_local uint8_t tmp[65536];
@@ -1683,7 +1681,7 @@ static uint64_t gw_head_of(const uint8_t *src, uint64_t sz) {
 static void gw_hash_store(vka_img *im, const uint8_t *src, uint64_t sz, int has_override, const gw_reuse_t *reuse) {
     if (im->vpool || !im->mem || !sz || !src) return;
     if (VKA_ENV("DM_VK_GW_UNCHANGED_SKIP", 1) && im->gw_dyn_cool) { im->gw_hash_ok = 0; im->gw_head_hash = 0; return; }
-    if (!has_override && reuse && reuse->ok && reuse->seq == g_gwseq && (!im->track || !nvn_dirty_since_span(im->span, im->mem, sz, reuse->dirty_stamp))) { im->gw_hash = reuse->hash; im->gw_head_hash = reuse->head; }
+    if (!has_override && reuse && reuse->ok && reuse->seq == atomic_load_explicit(&g_gwseq, memory_order_acquire) && (!im->track || !nvn_dirty_since_span(im->span, im->mem, sz, reuse->dirty_stamp))) { im->gw_hash = reuse->hash; im->gw_head_hash = reuse->head; }
     else { im->gw_hash = vktb_hash_oneshot4(src, sz); im->gw_head_hash = gw_head_of(src, sz); }
     im->gw_hash_ok = 1;
 }
@@ -5583,7 +5581,7 @@ static int gw_tier2_match(vka_img *im, uint64_t cur_frame, int gw_skip_on, gw_re
     else {
         uint64_t h = vktb_hash_oneshot4(im->mem, im->L.size);
         heq = h == im->gw_hash;
-        if (!heq) { mism = 1; *reuse = (gw_reuse_t){h, head, g_gwseq, st2, 1}; }   // gw_hash_store drops it if an override copy, a new GPU write, a guest CPU write since st2, or the cooldown armed below intervenes
+        if (!heq) { mism = 1; *reuse = (gw_reuse_t){h, head, atomic_load_explicit(&g_gwseq, memory_order_acquire), st2, 1}; }   // gw_hash_store drops it if an override copy, a new GPU write, a guest CPU write since st2, or the cooldown armed below intervenes
     }
     if (mism && vka_gwo_dyn_eligible(im->L.size, gw_skip_on)) {
         im->gw_dyn_streak = vka_gwo_dyn_streak_add(im->gw_dyn_streak);

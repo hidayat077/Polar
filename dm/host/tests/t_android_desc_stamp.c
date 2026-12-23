@@ -57,6 +57,16 @@ int main(void) {
     // 5. Different rp_gen, clean entry whose image just entered current RP -> miss
     assert(!vka_swm_rp_ok(10, 11, 0, 0, 1));
 
+    // vka_swm_sub_ok(): cross-submission safety
+    // 1. Non-scratch entry persists across submissions
+    assert(vka_swm_sub_ok(1, 1, 0));
+    assert(vka_swm_sub_ok(1, 2, 0));
+    assert(vka_swm_sub_ok(1, 999, 0));
+    // 2. Scratch-backed entry stays valid only inside its own submission
+    assert(vka_swm_sub_ok(7, 7, 1));
+    assert(!vka_swm_sub_ok(7, 8, 1));
+    assert(!vka_swm_sub_ok(0, 1, 1));
+
     puts("t_android_desc_stamp: PASS");
     return 0;
 }

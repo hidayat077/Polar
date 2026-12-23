@@ -3,6 +3,8 @@
 // pre-Batch-1 tbuf_hash computed over a contiguous buffer; the head hash covers first+last
 // bytes; the skip decision never fires for an in-flight GPU write (done < dirty fence); the
 // adaptive dynamic-buffer backoff (streak/cooldown/probe) follows its bounded schedule.
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -226,6 +228,30 @@ int main(void) {
         dyn_sim off = {0, 0, 0};
         for (uint64_t f = 1; f <= 6; f++) dyn_sim_pending(&off, 1ull << 20, 0, f, 1, &dh);
         CHECK(off.streak == 0 && off.cool == 0, "adapt off: streak never arms (hash every frame)");
+    }
+    {   // Lock-free atomic g_gwseq tear-detection protocol used by vka_tex_gw_hash()
+        _Atomic uint64_t gwseq = 1;
+        uint8_t sample[4096];
+        memset(sample, 0x3c, sizeof sample);
+        // Clean read: no concurrent bump -> accepted
+        uint64_t s0 = atomic_load_explicit(&gwseq, memory_order_acquire);
+        vktb_hash_st st;
+        vktb_hash_init(&st, sizeof sample);
+        vktb_hash_update(&st, sample, sizeof sample);
+        atomic_thread_fence(memory_order_seq_cst);
+        uint64_t s1 = atomic_load_explicit(&gwseq, memory_order_relaxed);
+        CHECK(s1 == s0, "gwseq clean read accepted");
+        CHECK(vktb_hash_finish(&st) == ref_hash(sample, sizeof sample), "gwseq clean hash matches");
+
+        // Simulated concurrent writer bump between seq0 and seq1 -> rejected
+        s0 = atomic_load_explicit(&gwseq, memory_order_acquire);
+        vktb_hash_init(&st, sizeof sample);
+        vktb_hash_update(&st, sample, 1024);
+        (void)atomic_fetch_add_explicit(&gwseq, 1, memory_order_release);
+        vktb_hash_update(&st, sample + 1024, sizeof sample - 1024);
+        atomic_thread_fence(memory_order_seq_cst);
+        s1 = atomic_load_explicit(&gwseq, memory_order_relaxed);
+        CHECK(s1 != s0, "gwseq torn read rejected");
     }
     printf("t_android_tbuf_hash: %d failures\n", fails);
     return fails != 0;

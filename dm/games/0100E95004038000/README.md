@@ -91,6 +91,11 @@ v27.0.0-R3 (`a0b2a995`):
 - **`DM_VK_CHUNK=250` A/B** (`7eea5004`, rejected): at identical `2054/2361 MHz`
   clocks, regressed XC2 (`27.7 -> 24.6 fps`, `+1.8 ms` replay CPU, `+2.0 ms`
   encoder CPU on mid cores, `6.0` vs `3.7` parts/frame), so default `500` stays.
+- **Batch 5** (`428f7028`, `game.tsv` defaults with `DM_VK_TEX_LAZY_IDLE=1`):
+  visually clean across 3,340 XC2 frames (and 3,767 South Park frames). Median
+  frame time `33.27–33.55 ms` across `f1200–f3300`, `replay recording`
+  `-2.8 to -3.4 ms/f`, `dropped frames` `-41% to -58%`, `rt_att 100%`, steady
+  `28.7–29.9 fps` during gameplay.
 
 The profile sets `low_ram_place_part_mb 256` (leaving the 64 MiB default
 granule: 16/32 MiB caused 29–117 ms segment joins in XC2 while 64 MiB had

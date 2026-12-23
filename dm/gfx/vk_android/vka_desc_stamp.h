@@ -58,4 +58,13 @@ static inline int vka_swm_rp_ok(uint64_t entry_rp_gen, uint64_t cur_rp_gen,
     if (entry_in_fb_any || entry_fb_loop) return 0;
     return !cur_ims_in_rp;
 }
+
+// Pure submission-boundary check for g_swm descriptor-write memoization:
+// entries that bind any per-submission scratch span (VKA_R_DRV, VKA_R_GMEM_MAP, VKA_R_GMEM_LOG,
+// alpha-ref VKA_R_SUPPORT copy, unaligned/UB ubo_desc scratch copy, or texel buffer view) must
+// stay within their submission; non-scratch entries safely persist across submissions while
+// tgen/mgen/sgen/tw_gen/ub_op_gen/rp_gen match.
+static inline int vka_swm_sub_ok(uint64_t entry_sub_id, uint64_t cur_sub_id, uint8_t uses_scratch) {
+    return !uses_scratch || entry_sub_id == cur_sub_id;
+}
 #endif

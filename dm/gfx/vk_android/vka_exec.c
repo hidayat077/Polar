@@ -111,7 +111,7 @@ static void oq_stats(char *b, size_t n, double frames);   // (Occlusion queries)
 static void cr_stats(char *b, size_t n, double frames);   // (Conditional rendering)
 // Replay statistics every 300 frames (DM_VK_STATS=0: none): what a frame costs the GPU in passes and barriers (each pass loads and stores its attachments on a tiler), and the
 // CPU per draw (recording: mtl_sub_begin to vkEndCommandBuffer)
-extern uint64_t vka_n_rp, vka_n_bar, vka_n_bar_rp; static uint64_t g_n_ub, g_n_sub, g_rec_ns, g_n_pclear, g_n_chunks;
+extern uint64_t vka_n_rp, vka_n_bar, vka_n_bar_rp; static uint64_t g_n_ub, g_n_sub, g_n_sub_merged, g_rec_ns, g_n_pclear, g_n_chunks;
 static _Atomic uint64_t g_fstart[64], g_fstart_f[64];   // when the replay began recording each frame's first submission (its number mod 64): the adaptive floor's spans
 static uint64_t g_job_frame; static int g_job_frame_set;   // the frame of the submission the worker replays (vka_exec_sub_frame)
 void vka_exec_sub_frame(uint64_t f) { g_job_frame = f; g_job_frame_set = 1; }
@@ -146,12 +146,12 @@ void mtl_set_frame(uint64_t f) {
     atomic_store_explicit(&g_frame, f, memory_order_release); vka_ctl_frame(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
     skipwarn_frame(f);
-    static uint64_t f0, d0, rp0, b0, br0, ub0, s0, r0, o0, pc0, ch0;
+    static uint64_t f0, d0, rp0, b0, br0, ub0, s0, sm0, r0, o0, pc0, ch0;
     int on = VKA_ENV("DM_VK_STATS", 1) != 0;
     if (on && f - f0 >= 300) {
         double n = (double)(f - f0);
-        if (f0) VLOG("replay up to frame %llu: per frame %.0f draws, %.0f render passes, %.0f clears / copies (%.0f in a pass), %.0f full barriers (%.0f narrow RP), %.0f inline uniform updates, %.1f submissions (%.1f parts); recording %.2f ms a frame (%.2f us a draw)",
-                     (unsigned long long)f, (g_stat_draws - d0) / n, (vka_n_rp - rp0) / n, (g_stat_ops - o0) / n, (g_n_pclear - pc0) / n, (vka_n_bar - b0) / n, (vka_n_bar_rp - br0) / n, (g_n_ub - ub0) / n, (g_n_sub - s0) / n, (g_n_sub - s0 + g_n_chunks - ch0) / n, (g_rec_ns - r0) / n / 1e6,
+        if (f0) VLOG("replay up to frame %llu: per frame %.0f draws, %.0f render passes, %.0f clears / copies (%.0f in a pass), %.0f full barriers (%.0f narrow RP), %.0f inline uniform updates, %.1f submissions (%.1f parts, %.1f coalesced); recording %.2f ms a frame (%.2f us a draw)",
+                     (unsigned long long)f, (g_stat_draws - d0) / n, (vka_n_rp - rp0) / n, (g_stat_ops - o0) / n, (g_n_pclear - pc0) / n, (vka_n_bar - b0) / n, (vka_n_bar_rp - br0) / n, (g_n_ub - ub0) / n, ((g_n_sub - s0) + (g_n_sub_merged - sm0)) / n, (g_n_sub - s0 + g_n_chunks - ch0) / n, (g_n_sub_merged - sm0) / n, (g_rec_ns - r0) / n / 1e6,
                      g_stat_draws > d0 ? (g_rec_ns - r0) / 1e3 / (double)(g_stat_draws - d0) : 0.0);
         { char pb[600]; void vka_draw_prof(char *b, size_t n, double draws); vka_draw_prof(pb, sizeof pb, (double)(g_stat_draws - d0)); if (pb[0]) VLOG("draw path per draw (us): %s", pb);
           vka_enc_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
@@ -167,7 +167,7 @@ void mtl_set_frame(uint64_t f) {
           vka_pso_telemetry_line(pb, sizeof pb); if (pb[0]) VLOG("shader telemetry: %s", pb); }
         { static uint64_t fc; if (f - fc >= 1800) { vka_disp_census(f); fc = f; } }   // (every 1,800 frames)
         vka_dobj_census(f);   // DM_VK_DISP_OBJ (its own interval)
-        f0 = f; d0 = g_stat_draws; rp0 = vka_n_rp; b0 = vka_n_bar; br0 = vka_n_bar_rp; ub0 = g_n_ub; s0 = g_n_sub; r0 = g_rec_ns; o0 = g_stat_ops; pc0 = g_n_pclear; ch0 = g_n_chunks;
+        f0 = f; d0 = g_stat_draws; rp0 = vka_n_rp; b0 = vka_n_bar; br0 = vka_n_bar_rp; ub0 = g_n_ub; s0 = g_n_sub; sm0 = g_n_sub_merged; r0 = g_rec_ns; o0 = g_stat_ops; pc0 = g_n_pclear; ch0 = g_n_chunks;
     }
 }
 uint64_t vka_frame(void) { return atomic_load_explicit(&g_frame, memory_order_acquire); }
@@ -928,9 +928,20 @@ static void sh_save(unsigned slot) {   // the slot's last use is done: its segme
     atomic_store(&g_sh_use[slot][j], use); g_slot_nq[slot] = 0;
 }
 static int g_sub_cont, g_sub_tail;
+enum { MAX_MERGED_SUBS = 16 };
+static uint64_t g_cur_fence;   // the fence of the submission being replayed, reserved before it (vka_worker.c); 0 = reserved at its commit
+static uint64_t g_merged_f[MAX_MERGED_SUBS];
+static int g_nmerged;
+void vka_rp_sub_merge_add(uint64_t prev_fence, uint64_t next_fence) {
+    if (next_fence) g_cur_fence = next_fence;
+    g_n_sub_merged++;
+    if (prev_fence && g_nmerged < MAX_MERGED_SUBS) {
+        g_merged_f[g_nmerged++] = prev_fence;
+    }
+}
 void vka_rp_sub_cont(int on) { g_sub_cont = on != 0; }
 void vka_rp_sub_begin(void) {
-    int cont = g_sub_cont; g_sub_cont = 0; g_sub_tail = 0;
+    int cont = g_sub_cont; g_sub_cont = 0; g_sub_tail = 0; g_nmerged = 0;
     uint64_t tb0 = now_ns();
     vka_perf_thread(0); vka_ctl_sub();
     atomic_store_explicit(&g_rec_tid, gettid(), memory_order_relaxed); replay_nice();
@@ -1105,7 +1116,7 @@ static inline void chunk_check(void) {
         OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_CHUNK_PART); OPROF_END(1); chunk();
     }
 }
-static uint64_t g_cur_fence;   // the fence of the submission being replayed, reserved before it (vka_worker.c); 0 = reserved at its commit
+
 // Commits without a signal (vka_qsched.h qs_commit: a part cut at a wait, or a submission replayed while a lower fence is parked): their completion effects wait here, in
 // the order they were recorded, and go with the first signal that covers their fence, so they land only after their GPU work
 typedef struct { uint64_t fence; pop *ops; int n; } carry_t;
@@ -1175,7 +1186,10 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     vka_gp_commit(g_cb, fence);
     VkResult r = vk.vkEndCommandBuffer(g_cb);
     g_rec_ns += now_ns() - g_sub_t0;
-    g_hrec[fence % NHREC] = (typeof(g_hrec[0])){fence, sub_frame(), S.serial, g_stat_draws - g_sub_draws0, g_stat_ops - g_sub_ops0, g_stat_skipped - g_sub_skip0, now_ns() - g_sub_t0, 0};
+    uint64_t rec_dur = now_ns() - g_sub_t0;
+    g_hrec[fence % NHREC] = (typeof(g_hrec[0])){fence, sub_frame(), S.serial, g_stat_draws - g_sub_draws0, g_stat_ops - g_sub_ops0, g_stat_skipped - g_sub_skip0, rec_dur, 0};
+    for (int mi = 0; mi < g_nmerged; mi++) if (g_merged_f[mi])
+        g_hrec[g_merged_f[mi] % NHREC] = (typeof(g_hrec[0])){g_merged_f[mi], sub_frame(), S.serial, g_stat_draws - g_sub_draws0, g_stat_ops - g_sub_ops0, g_stat_skipped - g_sub_skip0, rec_dur, 0};
     vka_tex_gw_commit(fence);
     vka_floor_commit(tail);
     tc0 = now_ns();
@@ -1188,7 +1202,10 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     if (!r && g_oq_head > CR.submitted_q_hi) CR.submitted_q_hi = g_oq_head;
     if (!r && !signal && g_slot[ks].vf) g_slot[ks].vf_on = 1;   // (no fence made: the slot waits for the timeline, as a signalled one)
     g_t_cm_sub += now_ns() - tc1;
-    g_hrec[fence % NHREC].sub_ns = now_ns();
+    uint64_t sub_done_ns = now_ns();
+    g_hrec[fence % NHREC].sub_ns = sub_done_ns;
+    for (int mi = 0; mi < g_nmerged; mi++) if (g_merged_f[mi]) g_hrec[g_merged_f[mi] % NHREC].sub_ns = sub_done_ns;
+    g_nmerged = 0;
     g_slot[(g_slot_i - 1) % NSLOT].fence = fence;
     if (vka_nan_on() || vka_texstats_on()) vka_nan_commit(fence);
     vka_scratch_retire(fence);
