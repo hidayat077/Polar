@@ -3210,8 +3210,11 @@ VkImageView vka_view(vka_img *im, VkFormat fmt, VkImageViewType type, VkImageAsp
     pthread_mutex_unlock(&g_tmu);
     return view;
 }
+static int img_wb_kind(const vka_img *im);   // defined below (used for steady-state fusion in vka_tex_rt_attach)
 vka_img *vka_tex_rt_attach(const tex_t *t, const view_t *vw, int has_vw, int is_depth, uint32_t req_samples, VkFormat col_fmt,
+                           int mark_written, int *out_written,
                            VkImageView *out_view, uint32_t *out_lv, uint32_t *out_l0, uint32_t *out_nl) {
+    if (out_written) *out_written = 0;
     if (!t || !t->serial || !vka_ok()) return NULL;
     pthread_mutex_lock(&g_tmu);
     smap_ent *e = map_get(t->serial);
@@ -3237,8 +3240,19 @@ vka_img *vka_tex_rt_attach(const tex_t *t, const view_t *vw, int has_vw, int is_
     VkImageView v = vka_view_locked(im, vf, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D,
                                     is_depth ? im->aspect : VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, l0, nl, NULL);
     if (!v) { pthread_mutex_unlock(&g_tmu); return NULL; }
-    im->last_frame = vka_frame();
+    uint64_t cur_frame = vka_frame();
+    im->last_frame = cur_frame;
     im->last_fence = vka_fence_last();
+    if (mark_written && out_written) {
+        int new_write_frame = im->write_frame != cur_frame;
+        if (!im->par && !im->is_video && im->gpu_owned && !im->hot.dyn &&
+            !im->last_mem && !im->last_lin && !im->reg_cache &&
+            !img_wb_kind(im) && !(new_write_frame && im->fam_elig)) {
+            im->gw_match_fr = 0;
+            im->write_frame = cur_frame;
+            *out_written = 1;
+        }
+    }
     pthread_mutex_unlock(&g_tmu);
     *out_view = v; *out_lv = lv; *out_l0 = l0; *out_nl = nl;
     return im;
@@ -4874,6 +4888,14 @@ VkImageView vka_tex_id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage
     return id_view(id, cb, dim, storage, NULL, VK_FORMAT_UNDEFINED);
 }
 static int in_fb(const vka_img *im) { for (int i = 0; i < g_nfb; i++) if (g_fb_im[i] == im) return 1; return 0; }   // (a view of a pass's own target is cut to its other levels: view_of)
+int vka_tex_is_in_fb(const vka_img *im) {
+    return g_nfb && im && in_fb(im);
+}
+int vka_tex_any_in_fb(vka_img *const *ims, int n) {
+    if (!g_nfb || n <= 0) return 0;
+    for (int j = 0; j < n; j++) if (in_fb(ims[j])) return 1;
+    return 0;
+}
 // Batch 9B: exact attachment mask a sampled view [l0, l0+nl) with aspect asp reads of the open pass.
 // A colour slot is bit 0..7; a DS attachment contributes only the aspects the view actually names
 // (depth-only SceneDepth vs stencil-only view of the same D32_SFLOAT_S8_UINT image). A view whose

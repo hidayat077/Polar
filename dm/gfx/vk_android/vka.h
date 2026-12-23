@@ -397,7 +397,10 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb);   // the texture's ima
 // (inited, !m.z, !cpu_lazy, !stale video epoch, usage/kind/samples/format list, valid level/slices), stamps last_frame/last_fence,
 // and fetches/creates the attachment VkImageView under one g_tmu acquisition. Returns NULL to fall back to the full slow path.
 vka_img *vka_tex_rt_attach(const tex_t *t, const view_t *vw, int has_vw, int is_depth, uint32_t req_samples, VkFormat col_fmt,
+                           int mark_written, int *out_written,
                            VkImageView *out_view, uint32_t *out_lv, uint32_t *out_l0, uint32_t *out_nl);
+int vka_tex_is_in_fb(const vka_img *im);
+int vka_tex_any_in_fb(vka_img *const *ims, int n);
 void vka_tex_why(const char *why);   // (diagnostic) names the operation in the buffer-texture refusal line ("texture buffers are not images yet")
 uint64_t vka_tex_mem(int *n, uint64_t *gpu_written);   // bytes of image memory now: n images, of which gpu_written bytes the GPU wrote (the rest copies pool storage)
 void vka_tex_alias_stats(char *b, size_t n);        // image bytes by content (cleared, filled once, tracked) and how many of them could live on their pool storage

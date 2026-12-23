@@ -44,6 +44,19 @@ int main(void) {
     assert(!s.valid);
     assert(!vka_push_sig_match(&s, 0x100, 7, 2, st2, sp2));
 
+    // vka_swm_rp_ok(): all 5 cases
+    // 1. Same rp_gen always hits (even if in_fb_any / fb_loop / cur_ims_in_rp set)
+    assert(vka_swm_rp_ok(10, 10, 0, 0, 0));
+    assert(vka_swm_rp_ok(10, 10, 1, 1, 1));
+    // 2. Different rp_gen, clean entry and none of its images in current RP -> hit
+    assert(vka_swm_rp_ok(10, 11, 0, 0, 0));
+    // 3. Different rp_gen, entry had in_fb_any when cached -> miss
+    assert(!vka_swm_rp_ok(10, 11, 1, 0, 0));
+    // 4. Different rp_gen, entry had fb_loop != 0 when cached -> miss
+    assert(!vka_swm_rp_ok(10, 11, 0, 0x1u, 0));
+    // 5. Different rp_gen, clean entry whose image just entered current RP -> miss
+    assert(!vka_swm_rp_ok(10, 11, 0, 0, 1));
+
     puts("t_android_desc_stamp: PASS");
     return 0;
 }

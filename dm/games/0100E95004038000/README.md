@@ -82,6 +82,15 @@ v27.0.0-R3 (`a0b2a995`):
   dropped **-92%** vs Run 1 (`9,708 -> 816` at f2700; **-95%** vs Batch 2),
   `track` stayed flat at `0.16–0.22 ms/frame` through f3001, GPU max dropped
   `40.9 -> 26.4–30.2 ms`, and `slow tex-prepare` dropped `3 -> 0`.
+- **Batch 4** (`7eea5004`, `game.tsv` defaults with `DM_VK_TEX_LAZY_IDLE=1`):
+  visually clean across 3,059 XC2 frames and South Park. Range-scoped
+  `nvn_dirty_hold()` eliminated placement stalls on `vk-replay` (`f954`:
+  `178.6 ms` placement → `new images 1.6 ms`, `0` hold wait); `tbdr_scan`
+  dropped -35% to -45% (`0.70–0.87 ms/frame`); `track` stayed flat at
+  `0.15–0.36 ms/frame`.
+- **`DM_VK_CHUNK=250` A/B** (`7eea5004`, rejected): at identical `2054/2361 MHz`
+  clocks, regressed XC2 (`27.7 -> 24.6 fps`, `+1.8 ms` replay CPU, `+2.0 ms`
+  encoder CPU on mid cores, `6.0` vs `3.7` parts/frame), so default `500` stays.
 
 The profile sets `low_ram_place_part_mb 256` (leaving the 64 MiB default
 granule: 16/32 MiB caused 29–117 ms segment joins in XC2 while 64 MiB had

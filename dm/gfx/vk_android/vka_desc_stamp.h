@@ -46,4 +46,16 @@ static inline void vka_push_sig_set(vka_push_sig *s, uintptr_t set0, uint32_t pc
     }
     s->valid = 1;
 }
+
+// Pure render-pass generation check for g_swm descriptor-write memoization:
+// entries built in the same pass always match; entries from another pass match ONLY when
+// no bound image was in_fb / feedback-looped when cached AND none of its images is in the
+// currently active render pass.
+static inline int vka_swm_rp_ok(uint64_t entry_rp_gen, uint64_t cur_rp_gen,
+                                uint8_t entry_in_fb_any, uint32_t entry_fb_loop,
+                                int cur_ims_in_rp) {
+    if (entry_rp_gen == cur_rp_gen) return 1;
+    if (entry_in_fb_any || entry_fb_loop) return 0;
+    return !cur_ims_in_rp;
+}
 #endif
