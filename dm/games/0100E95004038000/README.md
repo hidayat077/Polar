@@ -55,10 +55,29 @@ v27.0.0-R3 (`a0b2a995`):
   full `ALL_COMMANDS` barriers dropped 69.5% (`95 -> 29/frame`, 350 narrow RP),
   GPU p95 improved (`28.58 -> 27.46 ms`), frame max improved
   (`81.46 -> 51.43 ms` in f901–f1200), steady 28.5–29.3 fps.
+- **Batch 2 Baseline** (`d41953be`, 2,822 frames): `sets` dropped
+  `3.3–3.45 -> 2.71–3.08 us/draw`, `re-uploads` reached `13,656` at f2401
+  (`15,765` at f2701), `unchanged_skip` `4,032` cumulative, `hot` `10` active
+  (`6,509 KiB`), `8,735` VMA split pieces (`13,348/65,530`), `track`
+  `2.77 -> 3.60 ms/frame` (f2101–f2401).
+- **Batch 2 Test A** (`d41953be`, `DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64`):
+  visually clean; switched dirty tracking immediately to 64 KiB blocks, cut
+  re-uploads ~44% (`13,656 -> 7,687` at f2401; `15,765 -> 10,233` at f2701),
+  cut cumulative unchanged skips 98% (`4,032 -> 79`), dropped false hot
+  promotions (`10 active / 6,509 KiB -> 0 active`), cut VMA split pieces ~40%
+  (`8,735 -> 5,311`), and cut `track` (`2.77 -> 1.68 ms` at f2101;
+  `3.60 -> 2.46 ms` at f2401).
+- **Batch 2 Test B** (`d41953be`, Test A + `DM_VK_TEX_UNCHANGED_MAX_KB=1024`):
+  proved at f3003 that 98% (`10.2/10.4` per frame, `2.98 MB/frame`) of
+  remaining re-uploads are `<= 1 MiB` (below `upload_bands_tracked()`'s old
+  1 MiB floor) and ~95% are genuine content updates (`unchanged_skip`
+  `0.5/frame`). Raising `DM_VK_TEX_UNCHANGED_MAX_KB` to `1024` added
+  +300–500 MiB RAM and hit a `201.2 ms` on-CPU spike at f3076, so the default
+  `128 KiB` cap is kept.
 
 The profile sets `low_ram_place_part_mb 256` (leaving the 64 MiB default
 granule: 16/32 MiB caused 29–117 ms segment joins in XC2 while 64 MiB had
 0 joins and 0 whole-pool freezes) and
-`game_env DM_VK_RP_BAR_NARROW=2 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0` to match
-the verified Run 2 configuration. `game.py header` and the repository's
-profile and docs tests pass.
+`game_env DM_VK_RP_BAR_NARROW=2 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64`
+to match the verified Test A configuration. `game.py header` and the
+repository's profile and docs tests pass.

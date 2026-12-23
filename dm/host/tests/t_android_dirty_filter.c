@@ -85,6 +85,26 @@ int main(void) {
         }
     }
 
+    // 5. Band filtering helper (disjoint dirty ranges inside outer [win_lo, win_hi) skip clean middle bands)
+    {
+        uintptr_t base = 0x10000000u;
+        nvn_dirty_range dr[2] = {{base + 0x0000, base + 0x4000}, {base + 0x30000, base + 0x34000}};
+        // Outer window covers [0, 0x34000)
+        assert(vka_df_band_dirty(dr, 2, base, 0x0000, 0x10000, 0, 0x34000, 0) == 1);     // hits first range
+        assert(vka_df_band_dirty(dr, 2, base, 0x10000, 0x10000, 0, 0x34000, 0) == 0);    // clean gap!
+        assert(vka_df_band_dirty(dr, 2, base, 0x20000, 0x10000, 0, 0x34000, 0) == 0);    // clean gap!
+        assert(vka_df_band_dirty(dr, 2, base, 0x30000, 0x10000, 0, 0x34000, 0) == 1);    // hits second range
+        assert(vka_df_band_dirty(dr, 2, base, 0x40000, 0x10000, 0, 0x34000, 0) == 0);    // outside window
+        assert(vka_df_band_dirty(dr, 2, base, 0x10000, 0x10000, 0, 0x34000, 1) == 1);    // force_range overrides
+        assert(vka_df_band_dirty(NULL, 0, base, 0x10000, 0x10000, 0, 0x34000, 0) == 2);  // fallback to nvn_dirty_since_span
+        assert(vka_df_band_dirty(dr, 2, base, 0x10000, 0, 0, 0x34000, 0) == 0);          // empty band
+        assert(vka_df_band_dirty(dr, 2, UINTPTR_MAX - 0x2000, 0x1000, 0x4000, 0, 0x10000, 0) == 2); // overflow fallback
+        assert(vka_df_bands_worth(0, 1024) == 0);
+        assert(vka_df_bands_worth(1024, 1024) == 0);
+        assert(vka_df_bands_worth(2048, 1024) == 0);
+        assert(vka_df_bands_worth(256, 1024) == 1);
+    }
+
     puts("t_android_dirty_filter: PASS");
     return 0;
 }

@@ -345,6 +345,7 @@ typedef struct vka_img {
     uint8_t gw_dyn_streak, gw_dyn_cool; uint64_t gw_dyn_fr;   // DM_VK_GW_UNCHANGED_SKIP adaptive backoff for >64 KiB gw textures (vka_gw_opt.h vka_gwo_dyn_*; under g_tmu): consecutive Tier 2 mismatches, the cooldown left, the frame it was last decremented in (vka_frame()+1)
     uint64_t gw_match_fr, gw_def_seq; uint8_t gw_def_q;   // DM_VK_GW_UNCHANGED_SKIP Tier 2 opaque deferral (vka_gw_opt.h vka_gwo_should_defer_opaque; vka_tex.c, under g_tmu): the frame Tier 2 last proved this image unchanged, the highest deferred landed opaque seq awaiting re-check next frame, and whether it is queued in g_gw_def (removed in unref_locked)
     uint64_t gw_lazy_seq;   // DM_VK_GW_LAZY_IDLE: newest landed GW_OPAQUE seq awaiting lazy verification of an idle image; 0 = none (under g_tmu)
+    uint8_t cpu_lazy;       // DM_VK_TEX_LAZY_IDLE: CPU-tracked image deferred while idle; wake re-uploads and re-protects on next use (under g_tmu)
     uint8_t *last_mem, *last_lin; uint32_t last_mem_sz, last_lin_sz;   // DM_VK_TEX_UNCHANGED_SKIP: exact last-uploaded bytes for <=128 KiB pure CPU-uploaded textures (memcmp skip)
     vka_reg_cache *reg_cache;                                           // DM_VK_TEX_REG_DEDUP: per-slice/rect hashes for multi-layer/sub-rect WriteTexels deduplication
     vka_hot_st hot;   // DM_VK_TEX_HOT_PROMOTE/DEMOTE: sliding-window promotion & dirty-span polling without mprotect fault storms
@@ -532,6 +533,10 @@ uint64_t vka_tbuf_wrote_gen(void);                  // monotonic generation bump
 int vka_tex_id_pending(int id);                     // texture ID id is registered and its image is not made yet (its first use records commands)
 VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout);   // the same on the recording thread, through a memo (DM_VK_TEX_MEMO)
 VkImageView vka_tex_id_view_samp_rec(int id, int sid, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout);   // the same paired with sampler ID sid (DM_VK_FB_PIN)
+VkImageView vka_tex_id_view_samp_rec_im(int id, int sid, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout, vka_img **out_im);   // also returns the resolved vka_img* for recording-thread stamping
+void vka_tex_touch_rec(vka_img *im);                // stamp im->last_frame / last_fence on the recording thread (for g_swm / g_pd_fast hits)
+void vka_tex_wake_cpu_lazy(vka_img *im, VkCommandBuffer cb);   // wake a DM_VK_TEX_LAZY_IDLE image outside any pass (takes nvn_pool_use -> g_tmu only when cpu_lazy != 0)
+void vka_tex_clear_cpu_lazy(vka_img *im);           // clear cpu_lazy when the image is completely overwritten without reading guest bytes
 VkFormat vka_tex_id_vkfmt(int id);   // the format texture ID id is viewed in, not its (possibly shared) image's (vka_tex.c)
 VkImageView vka_tex_id_view_bits(int id, VkCommandBuffer cb, VkImageLayout *layout);   // a storage view of its image as R32_UINT (4-byte texels), not written into the bindless table (vka_tex.c)
 int vka_tex_id_pending_rec(int id, uint8_t dim);

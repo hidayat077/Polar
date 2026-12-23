@@ -1643,6 +1643,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
         }
         row = wb; img = wb * rows;
     }
+    if (im->cpu_lazy) vka_tex_wake_cpu_lazy(im, g_cb);   // DM_VK_TEX_LAZY_IDLE: wake before mirror/read or partial overwrite
     int mr = to_tex ? vka_tex_copy_mirror_b2t(im, c->tex, lv_tex, l0, &c->r, c->src, span, orig_row, orig_img) : 0;
     VkBufferImageCopy rg[64]; int n = 0, lim = is3d ? 1 : nz;
     if (to_tex) {
@@ -1825,6 +1826,8 @@ static void copy_t2t(const p_copy_t2t *c) {
     d->gw_hash_ok = 0;   // DM_VK_GW_UNCHANGED_SKIP: this copy rewrites the destination outside upload_tracked/upload_fill
     if (vka_tex_bc_dirty_any() && s->f.bw == 4 && s->f.bh == 4) vka_tex_img_bc_flush(s, g_cb);
     vka_tex_own(d, g_cb);
+    if (s->cpu_lazy) vka_tex_wake_cpu_lazy(s, g_cb);   // DM_VK_TEX_LAZY_IDLE: wake copy source before reading
+    if (d->cpu_lazy) vka_tex_wake_cpu_lazy(d, g_cb);   // DM_VK_TEX_LAZY_IDLE: wake copy dest before partial overwrite
     unsigned sl = c->has_sv && c->sv.set_levels ? c->sv.base_level : 0, dl = c->has_dv && c->dv.set_levels ? c->dv.base_level : 0;
     unsigned sl_tex = sl, dl_tex = dl;
     unsigned sz0 = c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0, dz0 = c->has_dv && c->dv.set_layers ? c->dv.min_layer : 0;
@@ -1966,6 +1969,8 @@ static void dlss_eval(const p_dlss *o) {
     if ((s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) == 0 || (d->aspect & VK_IMAGE_ASPECT_COLOR_BIT) == 0 || d->f.bw > 1 || d->samples > 1) {
         VRED_ONCE("DLSS stand-in: formats %#x → %#x: no colour input or an output a blit cannot write (compressed, depth or multisampled): the output stays unwritten", ct->d.format, ot->d.format); return; }
     vka_tex_own(d, g_cb);
+    if (s->cpu_lazy) vka_tex_wake_cpu_lazy(s, g_cb);   // DM_VK_TEX_LAZY_IDLE: wake copy source before reading
+    if (d->cpu_lazy) vka_tex_wake_cpu_lazy(d, g_cb);   // DM_VK_TEX_LAZY_IDLE: wake copy dest before partial overwrite
     uint32_t sl = 0, dl = 0; if (!vka_img_lv(s, &sl) || !vka_img_lv(d, &dl)) return;
     int iw = o->iw > 0 ? o->iw : (int)s->w, ih = o->ih > 0 ? o->ih : (int)s->h, ow = o->ow > 0 ? o->ow : (int)d->w, oh = o->oh > 0 ? o->oh : (int)d->h;
     int sx = o->base[DLSS_COLOR][0], sy = o->base[DLSS_COLOR][1], dx = o->base[DLSS_OUTPUT][0], dy = o->base[DLSS_OUTPUT][1];

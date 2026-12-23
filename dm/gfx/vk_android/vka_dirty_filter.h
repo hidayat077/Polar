@@ -76,4 +76,31 @@ static inline int vka_df_overlaps(const nvn_dirty_range *r, int n, uintptr_t ilo
     }
     return lo < n && r[lo].lo < ihi;
 }
+
+// Filters a band [band_lo, band_hi) against either the sorted, disjoint dirty ranges r[0..n-1]
+// (when r && n > 0) or a caller-provided dirty-span check (returns 1 when dirty).
+// Also checks outer [win_lo, win_hi) first for O(1) rejection.
+// Pure band-eligibility check: returns 1 if band [addr, addr+len) may be dirty given
+// byte-offset dirty window [off_lo, off_hi) and optional sorted dirty ranges dr[0..ndr-1].
+// Returns 2 if caller must query nvn_dirty_since_span() (no dr[] supplied).
+static inline int vka_df_band_dirty(const nvn_dirty_range *dr, int ndr,
+                                    uintptr_t mem_base, uint64_t boff, uint64_t blen,
+                                    uint64_t win_lo, uint64_t win_hi, int force_range) {
+    if (!blen) return 0;
+    uint64_t bend = boff + blen;
+    if (bend < boff || bend <= win_lo || boff >= win_hi) return 0;
+    if (force_range) return 1;
+    if (dr && ndr > 0) {
+        uintptr_t alo = mem_base + (uintptr_t)boff;
+        uintptr_t ahi = alo + (uintptr_t)blen;
+        if (ahi < alo) return 2;   // overflow: conservative fallback
+        return vka_df_overlaps(dr, ndr, alo, ahi);
+    }
+    return 2;
+}
+
+// Returns 1 if partial band upload saves bytes compared with a full upload (strictly less than total_bytes).
+static inline int vka_df_bands_worth(uint64_t dirty_bytes, uint64_t total_bytes) {
+    return dirty_bytes > 0 && total_bytes > 0 && dirty_bytes < total_bytes;
+}
 #endif
