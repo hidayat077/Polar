@@ -156,7 +156,7 @@ void mtl_set_frame(uint64_t f) {
         { char pb[600]; void vka_draw_prof(char *b, size_t n, double draws); vka_draw_prof(pb, sizeof pb, (double)(g_stat_draws - d0)); if (pb[0]) VLOG("draw path per draw (us): %s", pb);
           vka_enc_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           vka_floor_stats(pb, sizeof pb); if (pb[0]) VLOG("%s", pb);
-          { char rb[1024]; vka_rp_bar_stats(rb, sizeof rb, n); if (rb[0]) VLOG("%s", rb); }
+          { char rb[1280]; vka_rp_bar_stats(rb, sizeof rb, n); if (rb[0]) VLOG("%s", rb); }
           vka_rp_tbdr_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           vka_gbar_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           oq_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);

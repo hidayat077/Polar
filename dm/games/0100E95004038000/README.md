@@ -46,9 +46,19 @@ v27.0.0-R3 (`a0b2a995`):
   1760–1861 MiB. Visually clean with `DM_VK_POOL_FB=1`, `DM_VK_SAFE_FDIV=1`,
   `DM_VK_SAFE_RSQT=1`, and `DM_VK_UBWC=2` kept at their safe defaults.
 
+- **Batch 1 Run 1** (`d8fc5c6f`, `game.tsv` defaults with `DM_VK_RP_BAR_NARROW=1`,
+  f901–f1200): 28.4–29.2 fps, GPU p50/p95 23.95/28.58 ms, 350 RP,
+  95 full / 283 narrow RP barriers, `other 82.8` (`bar_nokeep 67.5`,
+  `prep_clear 12.5`, `chunk_part 1.9`, `sub_end 1.0`), `bar_other 94.9`
+  (`wr 60.3`, `inpass 34.6`), `vka_tex_prepare` `full scans = 0.0/frame`.
+- **Batch 1 Run 2** (`d8fc5c6f`, `DM_VK_RP_BAR_NARROW=2`): visually clean;
+  full `ALL_COMMANDS` barriers dropped 69.5% (`95 -> 29/frame`, 350 narrow RP),
+  GPU p95 improved (`28.58 -> 27.46 ms`), frame max improved
+  (`81.46 -> 51.43 ms` in f901–f1200), steady 28.5–29.3 fps.
+
 The profile sets `low_ram_place_part_mb 256` (leaving the 64 MiB default
 granule: 16/32 MiB caused 29–117 ms segment joins in XC2 while 64 MiB had
 0 joins and 0 whole-pool freezes) and
-`game_env DM_VK_RP_BAR_NARROW=1 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0` to match
-the verified Test E2 run. `game.py header` and the repository's profile and
-docs tests pass.
+`game_env DM_VK_RP_BAR_NARROW=2 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0` to match
+the verified Run 2 configuration. `game.py header` and the repository's
+profile and docs tests pass.

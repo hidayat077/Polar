@@ -12,6 +12,7 @@
 #include "../tex/nvn_deswizzle.h"
 #include "../nvn/dmsh_abi_vk.h"
 #include "../nvn/nvn_dirty.h"
+#include "vka_dirty_filter.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -5908,16 +5909,17 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     int rows = VKA_ENV("DM_VK_ROWS", 1);   // read once per scan, not per texture
     if (full_scan || g_wbf_wait || g_hot_n > 0) {
         nvn_dirty_range dr_buf[512];
-        int ndr = -1;
+        int ndr = -1, ndrm = 0;
         uintptr_t dr_min = UINTPTR_MAX, dr_max = 0;
         if (full_scan) {
             if (vnow == vseen && !vid_new) {
                 ndr = nvn_dirty_ranges_since(&dr_seen, &dr_now, dr_buf, 512);
                 now = dr_now.now;
-                if (ndr >= 0) {
-                    for (int k = 0; k < ndr; k++) {
-                        if (dr_buf[k].lo < dr_min) dr_min = dr_buf[k].lo;
-                        if (dr_buf[k].hi > dr_max) dr_max = dr_buf[k].hi;
+                if (ndr > 0) {
+                    ndrm = vka_df_sort_coalesce(dr_buf, ndr);
+                    if (ndrm > 0) {
+                        dr_min = dr_buf[0].lo;
+                        dr_max = dr_buf[ndrm - 1].hi;
                     }
                 }
             } else {
@@ -5937,12 +5939,8 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                 im->vep == ve && im->track && im->mem && im->span && !im->gpu_owned) {
                 uintptr_t ilo = (uintptr_t)im->mem, ihi = ilo + (uintptr_t)im->L.size;
                 if (ihi >= ilo) {
-                    if (ndr == 0 || ihi <= dr_min || ilo >= dr_max) continue;
-                    int hit = 0;
-                    for (int k = 0; k < ndr; k++) {
-                        if (ilo < dr_buf[k].hi && ihi > dr_buf[k].lo) { hit = 1; break; }
-                    }
-                    if (!hit) continue;
+                    if (ndrm == 0 || ihi <= dr_min || ilo >= dr_max) continue;
+                    if (!vka_df_overlaps(dr_buf, ndrm, ilo, ihi)) continue;
                 }
             }
             if (img_pool_dead(im)) { img_hot_drop_locked(im); continue; }

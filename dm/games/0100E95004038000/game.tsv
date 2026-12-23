@@ -37,6 +37,7 @@ shader_note	Xenoblade Chronicles 2 shaders
 
 # ---- Runtime defaults (measured on Snapdragon 870 / Adreno 650, 8 GB, Turnip v27.0.0-R3) ----
 # Pools >= 256 MiB are placed by 64 MiB parts (default granule; 16/32 MiB caused 29-117 ms segment joins here).
-# Test E2 visually clean at 29.3-30.0 fps with POOL_FB/SAFE_FDIV/SAFE_RSQT/UBWC left at their safe defaults.
+# Batch 1 verified visually clean with RP_BAR_NARROW=2 (full barriers 95 -> 29/frame), RT_WB=0, AFF_MID_FIRST=0.
+# POOL_FB/SAFE_FDIV/SAFE_RSQT/UBWC remain at their safe defaults.
 low_ram_place_part_mb	256
-game_env	DM_VK_RP_BAR_NARROW=1 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0
+game_env	DM_VK_RP_BAR_NARROW=2 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0
