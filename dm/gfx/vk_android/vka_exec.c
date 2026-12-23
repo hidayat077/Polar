@@ -40,9 +40,9 @@ void vka_exec_other_stats(uint64_t ns[5], uint64_t cnt[5], int *on) {
 static const uint8_t *g_tbdr_p;   // the draw record being replayed, for a pass its draw begins (vka_exec_tbdr_scan); NULL outside vka_draw
 static uint64_t g_tbdr_scans, g_tbdr_ops, g_tbdr_ns;   // Batch 8B: cumulative tbdr_pass_scan calls, opcodes scanned and time
 static uint64_t g_tbdr_hits, g_tbdr_placed;   // Batch 8C: calls satisfied by the suffix checkpoint cache, calls whose record p is in a placed segment
-// Batch 8C: submission-scoped direct-mapped suffix checkpoint cache (tbdr_pass_scan). Generation-tagged so a new submission
-// costs one increment instead of a 24 KiB memset; a wrapped generation clears the table once.
-enum { TBDR_CACHE_N = 512 };
+// Batch 8C: submission-scoped 2-way set-associative suffix checkpoint cache (tbdr_pass_scan). Generation-tagged so a new submission
+// costs one increment instead of clearing the table; a wrapped generation clears the table once.
+enum { TBDR_CACHE_SETS = 1024, TBDR_CACHE_WAYS = 2 };
 typedef struct {
     const uint8_t *p;
     uint64_t rt_sig, st_sig;
@@ -50,11 +50,12 @@ typedef struct {
     vka_pass_hints out;
     uint32_t gen;
 } tbdr_cache_ent;
-static tbdr_cache_ent g_tbdr_cache[TBDR_CACHE_N];
+static tbdr_cache_ent g_tbdr_cache[TBDR_CACHE_SETS][TBDR_CACHE_WAYS];
+static uint8_t g_tbdr_lru[TBDR_CACHE_SETS];
 static uint32_t g_tbdr_cache_gen = 1;
 static void tbdr_cache_reset(void) {
     g_tbdr_cache_gen++;
-    if (!g_tbdr_cache_gen) { memset(g_tbdr_cache, 0, sizeof g_tbdr_cache); g_tbdr_cache_gen = 1; }
+    if (!g_tbdr_cache_gen) { memset(g_tbdr_cache, 0, sizeof g_tbdr_cache); memset(g_tbdr_lru, 0, sizeof g_tbdr_lru); g_tbdr_cache_gen = 1; }
 }
 static int g_chunk_draws = -1, g_chunk_pass = 300, g_partlog, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, mid-pass split threshold, parts this submission, draws at its part's start
 static VkCommandPool g_pool;
@@ -110,7 +111,7 @@ static void oq_stats(char *b, size_t n, double frames);   // (Occlusion queries)
 static void cr_stats(char *b, size_t n, double frames);   // (Conditional rendering)
 // Replay statistics every 300 frames (DM_VK_STATS=0: none): what a frame costs the GPU in passes and barriers (each pass loads and stores its attachments on a tiler), and the
 // CPU per draw (recording: mtl_sub_begin to vkEndCommandBuffer)
-extern uint64_t vka_n_rp, vka_n_bar; static uint64_t g_n_ub, g_n_sub, g_rec_ns, g_n_pclear, g_n_chunks;
+extern uint64_t vka_n_rp, vka_n_bar, vka_n_bar_rp; static uint64_t g_n_ub, g_n_sub, g_rec_ns, g_n_pclear, g_n_chunks;
 static _Atomic uint64_t g_fstart[64], g_fstart_f[64];   // when the replay began recording each frame's first submission (its number mod 64): the adaptive floor's spans
 static uint64_t g_job_frame; static int g_job_frame_set;   // the frame of the submission the worker replays (vka_exec_sub_frame)
 void vka_exec_sub_frame(uint64_t f) { g_job_frame = f; g_job_frame_set = 1; }
@@ -145,17 +146,17 @@ void mtl_set_frame(uint64_t f) {
     atomic_store_explicit(&g_frame, f, memory_order_release); vka_ctl_frame(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
     skipwarn_frame(f);
-    static uint64_t f0, d0, rp0, b0, ub0, s0, r0, o0, pc0, ch0;
+    static uint64_t f0, d0, rp0, b0, br0, ub0, s0, r0, o0, pc0, ch0;
     int on = VKA_ENV("DM_VK_STATS", 1) != 0;
     if (on && f - f0 >= 300) {
         double n = (double)(f - f0);
-        if (f0) VLOG("replay up to frame %llu: per frame %.0f draws, %.0f render passes, %.0f clears / copies (%.0f in a pass), %.0f full barriers, %.0f inline uniform updates, %.1f submissions (%.1f parts); recording %.2f ms a frame (%.2f us a draw)",
-                     (unsigned long long)f, (g_stat_draws - d0) / n, (vka_n_rp - rp0) / n, (g_stat_ops - o0) / n, (g_n_pclear - pc0) / n, (vka_n_bar - b0) / n, (g_n_ub - ub0) / n, (g_n_sub - s0) / n, (g_n_sub - s0 + g_n_chunks - ch0) / n, (g_rec_ns - r0) / n / 1e6,
+        if (f0) VLOG("replay up to frame %llu: per frame %.0f draws, %.0f render passes, %.0f clears / copies (%.0f in a pass), %.0f full barriers (%.0f narrow RP), %.0f inline uniform updates, %.1f submissions (%.1f parts); recording %.2f ms a frame (%.2f us a draw)",
+                     (unsigned long long)f, (g_stat_draws - d0) / n, (vka_n_rp - rp0) / n, (g_stat_ops - o0) / n, (g_n_pclear - pc0) / n, (vka_n_bar - b0) / n, (vka_n_bar_rp - br0) / n, (g_n_ub - ub0) / n, (g_n_sub - s0) / n, (g_n_sub - s0 + g_n_chunks - ch0) / n, (g_rec_ns - r0) / n / 1e6,
                      g_stat_draws > d0 ? (g_rec_ns - r0) / 1e3 / (double)(g_stat_draws - d0) : 0.0);
         { char pb[600]; void vka_draw_prof(char *b, size_t n, double draws); vka_draw_prof(pb, sizeof pb, (double)(g_stat_draws - d0)); if (pb[0]) VLOG("draw path per draw (us): %s", pb);
           vka_enc_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           vka_floor_stats(pb, sizeof pb); if (pb[0]) VLOG("%s", pb);
-          vka_rp_bar_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
+          { char rb[1024]; vka_rp_bar_stats(rb, sizeof rb, n); if (rb[0]) VLOG("%s", rb); }
           vka_rp_tbdr_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           vka_gbar_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           oq_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
@@ -166,7 +167,7 @@ void mtl_set_frame(uint64_t f) {
           vka_pso_telemetry_line(pb, sizeof pb); if (pb[0]) VLOG("shader telemetry: %s", pb); }
         { static uint64_t fc; if (f - fc >= 1800) { vka_disp_census(f); fc = f; } }   // (every 1,800 frames)
         vka_dobj_census(f);   // DM_VK_DISP_OBJ (its own interval)
-        f0 = f; d0 = g_stat_draws; rp0 = vka_n_rp; b0 = vka_n_bar; ub0 = g_n_ub; s0 = g_n_sub; r0 = g_rec_ns; o0 = g_stat_ops; pc0 = g_n_pclear; ch0 = g_n_chunks;
+        f0 = f; d0 = g_stat_draws; rp0 = vka_n_rp; b0 = vka_n_bar; br0 = vka_n_bar_rp; ub0 = g_n_ub; s0 = g_n_sub; r0 = g_rec_ns; o0 = g_stat_ops; pc0 = g_n_pclear; ch0 = g_n_chunks;
     }
 }
 uint64_t vka_frame(void) { return atomic_load_explicit(&g_frame, memory_order_acquire); }
@@ -987,9 +988,8 @@ void vka_rp_sub_begin(void) {
                  vka_barrier(g_cb); }   // the re-uploads of CPU-written textures before the submission's draws read them
     vka_draw_sub_begin(g_cb, k);
     { void vka_pso_pause(int on); vka_pso_pause(0); }   // the game submits: resumed (mtl_drain paused the pipeline threads)
-    // 150 (was 600): the GPU starts on the first part while the rest is recorded; with 600 a game that submits frame N+1 only after frame N's GPU work left it idle
-    // about 3 ms a frame, below the clock governor's step-up. Breath of the Wild's field on the AYN Thor (Turnip): 47.2 -> 52.5 fps, idle 3.4 -> 1.9 ms,
-    // GPU clock 615 -> 680 MHz; 64 draws was worse (39 fps), 100 and 250 a little worse than 150 (Peanuts Native 213133f, 2026-11-21)
+    // Default 500 (150 was tested earlier on Breath of the Wild / AYN Thor Turnip, where smaller parts kept the GPU busy sooner;
+    // 500 trades idle gap against fewer part splits and barriers; override with DM_VK_CHUNK=<n>).
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 500);   // live: from the next submission
     g_chunk_pass = VKA_ENV("DM_VK_CHUNK_PASS", 600);   // live: from the next submission (600 reduces Adreno TBDR mid-pass GMEM store+load roundtrips)
     if (g_oq == 1) OQ.precise = OQ.has_precise && VKA_ENV("DM_VK_OCCLUSION_PRECISE", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 0 : 1);   // live: from the next submission (0 on Turnip by default)
@@ -1090,19 +1090,19 @@ static inline void chunk_check(void) {
         static uint64_t rp; static uint32_t nd; static int ob;
         if (vka_rp_open_for(&S.rt, S.has_rt)) {
             if (vka_n_rp != rp) { rp = vka_n_rp; nd = (uint32_t)ob; }   // a pass a draw opened holds that draw; one a clear opened holds none yet
-            if (nd >= (uint32_t)gs) { vka_rp_end(); ob = 1; } else { nd++; ob = 0; }
+            if (nd >= (uint32_t)gs) { vka_rp_end_r(VKA_RPE_CHUNK_PART); ob = 1; } else { nd++; ob = 0; }
         } else ob = 1;
     }
     if (!g_cb || g_nx >= NCHUNK || CR.want) return;   // no part left, or conditional render active: avoid splitting mid-block into extra part submits
     uint64_t in = g_stat_draws - g_chunk_d0;
-    if (g_chunk_draws > 0 && in >= (uint64_t)g_chunk_draws && vka_rp_split_ok(&S.rt, S.has_rt)) { OPROF_BEGIN(); vka_rp_end(); OPROF_END(1); chunk(); return; }
+    if (g_chunk_draws > 0 && in >= (uint64_t)g_chunk_draws && vka_rp_split_ok(&S.rt, S.has_rt)) { OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_CHUNK_PART); OPROF_END(1); chunk(); return; }
     int cp = g_chunk_pass;
     if (cp > 0 && in >= (uint64_t)cp && vka_rp_open_for(&S.rt, S.has_rt)) {
         uint32_t w = 0, h = 0; int dep = vka_rp_depth(&w, &h);
         int nc = vka_rp_color_count();
         if ((uint64_t)w * h >= (16ull << 20) || nc >= 3 || (nc >= 2 && in < 900)) return;   // heavy targets / MRT passes cost too much TBDR GMEM bandwidth to split mid-pass
         if (g_partlog) VLOG("part split inside a pass of %ux%u%s", w, h, dep ? " with depth" : "");
-        OPROF_BEGIN(); vka_rp_end(); OPROF_END(1); chunk();
+        OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_CHUNK_PART); OPROF_END(1); chunk();
     }
 }
 static uint64_t g_cur_fence;   // the fence of the submission being replayed, reserved before it (vka_worker.c); 0 = reserved at its commit
@@ -1157,7 +1157,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     int n = g_npost; g_npost = 0;
     ops = carry_take(fence, signal, ops, &n);
     if (!g_cb) { if (signal) vka_fence_cpu(signal, ops, n, post_run); else free(ops); return fence; }
-    vka_rp_end();
+    vka_rp_end_r(VKA_RPE_SUB_END);
     vka_clear_flush(g_cb);   // DM_VK_CLEAR_BAR_COALESCE: no deferred clear crosses the submission boundary (rp_end records none when no pass was open)
     cr_sub_commit();
     if (VKA_ENV("DM_VK_PARTLOG", 0) && g_nx) { char zb[400]; vka_rp_zstats(zb, sizeof zb); VLOG("last part of the submission of frame %llu: %llu draws%s", (unsigned long long)sub_frame(), (unsigned long long)(g_stat_draws - g_chunk_d0), zb); }
@@ -2347,9 +2347,13 @@ static int tbdr_pass_scan(const uint8_t *p) {
     uint64_t rt_sig = tbdr_rt_sig(&S.rt);
     uint64_t st_sig = tbdr_state_sig(&ds, &chmask, st_wm0, st_wm1, rast_disc, has_sc, &cur_sc, nret, ret);
     {
-        tbdr_cache_ent *ce = &g_tbdr_cache[(((uintptr_t)p >> 3) * 0x9e3779b97f4a7c15ull) >> 55];
-        if (ce->gen == g_tbdr_cache_gen && ce->p == p && ce->rt_sig == rt_sig && ce->st_sig == st_sig && draws_in <= ce->max_draws_in) {
-            vka_rp_set_hints(&ce->out); g_tbdr_hits++; return 0;
+        uint32_t set = (uint32_t)((((uintptr_t)p >> 3) * 0x9e3779b97f4a7c15ull) >> 54);
+        for (int w = 0; w < TBDR_CACHE_WAYS; w++) {
+            tbdr_cache_ent *ce = &g_tbdr_cache[set][w];
+            if (ce->gen == g_tbdr_cache_gen && ce->p == p && ce->rt_sig == rt_sig && ce->st_sig == st_sig && draws_in <= ce->max_draws_in) {
+                g_tbdr_lru[set] = (uint8_t)(w ^ 1);
+                vka_rp_set_hints(&ce->out); g_tbdr_hits++; return 0;
+            }
         }
     }
     int pass_ended = 0, post_ops = 0, clean_end = 0, saw_bar = 0, no_dc = 0, ended_by_rt = 0;   // no_dc: a barrier then a draw, or a UBO update, in the pass: no store-dont-care hint from what follows
@@ -2597,13 +2601,22 @@ static int tbdr_pass_scan(const uint8_t *p) {
             ho.s_read = ck_seg[i].s_read;
             ho.c_wrote = ck_seg[i].c_wrote;
             if (!no_dc && !ck_seg[i].no_dc) { ho.store_dc_color = out.store_dc_color; ho.store_dc_ds = out.store_dc_ds; }
-            tbdr_cache_ent *ce = &g_tbdr_cache[(((uintptr_t)ck_p[i] >> 3) * 0x9e3779b97f4a7c15ull) >> 55];
+            uint32_t set = (uint32_t)((((uintptr_t)ck_p[i] >> 3) * 0x9e3779b97f4a7c15ull) >> 54);
+            int slot = -1;
+            for (int w = 0; w < TBDR_CACHE_WAYS; w++)
+                if (g_tbdr_cache[set][w].gen == g_tbdr_cache_gen && g_tbdr_cache[set][w].p == ck_p[i]) { slot = w; break; }
+            if (slot < 0)
+                for (int w = 0; w < TBDR_CACHE_WAYS; w++)
+                    if (g_tbdr_cache[set][w].gen != g_tbdr_cache_gen) { slot = w; break; }
+            if (slot < 0) slot = g_tbdr_lru[set] & 1u;
+            tbdr_cache_ent *ce = &g_tbdr_cache[set][slot];
             ce->p = ck_p[i];
             ce->rt_sig = rt_sig;
             ce->st_sig = ck_st[i];
             ce->max_draws_in = ck_di[i];
             ce->out = ho;
             ce->gen = g_tbdr_cache_gen;
+            g_tbdr_lru[set] = (uint8_t)(slot ^ 1);
         }
     }
     vka_rp_set_hints(&out);
@@ -2650,15 +2663,15 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_END: case OP_BEGIN: case OP_JUMP: case OP_CALL: case OP_SIGNAL_EVENT: case OP_REPORT_COUNTER: case OP_REPORT_VALUE: case OP_FENCE_SYNC: case OP_RENDER_COND: case OP_RESET_COUNTER: case OP_WAIT_EVENT: case OP_WAIT_SYNC:
         case OP_SCISSOR: case OP_COPY_STRIDE: case OP_UPDATE_UB: case OP_DRAW: case OP_DRAW_IDX: break;
         case OP_SET_RT: if (g_cb && !vka_pass_keep()) { OPROF_BEGIN(); vka_rp_end(); OPROF_END(1); } else if (g_cb) vka_rp_set_rt((const p_set_rt *)a); break;
-        case OP_BARRIER: if (g_cb && vka_rp_is_open()) { OPROF_BEGIN(); int32_t bits; memcpy(&bits, a, 4); bar_kept = vka_rp_game_barrier((uint32_t)bits); OPROF_END(2); if (!bar_kept) { OPROF_BEGIN(); vka_rp_end(); OPROF_END(1); } }
+        case OP_BARRIER: if (g_cb && vka_rp_is_open()) { OPROF_BEGIN(); int32_t bits; memcpy(&bits, a, 4); bar_kept = vka_rp_game_barrier((uint32_t)bits); OPROF_END(2); if (!bar_kept) { OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_BAR_NOKEEP); OPROF_END(1); } }
                          if (vka_memu_on()) { vka_memu_bar_met(bar_kept); if (!bar_kept) g_memu_cover = 0; }   // (the batch's entries past a barrier not taken in the pass go: vka_memu_draw.inc)
                          break;
         case OP_CLEAR_COLOR: case OP_CLEAR_DS: break;   // the pass is ended by the next draw over other targets, or the clear (vka_rp_clear)
         case OP_CLEAR_TEX: case OP_DISCARD_COLOR: case OP_DISCARD_DS: case OP_DISPATCH: case OP_DLSS:
             if (S.rc_skip) break;
-            if (g_cb) { OPROF_BEGIN(); vka_rp_end(); OPROF_END(1); }
+            if (g_cb) { OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_CLEAR_OP); OPROF_END(1); }
             break;
-        default: { OPROF_BEGIN(); int st_ok = vka_state_op(&S.d, h.op, a); OPROF_END(0); if (g_cb && !st_ok) { OPROF_BEGIN(); vka_rp_end(); OPROF_END(1); } break; }
+        default: { OPROF_BEGIN(); int st_ok = vka_state_op(&S.d, h.op, a); OPROF_END(0); if (g_cb && !st_ok) { OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_STATE_OP); OPROF_END(1); } break; }
         }
         switch (h.op) {
         case OP_END: return 0;
@@ -2832,10 +2845,10 @@ static void gate_ev_wait(const void *a) {   // (on the encoder thread when it is
     vk.vkCmdWaitEvents(ga.cb, 1, &ga.ev, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 1, &mb, 0, NULL, 0, NULL);
 }
 void vka_rp_gate(uint64_t g, VkEvent ev) {
-    if (g_cb && g_nx < NCHUNK && g_stat_ops > g_sub_ops0) { vka_disp_settle(g_cb); vka_rp_end(); chunk(); }
+    if (g_cb && g_nx < NCHUNK && g_stat_ops > g_sub_ops0) { vka_disp_settle(g_cb); vka_rp_end_r(VKA_RPE_SUB_END); chunk(); }
     if (g > g_gate_next) g_gate_next = g;   // (two gates before a submission: the later one, as gates open in order)
     if (g_cb && ev) {   // (outside a pass: a wait with the host stage may not be in one)
-        vka_rp_end();
+        vka_rp_end_r(VKA_RPE_SUB_END);
         gate_ev_arg ga = {g_cb, ev};
         if (!vka_enc_call(gate_ev_wait, &ga, sizeof ga)) gate_ev_wait(&ga);
     }

@@ -31,6 +31,24 @@ Monolith archive reader decodes its XBC1-compressed HCPS programs.
 
 ## Validation
 
-Not yet run on this build. `game.py header` and the repository's profile and
-docs tests pass; the shader library build for the Android pack is the first
-check.
+Measured on Snapdragon 870 / Adreno 650 / 8 GB / Android 14 with Turnip
+v27.0.0-R3 (`a0b2a995`):
+
+- **Baseline** (f601–f900): 23.5–25.5 fps (dips to 15.7), frame p50/p95
+  38.08/54.24 ms, 115/300 dropped frames, GPU p50 27.06 ms, 310–535 ms
+  whole-pool placement freezes, footprint 2356 MiB.
+- **Test E1** (`DM_VK_AFF_MID_FIRST=1`, f601–f900): 27.6–28.3 fps, replay
+  wait-for-core 3.0–6.2 ms (16–25 preempts), condvar bursts 92–138 ms.
+- **Test E2** (`DM_VK_AFF_MID_FIRST=0`, f601–f1200): 29.3–30.0 fps, frame
+  p50/p95 33.26/36.92 ms (f601–f900) and 33.29/39.73 ms (f901–f1200),
+  38–43/300 dropped frames, GPU p50 23.00–24.62 ms, replay wait-for-core
+  0.1 ms (1–2 preempts), 0 placement freezes, 0 segment joins, footprint
+  1760–1861 MiB. Visually clean with `DM_VK_POOL_FB=1`, `DM_VK_SAFE_FDIV=1`,
+  `DM_VK_SAFE_RSQT=1`, and `DM_VK_UBWC=2` kept at their safe defaults.
+
+The profile sets `low_ram_place_part_mb 256` (leaving the 64 MiB default
+granule: 16/32 MiB caused 29–117 ms segment joins in XC2 while 64 MiB had
+0 joins and 0 whole-pool freezes) and
+`game_env DM_VK_RP_BAR_NARROW=1 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0` to match
+the verified Test E2 run. `game.py header` and the repository's profile and
+docs tests pass.

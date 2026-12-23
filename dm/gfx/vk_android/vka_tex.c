@@ -146,7 +146,7 @@ static int fmt_of_slow(int nf, vka_fmt *o) {
 static VkImageAspectFlags aspect_of(int kind) { return kind == 3 ? VK_IMAGE_ASPECT_DEPTH_BIT : kind == 4 ? VK_IMAGE_ASPECT_STENCIL_BIT : kind == 5 ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT; }
 static int compressed(const vka_fmt *f) { return f->bw > 1 || f->bh > 1; }
 
-uint64_t vka_n_bar;   // full barriers recorded (vka_exec.c replay statistics)
+uint64_t vka_n_bar, vka_n_bar_rp;   // full ALL_COMMANDS barriers and narrow render-pass end barriers recorded (vka_exec.c replay statistics)
 // DM_VK_XP_TS=mask (experiment, live): a bottom-of-pipe timestamp (Turnip: a wait for idle) at chosen sites, to find which one the Turnip LRZ hang needs
 // (docs/reference/rendering.md "Turnip hangs in the first 3D frame of a cold run"): 1 after a pass end's barrier, 2 at an upload batch's end, 4 before a depth pass begins,
 // 8 after every other full barrier
@@ -175,7 +175,7 @@ void vka_barrier_at(VkCommandBuffer cb, const char *file, int line) {
 }
 void vka_barrier_rp_at(VkCommandBuffer cb, int has_color, int has_ds, const char *file, int line) {
     if (!has_color && !has_ds) { vka_barrier_at(cb, file, line); return; }
-    vka_n_bar++;
+    vka_n_bar_rp++;
     { extern uint64_t vka_disp_cleared; VkCommandBuffer p = cb; if (cb && atomic_compare_exchange_strong(&vka_disp_pend, &p, VK_NULL_HANDLE)) vka_disp_cleared++; }
     VkPipelineStageFlags src = (has_color ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : 0) | (has_ds ? (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT) : 0);
     VkPipelineStageFlags dst = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -183,6 +183,35 @@ void vka_barrier_rp_at(VkCommandBuffer cb, int has_color, int has_ds, const char
     if (V.geom) dst |= VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT;
     VkAccessFlags sa = (has_color ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0) | (has_ds ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0);
     VkAccessFlags da = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = sa, .dstAccessMask = da};
+    vk.vkCmdPipelineBarrier(cb, src, dst, 0, 1, &mb, 0, NULL, 0, NULL);
+    vka_gbar_rp_settled(cb);
+    if (vka_gp_active) vka_gp_mark(cb, file, line);
+    vka_xp_ts(cb, 8);
+}
+// Opt-in narrow pass-end barrier for passes that performed shader/TF writes (DM_VK_RP_BAR_NARROW=2).
+// Covers attachment writes plus ALL_GRAPHICS shader/storage-image/TF-capture writes into all stages that can consume them,
+// including indirect draws, vertex/index reads, uniform reads, and WAW shader writes.
+void vka_barrier_rp_swrite_at(VkCommandBuffer cb, int has_color, int has_ds, const char *file, int line) {
+    vka_n_bar_rp++;
+    { extern uint64_t vka_disp_cleared; VkCommandBuffer p = cb; if (cb && atomic_compare_exchange_strong(&vka_disp_pend, &p, VK_NULL_HANDLE)) vka_disp_cleared++; }
+    VkPipelineStageFlags src = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT |
+                               (has_color ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : 0) |
+                               (has_ds ? (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT) : 0);
+    VkPipelineStageFlags dst = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                               VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+    if (V.tess) dst |= VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT;
+    if (V.geom) dst |= VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT;
+    VkAccessFlags sa = VK_ACCESS_SHADER_WRITE_BIT |
+                       (has_color ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0) |
+                       (has_ds ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0);
+    VkAccessFlags da = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT |
+                       VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                       VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
+                       VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = sa, .dstAccessMask = da};
     vk.vkCmdPipelineBarrier(cb, src, dst, 0, 1, &mb, 0, NULL, 0, NULL);
     vka_gbar_rp_settled(cb);
@@ -2129,7 +2158,7 @@ static int img_own(vka_img *im, VkCommandBuffer cb) {   // caller holds g_tmu; 1
 }
 void vka_tex_own(vka_img *im, VkCommandBuffer cb) {
     if (!im || !im->m.z) return;   // (m.z changes on the recording thread only)
-    if (!vka_up_on() && cb && cb == vka_rp_cb() && vka_rp_is_open()) vka_rp_end();   // (no upload batch: the clear goes into cb, outside a pass)
+    if (!vka_up_on() && cb && cb == vka_rp_cb() && vka_rp_is_open()) vka_rp_end_r(VKA_RPE_TEX_OUTSIDE);   // (no upload batch: the clear goes into cb, outside a pass)
     pthread_mutex_lock(&g_tmu); img_own(im, cb); pthread_mutex_unlock(&g_tmu);
 }
 
@@ -2310,7 +2339,7 @@ static int soft_harden(vka_img *im, VkCommandBuffer cb, const char *why) {
 }
 void vka_tex_soft_copy(vka_img *im, int dst_level, VkCommandBuffer cb) {
     if (!im || !im->soft || dst_level > 0) return;   // (soft changes on the recording thread only; a copy into level 1 or coarser goes into the image's levels: vka_img_lv)
-    if (!vka_up_on() && cb && cb == vka_rp_cb() && vka_rp_is_open()) vka_rp_end();   // (no upload batch: the upload goes into cb, outside a pass)
+    if (!vka_up_on() && cb && cb == vka_rp_cb() && vka_rp_is_open()) vka_rp_end_r(VKA_RPE_TEX_OUTSIDE);   // (no upload batch: the upload goes into cb, outside a pass)
     nvn_pool_use(1); pthread_mutex_lock(&g_tmu);   // (the upload reads guest storage: no pool is finalized under it; taken before g_tmu, as vka_tex_prepare does)
     soft_harden(im, cb, dst_level < 0 ? "the game copies from it" : "the game copies into its finest level");
     pthread_mutex_unlock(&g_tmu); nvn_pool_use(0);
@@ -5863,7 +5892,9 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     // Video pictures: the scan below runs when a picture was written into a video pool or a pool came or went since the last one (before 2026-11-10 every live image
     // was asked dm_codec_is_video_mem, a lock and 64 slots, at every submission to find that out, and again in the scan: "Live images" above); an image is asked again
     // only after a pool came or went (vka_img.vep). The counts are read before the scan, so a picture written during it moves them for the next submission
-    static uint64_t seen, vseen, vw_seen, ve_seen; uint64_t now = nvn_dirty_now(), vnow = nvn_sparse_gen(), vw = dm_codec_video_writes(), ve = dm_codec_video_epoch();
+    static uint64_t seen, vseen, vw_seen, ve_seen; static nvn_dirty_cursor dr_seen;
+    nvn_dirty_cursor dr_now; nvn_dirty_cursor_snap(&dr_now);
+    uint64_t now = dr_now.now, vnow = nvn_sparse_gen(), vw = dm_codec_video_writes(), ve = dm_codec_video_epoch();
     int vid_new = vw != vw_seen || ve != ve_seen;
     static int g_wbf_wait; static uint64_t g_wbf_up, g_wbf_waits; int g_wbf_on = VKA_ENV("DM_VK_WB_FOLLOW", 1) != 0; uint64_t done = vka_done();   // g_wbf_wait: a GPU-written linear texture waited for its copy-back in the last scan
     int full_scan = now != seen || vnow != vseen || vid_new;   // (else the scan runs only for the images that waited for a copy-back: vka_wbfollow.h wbf_visit)
@@ -5876,12 +5907,44 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     uint64_t cur_fr = vka_frame();
     int rows = VKA_ENV("DM_VK_ROWS", 1);   // read once per scan, not per texture
     if (full_scan || g_wbf_wait || g_hot_n > 0) {
-        if (full_scan) g_prep_fullscans++;
-        seen = now; vseen = vnow; vw_seen = vw; ve_seen = ve; g_wbf_wait = 0;
+        nvn_dirty_range dr_buf[512];
+        int ndr = -1;
+        uintptr_t dr_min = UINTPTR_MAX, dr_max = 0;
+        if (full_scan) {
+            if (vnow == vseen && !vid_new) {
+                ndr = nvn_dirty_ranges_since(&dr_seen, &dr_now, dr_buf, 512);
+                now = dr_now.now;
+                if (ndr >= 0) {
+                    for (int k = 0; k < ndr; k++) {
+                        if (dr_buf[k].lo < dr_min) dr_min = dr_buf[k].lo;
+                        if (dr_buf[k].hi > dr_max) dr_max = dr_buf[k].hi;
+                    }
+                }
+            } else {
+                nvn_dirty_cursor_snap(&dr_now);
+                now = dr_now.now;
+            }
+            if (ndr < 0) g_prep_fullscans++;
+        }
+        int use_dr = (full_scan && ndr >= 0);
+        seen = now; dr_seen = dr_now; vseen = vnow; vw_seen = vw; ve_seen = ve; g_wbf_wait = 0;
         for (int i = 0; i < g_nlive; i++) {
             vka_img *im = g_live[i];
-            if (!wbf_visit(full_scan, im->wbf_waiting) && !im->hot.dyn) continue;
+            int was_wbf_wait = im->wbf_waiting;
+            if (!wbf_visit(full_scan, was_wbf_wait) && !im->hot.dyn) continue;
             im->wbf_waiting = 0;   // (set again below while it still waits)
+            if (use_dr && !was_wbf_wait && !im->hot.dyn && !im->is_video && !im->vbind && !im->vtrack &&
+                im->vep == ve && im->track && im->mem && im->span && !im->gpu_owned) {
+                uintptr_t ilo = (uintptr_t)im->mem, ihi = ilo + (uintptr_t)im->L.size;
+                if (ihi >= ilo) {
+                    if (ndr == 0 || ihi <= dr_min || ilo >= dr_max) continue;
+                    int hit = 0;
+                    for (int k = 0; k < ndr; k++) {
+                        if (ilo < dr_buf[k].hi && ihi > dr_buf[k].lo) { hit = 1; break; }
+                    }
+                    if (!hit) continue;
+                }
+            }
             if (img_pool_dead(im)) { img_hot_drop_locked(im); continue; }
             if (!im->is_video && im->mem && im->vep != ve) {
                 uint32_t vs = 0; im->vep = ve;

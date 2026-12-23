@@ -59,6 +59,7 @@ int vka_worker_on(void) {
 #include <sched.h>
 #include <dirent.h>
 #include <errno.h>
+#include <sys/syscall.h>
 #include "vka_aff.h"
 int nxhost_adpf_state(void);
 static int aff_set(pid_t tid, unsigned mask) {
@@ -66,12 +67,24 @@ static int aff_set(pid_t tid, unsigned mask) {
     if (sched_setaffinity(tid, sizeof cs, &cs)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("sched_setaffinity(%d, %#x): errno %d", (int)tid, mask, errno); return -1; }
     return 0;
 }
+static int aff_self_wait_ns(uint64_t *wait_ns) {
+    static int tid;
+    if (!tid) tid = (int)syscall(SYS_gettid);
+    char p[64], b[256];
+    snprintf(p, sizeof p, "/proc/self/task/%d/schedstat", tid);
+    FILE *f = fopen(p, "re");
+    if (!f) return 0;
+    size_t k = fread(b, 1, sizeof b - 1, f);
+    b[k] = 0;
+    fclose(f);
+    return vka_aff_parse_schedstat_wait(b, wait_ns);
+}
 static void aff_check(void) {
     static unsigned r_was, a_was, auto_cur;
-    static int auto_done, topo_read, prime_on, below_cnt;
+    static int auto_done, topo_read, prev_wait_ok;
     static vka_aff_masks topo;
-    static uint64_t last_f, prev_cpu;
-    static double cpu_win[30]; static int cpu_n, cpu_i;
+    static uint64_t last_f, prev_cpu, prev_wait;
+    static vka_aff_mid_state mid_st;
     unsigned r = (unsigned)VKA_ENV("DM_VK_AFF_REPLAY", 0), a = (unsigned)VKA_ENV("DM_VK_AFF_ALL", 0);
     int auto_on = VKA_ENV("DM_VK_AFF_AUTO", 1);
     int mid_first = VKA_ENV("DM_VK_AFF_MID_FIRST", 1) != 0;
@@ -92,39 +105,38 @@ static void aff_check(void) {
             }
         }
         // Mid-first mode (DM_VK_AFF_MID_FIRST, default 1; 0 reverts to exclusive prime-core pinning on 3-cluster SoCs): start replay on mid,
-        // expand to mid | prime when rolling replay CPU > 65% of budget, and drop back to mid after 60 consecutive frames below 45%.
+        // expand to mid | prime when rolling replay CPU > 65% of budget OR schedstat runnable wait indicates contention (> 2.5 ms/frame or
+        // cpu + wait > 65% of budget), and drop back to mid after 60 consecutive frames with both low CPU and low runnable wait.
         // The initial pin happens once at auto_done, so a live change only affects the adaptive block (not the current mask).
         if (mid_first && topo.mid && topo.prime) {
             uint64_t f = vka_frame();
             if (f != last_f) {
                 uint64_t cur_cpu = atomic_load_explicit(&g_sub_cpu_all, memory_order_relaxed);
+                uint64_t cur_wait = 0;
+                int cur_wait_ok = aff_self_wait_ns(&cur_wait);
                 if (last_f && f > last_f) {
-                    double per_f_ms = (double)(cur_cpu - prev_cpu) / 1e6 / (double)(f - last_f);
-                    cpu_win[cpu_i++ % 30] = per_f_ms;
-                    if (cpu_n < 30) cpu_n++;
-                    if (cpu_n >= 20) {
-                        double sum = 0; for (int i = 0; i < cpu_n; i++) sum += cpu_win[i];
-                        double avg_ms = sum / (double)cpu_n, budget = vka_floor_budget_ms();
-                        if (!prime_on && avg_ms > budget * 0.65) {
-                            prime_on = 1; below_cnt = 0;
-                            if (auto_cur != topo.fast) {
-                                aff_set(0, topo.fast); auto_cur = topo.fast;
-                                VLOG("DM_VK_AFF_AUTO: replay CPU %.1f ms > 65%% of %.1f ms budget -> expanded to mask %#x", avg_ms, budget, topo.fast);
-                            }
-                        } else if (prime_on && avg_ms < budget * 0.45) {
-                            if (++below_cnt >= 60) {
-                                prime_on = 0; below_cnt = 0;
-                                if (auto_cur != topo.mid) {
-                                    aff_set(0, topo.mid); auto_cur = topo.mid;
-                                    VLOG("DM_VK_AFF_AUTO: replay CPU %.1f ms < 45%% of %.1f ms budget -> returned to mid mask %#x", avg_ms, budget, topo.mid);
-                                }
-                            }
-                        } else if (prime_on) {
-                            below_cnt = 0;
+                    double df = (double)(f - last_f);
+                    double per_f_ms = (double)(cur_cpu - prev_cpu) / 1e6 / df;
+                    int wait_valid = cur_wait_ok && prev_wait_ok && cur_wait >= prev_wait;
+                    double wait_ms = wait_valid ? (double)(cur_wait - prev_wait) / 1e6 / df : 0.0;
+                    double avg_cpu = 0.0, avg_wait = 0.0, budget = vka_floor_budget_ms();
+                    int has_w = 0;
+                    int act = vka_aff_mid_step(&mid_st, per_f_ms, wait_ms, wait_valid, budget, &avg_cpu, &avg_wait, &has_w);
+                    if (act > 0) {
+                        if (auto_cur != topo.fast) {
+                            aff_set(0, topo.fast); auto_cur = topo.fast;
+                            if (has_w) VLOG("DM_VK_AFF_AUTO: replay CPU %.1f ms, wait %.1f ms (budget %.1f ms) -> expanded to mask %#x", avg_cpu, avg_wait, budget, topo.fast);
+                            else VLOG("DM_VK_AFF_AUTO: replay CPU %.1f ms > 65%% of %.1f ms budget -> expanded to mask %#x", avg_cpu, budget, topo.fast);
+                        }
+                    } else if (act < 0) {
+                        if (auto_cur != topo.mid) {
+                            aff_set(0, topo.mid); auto_cur = topo.mid;
+                            if (has_w) VLOG("DM_VK_AFF_AUTO: replay CPU %.1f ms, wait %.1f ms (budget %.1f ms) -> returned to mid mask %#x", avg_cpu, avg_wait, budget, topo.mid);
+                            else VLOG("DM_VK_AFF_AUTO: replay CPU %.1f ms < 45%% of %.1f ms budget -> returned to mid mask %#x", avg_cpu, budget, topo.mid);
                         }
                     }
                 }
-                last_f = f; prev_cpu = cur_cpu;
+                last_f = f; prev_cpu = cur_cpu; prev_wait = cur_wait; prev_wait_ok = cur_wait_ok;
             }
         }
     }

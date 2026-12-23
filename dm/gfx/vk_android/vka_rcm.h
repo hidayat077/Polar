@@ -88,11 +88,11 @@ static inline void vka_rcm_rehash_into(vka_rc_ent *dst, uint32_t nc, const vka_r
     *out_pruned = pr;
 }
 
-// Rebuilds the table, pruning completed entries older than keep_age submissions first (when cap >= 8192 or at cap limit).
+// Rebuilds the table, pruning completed entries older than keep_age submissions first (when cap >= VKA_RCM_INIT_CAP or at cap limit).
 // Returns 1 if space is available for a new entry, 0 if the table is at its hard ceiling and cannot make room.
 static inline int vka_rcm_make_room(vka_rcm_tab *m, uint64_t cur_sub, uint64_t keep_age, int keep_const) {
     uint32_t nc = m->cap ? m->cap : VKA_RCM_INIT_CAP;
-    int try_prune = (m->cap >= VKA_RCM_INIT_CAP * 2u);
+    int try_prune = (m->cap >= VKA_RCM_INIT_CAP);
     if (m->cap && try_prune) {
         // First pass: rebuild at the same capacity dropping stale entries so steady-state rings never grow unboundedly.
         vka_rc_ent *t = (vka_rc_ent *)calloc(m->cap, sizeof *t);

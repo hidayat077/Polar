@@ -44,6 +44,53 @@ int main(void) {
     m = vka_aff_compute(NULL, 4);
     CHECK(m.replay == 0 && m.enc == 0 && m.little == 0, "NULL: want 0, got %#x/%#x/%#x", m.replay, m.enc, m.little);
 
+    // schedstat parser
+    uint64_t wns = 0;
+    CHECK(vka_aff_parse_schedstat_wait("123456 789012 42\n", &wns) && wns == 789012ull, "schedstat parse: got %llu", (unsigned long long)wns);
+    CHECK(!vka_aff_parse_schedstat_wait("bad", &wns), "schedstat reject bad input");
+    CHECK(!vka_aff_parse_schedstat_wait(NULL, &wns), "schedstat reject NULL");
+
+    // Adaptive mid-first contention: XC2 Test E1 case (13.5 ms CPU + 4.0 ms runnable wait on 33.3 ms budget)
+    // CPU alone is 40.5% (< 65%), wait > 2.5 ms must trigger expand to fast!
+    vka_aff_mid_state ms = {0};
+    double ac = 0, aw = 0; int hv = 0, act = 0;
+    for (int i = 0; i < VKA_AFF_MID_MIN - 1; i++)
+        CHECK(vka_aff_mid_step(&ms, 13.5, 4.0, 1, 33.3, &ac, &aw, &hv) == 0, "no expand before min window");
+    act = vka_aff_mid_step(&ms, 13.5, 4.0, 1, 33.3, &ac, &aw, &hv);
+    CHECK(act == 1 && ms.prime_on && hv, "contention wait 4.0 ms should expand: act=%d prime=%d hv=%d", act, ms.prime_on, hv);
+
+    // High wait alone keeps it expanded even if CPU is low (must not shrink while wait >= 1.0 ms)
+    for (int i = 0; i < VKA_AFF_MID_SHRINK_FRAMES + 20; i++)
+        CHECK(vka_aff_mid_step(&ms, 10.0, 1.5, 1, 33.3, &ac, &aw, &hv) == 0, "must not shrink while wait >= 1.0 ms");
+    CHECK(ms.prime_on, "still expanded while contended");
+
+    // Low CPU and low wait (< 1.0 ms, sum < 45% of budget) for 60 consecutive frames shrinks back to mid
+    int shrunk = 0;
+    for (int i = 0; i < VKA_AFF_MID_SHRINK_FRAMES + VKA_AFF_MID_WIN; i++) {
+        if (vka_aff_mid_step(&ms, 10.0, 0.2, 1, 33.3, &ac, &aw, &hv) == -1) { shrunk = 1; break; }
+    }
+    CHECK(shrunk && !ms.prime_on, "should shrink after sustained low CPU and low wait");
+
+    // Combined cpu + wait > 65% of budget (e.g. 20.0 + 2.2 = 22.2 > 21.645 on 33.3 ms budget; wait < 2.5 ms alone)
+    vka_aff_mid_state ms2 = {0};
+    int exp2 = 0;
+    for (int i = 0; i < VKA_AFF_MID_MIN; i++)
+        if (vka_aff_mid_step(&ms2, 20.0, 2.2, 1, 33.3, &ac, &aw, &hv) == 1) exp2 = 1;
+    CHECK(exp2 && ms2.prime_on, "cpu+wait > 65%% budget should expand");
+
+    // Fallback when schedstat is unavailable (wait_valid = 0): expands on CPU > 65%, shrinks on CPU < 45%
+    vka_aff_mid_state ms3 = {0};
+    int exp3 = 0, shr3 = 0;
+    for (int i = 0; i < VKA_AFF_MID_MIN; i++)
+        if (vka_aff_mid_step(&ms3, 13.5, 9.9, 0, 33.3, &ac, &aw, &hv) == 1) exp3 = 1;
+    CHECK(!exp3 && !ms3.prime_on, "unreadable wait must not trigger expand on low CPU");
+    for (int i = 0; i < VKA_AFF_MID_WIN; i++)
+        if (vka_aff_mid_step(&ms3, 25.0, 0.0, 0, 33.3, &ac, &aw, &hv) == 1) exp3 = 1;
+    CHECK(exp3 && ms3.prime_on, "high CPU alone must expand when wait unreadable");
+    for (int i = 0; i < VKA_AFF_MID_SHRINK_FRAMES + VKA_AFF_MID_WIN; i++)
+        if (vka_aff_mid_step(&ms3, 10.0, 0.0, 0, 33.3, &ac, &aw, &hv) == -1) { shr3 = 1; break; }
+    CHECK(shr3 && !ms3.prime_on, "low CPU alone must shrink when wait unreadable");
+
     printf("t_android_aff: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
 }

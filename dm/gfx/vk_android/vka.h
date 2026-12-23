@@ -449,6 +449,8 @@ void vka_xp_ts(VkCommandBuffer cb, int site);   // DM_VK_XP_TS experiment (vka_t
 #define vka_barrier(cb) vka_barrier_at(cb, __FILE_NAME__, __LINE__)   // the site names the step that ends there in DM_VK_GPUPROF's report (vka_gprof.c)
 void vka_barrier_rp_at(VkCommandBuffer cb, int has_color, int has_ds, const char *file, int line);
 #define vka_barrier_rp(cb, has_color, has_ds) vka_barrier_rp_at(cb, has_color, has_ds, __FILE_NAME__, __LINE__)
+void vka_barrier_rp_swrite_at(VkCommandBuffer cb, int has_color, int has_ds, const char *file, int line);
+#define vka_barrier_rp_swrite(cb, has_color, has_ds) vka_barrier_rp_swrite_at(cb, has_color, has_ds, __FILE_NAME__, __LINE__)
 // Narrow buffer-texture copy barriers (Batch 9, vka_tbuf.c): order the work before a CopyBuffer* (pre) and the copies
 // before the shader reads after them (post) with TRANSFER scopes only. Under DM_VK_GPUPROF they delegate to the full
 // vka_barrier_at so the profiler's timestamps stay exact; they never settle deferred clears or pending dispatches.
@@ -727,7 +729,19 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a);   // 1 = a state re
 // The render pass the draws of a submission go into: opened at a draw, closed by anything that is not a draw or state (vka_rp_end), and by a new SET_RT
 enum { VKA_NSLOT = 32 };   // command-buffer slots in flight (vka_exec.c) and per-slot descriptor pools (vka_draw.c): one shared value so the two can never drift (exec waits for a slot's fence before reusing it; draw resets that slot's descriptor pools at sub-begin on the same guarantee). Must stay <= 64 (vka_exec.c's g_rc_subf[64] done-invariant)
 void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot);    // the slot's per-draw descriptor sets are free again (its last fence is done)
+enum {
+    VKA_RPE_OTHER = 0,       // unattributed residual
+    VKA_RPE_BAR_NOKEEP,      // vka_exec.c OP_BARRIER not kept inside pass
+    VKA_RPE_CLEAR_OP,        // vka_exec.c OP_CLEAR_TEX / DISCARD / DISPATCH / DLSS
+    VKA_RPE_STATE_OP,        // vka_exec.c state op returned 0
+    VKA_RPE_CHUNK_PART,      // vka_exec.c chunk_check / part split
+    VKA_RPE_SUB_END,         // vka_exec.c sub_commit / vka_rp_gate
+    VKA_RPE_PREP_CLEAR,      // vka_draw.c vka_rp_prep_clear
+    VKA_RPE_TEX_OUTSIDE,     // vka_tex.c vka_tex_own / vka_tex_soft_copy
+    VKA_RPE_COUNT
+};
 void vka_rp_end(void);
+void vka_rp_end_r(int reason);   // vka_rp_end attributing the close to VKA_RPE_* when a pass was open
 int vka_rp_split_ok(const p_set_rt *rt, int has_rt);
 void vka_draw_cb_switch(VkCommandBuffer cb);
 void vka_dyn_invalidate(void);                       // the draws' dynamic state is set again in full at the next draw (another pipeline was bound)

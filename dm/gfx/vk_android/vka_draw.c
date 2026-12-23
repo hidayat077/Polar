@@ -619,7 +619,8 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_bar_keep = VKA_ENV("DM_VK_BAR_KEEP", 1);
     g_xp_scissor = VKA_ENV("DM_VK_XP_SCISSOR", 0);
     g_img_retype = VKA_ENV("DM_VK_IMG_RETYPE", 1);
-    g_rp_bar_narrow = VKA_ENV("DM_VK_RP_BAR_NARROW", 0) != 0;
+    g_rp_bar_narrow = VKA_ENV("DM_VK_RP_BAR_NARROW", 0);
+    if (g_rp_bar_narrow < 0) g_rp_bar_narrow = 0;
     g_class_log = VKA_ENV("DM_VK_CLASS_LOG", 0);
     memset(g_disc, 0, sizeof g_disc);
     memset(&g_pass_hints, 0, sizeof g_pass_hints);
@@ -937,6 +938,7 @@ static uint64_t g_bar_in, g_bar_kept, g_bar_late;
 // dispatches, chunk splits, commits — the remaining vka_rp_end callers) is total minus the named
 // reasons, derived in vka_rp_bar_stats.
 static uint64_t g_rpe_make, g_rpe_bar_pool, g_rpe_bar_other, g_rpe_ub, g_rpe_depth, g_rpe_setrt, g_rpe_total;
+static uint64_t g_rpe_other_site[VKA_RPE_COUNT];
 // make_images dry-return site of the last open-pass break (set only on the dry run; counted at the
 // break in draw_body): which pending resource forced the pass to end.
 enum { MIR_NONE, MIR_TEX, MIR_TBUF, MIR_BC, MIR_PREMAKE, MIR_POOL };
@@ -963,8 +965,14 @@ void vka_rp_end(void) {
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     vka_cr_pass_end();   // GPU conditional rendering must close before ending the pass
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
-    if (g_rp_bar_narrow && !R.swrite && !R.classic) vka_barrier_rp(g_cb, R.nci > 0, R.df != VK_FORMAT_UNDEFINED || R.sf != VK_FORMAT_UNDEFINED);   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
-    else vka_barrier(g_cb);   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
+    {
+        int has_c = R.nci > 0, has_ds = R.df != VK_FORMAT_UNDEFINED || R.sf != VK_FORMAT_UNDEFINED;
+        if (g_rp_bar_narrow && !R.classic) {
+            if (!R.swrite) vka_barrier_rp(g_cb, has_c, has_ds);   // the pass's attachment writes before whatever reads them next
+            else if (g_rp_bar_narrow >= 2) vka_barrier_rp_swrite(g_cb, has_c, has_ds);   // opt-in narrow barrier covering shader/TF writes too
+            else vka_barrier(g_cb);
+        } else vka_barrier(g_cb);   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
+    }
     vka_cr_after_pass();   // batch-copy completed occlusion queries into conditional render buffer outside pass
     vka_xp_ts(g_cb, 1);
     bcrt_flush();        // block-compressed targets drawn through shadows: their blocks back (bcrt_attach)
@@ -977,6 +985,10 @@ void vka_rp_end(void) {
     R.on = 0; vka_tex_feedback(NULL, NULL, NULL, 0);
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
     g_rp_end_ns += now_ns() - t0; g_rp_end_n++;
+}
+void vka_rp_end_r(int reason) {
+    if (R.on && reason > 0 && reason < VKA_RPE_COUNT) g_rpe_other_site[reason]++;
+    vka_rp_end();
 }
 static void rt_peek(const char *what, int i, const tex_t *t, const vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl);   // DM_VK_TEX_PEEK
 static void rt_range(const vka_img *im, const view_t *v, int has_v, uint32_t *lv, uint32_t *l0, uint32_t *nl);
@@ -1426,7 +1438,7 @@ int vka_rp_game_barrier(uint32_t bits) {
     return 1;
 }
 void vka_rp_bar_stats(char *b, size_t n, double frames) {
-    static uint64_t i0, k0, l0, t0, m0, bp0, bo0, u0, d0, s0, w0, ur0, gm0, ip0, in0, mtx0, mtb0, mbc0, mpr0, mpo0, ic0, idd0, is0, dr0, dw0;
+    static uint64_t i0, k0, l0, t0, m0, bp0, bo0, u0, d0, s0, w0, ur0, gm0, ip0, in0, mtx0, mtb0, mbc0, mpr0, mpo0, ic0, idd0, is0, dr0, dw0, os0[VKA_RPE_COUNT];
     if (frames <= 0 || g_bar_in == i0) {
         if (n) b[0] = 0;
         i0 = g_bar_in; k0 = g_bar_kept; l0 = g_bar_late;
@@ -1434,15 +1446,28 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
         w0 = g_bar_wr; ur0 = g_bar_unres; gm0 = g_bar_gmem; ip0 = g_bar_inpass; in0 = g_bar_ind;
         ic0 = g_bar_ip_c; idd0 = g_bar_ip_d; is0 = g_bar_ip_s; dr0 = g_rpe_depth_raw; dw0 = g_rpe_depth_war;
         mtx0 = g_rpm_tex; mtb0 = g_rpm_tbuf; mbc0 = g_rpm_bc; mpr0 = g_rpm_pre; mpo0 = g_rpm_pool;
+        for (int i = 0; i < VKA_RPE_COUNT; i++) os0[i] = g_rpe_other_site[i];
         return;
     }
     uint64_t named = (g_rpe_make - m0) + (g_rpe_bar_pool - bp0) + (g_rpe_bar_other - bo0) + (g_rpe_ub - u0) + (g_rpe_depth - d0) + (g_rpe_setrt - s0);
     uint64_t tot = g_rpe_total - t0;
+    uint64_t other_tot = tot >= named ? tot - named : 0;
+    uint64_t os_sum = 0;
+    for (int i = 1; i < VKA_RPE_COUNT; i++) os_sum += g_rpe_other_site[i] - os0[i];
+    uint64_t os_rest = other_tot >= os_sum ? other_tot - os_sum : 0;
     snprintf(b, n, "game barriers inside a draw pass per frame: %.1f, %.1f taken inside it (DM_VK_BAR_KEEP), %.1f of those ended it later at a draw sampling its targets or writing memory; "
-                   "rp ends/frame by reason: make_images %.1f (tex %.1f, tbuf %.1f, bc %.1f, premake %.1f, pool %.1f), bar_pool %.1f, bar_other %.1f, ub %.1f, depth %.1f, set_rt %.1f, other %.1f (clear/dispatch/chunk/commit) (bar_other: wr %.1f, unres %.1f, gmem %.1f, inpass %.1f, ind %.1f) (ip: c %.1f d %.1f s %.1f; dp: raw %.1f war %.1f)",
+                   "rp ends/frame by reason: make_images %.1f (tex %.1f, tbuf %.1f, bc %.1f, premake %.1f, pool %.1f), bar_pool %.1f, bar_other %.1f, ub %.1f, depth %.1f, set_rt %.1f, other %.1f (bar_nokeep %.1f, clear_op %.1f, state_op %.1f, chunk_part %.1f, sub_end %.1f, prep_clear %.1f, tex_outside %.1f, rest %.1f) (bar_other: wr %.1f, unres %.1f, gmem %.1f, inpass %.1f, ind %.1f) (ip: c %.1f d %.1f s %.1f; dp: raw %.1f war %.1f)",
              (g_bar_in - i0) / frames, (g_bar_kept - k0) / frames, (g_bar_late - l0) / frames,
              (g_rpe_make - m0) / frames, (g_rpm_tex - mtx0) / frames, (g_rpm_tbuf - mtb0) / frames, (g_rpm_bc - mbc0) / frames, (g_rpm_pre - mpr0) / frames, (g_rpm_pool - mpo0) / frames, (g_rpe_bar_pool - bp0) / frames, (g_rpe_bar_other - bo0) / frames, (g_rpe_ub - u0) / frames, (g_rpe_depth - d0) / frames, (g_rpe_setrt - s0) / frames,
-             (double)(tot >= named ? tot - named : 0) / frames,
+             (double)other_tot / frames,
+             (g_rpe_other_site[VKA_RPE_BAR_NOKEEP] - os0[VKA_RPE_BAR_NOKEEP]) / frames,
+             (g_rpe_other_site[VKA_RPE_CLEAR_OP] - os0[VKA_RPE_CLEAR_OP]) / frames,
+             (g_rpe_other_site[VKA_RPE_STATE_OP] - os0[VKA_RPE_STATE_OP]) / frames,
+             (g_rpe_other_site[VKA_RPE_CHUNK_PART] - os0[VKA_RPE_CHUNK_PART]) / frames,
+             (g_rpe_other_site[VKA_RPE_SUB_END] - os0[VKA_RPE_SUB_END]) / frames,
+             (g_rpe_other_site[VKA_RPE_PREP_CLEAR] - os0[VKA_RPE_PREP_CLEAR]) / frames,
+             (g_rpe_other_site[VKA_RPE_TEX_OUTSIDE] - os0[VKA_RPE_TEX_OUTSIDE]) / frames,
+             (double)os_rest / frames,
              (g_bar_wr - w0) / frames, (g_bar_unres - ur0) / frames, (g_bar_gmem - gm0) / frames, (g_bar_inpass - ip0) / frames, (g_bar_ind - in0) / frames,
              (g_bar_ip_c - ic0) / frames, (g_bar_ip_d - idd0) / frames, (g_bar_ip_s - is0) / frames, (g_rpe_depth_raw - dr0) / frames, (g_rpe_depth_war - dw0) / frames);
     i0 = g_bar_in; k0 = g_bar_kept; l0 = g_bar_late;
@@ -1450,6 +1475,7 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
     w0 = g_bar_wr; ur0 = g_bar_unres; gm0 = g_bar_gmem; ip0 = g_bar_inpass; in0 = g_bar_ind;
     ic0 = g_bar_ip_c; idd0 = g_bar_ip_d; is0 = g_bar_ip_s; dr0 = g_rpe_depth_raw; dw0 = g_rpe_depth_war;
     mtx0 = g_rpm_tex; mtb0 = g_rpm_tbuf; mbc0 = g_rpm_bc; mpr0 = g_rpm_pre; mpo0 = g_rpm_pool;
+    for (int i = 0; i < VKA_RPE_COUNT; i++) os0[i] = g_rpe_other_site[i];
 }
 int vka_rp_is_open(void) { return R.on; }
 int vka_rp_open_for(const p_set_rt *rt, int has_rt) { return R.on && rt_same(rt, has_rt, &R.rt, R.has_rt); }
@@ -1498,7 +1524,7 @@ int vka_rp_split_ok(const p_set_rt *rt, int has_rt) { return R.on ? !rt_same(rt,
 void vka_draw_cb_switch(VkCommandBuffer cb) { g_cb = cb; vka_dyn_invalidate(); }   // the submission goes on in another command buffer (vka_exec.c chunk): its bound state is gone
 // Before a clear of these targets records anything (vka_tex_get may record a first upload): a pass over other targets ends, pending clears of other targets are done
 void vka_rp_prep_clear(const p_set_rt *rt, int has_rt) {
-    if (R.on) { if (!rt_same(rt, has_rt, &R.rt, R.has_rt)) vka_rp_end(); }
+    if (R.on) { if (!rt_same(rt, has_rt, &R.rt, R.has_rt)) vka_rp_end_r(VKA_RPE_PREP_CLEAR); }
     else if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();
 }
 // A clear of one of the bound targets (colour index ci, or depth / stencil when ci < 0) inside the render pass: an open pass over the same targets takes it as

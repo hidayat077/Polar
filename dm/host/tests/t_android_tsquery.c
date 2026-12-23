@@ -75,6 +75,17 @@ static void test_rcm_prune_and_const(void) {
         assert(vka_rcm_find(&m, base + i * 32ull) == NULL);
     }
     vka_rcm_free(&m);
+    // Verify same-capacity pruning also fires at initial capacity (4096) without doubling.
+    vka_rcm_tab m4 = {0};
+    for (uint32_t i = 0; i < 1800; i++)
+        assert(vka_rcm_upsert(&m4, base + i * 32ull, 1, VKA_RCK_OQ, i, i + 1, 1, 0, 64, 1));
+    assert(m4.cap == VKA_RCM_INIT_CAP && m4.n == 1800);
+    for (uint32_t i = 0; i < 1000; i++)
+        assert(vka_rcm_upsert(&m4, base + 0x3000000ull + i * 32ull, 200, VKA_RCK_TS, 0, 0, 0, 0, 64, 1));
+    assert(m4.cap == VKA_RCM_INIT_CAP);
+    assert(m4.pruned >= 1800);
+    assert(m4.n == 1000);
+    vka_rcm_free(&m4);
 }
 
 static void test_rcm_value_and_bounds(void) {
