@@ -1,0 +1,49 @@
+# Ys IX: Monstrum Nox, Falcom's engine, SDK 11.4.3, NVN, NintendoSDK_movie (subsdk0); base game 1.0.3
+# (v196608). Surveyed from its .nup read in place (dm/games/profile_guess.py); Android bring-up is still
+# open. See README.md.
+# Format: see dm/games/README.md
+
+# ---- Identity ----
+title_id	0100E390124D8000
+program_id	0100E390124D8000
+
+# ---- App ----
+# Game name: only a label for profile listings and the Mac window title; the iOS app name is the game name in the base NSP, and the bundle ID comes from the base game title ID (build_ipa.sh / NSP script)
+name	Ys IX: Monstrum Nox
+ipa	YsIxMonstrumNox.ipa
+app_category	public.app-category.action-games
+
+# ---- Versions ----
+# The .nup holds the base package only (v196608, display 1.0.3 in its meta block); the code modules' build IDs are from offset 0x40 of each NSO
+build	v196608	1.0.3	main=4d33981b6db6125a27c4e9b73ebccd26	subsdk0=507f19d1240d09d00992248e8a0fd77e	sdk=2d369d9999e3e10e665106f840ffff9b
+package	v196608
+shader_versions	v196608
+
+# ---- Files ----
+# load order as on Horizon: main, subsdk*, sdk (subsdk0 = NintendoSDK_movie). subsdk1 (GLSLC) is not loaded:
+# main takes nothing from it the host does not supply (dm/games/profile_guess.py).
+modules	main subsdk0 sdk
+romfs_marker	data.vfs
+zip_store	.ogg:.vfs:.webm
+
+# ---- Memory ----
+# The NPDM declares no system resource (no virtual address memory) and main sets a heap: a heap of at most
+# the pool - 64 MB - 138 MB of far bss (counted as used memory), a 3328 MB heap region beside the 256 MB
+# module and stack regions. Survey values (dm/games/profile_guess.py), not measured on this game - confirm
+# the heap request (and mem_used for the 138 MB bss) at bring-up.
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+
+# ---- Input ----
+# A 3D action RPG with a free camera on the right stick: the full pad layout, as Ys X: Nordics sets it.
+# Unverified for this game (no device run yet).
+pad_layout	full
+
+# ---- Shader split ----
+# The game's shaders are in the VFS3 archive data.vfs at the RomFS root (the loose bgm/movie/savefile files
+# hold none), as Ni no Kuni Wrath of the White Witch's are in its data.vfs.
+shader_groups	/=root
+shader_note	Ys IX: Monstrum Nox shaders

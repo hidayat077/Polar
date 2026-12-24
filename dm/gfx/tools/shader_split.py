@@ -4546,12 +4546,13 @@ def scan_file_in(args):
         from romfs import mmap   # mapped, not read: Metroid Prime 4's packs reach 3.9 GB and only their MTRL resources are looked at
         with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d: found += rfrm_shaders(d, '/' + rel)
         return rel, uniq_keys(found), var_pairs(found), trees
-    if head[:4] in (VFS2, b'VFS3'):   # Level-5 / Cornfox VFS archives: the modern VFS3 (vfs3.py) or the early VFS3 layout that extends VFS2 (vfs2_shaders)
+    if head[:4] in (VFS2, b'VFS3'):   # Level-5 / Cornfox / Falcom VFS archives: the modern VFS3 (vfs3.py, Level-5's or Falcom's variant) or the early VFS3 layout that extends VFS2 (vfs2_shaders)
         from romfs import mmap
         import vfs3
         with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
             if head.startswith(vfs3.HEADER):
-                for member, body in vfs3.shader_members(d, '/' + rel):
+                members = vfs3.falcom_shader_members(d, '/' + rel) if vfs3.is_falcom(d) else vfs3.shader_members(d, '/' + rel)
+                for member, body in members:
                     found.extend(glslc_shaders(body, f'/{rel}{member}'))
             else:
                 found += vfs2_shaders(d, '/' + rel)

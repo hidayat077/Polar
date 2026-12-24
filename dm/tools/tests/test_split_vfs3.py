@@ -31,6 +31,25 @@ def archive(files, dictionary=b''):
             + word(bool(dictionary)) + word(len(dict_table)) + dict_table + word(len(files)) + names + word(1) + word(0))
 
 
+def falcom_archive(files):
+    """Falcom VFS3 (Ys IX's data.vfs): files is [(name, stored body, decoded length, chunk sizes)] in name order;
+    a stored asset (stored == decoded) carries one negative (raw) chunk size"""
+    entries, payload, chunks, names = bytearray(), bytearray(), bytearray(), bytearray()
+    for index, (name, body, decoded, sizes) in enumerate(files):
+        entries += struct.pack('<QQQIIII', len(payload), len(body), decoded, 0, index, 32 if len(body) == decoded else 35, 0)
+        payload += body
+        chunks += word(4 * len(sizes)) + struct.pack(f'<{len(sizes)}i', *sizes)
+        names += word(len(name)) + name
+    folder = struct.pack('<IIiIIII', 0, 0, -1, 0, 0, 0, 0)
+    index = HEADER + word(1) + folder + word(len(files)) + entries
+    pad = bytes(-(len(index) + 16) % 16)
+    chunk_start = len(index) + 16 + len(pad) + len(payload)
+    chunk_table = word(len(chunks)) + chunks
+    name_start = chunk_start + len(chunk_table)
+    return (index + struct.pack('<QQ', chunk_start, name_start) + pad + payload + chunk_table
+            + word(len(files)) + names + word(1) + word(0))
+
+
 class Vfs3(unittest.TestCase):
     def scan(self, data):
         with tempfile.TemporaryDirectory() as tmp:
@@ -109,3 +128,20 @@ class Vfs3(unittest.TestCase):
         ):
             with self.subTest(expected=expected), self.assertRaisesRegex(SystemExit, expected):
                 self.scan(archive([(b'shader.vfxo', body, decoded, blocks, -1)]))
+
+    def test_reads_falcom_shd_assets(self):
+        vs, vs_ctl, vs_code = glslc_record('vs')
+        ps, ps_ctl, ps_code = glslc_record('ps')
+        zstd = ss.zstd_mod()
+        frame = zstd.compress(ps)   # one compressed block, its frame and block headers dropped as Falcom's VFS3 drops them
+        descriptor = frame[4]
+        block = 5 + (not descriptor & 0x20) + (0, 1, 2, 4)[descriptor & 3] + (1, 2, 4, 8)[descriptor >> 6]
+        header = int.from_bytes(frame[block:block + 3], 'little')
+        self.assertEqual(header & 7, 5)
+        packed = frame[block + 3:block + 3 + (header >> 3)]
+        files = [(b'other.bin', vs, len(vs), (-len(vs),)), (b'graphics.shd', packed, len(ps), (len(packed),)),
+                 (b'pixel.shd', vs, len(vs), (-len(vs),))]
+        self.assertEqual(self.scan(falcom_archive(files)), {
+            ss.skey(vs_ctl, vs_code): ('/archive.vfs#2/pixel.shd#GLSLC@0x0', 'vs', vs_ctl, vs_code),
+            ss.skey(ps_ctl, ps_code): ('/archive.vfs#1/graphics.shd#GLSLC@0x0', 'ps', ps_ctl, ps_code),
+        })
