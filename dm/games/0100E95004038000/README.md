@@ -96,11 +96,34 @@ v27.0.0-R3 (`a0b2a995`):
   frame time `33.27–33.55 ms` across `f1200–f3300`, `replay recording`
   `-2.8 to -3.4 ms/f`, `dropped frames` `-41% to -58%`, `rt_att 100%`, steady
   `28.7–29.9 fps` during gameplay.
+- **`audren_noblock on` A/B** (`39ffc19d`, Turnip v27.0.0-R3, SD870):
+  - **Root cause** (diagnosed via `DM_HITCH_DUMP=80:30`): 21/21 dumps showed
+    audio thread `0x1029` (`main+0x89e640` / `AudioRenderSystem::Update`)
+    inside `hle_audren.c`'s pacing `pthread_cond_timedwait` (`host-work`)
+    holding guest mutex `0x506d81eb50` while `0x1001 'main thread'`
+    (`main+0x89c8ec` / `main+0x56e990`) blocked on that mutex, stalling the
+    presenter for `90–145 ms` per frame.
+  - **Before** (`39ffc19d`, default): `14.5–16.6 fps` bursts in progression
+    areas (`f900–f1200`: p50 `37.18–42.97 ms`, p95 `68.74–114.88 ms`,
+    `106–158` dropped / 300 frames).
+  - **After** (`39ffc19d` + `DM_AUDREN_NOBLOCK=1`): `29.1–29.5 fps` at
+    `1,750–2,200` draws and `26.1–27.8 fps` at `2,492–2,984` draws
+    (`f900–f1500`: p50 `33.27–33.63 ms`, p95 `42.48–47.56 ms`, `34–55`
+    dropped / 300 frames); audio healthy (`3000/3000 not silent`, `17`
+    catch-up renders over `15,000` audio frames / `82 s`, `0` underruns after
+    startup). Enabled permanently via `audren_noblock on`
+    ([audio.md](../../../docs/reference/audio.md#a-cutscene-presenter-blocked-in-the-catch-up-queue-wait));
+    `DM_AUDREN_NOBLOCK=0` overrides it.
 
-The profile sets `low_ram_place_part_mb 256` (leaving the 64 MiB default
-granule: 16/32 MiB caused 29–117 ms segment joins in XC2 while 64 MiB had
-0 joins and 0 whole-pool freezes) and
-`game_env DM_VK_RP_BAR_NARROW=2 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64 DM_VK_TEX_LAZY_IDLE=1`
-to match the verified Batch 3 Run 2 configuration (`DM_VK_TEX_LAZY_IDLE` stays
-global default `0`). `game.py header` and the repository's profile and docs
-tests pass.
+## Profile keys
+
+| Key | Value | Reason |
+|---|---|---|
+| `low_ram_place_part_mb` | `256` | Places pools ≥256 MiB by 64 MiB default granule (16/32 MiB caused 29–117 ms segment joins; 64 MiB had 0 joins and 0 whole-pool freezes). |
+| `audren_noblock` | `on` | Replaces `AudioRenderSystem::Update`'s pacing waits with a 5 ms rate limit on catch-up renders so audio thread `0x1029` does not stall `0x1001` via mutex `0x506d81eb50`. |
+| `game_env` | `DM_VK_RP_BAR_NARROW=2 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64 DM_VK_TEX_LAZY_IDLE=1` | Matches the verified Batch 3 Run 2 configuration (`DM_VK_TEX_LAZY_IDLE` stays global default `0`). |
+
+`DM_RENDER_SCALE` has no effect on XC2 because the profile has no
+`patches.py` / `RENDER_SCALE` stub (`dm_fps_state_apply()` returns early when
+`dm_fps_state` is null). `game.py header` and the repository's profile and
+docs tests pass.

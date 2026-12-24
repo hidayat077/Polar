@@ -31,6 +31,10 @@ app_pool	0xCD500000
 # The NPDM declares no system resource; virtual address memory is disabled.
 sys_resource	0x0
 
+# ---- Host pacing ----
+# Audio thread 0x1029 (main+0x89e640 / AudioRenderSystem::Update) holds guest mutex 0x506d81eb50 across hle_audren.c's pacing pthread_cond_timedwait, blocking 0x1001 'main thread' (main+0x89c8ec / main+0x56e990) and stalling the presenter for 90-145 ms per frame (14.5-16.6 fps). The 5 ms non-blocking rate limit keeps sound clean and restores 27-29.5 fps (audio.md).
+audren_noblock	on
+
 # ---- Shader split ----
 shader_groups	/stream/=stream
 shader_note	Xenoblade Chronicles 2 shaders
