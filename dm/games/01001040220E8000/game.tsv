@@ -1,0 +1,57 @@
+# Troublemaker ("Troublemaker: Raise Your Gang", PT Gamecom Team Studio; SOFT SOURCE PTE LTD), Unreal Engine
+# 4.27.2, SDK 17.5.6, NVN, NintendoSDK_movie (subsdk0); base game 1.0.2 (v65536). Surveyed from its .nup read in
+# place (dm/games/profile_guess.py); Android bring-up is still open. See README.md.
+# Format: see dm/games/README.md
+
+# ---- Identity ----
+title_id	01001040220E8000
+program_id	01001040220E8000
+
+# ---- App ----
+# Game name: only a label for profile listings and the Mac window title; the iOS app name is the game name in the base NSP, and the bundle ID comes from the base game title ID (build_ipa.sh / NSP script)
+name	Troublemaker
+ipa	Troublemaker.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+# The .nup holds the base package only (v65536, display 1.0.2 in its meta block); the code modules' build IDs are from offset 0x40 of each NSO
+build	v65536	1.0.2	main=336e56d09501a52e30edf17cc5e430bb	subsdk0=540b08ec046f39a50014ed6cd9117eb9	sdk=38873c89d24e5d11020e8d0aafe51cab
+package	v65536
+shader_versions	v65536
+
+# ---- Files ----
+# load order as on Horizon: main, subsdk*, sdk (subsdk0 = NintendoSDK_movie)
+modules	main subsdk0 sdk
+romfs_marker	Troublemaker1_Switch/Content/Paks/Troublemaker1_Switch-Switch.pak
+zip_store	.mp4:.pak:.ttf
+
+# ---- Memory ----
+# The NPDM declares 64 MB of system resource (virtual address memory) and main sets a heap. Unreal's
+# nninitStartup reserves a 62 GB address region for the engine; the rewriter's engine-wide rules cut the
+# FMallocBinned3 constructor call (dm/tools/ue_malloc.py, hle_uemalloc.c) and give the region what the alias
+# region has room for (dm/tools/ue_region.py, hle_svc.c); the SDK's node area is cut by sdk_patches.py.
+# Layout carried over from Stray (010075101EF84000), the same Unreal Engine 4.27.2 / SDK 17.5.6 builds
+# (same sdk and subsdk0 build IDs), not measured for this game: a 5 GB guest block with a 4.375 GB alias
+# region (the heap check sizes the heap region from the heap the game asks for, at bring-up).
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x4000000
+
+# ---- Graphics ----
+# As the other Unreal games, the host writes 1 into rhi.SyncInterval (hle_fpslock.c), so the game asks for
+# present interval 1 itself instead of the Switch's 2. Unverified for this game (no device run yet).
+fps_target	60
+
+# ---- Input ----
+# The pak's DefaultInput.ini maps Gamepad_RightX/Gamepad_RightY: a 3D game with a free camera on the right
+# stick, the full pad layout. Unverified for this game.
+pad_layout	full
+
+# ---- Shader split ----
+# The shader code archives of Troublemaker1_Switch-Switch.pak (ShaderArchive-*.ushaderbytecode, bShareMaterialShaderCode):
+# the engine's global shaders and the game's material shaders. Unreal combines vertex and pixel shaders per draw from
+# its pipeline state, so every vertex shader is made to link with any pixel shader (shader_split.py separable_pairs)
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_note	Troublemaker shaders
