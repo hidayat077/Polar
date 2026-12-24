@@ -183,13 +183,16 @@ def package_record(ctl, code):
     rec = bytearray(b'BTCDBTCD' + bytes(0x30)); struct.pack_into('<2I', rec, 0x28, len(ctl), len(code)); rec += code + ctl
     return rec
 
-EMPTY_RECORD = b'BTCDBTCD' + bytes(0x30)   # a shader whose code the package does not keep (DM_SPLIT_SELECTED): no code area, no control section; it keeps the map's numbering
+REC_SEP = b'BTCDBTCD'
+EMPTY_RECORD = REC_SEP + bytes(0x30)   # a shader whose code the package does not keep (DM_SPLIT_SELECTED): no code area, no control section; it keeps the map's numbering
 
 def record_problem(ctl, code):
-    """Why the shader's record would not read back as one record (dmsh_build.py cuts the package at each 'BTCDBTCD' and the record at the control magic), or None"""
-    rec = package_record(ctl, code)
-    if rec.find(CTL_MAGIC) != 0x38 + len(code): return 'the control magic appears in the code area, dmsh_build would split the record wrongly'
-    if rec.count(b'BTCDBTCD') != 1: return 'the record separator appears inside the record'
+    """Why the shader's record would not read back as one record (dmsh_build.py cuts the package at each 'BTCDBTCD' and the record at the control magic), or None.
+    Checked directly without allocating package_record(ctl, code): the header's only non-zero bytes after REC_SEP are the 8-byte lengths at +0x28, and neither
+    CTL_MAGIC nor REC_SEP contains NUL, so neither can span a header boundary."""
+    lens = struct.pack('<2I', len(ctl), len(code))
+    if CTL_MAGIC in lens or CTL_MAGIC in code or ctl[:4] != CTL_MAGIC: return 'the control magic appears in the code area, dmsh_build would split the record wrongly'
+    if REC_SEP in lens or REC_SEP in code or REC_SEP in ctl or (code and ctl and REC_SEP in (code[-7:] + ctl[:7])): return 'the record separator appears inside the record'
     return None
 
 def keep_set():
@@ -1301,12 +1304,14 @@ def runtime_nros(romfs, mainnso):
     return [(f'nro{i}.nro', got[h]) for i, h in enumerate(sorted(got))]   # named as nro_collect.py names them (nro<i>, hash order): the map's source column is the desktop split's
 
 CRA = b'CRA.'
-def cra_jobs(files, parts=64, nros=()):
+def cra_jobs(files, parts=64, nros=(), heads=None):
     """Every file of Camelot's archive in ranges of about equal length (Mario Tennis Fever: the whole game in rom:/42, 8,671 files, 7.6 GB; cra.py). Its index is in the NRO the game decodes at run time,
     one of nros (runtime_nros). → ([(path, rel, entries), …], the archive paths)"""
     jobs, arcs = [], set()
     for p, r in files:
-        with open(p, 'rb') as f: h = f.read(4)
+        if heads is not None: h = heads[p]
+        else:
+            with open(p, 'rb') as f: h = f.read(4)
         if h != CRA: continue
         import cra
         idx = None
@@ -1336,12 +1341,14 @@ PDAT, PDAT_PMAP = b'PDAT', b'PMAP'
 PDAT_ZSTD, PDAT_CTL, PDAT_SPAN = b'\x28\xb5\x2f\xfd', CTL_MAGIC + b'\xc9\0\0\0', 1 << 20   # a PMAP frame never takes up 1 MB (the largest of Kirby Air Riders' 27,299: 186 KB inflated); pdat_shaders stops if one does
 PDAT_HEAD = 0x21000   # a frame's header and whole first block (128 KB at most): zstd gives no output before it has the block
 
-def pdat_jobs(files, parts=64):
+def pdat_jobs(files, parts=64, heads=None):
     """The .dat archives of Kirby Air Riders' engine (phx; magic PDAT) in byte ranges of about equal length: 16.6 GB of records, each a flatbuffer whose tag is at +4, most of them one zstd frame
     each. → ([(path, rel, (PDAT, start, end)), …], the PDAT paths)"""
     ds = []
     for p, r in files:
-        with open(p, 'rb') as f: h = f.read(4)
+        if heads is not None: h = heads[p]
+        else:
+            with open(p, 'rb') as f: h = f.read(4)
         if h == PDAT: ds.append((p, r, os.path.getsize(p)))
     step = max(sum(n for *_, n in ds) // parts, 1 << 24)
     return [(p, r, (PDAT, a, min(a + step, n))) for p, r, n in ds for a in range(0, n, step)], {p for p, _, _ in ds}
@@ -1428,7 +1435,7 @@ def viper_shader(d, label):
     if why := check(label, st, ctl, code): red(f'{label} ({st}): {why}')
     return [(f'{label}#VIPER', st, ctl, code)]
 
-def zip_jobs(files, parts=64):
+def zip_jobs(files, parts=64, heads=None):
     """Every member of every zip archive in ranges of about equal length (Portal: the whole game in game.zip, 41,416 members, 4.6 GB inflated, Deflate or stored; its GLSLC outputs are the
     221 nxcontent/nvsb/*.nvsb files, but no name is relied on). → ([(path, rel, (ZIP, members)), …], the zip paths). An archive zipfile cannot read is scanned as one file, as before"""
     import zipfile
@@ -1436,8 +1443,10 @@ def zip_jobs(files, parts=64):
     for i, (p, r) in enumerate(files):
         # the full scan gives every RomFS file (186,583 in Ocarina of Time): a 'progress' line at most twice a second, so the phone's card counts them instead of
         # standing still (the scan's own lines start again from 0 after it)
-        if len(files) >= 1000 and time.monotonic() - shown >= 0.5: print(f'progress: {i}/{len(files)}', flush=True); shown = time.monotonic()
-        with open(p, 'rb') as f: h = f.read(4)
+        if heads is None and len(files) >= 1000 and time.monotonic() - shown >= 0.5: print(f'progress: {i}/{len(files)}', flush=True); shown = time.monotonic()
+        if heads is not None: h = heads[p]
+        else:
+            with open(p, 'rb') as f: h = f.read(4)
         if h not in (ZIP, VZIP): continue   # VZIP: Star Fox's data.zip
         try:
             with open(p, 'rb') as source, zipfile.ZipFile(source) as z: zs.append((p, r, [(i.filename, i.file_size) for i in z.infolist() if not i.is_dir()]))
@@ -3567,15 +3576,23 @@ def unzs_dict(d, did, where):
 
 import shutil
 _ZSTD_CMD = shutil.which('zstd')
+_ZSTD_MOD = None
 
 def unzs(path):
-    """A zstd file decompressed: frames without a dictionary through the zstd command as before (fed the bytes: inside a RomFS image the path is not a file the command can open),
-    frames that name one with that dictionary from ZDICTS"""
-    d = open(path, 'rb').read()
+    """A zstd file decompressed: frames without a dictionary through compression.zstd / backports.zstd in-process when available (avoiding one fork/exec per file on large RomFS),
+    falling back to the zstd command when no module is installed; frames that name a dictionary use ZDICTS"""
+    global _ZSTD_MOD
+    with open(path, 'rb') as f: d = f.read()
     did = zs_dict_id(d)
     if not did:
+        if _ZSTD_MOD is None:
+            try: from compression import zstd as _z; _ZSTD_MOD = _z
+            except ImportError:
+                try: from backports import zstd as _z; _ZSTD_MOD = _z
+                except ImportError: _ZSTD_MOD = False
+        if _ZSTD_MOD: return _ZSTD_MOD.decompress(d)
         if _ZSTD_CMD: return subprocess.run([_ZSTD_CMD, '-d', '-c', '-q'], input=d, capture_output=True, check=True).stdout
-        return zstd_mod().decompress(d)   # no zstd command (the phone, android/ONDEVICE.md): the module, the same bytes
+        return zstd_mod().decompress(d)   # raises the standard missing-module message
     return unzs_dict(d, did, path)
 
 def frame_size(f):
@@ -5049,10 +5066,21 @@ def absent_tables(name, text, absent):
         elif not absent.intersection(c): out.append(ln)
     return ''.join(out)
 
+def _read_heads(files):
+    """First 4 bytes of each file in files, read once for cra_jobs / zip_jobs / pdat_jobs (prints 'progress: <done>/<total>' on large full scans, as zip_jobs did)."""
+    heads, shown = {}, time.monotonic()
+    for i, (p, _) in enumerate(files):
+        if len(files) >= 1000 and time.monotonic() - shown >= 0.5: print(f'progress: {i}/{len(files)}', flush=True); shown = time.monotonic()
+        if p not in heads:
+            with open(p, 'rb') as f: heads[p] = f.read(4)
+    return heads
+
 def scan_jobs(files, want=None, mains=(), nros=()):
     """The scan's jobs: (archive ranges, the other files). Each archive kind's index sees every file (a PAK's newest copy of a path, an index beside its data); with
     want, only the jobs of those files are kept, in the full scan's order. nros: the game's runtime NROs (runtime_nros), where Camelot's archive keeps its file table"""
-    big = [j for p, r in files for j in (linkdata_jobs(p, r) or [])]   # Three Houses' 6.9 GB DATA1.bin: one job per range of entries, not one read of the whole file
+    big, lds = [], set()
+    for p, r in files:   # Three Houses' 6.9 GB DATA1.bin: one job per range of entries, not one read of the whole file
+        if js := linkdata_jobs(p, r): big += js; lds.add(p)
     pak_jobs, paks = kpka_jobs(files)   # Monster Hunter Rise's PAKs: the newest copy of each path, in ranges of entries
     hg_jobs, hg_paks = hgpak_jobs(files)   # No Man's Sky's HGPAK archives, read chunk by chunk for their .nvb shaders
     tr_jobs, trp = trpfs_jobs(files)   # Pokémon Legends: Z-A's Trinity packs (data.trpfs and its index data.trpfd), decoded by the game's own Oodle in the Mac host
@@ -5063,20 +5091,21 @@ def scan_jobs(files, want=None, mains=(), nros=()):
     pz_jobs, pkzs = pkz_jobs(files)   # Bayonetta 3's PKZ archives, Oodle Kraken decoded by the game's own decoder in the Mac host
     ck_jobs, cpks = cpk_jobs(files)   # Bayonetta 2's CRI CPK archives (CRILAYLA entries)
     # Portal's game.zip (Deflate members), Mario Tennis Fever's CRA archive, and Kirby Air Riders' PDAT archives. Each is found by its first bytes, so this opens each
-    # file it is given: only the wanted ones, since none of them needs another file (Mario Kart World's 206,326 RomFS files took 29 s here on a Mac and minutes on a
-    # Windows PC before the targeted scan had printed anything)
+    # file it is given once (shared across all three probes): only the wanted ones, since none of them needs another file (Mario Kart World's 206,326 RomFS files took 29 s
+    # here on a Mac and minutes on a Windows PC before the targeted scan had printed anything)
     by_head = files if want is None else [f for f in files if f[1] in want]
-    cr_jobs, cras = cra_jobs(by_head, nros=nros)
-    zp_jobs, zips = zip_jobs(by_head)
+    heads = _read_heads(by_head)
+    cr_jobs, cras = cra_jobs(by_head, nros=nros, heads=heads)
+    zp_jobs, zips = zip_jobs(by_head, heads=heads)
     ah_jobs, arhs = arh_jobs(files)   # Monolith's ARH1/ARD archives and embedded XBC1/HCPS programs
     fb_jobs, fbs = frostbite_jobs(files)   # EA SPORTS FC 27's Frostbite bundles, Oodle Leviathan decoded by the game's own decoder in the Mac host
-    pd_jobs, pdats = pdat_jobs(by_head)
+    pd_jobs, pdats = pdat_jobs(by_head, heads=heads)
     tt_jobs, ttdats = ttdat_jobs(files)   # TT Games' DATs: only indexed .nnx_shaders, Oodle through the game's own decoder
     fg_jobs, forges = forge_jobs(by_head)   # Ubisoft Anvil .forge archives, THFIRE Oodle blocks decoded into GPUCODEONLY shaders
     ls_jobs, lsps = lspk_jobs(files)   # Larian's packages: indexed BSHD programs, without reading unrelated assets
     kit_j, kits = kit_jobs(files)   # PhyreEngine kit archives (Unravel Two): entries of the Data.kit parts by the kit! index, LZ4X compressed
     big += pak_jobs + hg_jobs + tr_jobs + ue_jobs + bd_jobs + pk_j + arc_jobs + pz_jobs + ck_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + pd_jobs + tt_jobs + fg_jobs + ls_jobs + kit_j
-    files = [(p, r) for p, r in files if not linkdata_jobs(p, r) and p not in paks and p not in hg_paks and p not in trp and p not in uep and p not in bdts and p not in pks and p not in arcs and p not in pkzs and p not in cpks and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in pdats and p not in ttdats and p not in forges and p not in lsps and p not in kits]
+    files = [(p, r) for p, r in files if p not in lds and p not in paks and p not in hg_paks and p not in trp and p not in uep and p not in bdts and p not in pks and p not in arcs and p not in pkzs and p not in cpks and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in pdats and p not in ttdats and p not in forges and p not in lsps and p not in kits]
     if want is not None: big, files = [j for j in big if j[1] in want], [f for f in files if f[1] in want]
     return big, files
 
