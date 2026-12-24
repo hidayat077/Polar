@@ -1009,15 +1009,20 @@ elif trinity:
 md_lite = Cs(CS_ARCH_ARM64, CS_MODE_ARM)   # no details: the x18 scan reads only the operand text
 R18 = re.compile(r'\b[xw]18\b')
 def x18_words(lo, hi):
-    """offsets in [lo, hi) of the instructions whose operands name x18 / w18 (as has18). Decoded 16 KB at a time without details, going on after a word capstone cannot decode:
-    a third of the time of decoding one word at a time with details (Paper Mario: The Thousand-Year Door main, 437 sites in 300,000 words either way)"""
-    out, a = set(), lo
-    while a < hi:
-        end = min(hi, a + 0x4000); last = a - 4
-        for addr, size, mn, op in md_lite.disasm_lite(bytes(IMG[a:end]), a):
-            last = addr
-            if R18.search(op): out.add(addr)
-        a = last + 4 if last + 4 >= end else last + 8   # the chunk is done, or the word after the last decoded one is no instruction
+    """offsets in [lo, hi) of the instructions whose operands name x18 / w18 (as has18).
+    Pre-filters raw 32-bit words: any AArch64 instruction naming x18/w18 puts 18 (0x12) in one
+    of the four 5-bit register fields (bits 4:0, 9:5, 14:10, 20:16), skipping ~97% of words."""
+    out = set()
+    data = bytes(IMG[lo:hi])
+    n = len(data) // 4
+    words = memoryview(data[:n * 4]).cast('I')
+    dl = md_lite.disasm_lite
+    for i, w in enumerate(words):
+        if (w & 0x1F) == 18 or ((w >> 5) & 0x1F) == 18 or ((w >> 10) & 0x1F) == 18 or ((w >> 16) & 0x1F) == 18:
+            addr = lo + i * 4
+            ins = next(dl(data[i * 4:i * 4 + 4], addr), None)
+            if ins is not None and R18.search(ins[3]):
+                out.add(addr)
     return out
 # The x18 scan and the spin wait search only read the original image, so they can run in worker processes.
 def in_serial(fn, jobs, phase=None):
@@ -1351,20 +1356,25 @@ def half_pads(fa, fb, insl, at, base):
     return max(t - base for t in tgt) // 4 + 1
 selects = {}
 function_ends = dict(nso_code.fde_ranges(IMG))
+x18_sorted = sorted(x18)
 def fn_needs_disasm(fa, fb, check_csel):
     """Fast raw-uint32 pre-filter before Capstone disasm_fn(fa, fb). Returns (needs_disasm, has_br18).
-    A function can only emit windows, selects, jumps, tabjumps, tailcalls, or retry blocks if it holds
-    an exclusive load/store (ldxr*/ldaxr*/stxr*/stlxr*/pair), br x18 (0xD61F0240), or a csel touching x18/w18."""
+    A function can only emit windows (an EXCL_LD within 80 bytes of an x18 instruction), selects
+    (a csel touching x18/w18), or jumps/tabjumps/tailcalls (br x18 = 0xD61F0240)."""
     n = (fb - fa) // 4
     if n <= 0: return False, False
     words = memoryview(bytes(IMG[fa:fa + 4 * n])).cast('I')
     need = False
-    for w in words:
+    for i, w in enumerate(words):
         if w == 0xD61F0240: return True, True
-        if (w & 0x3F800000) == 0x08000000: need = True   # AArch64 load/store exclusive (excludes ldar/stlr where bit 23 == 1)
-        elif check_csel and (w & 0x7FE00C00) == 0x1A800000:
-            rd, rn, rm, cond = w & 31, (w >> 5) & 31, (w >> 16) & 31, (w >> 12) & 15
-            if rd not in (18, 31) and (rn == 18) != (rm == 18) and cond < 14: need = True
+        if not need:
+            if (w & 0x3FC00000) == 0x08400000:   # EXCL_LD: ldxr*/ldaxr*/ldxp/ldaxp (bit 23 == 0, bit 22 == 1)
+                a = fa + i * 4
+                if bisect.bisect_left(x18_sorted, a) < bisect.bisect_right(x18_sorted, a + 80):
+                    need = True
+            elif check_csel and (w & 0x7FE00C00) == 0x1A800000:
+                rd, rn, rm, cond = w & 31, (w >> 5) & 31, (w >> 16) & 31, (w >> 12) & 15
+                if rd not in (18, 31) and (rn == 18) != (rm == 18) and cond < 14: need = True
     return need, False
 def _reconstruct_ins(addrs):
     return [dis(struct.unpack_from('<I', IMG, a)[0], a) for a in addrs]
@@ -1831,7 +1841,12 @@ def spin_quick(T, hi):
         if 0x14 <= t <= 0x17: succ = (a + (((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) * 4,)
         elif t == 0x54 or t & 0x7E == 0x34: succ = (a + ((((w >> 5) & 0x7FFFF) ^ 0x40000) - 0x40000) * 4, a + 4)
         elif t & 0x7E == 0x36: succ = (a + ((((w >> 5) & 0x3FFF) ^ 0x2000) - 0x2000) * 4, a + 4)
-        elif any(w & m == v for m, v in SPIN_STOP) and not (w & 0xBFC00000 in (0xB9000000, 0x39000000, 0x79000000) or w & 0xBFE00C00 in (0xB8000000, 0x38000000, 0x78000000)): continue   # str / strb / strh (immediate, unscaled) may store the same on every pass
+        elif ((w & 0xFC000000 == 0x94000000) or (w & 0xFE000000 == 0xD6000000) or (w & 0xFF000000 == 0xD4000000)
+              or (w & 0x3FC00000 in (0x39000000, 0x3D000000, 0x3D800000))
+              or (w & 0x3FE00000 in (0x38000000, 0x3C000000, 0x3C800000))
+              or (w & 0x3FE00C00 == 0x38200800) or (w & 0x3A400000 == 0x28000000) or (w & 0x3F200C00 == 0x38200000)) \
+             and not (w & 0xBFC00000 in (0xB9000000, 0x39000000, 0x79000000) or w & 0xBFE00C00 in (0xB8000000, 0x38000000, 0x78000000)):
+            continue   # str / strb / strh (immediate, unscaled) may store the same on every pass
         else: succ = (a + 4,)
         if T in succ: return True
         todo.extend(succ)
@@ -1843,6 +1858,9 @@ def spin_region(T, bes):
     through stores bring in a register that a pass changes, the region is looked for once more with every store ending its path, as before stores could be part of one.
     A lock sequence at T is one node of a poll that it heads (its own branches back to T stay inside it); when there is no such poll, T is the head of the sequence's own retry
     loop (a lock's wait for its holder, ld(a)xr; cbnz <the load>), found as plain instructions as before the lock rules"""
+    # Check DATA_BLOCKS and spin_quick once BEFORE spin_lock(T): ~68% of candidate heads fail spin_quick and would otherwise call Capstone detail=True unnecessarily.
+    hi = max(bes)
+    if any(s < hi + 4 and T < e for s, e in DATA_BLOCKS) or not spin_quick(T, hi): return None
     # The decode cache serves one head's searches (up to ten over the same code). Kept for every head it held a detailed capstone instruction
     # for every word any search reached, gigabytes on a large main (Mario Kart World), and on a phone capstone ran out of memory (CS_ERR_MEM)
     spin_dec.clear()
@@ -1859,7 +1877,6 @@ def spin_region(T, bes):
     return g
 def spin_region1(T, bes, ban, stores, head):
     hi = max(bes)
-    if any(s < hi + 4 and T < e for s, e in DATA_BLOCKS) or not spin_quick(T, hi): return None
     nodes, back, bad, inner = {}, set(), set(), set()
     todo = [T]
     while todo:
