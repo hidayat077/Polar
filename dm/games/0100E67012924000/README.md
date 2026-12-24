@@ -33,15 +33,24 @@ for a run that shows what it fixes.
   and `patch0` bundles/caches, incl. the `shadernx.cache` shader caches and the largest file,
   `content/patch0/bundles/patch.bundle`, 2,457,691,273 bytes), `dlc/` (64) — and `commandline.txt` at the
   root. The profile's `romfs_marker` is the Complete Edition's `content/patch0/texture.cache`, present here too.
-- The split scanned every RomFS file and `main` and found 563 unique shaders with no `[RED]` lines: 158
-  vertex and 405 pixel. 413 are the GLSLC compiler outputs embedded in `main`; the other 150 first appear in
-  loose shader files under `bin/shaders/` (the `.fxobj` files, e.g. the speedtree `leaves_vs.fxobj` family).
-  The `shadernx.cache` files under `content/` and `dlc/` were scanned and added no new unique shader beyond
-  those two sources. It makes 158 variation pairs (the 158 vertex shaders are single-stage, paired with a
-  cover of one pixel shader); `pso_pairs.tsv` is empty and `shader_facts.tsv` holds only its header (no
-  compute shaders). The tables came from the `.nup` read in place; no game file was copied into the
-  repository (the decoded shader package is in the work folder beside the survey in `/tmp`, outside the
-  repository).
+- The shaders are the GLSLC outputs in REDengine 3's caches — `content/content0/shadernx.cache` (8,186
+  records) and `content/patch0/shadernx.cache` (9,841 records), each record {u64 hash, u8 1, u32 raw length,
+  u32 stored length, one zstd frame holding one whole GLSLC output} ending at the index its `RDHS` version 3
+  footer names, and `content/content0/staticshadernx.cache` (619 engine shaders: lighting, post-processing
+  and every compute shader), whose `FZLC` chunks join before scanning — plus the 413 GLSLC outputs embedded
+  in `main` and 150 loose `.fxobj` shaders under `bin/shaders/` (e.g. the speedtree `leaves_vs.fxobj`
+  family). The split found 13,596 unique shaders with no `[RED]` lines: 10,623 vertex, 2,897 pixel, 46
+  compute, 22 geometry, 5 domain and 3 hull, first appearing 8,186 in `content0/shadernx.cache`, 4,228 in
+  `patch0/shadernx.cache`, 619 in `staticshadernx.cache`, 413 in `main` and 150 in `bin/` (the DLC shader
+  caches sit under `content/patch0/dlc/` in this layout and add no first appearance beyond those). It makes
+  46 compute answers and 10,623 variation pairs (the 10,623 vertex shaders are single-stage, paired with a
+  cover of one pixel shader); `pso_pairs.tsv` is empty. Without the cache readers the split found only 563
+  shaders (the `main` and `bin/` ones): `rdhs_shaders` and `fzlc_shaders` in
+  [`dm/gfx/tools/shader_split.py`](../../../dm/gfx/tools/shader_split.py) read the caches (ported from
+  upstream nxnative, with `dm/tools/tests/test_split_redengine.py`), and a REDengine 3 texture cache is
+  skipped by its `HCXT` footer instead of being read whole. The tables came from the `.nup` read in place;
+  no game file was copied into the repository (the decoded shader package is in the work folder beside the
+  survey in `/tmp`, outside the repository).
 
 ## Status
 
