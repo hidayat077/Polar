@@ -82,6 +82,7 @@ Currently supported games:
 | [Troublemaker](../dm/games/01001040220E8000/README.md) | 1.0.2 | `01001040220E8000` |
 | [Unravel Two](../dm/games/0100E5D00CC0C000/README.md) | 1.0.1 | `0100E5D00CC0C000` |
 | [What Remains of Edith Finch](../dm/games/010038900DFE0000/README.md) | 1.0.0 | `010038900DFE0000` |
+| [The Witcher 3: Wild Hunt](../dm/games/0100E67012924000/README.md) | 4.04b | `0100E67012924000` |
 | [Xenoblade Chronicles 2](../dm/games/0100E95004038000/README.md) | 3.0.1 | `0100E95004038000` |
 | [Ys IX: Monstrum Nox](../dm/games/0100E390124D8000/README.md) | 1.0.3 | `0100E390124D8000` |
 | [Ys X: Nordics](../dm/games/0100BAC01E57E000/README.md) | 1.0.3 | `0100BAC01E57E000` |

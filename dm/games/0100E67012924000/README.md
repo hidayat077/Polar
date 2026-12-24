@@ -1,0 +1,59 @@
+# The Witcher 3: Wild Hunt (`0100E67012924000`)
+
+Base game 4.04b (`v262144`, the `.nup` meta block: The Witcher 3: Wild Hunt, CD PROJEKT S.A.), SDK 15.3.0.
+REDengine 3 (Saber Interactive port), Havok, Wwise, NVN. Modules `main` and `sdk` only — this build has no
+movie subsdk. This is the standard edition; the Complete Edition is
+[0100A0800E9C4000](../0100A0800E9C4000/README.md) (update `v458752`, same display version and the same `sdk`
+build `d5a1029a…`, a different `main` build, and no `readiness.tsv` — Mac-validated only). Rows this profile
+carries over from it are marked unverified below.
+
+Status: surveyed from the game's `.nup` (read in place, no extraction) and split for its shaders; not run on
+the Mac host or on a phone yet (**unverified on device / CI build pending**). The memory, frame-rate and
+depth rows are carried over from the Complete Edition profile, not measured for this `main` build.
+
+## What it needs
+
+| Setting | Where | Why |
+|---|---|---|
+| `mem_reserve 0xCA8000000`, `mem_alias 0xC80000000`, `mem_stack 0x10000000`, `app_pool 0xCD500000` | `game.tsv` | Carried over from the Complete Edition, where the Mac measured it: a DT_INIT_ARRAY constructor reserves a 48 GiB address region and later allocations use fixed offsets up to alias +48.97 GiB, so the alias region must hold 49 GiB (50 GiB here, as the Complete Edition takes on iOS); `mem_reserve` is the alias region plus the 640 MB the provisional layout had besides it. Unverified for this `main` build (`b151a224…`) — confirm the reservation at bring-up |
+| `sys_resource 0x400000` | `game.tsv` | the NPDM declares 4 MB of system resource |
+| `fps_target 60`, `present_interval display` | `game.tsv`, `hle_fpslock.c` | Carried over from the Complete Edition, where it was measured on the Mac: the game asks for present interval 2 once, at window creation, and has no other limit; its logic runs on real time, so display mode presents at the cap by the present interval alone. Unverified for this `main` build |
+| `depth_mode zero` | `game.tsv` | Carried over from the Complete Edition, where the game selects near-zero NVN depth (`nvnDeviceSetDepthMode`, log: "depth mode near=0"); offline pipeline bases use `main0_z`. Unverified for this `main` build |
+| `shader_groups /bin/=bin /dlc/=dlc /content/=content` | `game.tsv` | the split's source groups by RomFS top folder, as the Complete Edition sets them |
+
+No `pad_layout` is set (the Complete Edition sets none either). No game-specific host hook or rewriter cut is
+included at this stage: the build registered here is 4.04b (`v262144`), and any build-bound patch must wait
+for a run that shows what it fixes.
+
+## Files and shaders
+
+- One `.nup` package, base only: `exefs/` (`main`, `main.npdm`, `rtld`, `sdk`) and a RomFS of 795 files
+  (21,420,750,514 bytes) under three top folders — `bin/` (382 files: `bin/shaders/` with the loose
+  `.fxobj`/`.glslobj` shader files, `bin/config/`, `bin/debug/`), `content/` (348: `content0`–`content12`
+  and `patch0` bundles/caches, incl. the `shadernx.cache` shader caches and the largest file,
+  `content/patch0/bundles/patch.bundle`, 2,457,691,273 bytes), `dlc/` (64) — and `commandline.txt` at the
+  root. The profile's `romfs_marker` is the Complete Edition's `content/patch0/texture.cache`, present here too.
+- The split scanned every RomFS file and `main` and found 563 unique shaders with no `[RED]` lines: 158
+  vertex and 405 pixel. 413 are the GLSLC compiler outputs embedded in `main`; the other 150 first appear in
+  loose shader files under `bin/shaders/` (the `.fxobj` files, e.g. the speedtree `leaves_vs.fxobj` family).
+  The `shadernx.cache` files under `content/` and `dlc/` were scanned and added no new unique shader beyond
+  those two sources. It makes 158 variation pairs (the 158 vertex shaders are single-stage, paired with a
+  cover of one pixel shader); `pso_pairs.tsv` is empty and `shader_facts.tsv` holds only its header (no
+  compute shaders). The tables came from the `.nup` read in place; no game file was copied into the
+  repository (the decoded shader package is in the work folder beside the survey in `/tmp`, outside the
+  repository).
+
+## Status
+
+Profile, shader tables, docs and the Android game list are in place; the docs / Android game-list checks
+pass. Nothing has run on a device yet (**unverified on device / CI build pending**): the first Android run
+should follow [03-bringup](../../../docs/agents/03-bringup.md) on the 8 GB / Adreno 650 target (Turnip and
+the system driver) and confirm the 48 GiB reservation behind the carried-over memory rows, then visuals and
+input in play; `status` stays `bring-up` until then.
+
+## Open
+
+- No Mac host run and no phone run: the boot, the carried-over memory/frame-rate/depth rows and the visuals are unverified for this build.
+- `pso_manifest.tsv`, `bf_want.tsv` and a `vk_prewarm.bin` are not made yet (they come from Mac or phone runs).
+- On-device shader prep (`scripts/test_ondevice_shaders.py`) is checked against a built Android shader
+  library; none has been built for this game here (no APK build was requested).
