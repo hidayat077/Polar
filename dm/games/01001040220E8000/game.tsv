@@ -41,7 +41,8 @@ sys_resource	0x4000000
 
 # ---- Graphics ----
 # As the other Unreal games, the host writes 1 into rhi.SyncInterval (hle_fpslock.c), so the game asks for
-# present interval 1 itself instead of the Switch's 2. Unverified for this game (no device run yet).
+# present interval 1 itself instead of the Switch's 2. First phone run (2026-12-24, Turnip) held 30 fps;
+# whether 60 is device-bound there is not yet separated (see README.md).
 fps_target	60
 
 # ---- Input ----
