@@ -140,6 +140,29 @@ def landing_pads(img):
     return out
 
 
+def _is_data_gap(img, s, e, md):
+    """True when strictly more than a quarter of the 4-byte words in [s, e) fail to decode as AArch64 instructions."""
+    limit = ((e - s) // 4) // 4   # u * 4 > (e - s) // 4  <=>  u > ((e - s) // 4) // 4
+    undecodable, a, CHUNK = 0, s, 0x10000
+    while a < e:
+        end = min(e, a + CHUNK)
+        pos = a
+        while pos < end:
+            last = pos - 4
+            for addr, size, _, _ in md.disasm_lite(bytes(img[pos:end]), pos):
+                last = addr
+            pos = last + 4
+            if pos < end:
+                undecodable += 1
+                pos += 4
+                if undecodable > limit:
+                    return True
+        if undecodable + (e - pos) // 4 <= limit:
+            return False
+        a = end
+    return undecodable > limit
+
+
 def data_blocks(img, text_end, md):
     """Sorted [(start, end)] of the data blocks in text [0, text_end) (see the module docstring). md: a capstone AArch64 disassembler"""
     # An NRO's text includes its header: the build ID at +0x40 is arbitrary bytes, not instructions. FFX/X-2's magic_0898_2015.nro has a literal ldr x18 there.
@@ -152,11 +175,17 @@ def data_blocks(img, text_end, md):
         last = max(last, e)
     if last < text_end: gaps.append((last, text_end))
     out = [(8, 0x80)] if nro else []
-    for s, e in gaps:
-        s, e = (s + 3) & ~3, e & ~3
-        if e - s < DATA_MIN: continue
-        undecodable = sum(1 for a in range(s, e, 4) if next(md.disasm_lite(bytes(img[a:a + 4]), a), None) is None)
-        if undecodable * 4 > (e - s) // 4: out.append((s, e))
+    old_detail = getattr(md, 'detail', None)
+    if old_detail:
+        md.detail = False
+    try:
+        for s, e in gaps:
+            s, e = (s + 3) & ~3, e & ~3
+            if e - s < DATA_MIN: continue
+            if _is_data_gap(img, s, e, md): out.append((s, e))
+    finally:
+        if old_detail:
+            md.detail = True
     return out
 
 
