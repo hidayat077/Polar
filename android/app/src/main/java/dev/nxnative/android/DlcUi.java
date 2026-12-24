@@ -1,11 +1,17 @@
 package dev.nxnative.android;
 
+import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.Switch;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
@@ -88,9 +94,17 @@ final class DlcUi {
 
     private static final class Entry {
         final int index;
+        final String title;
+        final String detail;
         final String label;
         final File importedFile;
-        Entry(int index, String label, File importedFile) { this.index = index; this.label = label; this.importedFile = importedFile; }
+        Entry(int index, String title, String detail, String label, File importedFile) {
+            this.index = index;
+            this.title = title;
+            this.detail = detail;
+            this.label = label;
+            this.importedFile = importedFile;
+        }
     }
 
     /** The game's title ID as a number, 0 when it is not hex (never: Game title IDs are) */
@@ -98,7 +112,7 @@ final class DlcUi {
         try { return Long.parseUnsignedLong(g.titleId, 16); } catch (NumberFormatException e) { return 0; }
     }
 
-    /** An add-on's row: its index, its title ID (the game's + 0x1000 + the index) and the file it comes from */
+    /** An add-on's row description: its index, its title ID (the game's + 0x1000 + the index) and the file it comes from */
     private static String label(long app, int idx, String file) {
         return Tx.s(R.string.game_dlc_entry, idx, app == 0 ? "?" : DlcList.hex(DlcList.titleIdOf(app, idx)), file);
     }
@@ -112,7 +126,8 @@ final class DlcUi {
                 for (Map.Entry<String, String> e : base.entrySet()) {
                     int idx = indexOfLink(e.getKey());
                     if (idx <= 0) continue;
-                    byIdx.put(idx, new Entry(idx, label(app, idx, new File(e.getValue()).getName()), null));
+                    String fn = new File(e.getValue()).getName();
+                    byIdx.put(idx, new Entry(idx, Tx.s(R.string.game_dlc_index, idx), fn + " · " + Tx.s(R.string.game_dlc_from_game), label(app, idx, fn), null));
                 }
             } catch (IOException | RuntimeException ignored) { }
         }
@@ -121,14 +136,15 @@ final class DlcUi {
             int idx = indexOfLink(e.getKey());
             if (idx <= 0 || byIdx.containsKey(idx)) continue;
             File f = new File(e.getValue());
-            byIdx.put(idx, new Entry(idx, label(app, idx, f.getName()), f));
+            String fn = f.getName();
+            byIdx.put(idx, new Entry(idx, Tx.s(R.string.game_dlc_index, idx), fn + " · " + Tx.s(R.string.game_dlc_imported_src), label(app, idx, fn), f));
         }
         List<Entry> out = new ArrayList<>(byIdx.values());
         out.sort((x, y) -> Integer.compare(x.index, y.index));
         return out;
     }
 
-    /** The row, into Game settings' Game options */
+    /** One clean row into Game settings' Game options */
     static void row(MainActivity a, Game g, java.util.function.Consumer<Ui.Setting> add, Runnable again) {
         List<Entry> all = listAll(a, g);
         Set<String> off = Prefs.dlcOff(a, g.titleId);
@@ -136,50 +152,92 @@ final class DlcUi {
         for (Entry e : all) if (!off.contains(String.valueOf(e.index))) on++;
         add.accept(new Ui.Setting(a, "📦", Tx.s(R.string.game_dlc), v -> sheet(a, g, again))
                 .value(all.isEmpty() ? Tx.s(R.string.game_dlc_none) : Tx.s(R.string.game_dlc_on_of, on, all.size()))
-                .note(Tx.s(R.string.game_dlc_note)).chevron(a));
+                .chevron(a));
     }
 
     static void sheet(MainActivity a, Game g, Runnable again) {
         List<Entry> all = listAll(a, g);
         Set<String> off = Prefs.dlcOff(a, g.titleId);
-        List<String> items = new ArrayList<>();
-        for (Entry e : all) {
-            boolean isOff = off.contains(String.valueOf(e.index));
-            items.add(e.label + "  ·  " + Tx.s(isOff ? R.string.game_off : R.string.game_mods_on));
+
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        AlertDialog[] dialog = new AlertDialog[1];
+
+        if (all.isEmpty()) {
+            Ui.add(box, Ui.small(a, Tx.s(R.string.game_dlc_empty)), 4);
+        } else {
+            LinearLayout list = Ui.add(box, Ui.listCard(a), 4);
+            for (Entry e : all) {
+                boolean isOn = !off.contains(String.valueOf(e.index));
+                LinearLayout row = Ui.row(a);
+                row.setPadding(Ui.dp(a, 14), Ui.dp(a, 10), Ui.dp(a, 10), Ui.dp(a, 10));
+                row.setMinimumHeight(Ui.dp(a, 56));
+                row.setGravity(Gravity.CENTER_VERTICAL);
+
+                LinearLayout textCol = new LinearLayout(a);
+                textCol.setOrientation(LinearLayout.VERTICAL);
+                TextView title = Ui.text(a, e.title, 15, R.color.bn_text, 600);
+                title.setContentDescription(e.label);
+                textCol.addView(title);
+                TextView sub = Ui.small(a, e.detail);
+                sub.setMaxLines(2);
+                textCol.addView(sub);
+                row.addView(textCol, Ui.weight());
+
+                if (e.importedFile != null) {
+                    android.widget.Button rm = Ui.button(a, Tx.s(R.string.game_dlc_remove), Ui.Kind.DANGER, v -> {
+                        if (dialog[0] != null) dialog[0].dismiss();
+                        confirmRemove(a, g, all, e, again);
+                    });
+                    rm.setMinimumHeight(Ui.dp(a, 36));
+                    rm.setMinHeight(Ui.dp(a, 36));
+                    rm.setTextSize(12);
+                    rm.setPadding(Ui.dp(a, 10), 0, Ui.dp(a, 10), 0);
+                    LinearLayout.LayoutParams rlp = Ui.wrap();
+                    rlp.setMarginStart(Ui.dp(a, 8));
+                    row.addView(rm, rlp);
+                }
+
+                Switch sw = new Switch(a);
+                sw.setChecked(isOn);
+                sw.setContentDescription(e.label);
+                sw.setOnCheckedChangeListener((b, on) -> {
+                    Prefs.dlcSetOff(a, g.titleId, String.valueOf(e.index), !on);
+                    again.run();
+                });
+                LinearLayout.LayoutParams slp = Ui.wrap();
+                slp.setMarginStart(Ui.dp(a, 6));
+                row.addView(sw, slp);
+
+                list.addView(row, Ui.fill());
+            }
         }
-        items.add(Tx.s(R.string.game_dlc_import));
-        new PadFocus.Builder(a).setTitle(Tx.s(R.string.game_title_for, Tx.s(R.string.game_dlc), g.name))
-                .setItems(items.toArray(new String[0]), (d, w) -> {
-                    if (w == all.size()) { pick(a, g, again); return; }
-                    entryMenu(a, g, all, all.get(w), again);
-                })
+
+        Ui.add(box, Ui.button(a, Tx.s(R.string.game_dlc_import), Ui.Kind.PRIMARY, v -> {
+            if (dialog[0] != null) dialog[0].dismiss();
+            pick(a, g, again);
+        }), 14, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Ui.add(box, Ui.small(a, Tx.s(R.string.game_dlc_note)), 10);
+
+        dialog[0] = Ui.sheet(a, Tx.s(R.string.game_title_for, Tx.s(R.string.game_dlc), g.name), box)
                 .setNegativeButton(Tx.s(R.string.common_close), null).show();
     }
 
-    private static void entryMenu(MainActivity a, Game g, List<Entry> all, Entry e, Runnable again) {
-        boolean isOff = Prefs.dlcOff(a, g.titleId).contains(String.valueOf(e.index));
-        List<String> actions = new ArrayList<>();
-        actions.add(Tx.s(isOff ? R.string.game_dlc_turn_on : R.string.game_dlc_turn_off));
-        if (e.importedFile != null) actions.add(Tx.s(R.string.game_dlc_remove));
-        new PadFocus.Builder(a).setTitle(e.label)
-                .setItems(actions.toArray(new String[0]), (d, w) -> {
-                    if (w == 0) {
-                        Prefs.dlcSetOff(a, g.titleId, String.valueOf(e.index), !isOff);
-                        again.run();
-                        sheet(a, g, again);
-                    } else if (w == 1 && e.importedFile != null) {
-                        // One imported file may hold many add-ons (a DLC pack): removing it turns them all off, so say which and confirm first
-                        List<Entry> same = new ArrayList<>();
-                        for (Entry x : all) if (x.importedFile != null && x.importedFile.equals(e.importedFile)) same.add(x);
-                        if (same.size() > 1) {
-                            StringBuilder idx = new StringBuilder();
-                            for (Entry x : same) { if (idx.length() > 0) idx.append(", "); idx.append('#').append(x.index); }
-                            Ui.confirmDanger(a, e.importedFile.getName(), Tx.s(R.string.game_dlc_remove_many, same.size(), idx.toString()),
-                                    Tx.s(R.string.game_dlc_remove), () -> removeFile(a, g, e, same, again));
-                        } else removeFile(a, g, e, same, again);
-                    }
-                })
-                .setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+    private static void confirmRemove(MainActivity a, Game g, List<Entry> all, Entry e, Runnable again) {
+        if (e.importedFile == null) return;
+        // One imported file may hold many add-ons (a DLC pack): removing it turns them all off, so say which and confirm first
+        List<Entry> same = new ArrayList<>();
+        for (Entry x : all) if (x.importedFile != null && x.importedFile.equals(e.importedFile)) same.add(x);
+        if (same.size() > 1) {
+            StringBuilder idx = new StringBuilder();
+            for (Entry x : same) { if (idx.length() > 0) idx.append(", "); idx.append('#').append(x.index); }
+            Ui.confirmDanger(a, e.importedFile.getName(), Tx.s(R.string.game_dlc_remove_many, same.size(), idx.toString()),
+                    Tx.s(R.string.game_dlc_remove), () -> removeFile(a, g, e, same, again));
+        } else {
+            Ui.confirmDanger(a, e.importedFile.getName(), Tx.s(R.string.game_dlc_remove) + " " + e.title + "?",
+                    Tx.s(R.string.game_dlc_remove), () -> removeFile(a, g, e, same, again));
+        }
     }
 
     /** Removes an imported DLC file and forgets the off state of every add-on it held (the next import of them starts on) */
@@ -218,7 +276,7 @@ final class DlcUi {
         if (!safe.toLowerCase(Locale.ROOT).endsWith(ext)) safe = safe + ext;
         File dir = root(a, g.titleId);
         if (!dir.isDirectory() && !dir.mkdirs()) {
-            Toast.makeText(a, "Cannot create DLC folder", Toast.LENGTH_LONG).show();
+            Toast.makeText(a, Tx.s(R.string.game_dlc_folder_failed), Toast.LENGTH_LONG).show();
             return true;
         }
         File tmp = new File(dir, ".import-" + System.currentTimeMillis() + ext);
@@ -230,7 +288,7 @@ final class DlcUi {
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         } catch (IOException e) {
             tmp.delete();
-            Toast.makeText(a, "DLC import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(a, Tx.s(R.string.game_dlc_import_failed, e.getMessage()), Toast.LENGTH_LONG).show();
             return true;
         }
         long app = 0;
@@ -269,7 +327,7 @@ final class DlcUi {
         if (dest.exists()) dest.delete();
         if (!tmp.renameTo(dest)) {
             tmp.delete();
-            Toast.makeText(a, "Cannot save DLC file", Toast.LENGTH_LONG).show();
+            Toast.makeText(a, Tx.s(R.string.game_dlc_save_failed), Toast.LENGTH_LONG).show();
             return true;
         }
         java.util.Collections.sort(matched);
