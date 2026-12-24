@@ -21,6 +21,8 @@ void hle_bind_system_event(void *ev, int autoclear) { (void)ev; (void)autoclear;
 uint64_t hle_system_event_binding(void *ev) { (void)ev; return 1; }
 static int signals;
 int hle_signal_system_event_binding(uint64_t binding) { (void)binding; signals++; return 1; }
+// The big-stack take-overs' stubs (HLE_FORCE_BIG) jump here with the implementation in x16; off a guest stack the real entry calls it straight
+__asm__(".text\n.p2align 2\n.globl " PLAT_ASM_SYM(dm_bigstack_enter) "\n" PLAT_ASM_HIDDEN " " PLAT_ASM_SYM(dm_bigstack_enter) ":\n    br x16\n");
 
 // The software decoder stand-in: the state as the sdk writes it; each call records the state it was given
 typedef struct { void *work0, *work8; size_t size; int rate, ch; } soft_state;
