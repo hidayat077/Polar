@@ -40,12 +40,10 @@ app_pool	0xCD500000
 sys_resource	0x400000
 
 # ---- Frame rate ----
-# Carried over from the Complete Edition, where it was measured on the Mac (its README.md Frame rate): the
-# game asks for present interval 2 once, at window creation, and has no other limit; its logic runs on real
-# time. Display mode presents at the cap by the present interval alone; the player's Frame rate picks 30 or
-# 60. Unverified for this main build.
+# On-device testing showed present_interval display makes the game run too fast (bad frame pacing), while
+# DM_PRESENT_INTERVAL=game restores normal speed by honoring the game's requested present interval (2 = 30 fps).
 fps_target	60
-present_interval	display
+present_interval	game
 
 # ---- Shader split ----
 shader_groups	/bin/=bin /dlc/=dlc /content/=content
