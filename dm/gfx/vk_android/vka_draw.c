@@ -6,6 +6,7 @@
 // tessellation's patch size, texel buffers, viewport swizzles other than a y flip
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_rpopt.h"
 static void fbl_pass_begin(void);
 #include "vka_skipwarn.h"
 #include "vka_gmem.h"
@@ -839,7 +840,7 @@ int vka_rp_ub_defer(uint64_t dst, uint64_t n, const void *data) {
 // Clears waiting for the pass of their targets (vka_rp_clear), in order: the next draw over the same targets opens its pass with them (loadOp CLEAR, or vkCmdClearAttachments),
 // anything else does them outside a pass first (pc_flush), as before
 enum { NPC = 16 };
-static struct { int n; p_set_rt rt; vka_pclear c[NPC]; } PC;
+static struct { int n; p_set_rt rt; vka_pclear c[NPC]; uint8_t has_view[NPC]; view_t view[NPC]; } PC;
 static void pc_flush(void) { int n = PC.n; PC.n = 0; for (int i = 0; i < n; i++) vka_clear_outside(&PC.c[i]); }
 // The same targets: the same textures and the same views of them (field by field: the records' padding is not compared)
 static int view_same(const view_t *a, const view_t *b) {
@@ -855,6 +856,36 @@ static int rt_same(const p_set_rt *a, int ha, const p_set_rt *b, int hb) {
     }
     return 1;
 }
+static int rtl_size(uint32_t w, uint32_t h);
+// Opt-in per-record exception to the whole-composite requirement. A record is eligible only when
+// it covers all aspects of the exact image/view, at its original index, with no aliases or repeats.
+// The caller adds no other operation between that clear and the later image/view construction below.
+static int pc_can_defer(const p_set_rt *rt, int has_rt, const char *site) {
+    if (!PC.n || !has_rt || !rt || !VKA_ENV("DM_VK_CLEAR_DEFER", 0)) return 0;
+    for (int i = 0; i < PC.n; i++) {
+        const vka_pclear *c = &PC.c[i];
+        int color = c->ci >= 0, ok = c->im && c->whole && c->im->aspect == c->asp && !c->im->bc_alias && !c->im->bc_has_alias;
+        const tex_t *t = color && c->ci < rt->n && c->ci < 8 ? rt->color[c->ci] : color ? NULL : rt->depth;
+        if (ok && (!t || t->serial != c->im->serial)) ok = 0;
+        if (ok)
+            for (int j = 0; j < i; j++) if (PC.c[j].im == c->im) { ok = 0; break; }
+        if (ok && color) {
+            if (rt->has_cview[c->ci] != PC.has_view[i]) ok = 0;
+            else if (PC.has_view[i] && !view_same(&rt->cview[c->ci], &PC.view[i])) ok = 0;
+        } else if (ok && rt->has_dview != PC.has_view[i]) ok = 0;
+        else if (ok && PC.has_view[i] && !view_same(&rt->dview, &PC.view[i])) ok = 0;
+        if (ok && color && rt->has_cview[c->ci] && rt->cview[c->ci].set_format && c->fmt != rt->cview[c->ci].format) ok = 0;
+        if (!ok) {
+            static _Atomic int reported;
+            if (t && rtl_size(t->d.width, t->d.height) && atomic_fetch_add(&reported, 1) < 16)
+                VLOG("clear defer: rejecting pending colour/depth %d at %s: serial %llu, image %p, aspect %#x, mip/layers %u/%u+%u, whole %d, old/new target serial %llu (RT_LOG)",
+                     c->ci, site, (unsigned long long)(c->im ? c->im->serial : 0), (const void *)c->im, c->asp, c->lv, c->l0, c->nl, (int)c->whole, (unsigned long long)t->serial);
+            return 0;
+        }
+    }
+    return 1;
+}
+
 // ---------- Classic render passes (DM_VK_CLASSIC_RP) ----------
 // The game's passes as VkRenderPass objects begun with an imageless VkFramebuffer instead of dynamic rendering. Qualcomm's driver (Adreno 740, 512.863) spends 13 us of
 // CPU in a vkCmdBeginRendering + vkCmdEndRendering pair at the least and ~40 us in Donkey Kong Bananza's level (a quarter of the encoder thread, with ~110 passes a frame);
@@ -867,25 +898,46 @@ int vka_classic_rp(void) {   // decided once, after the device is made (V.imagel
         if (on) VLOG("classic render passes (DM_VK_CLASSIC_RP)"); else if (want) VRED("classic render passes (DM_VK_CLASSIC_RP) need imagelessFramebuffer, which this device lacks: dynamic rendering"); }
     return on > 0;
 }
-typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear; } rpkey;   // clear: bit i colour i, bit 8 depth, bit 9 stencil
-// Every shape's render pass is kept for the run (the pipelines made against it hold no reference, but each pass begun with it does until its fence): the list grows, so a
-// shape past any cap never makes a new VkRenderPass per pass (the 256-entry array this was did, and leaked one at each)
+typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear; vka_rpopt_mask opts; } rpkey;   // clear: bit i colour i, bit 8 depth, bit 9 stencil
+// Every compatible shape's render pass is kept for the run. Its pipelines hold no reference; a begun pass does until its fence. Different runtime
+// decisions add bounded option keys only: at most VKA_RPOPT_VARIANTS per shape, with a safe LOAD/STORE fallback. Pending LOAD_OP_CLEAR stays exact.
 typedef struct { rpkey k; VkRenderPass rp; } rpent;
 static rpent *g_rpc; static int g_nrpc, g_rpcap; static pthread_mutex_t g_rpmu = PTHREAD_MUTEX_INITIALIZER;
-static VkRenderPass rp_obtain(const rpkey *k) {
+static int rp_shape_eq(const rpkey *a, const rpkey *b) {
+    return a->n == b->n && a->ds == b->ds && a->d == b->d && a->s == b->s && a->samples == b->samples && !memcmp(a->cf, b->cf, sizeof a->cf);
+}
+static VkRenderPass rp_obtain(rpkey *k) {
     pthread_mutex_lock(&g_rpmu);
     for (int i = 0; i < g_nrpc; i++) if (!memcmp(&g_rpc[i].k, k, sizeof *k)) { VkRenderPass r = g_rpc[i].rp; pthread_mutex_unlock(&g_rpmu); return r; }
+    if (vka_rpopt_any(&k->opts)) {
+        unsigned variants = 0;
+        for (int i = 0; i < g_nrpc; i++) if (rp_shape_eq(k, &g_rpc[i].k) && vka_rpopt_any(&g_rpc[i].k.opts)) variants++;
+        if (!vka_rpopt_variant_ok(variants, &k->opts)) {
+            static _Atomic int warned;
+            if (atomic_fetch_add(&warned, 1) < 4) VLOG("classic render passes: bounded TBDR variant budget (%d); ordinary load/store for further variants of this compatible shape", VKA_RPOPT_VARIANTS);
+            memset(&k->opts, 0, sizeof k->opts);
+            // The safe fallback may already exist with the same format/clear shape.
+            for (int i = 0; i < g_nrpc; i++) if (!memcmp(&g_rpc[i].k, k, sizeof *k)) { VkRenderPass r = g_rpc[i].rp; pthread_mutex_unlock(&g_rpmu); return r; }
+        }
+    }
     VkAttachmentDescription at[9]; VkAttachmentReference cr[8], dr; uint32_t na = 0;
     VkSampleCountFlagBits sc = (VkSampleCountFlagBits)(k->samples ? k->samples : 1);
     for (uint32_t i = 0; i < k->n; i++) {
         if (k->cf[i] == VK_FORMAT_UNDEFINED) { cr[i] = (VkAttachmentReference){VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_GENERAL}; continue; }
-        at[na] = (VkAttachmentDescription){0, k->cf[i], sc, k->clear >> i & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
+        uint16_t b = (uint16_t)(1u << i);
+        VkAttachmentLoadOp lo = k->clear & (1u << i) ? VK_ATTACHMENT_LOAD_OP_CLEAR : k->opts.load_dc & b ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
+        VkAttachmentStoreOp so = k->opts.store_none & b ? VKA_STORE_OP_NONE : k->opts.store_dc & b ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        at[na] = (VkAttachmentDescription){0, k->cf[i], sc, lo, so,
                                            VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         cr[i] = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
     if (k->ds) {
-        at[na] = (VkAttachmentDescription){0, k->ds, sc, k->d && (k->clear >> 8 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
-                                           k->s && (k->clear >> 9 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
+        uint16_t bd = 1u << 8, bs = 1u << 9;
+        VkAttachmentLoadOp ld = k->d && (k->clear & (1u << 8)) ? VK_ATTACHMENT_LOAD_OP_CLEAR : k->d && (k->opts.load_dc & bd) ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : k->d ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        VkAttachmentLoadOp ls = k->s && (k->clear & (1u << 9)) ? VK_ATTACHMENT_LOAD_OP_CLEAR : k->s && (k->opts.load_dc & bs) ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : k->s ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        VkAttachmentStoreOp sd = k->d ? (k->opts.store_none & bd ? VKA_STORE_OP_NONE : k->opts.store_dc & bd ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE) : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        VkAttachmentStoreOp ss = k->s ? (k->opts.store_none & bs ? VKA_STORE_OP_NONE : k->opts.store_dc & bs ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE) : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        at[na] = (VkAttachmentDescription){0, k->ds, sc, ld, sd, ls, ss, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         dr = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
     VkSubpassDescription sd = {0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, NULL, k->n, cr, NULL, k->ds ? &dr : NULL, 0, NULL};
@@ -1041,7 +1093,7 @@ void vka_rp_end(void) {
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
     {
         int has_c = R.nci > 0, has_ds = R.df != VK_FORMAT_UNDEFINED || R.sf != VK_FORMAT_UNDEFINED;
-        if (g_rp_bar_narrow && !R.classic) {
+        if (g_rp_bar_narrow) {
             if (!R.swrite) vka_barrier_rp(g_cb, has_c, has_ds);   // the pass's attachment writes before whatever reads them next
             else if (g_rp_bar_narrow >= 2) vka_barrier_rp_swrite(g_cb, has_c, has_ds);   // opt-in narrow barrier covering shader/TF writes too
             else vka_barrier(g_cb);
@@ -1217,11 +1269,11 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         if (!g_pass_keep || (sr && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1;
         g_rpe_setrt++; vka_rp_end();
     }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
-    if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();                             // clears of other targets: done before
+    if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1) && !pc_can_defer(rt, has_rt, "rp_begin")) pc_flush();   // clears of other or unproven targets: done before
     vka_clear_flush(g_cb);   // DM_VK_CLEAR_BAR_COALESCE: clears pc_flush just emitted (deferred) are barriered here, before the pass begins (second flush; the one at the top covers pendings from before this call — both are one load when idle)
     VkRenderingAttachmentInfo ca[8], da = {0}, sa; uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 0;
     vka_img *fb_im[9]; uint32_t fb_lv[9]; uint8_t fb_slot[9]; int nfb = 0;   // the attachments' images, levels and colour slot (8 = DS), for vka_tex_feedback
-    vka_img *s_im[9] = {0}; uint32_t s_lv[9] = {0}, s_nl[9] = {0};   // per colour slot and the depth / stencil target (8): for a classic pass's framebuffer
+    vka_img *s_im[9] = {0}; uint32_t s_lv[9] = {0}, s_l0[9] = {0}, s_nl[9] = {0};   // per colour slot and the depth / stencil target (8): for a classic pass's framebuffer
     memset(&R, 0, sizeof R);
     if (has_rt) R.rt = *rt; R.has_rt = has_rt;
     int n = has_rt ? (rt->n < 8 ? rt->n : 8) : 0;
@@ -1243,7 +1295,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
             if (!(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || f.kind >= 3) {
                 uint32_t bw, bh, bnl; vka_img *sh = NULL; VkImageView bv = f.kind < 3 ? bcrt_attach(rt, i, im, &f, &bw, &bh, &bnl, &sh) : VK_NULL_HANDLE;
                 if (bv) {   // a block-compressed texture drawn into through an uncompressed view: its shadow (bcrt_attach)
-                    ca[i].imageView = bv; R.cf[i] = f.view; R.ckind[i] = f.kind; samples = 1; fb_im[nfb] = sh; fb_lv[nfb] = 0; fb_slot[nfb++] = (uint8_t)i; s_im[i] = sh; s_lv[i] = 0; s_nl[i] = bnl;
+                    ca[i].imageView = bv; R.cf[i] = f.view; R.ckind[i] = f.kind; samples = 1; fb_im[nfb] = sh; fb_lv[nfb] = 0; fb_slot[nfb++] = (uint8_t)i; s_im[i] = sh; s_lv[i] = 0; s_l0[i] = 0; s_nl[i] = bnl;
                     R.cnl[i] = bnl; R.cext[i] = (VkExtent2D){bw, bh};
                     if (bw < w) w = bw; if (bh < h) h = bh; if (bnl < layers) layers = bnl;
                     rt_peek("compressed colour", i, t, im, R.bc[R.nbc - 1].lv, R.bc[R.nbc - 1].l0, bnl);
@@ -1260,7 +1312,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
             v = vka_view(im, f.view, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, l0, nl, NULL);
             if (!v) continue;
         }
-        ca[i].imageView = v; R.cf[i] = f.view; R.ckind[i] = f.kind; samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = (uint8_t)i; s_im[i] = im; s_lv[i] = lv; s_nl[i] = nl;
+        ca[i].imageView = v; R.cf[i] = f.view; R.ckind[i] = f.kind; samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = (uint8_t)i; s_im[i] = im; s_lv[i] = lv; s_l0[i] = l0; s_nl[i] = nl;
         R.cim[R.nci] = im; R.clv[R.nci] = lv; R.cl0[R.nci] = l0; R.cln[R.nci++] = nl;
         rt_peek("colour", i, t, im, lv, l0, nl);
         uint32_t lw = im->w >> lv ? im->w >> lv : 1, lh = im->h >> lv ? im->h >> lv : 1;
@@ -1282,7 +1334,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
             da = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
             if (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) { dp = &da; R.df = im->f.vk; }
             if (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) { sp = &da; R.sf = im->f.vk; }
-            samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = 8; s_im[8] = im; s_lv[8] = lv; s_nl[8] = nl;
+            samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = 8; s_im[8] = im; s_lv[8] = lv; s_l0[8] = l0; s_nl[8] = nl;
             R.dnl = nl; R.dext = (VkExtent2D){lw, lh};
             rt_peek("depth", 0, rt->depth, im, lv, l0, nl);
             if (lw < w) w = lw; if (lh < h) h = lh; if (nl < layers) layers = nl;
@@ -1301,7 +1353,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
                         da = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
                         if (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) { dp = &da; R.df = im->f.vk; }
                         if (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) { sp = &da; R.sf = im->f.vk; }
-                        samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = 8; s_im[8] = im; s_lv[8] = lv; s_nl[8] = nl;
+                        samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = 8; s_im[8] = im; s_lv[8] = lv; s_l0[8] = l0; s_nl[8] = nl;
                         R.dnl = nl; R.dext = (VkExtent2D){lw, lh};
                         rt_peek("depth", 0, rt->depth, im, lv, l0, nl);
                         if (mixed_cand && !R.nms) {
@@ -1337,6 +1389,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         }
     }
     R.area = (VkRect2D){{0, 0}, {aw, ah}}; R.layers = layers; R.samples = samples ? samples : 1;
+    vka_rpopt_mask opts = {0}, applied;
     // The pending clears of these targets (PC): loadOp CLEAR when one covers its attachment and the attachment is the render area, else vkCmdClearAttachments once the pass
     // begins when the rectangle is inside the render area and the attachment has the pass's layers, else outside before it begins
     int nlate = 0; vka_pclear *late[NPC];
@@ -1345,6 +1398,11 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         vka_pclear *c = &PC.c[k]; int ci = c->ci;
         int att = ci >= 0 ? ci < n && ca[ci].imageView && R.cnl[ci] == layers && R.cnl[ci] == c->nl
                           : R.dnl == layers && R.dnl == c->nl && (!(c->asp & VK_IMAGE_ASPECT_DEPTH_BIT) || dp) && (!(c->asp & VK_IMAGE_ASPECT_STENCIL_BIT) || sp);
+        {
+            const vka_img *actual = ci >= 0 && ci < 8 ? s_im[ci] : s_im[8];
+            uint32_t alv = ci >= 0 && ci < 8 ? s_lv[ci] : s_lv[8], al0 = ci >= 0 && ci < 8 ? s_l0[ci] : s_l0[8], anl = ci >= 0 && ci < 8 ? s_nl[ci] : s_nl[8];
+            if (actual != c->im || alv != c->lv || al0 != c->l0 || anl != c->nl) att = 0;
+        }
         VkExtent2D e = ci >= 0 ? (ci < 8 ? R.cext[ci] : (VkExtent2D){0, 0}) : R.dext;
         int whole = att && !c->rc.offset.x && !c->rc.offset.y && c->rc.extent.width == w && c->rc.extent.height == h && e.width == w && e.height == h;
         int inarea = att && (uint32_t)c->rc.offset.x + c->rc.extent.width <= w && (uint32_t)c->rc.offset.y + c->rc.extent.height <= h;
@@ -1378,11 +1436,10 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     for (int i = 0; i < n; i++) if (ca[i].imageView && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) R.cwrote_mask |= (uint8_t)(1u << i);
     if (R.df != VK_FORMAT_UNDEFINED && dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) R.dwrote = 1;
     if (R.sf != VK_FORMAT_UNDEFINED && sp && sa.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) R.swrote = 1;
-    {   // TBDR load/store optimizations (dynamic rendering, full render area, single-sample, non-aliased attachments only)
+    {   // TBDR load/store optimizations (both dynamic rendering and the classic render-pass description; full area, single-sample, non-aliased attachments only)
         vka_exec_tbdr_scan();
         vka_pass_hints ph = g_pass_hints;
         memset(&g_pass_hints, 0, sizeof g_pass_hints);
-        int classic = vka_classic_rp();
         int late_d = 0, late_s = 0; uint8_t late_c = 0;
         for (int k = 0; k < nlate; k++) {
             if (late[k]->ci >= 0 && late[k]->ci < 8) late_c |= (uint8_t)(1u << late[k]->ci);
@@ -1391,42 +1448,42 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
                 if (late[k]->asp & VK_IMAGE_ASPECT_STENCIL_BIT) late_s = 1;
             }
         }
-        if (!classic && !R.area_cut) {
+        if (!R.area_cut && (!vka_classic_rp() || VKA_ENV("DM_VK_CLASSIC_RP_TBDR", 1))) {
             for (int i = 0; i < n; i++) {
                 if (!ca[i].imageView || !s_im[i] || s_im[i]->samples != 1 || s_im[i]->bc_alias || s_im[i]->bc_has_alias) continue;
                 if (R.cext[i].width != R.area.extent.width || R.cext[i].height != R.area.extent.height || R.cnl[i] != R.layers) continue;
                 int c_untouched = ph.ds_ro_ok && !(ph.c_wrote >> i & 1u) && !(late_c >> i & 1u);
                 if (g_discard_ops && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && has_rt && rt->color[i] && disc_take(rt->color[i]->serial, 1)) {
-                    ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; g_tbdr_load_dc++;
+                    ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; opts.load_dc |= (uint16_t)(1u << i);
                 }
                 if ((g_discard_ops || g_tbdr_store_dc_en) && (ph.store_dc_color >> i & 1u)) {
-                    ca[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; g_tbdr_store_dc++;
+                    ca[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; opts.store_dc |= (uint16_t)(1u << i);
                 } else if (V.has_store_op_none && g_ds_store_none && c_untouched && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
-                    ca[i].storeOp = VKA_STORE_OP_NONE; g_tbdr_color_none++;
-                    if (g_tbdr_load_dc_en) { ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; g_tbdr_load_dc++; }
+                    ca[i].storeOp = VKA_STORE_OP_NONE; opts.store_none |= (uint16_t)(1u << i);
+                    if (g_tbdr_load_dc_en) { ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; opts.load_dc |= (uint16_t)(1u << i); }
                 }
             }
             if ((dp || sp) && s_im[8] && s_im[8]->samples == 1 && R.dext.width == R.area.extent.width && R.dext.height == R.area.extent.height && R.dnl == R.layers) {
                 if (dp) {
                     if (g_discard_ops && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && !late_d && has_rt && rt->depth && disc_take(rt->depth->serial, 1)) {
-                        da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; g_tbdr_load_dc++;
+                        da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; opts.load_dc |= 1u << 8;
                     }
                     if ((g_discard_ops || g_tbdr_store_dc_en) && (ph.store_dc_ds & 1u)) {
-                        da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; g_tbdr_store_dc++;
+                        da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; opts.store_dc |= 1u << 8;
                     } else if (V.has_store_op_none && g_ds_store_none && ph.ds_ro_ok && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && !late_d && !ph.d_wrote) {
-                        da.storeOp = VKA_STORE_OP_NONE; g_tbdr_ds_none++;
-                        if (g_tbdr_load_dc_en && !ph.d_read) { da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; g_tbdr_load_dc++; }
+                        da.storeOp = VKA_STORE_OP_NONE; opts.store_none |= 1u << 8;
+                        if (g_tbdr_load_dc_en && !ph.d_read) { da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; opts.load_dc |= 1u << 8; }
                     }
                 }
                 if (sp) {
                     if (g_discard_ops && sa.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && !late_s && has_rt && rt->depth && disc_take(rt->depth->serial, 2)) {
-                        sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; g_tbdr_load_dc++;
+                        sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; opts.load_dc |= 1u << 9;
                     }
                     if ((g_discard_ops || g_tbdr_store_dc_en) && (ph.store_dc_ds & 2u)) {
-                        sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; g_tbdr_store_dc++;
+                        sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; opts.store_dc |= 1u << 9;
                     } else if (V.has_store_op_none && g_ds_store_none && ph.ds_ro_ok && sa.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && !late_s && !ph.s_wrote) {
-                        sa.storeOp = VKA_STORE_OP_NONE; g_tbdr_ds_none++;
-                        if (g_tbdr_load_dc_en && !ph.s_read) { sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; g_tbdr_load_dc++; }
+                        sa.storeOp = VKA_STORE_OP_NONE; opts.store_none |= 1u << 9;
+                        if (g_tbdr_load_dc_en && !ph.s_read) { sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; opts.load_dc |= 1u << 9; }
                     }
                 }
             }
@@ -1452,6 +1509,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         vka_gp_pass(b);
     }
     R.classic = 0;
+    applied = opts;
     if (vka_classic_rp()) {   // DM_VK_CLASSIC_RP: the same pass as a VkRenderPass with an imageless framebuffer
         rpkey k; memset(&k, 0, sizeof k); fbkey fk; memset(&fk, 0, sizeof fk);
         VkImageView views[9]; VkClearValue cv[9]; uint32_t na = 0;
@@ -1459,15 +1517,32 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         for (int i = 0; i < n; i++) {
             if (!ca[i].imageView) { k.cf[i] = VK_FORMAT_UNDEFINED; continue; }
             k.cf[i] = R.cf[i]; if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << i;
+            if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) k.opts.load_dc |= (uint16_t)(1u << i);
+            if (ca[i].storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) k.opts.store_dc |= (uint16_t)(1u << i);
+            else if (ca[i].storeOp == VKA_STORE_OP_NONE) k.opts.store_none |= (uint16_t)(1u << i);
             fk.a[na] = fb_att(s_im[i], s_lv[i], s_nl[i], R.cf[i]); views[na] = ca[i].imageView; cv[na++] = ca[i].clearValue;
         }
         if (dp || sp) {
             k.ds = R.df ? R.df : R.sf; k.d = dp != NULL; k.s = sp != NULL;
             if (dp && dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << 8; if (sp && sp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << 9;
+            if (dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) k.opts.load_dc |= 1u << 8;
+            if (sp && sa.loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) k.opts.load_dc |= 1u << 9;
+            if (dp && da.storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) k.opts.store_dc |= 1u << 8;
+            else if (dp && da.storeOp == VKA_STORE_OP_NONE) k.opts.store_none |= 1u << 8;
+            if (sp && sa.storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) k.opts.store_dc |= 1u << 9;
+            else if (sp && sa.storeOp == VKA_STORE_OP_NONE) k.opts.store_none |= 1u << 9;
             fk.a[na] = fb_att(s_im[8], s_lv[8], s_nl[8], k.ds); views[na] = da.imageView;
             cv[na].depthStencil.depth = da.clearValue.depthStencil.depth; cv[na++].depthStencil.stencil = sa.clearValue.depthStencil.stencil;
         }
         VkRenderPass rp = rp_obtain(&k);
+        // A variant-budget fallback must match the render-pass object actually used. Count settled masks at one point for both backends.
+        if (!vka_rpopt_same(&applied, &k.opts)) {
+            for (int j = 0; j < n; j++) if (ca[j].imageView) { if (ca[j].loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR) ca[j].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ca[j].storeOp = VK_ATTACHMENT_STORE_OP_STORE; }
+            if (dp && da.loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR) da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            if (sp && sa.loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR) sa.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            da.storeOp = sa.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        applied = k.opts;
         fk.rp = rp; fk.w = w; fk.h = h; fk.layers = layers; fk.na = na;
         VkFramebuffer fb = rp ? fb_obtain(&fk) : VK_NULL_HANDLE;   // (none only when the driver refused one: the pass falls back to dynamic rendering, logged red)
         if (fb) {
@@ -1476,6 +1551,10 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
             vk.vkCmdBeginRenderPass(g_cb, &rb, VK_SUBPASS_CONTENTS_INLINE); R.classic = 1;
         }
     }
+    g_tbdr_load_dc += vka_rpopt_popcount(applied.load_dc);
+    g_tbdr_store_dc += vka_rpopt_popcount(applied.store_dc);
+    g_tbdr_color_none += vka_rpopt_popcount(applied.store_none & 0xff);
+    g_tbdr_ds_none += vka_rpopt_popcount(applied.store_none & 0x300);
     if (dp) {   // DM_VK_XP_TS bit 4, narrowed by DM_VK_XP_TS_SEL (experiment): 1 only when the depth image differs from the last depth pass's, 2 only with a depth clear
                 // at the begin, 4 only after a depth pass of at least 8192 pixels a side (each set bit must hold)
         static const vka_img *last; static uint32_t lastw; int sel = VKA_ENV("DM_VK_XP_TS_SEL", 0); const vka_img *cur = s_im[8];
@@ -1656,7 +1735,7 @@ void vka_draw_cb_switch(VkCommandBuffer cb) { g_cb = cb; vka_dyn_invalidate(); }
 // Before a clear of these targets records anything (vka_tex_get may record a first upload): a pass over other targets ends, pending clears of other targets are done
 void vka_rp_prep_clear(const p_set_rt *rt, int has_rt) {
     if (R.on) { if (!rt_same(rt, has_rt, &R.rt, R.has_rt)) vka_rp_end_r(VKA_RPE_PREP_CLEAR); }
-    else if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();
+    else if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1) && !pc_can_defer(rt, has_rt, "prep_clear")) pc_flush();
 }
 // A clear of one of the bound targets (colour index ci, or depth / stencil when ci < 0) inside the render pass: an open pass over the same targets takes it as
 // vkCmdClearAttachments (rasterization-ordered with its draws), a closed one opens over them with it (loadOp CLEAR). 0 = not here: the caller ends the pass and clears outside.
@@ -1666,17 +1745,25 @@ int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_
     if (!g_cb || !has_rt || !draws_on()) return 0;
     if (R.on && !rt_same(rt, has_rt, &R.rt, R.has_rt)) return 0;
     if (!R.on) {
-        if (PC.n && (!rt_same(rt, has_rt, &PC.rt, 1) || PC.n == NPC)) pc_flush();
+        // The pending array has a hard bound: never let a new defer path admit an entry past NPC.
+        if (PC.n && (PC.n == NPC || !rt_same(rt, has_rt, &PC.rt, 1))) {
+            if (PC.n != NPC && pc_can_defer(rt, has_rt, "clear")) PC.rt = *rt;
+            else pc_flush();
+        }
         if (!PC.n) PC.rt = *rt;
         if (g_tbdr_clear_promote && c->whole) {
             int j = 0;
             for (int k = 0; k < PC.n; k++) {
                 if (PC.c[k].ci == c->ci && (c->ci >= 0 || (PC.c[k].asp & ~c->asp) == 0)) continue;
-                PC.c[j++] = PC.c[k];
+                PC.c[j] = PC.c[k]; PC.has_view[j] = PC.has_view[k]; PC.view[j] = PC.view[k];
+                j++;
             }
             PC.n = j;
         }
-        PC.c[PC.n++] = *c;
+        PC.c[PC.n] = *c;
+        PC.has_view[PC.n] = c->ci >= 0 ? rt->has_cview[c->ci] : rt->has_dview;
+        PC.view[PC.n] = c->ci >= 0 ? rt->cview[c->ci] : rt->dview;
+        PC.n++;
         return 1;
     }
     int ci = c->ci; uint32_t nl = c->nl; VkRect2D rc = c->rc;

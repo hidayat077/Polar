@@ -118,6 +118,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_wbfollow
 	$(B)/t_nvn_levelof
 	$(B)/t_android_pckeep
+	$(B)/t_android_rpopt
 	$(B)/t_android_pwlist
 	$(B)/t_android_fmtlist
 	$(B)/t_android_place
@@ -590,6 +591,8 @@ $(B)/t_android_aff: t_android_aff.c $(VKA)/vka_aff.h | $(B)
 $(B)/t_android_pckeep: t_android_pckeep.c $(VKA)/vka_pckeep.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_pckeep.c
 # The prewarm list's records and the profiles' seed lists (vka_pwlist.h; vka_pso.c pw_*): a seed of another key layout fails here, not silently on the phone
+$(B)/t_android_rpopt: t_android_rpopt.c $(VKA)/vka_rpopt.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. -o $@ t_android_rpopt.c
 $(B)/t_android_pwlist: t_android_pwlist.c $(VKA)/vka_pwlist.h $(VKA)/vka_gkey.h $(wildcard ../../games/*/vk_prewarm.bin) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -DGAMES_DIR='"$(abspath ../../games)"' -o $@ t_android_pwlist.c
 # An image's format list (vka_fmtlist.h; vka_tex.c img_create, img_lists, img_storage_upgrade)

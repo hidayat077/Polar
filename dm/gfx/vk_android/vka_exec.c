@@ -2841,7 +2841,8 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_DLSS: if (!S.rc_skip) { vka_rp_discard_clear_all(); if (g_cb) { vka_clear_flush(g_cb); dlss_eval(a); } } break;   // DM_VK_CLEAR_BAR_COALESCE: DLSS reads/writes images with no barrier of its own before it
         case OP_DISCARD_COLOR: if (!S.rc_skip && g_cb && S.has_rt) { const p_discard_color *dc = a; if (dc->index >= 0 && dc->index < S.rt.n && dc->index < 8 && S.rt.color[dc->index]) vka_rp_discard_color(S.rt.color[dc->index]); } break;
         case OP_DISCARD_DS: if (!S.rc_skip && g_cb && S.has_rt && S.rt.depth) vka_rp_discard_ds(S.rt.depth); break;
-        case OP_BARRIER: if (g_cb && !bar_kept) { OPROF_BEGIN(); int32_t bits; memcpy(&bits, a, 4); if (!vka_gbar_game(g_cb, (uint32_t)bits)) vka_barrier(g_cb); OPROF_END(2); } break;   // (vka_gbar.c: between dispatches, a compute-to-compute barrier at the next one)
+        case OP_BARRIER: if (g_cb && !bar_kept) { OPROF_BEGIN(); int32_t bits; memcpy(&bits, a, 4); if (VKA_ENV("DM_VK_CLEAR_DEFER", 0)) vka_rp_end();   // no new pending-clear retention crosses an NVN memory-order boundary
+                         if (!vka_gbar_game(g_cb, (uint32_t)bits)) vka_barrier(g_cb); OPROF_END(2); } break;   // (vka_gbar.c: between dispatches, a compute-to-compute barrier at the next one)
         case OP_DRAW: if (S.rc_skip) vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition");
                       if (!S.rc_skip && g_cb) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t); g_stat_draws++; mdx_before_draw(p, d); memu_before_draw(p, d); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
                           g_tbdr_p = p; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, d, NULL); g_tbdr_p = NULL; oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;

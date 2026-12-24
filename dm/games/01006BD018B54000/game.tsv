@@ -25,6 +25,12 @@ romfs_marker	Storybook/Content/Paks/Storybook-Switch.ucas
 zip_store	.pak:.ttf:.ucas:.utoc
 
 # ---- Graphics ----
+# Android / Adreno 650 / Turnip 27.0.0-R3: measured zero-artifact A/B wins. Classic passes now also get
+# the exact TBDR load/store analysis and attachment-scoped ending barriers under their own live kill-switches.
+# game_env has no driver/platform conditional: on other backends CLASSIC_RP is attempted only when imageless
+# framebuffers are supported, with dynamic rendering otherwise. Env.txt / DM_GAME_ENV override these defaults.
+# DM_VK_CLEAR_DEFER stays an experiment (default off) until shadow/MRT clear ordering and pixels are validated.
+game_env	DM_VK_CLASSIC_RP=1 DM_VK_RP_BAR_NARROW=1
 # 60 fps: as the other Unreal games, the host writes 1 into rhi.SyncInterval (hle_fpslock.c), so the game asks for
 # present interval 1 itself instead of the Switch's 2. Unverified for this game (no device run yet).
 fps_target	60
