@@ -774,6 +774,9 @@ public final class MainActivity extends Activity {
         for (String[] it : Overlay.ITEMS) if (Prefs.overlayItem(this, it[0])) n++;
         overlayRow.value(ov ? Tx.s(R.string.home_on_n_of_m_items, n, Overlay.ITEMS.length) : Tx.s(R.string.game_off));
         resRow.value(resLabel());
+        boolean anyRenderScale = false;
+        for (Game g : games) if (g.packDir != null && Profile.hasRenderScale(new File(g.packDir))) { anyRenderScale = true; break; }
+        renderScaleRow.view.setVisibility(anyRenderScale ? View.VISIBLE : View.GONE);
         renderScaleRow.value(Prefs.RENDER_SCALE_NAMES[Prefs.renderScale(this)]);
         capRow.value(capLabel(Prefs.fpsCap(this)));
         upsRow.value(Tx.arr(R.array.arr_upscaler_modes)[GameUpscaler.mode(this)]);

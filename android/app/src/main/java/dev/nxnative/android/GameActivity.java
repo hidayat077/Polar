@@ -658,9 +658,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private String settingsEnv(String id, List<String> env) {
         // Game resolution: the game's own setting, else the main screen's: the window size the host gives the game (window_fn), or the graphics scale and operation
         // mode that give that size (graphics_scale rows), as its profile says (Profile.resolutionEnv); nothing for a game with neither
+        boolean ownDocked = Prefs.ownDockedMode(this, id);
+        if (!ownDocked) env.add("DM_OPMODE=" + (Prefs.dockedMode(this) ? 1 : 0));   // Settings › Defaults › Docked mode: before resolutionEnv so a graphics_scale choice's mode wins
         Profile prof = Profile.of(id);
         if (prof != null) env.addAll(prof.resolutionEnv(Prefs.startWindow(this, id)));   // a Resolution preset's window, else Game resolution's (Prefs.startWindow, ResPresets)
-        env.add("DM_OPMODE=" + (Prefs.dockedMode(this) ? 1 : 0));   // Settings › Defaults › Docked mode, after resolutionEnv so it wins over a graphics_scale choice's mode
+        if (ownDocked) env.add("DM_OPMODE=" + (Prefs.dockedMode(this, id) ? 1 : 0));   // explicit per-game Docked mode override wins
         // Resolution, Upscaling quality and Graphics quality (a render_cfg row: Profile.renderCfg), kept as the setting this run starts with: the loader sizes the render target
         // pool for it, and the in-game panel compares a pick with it (Profile.renderRestartNote)
         if (prof != null && prof.renderCfg()) { startRender = Prefs.render(this, prof, id); env.addAll(Profile.renderEnv(startRender)); }
@@ -672,8 +674,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (prof != null) env.addAll(prof.optionsEnv(optEnv -> Prefs.gameOption(this, id, optEnv)));
         Lsfg.env(this, env);   // frame generation: the user's Lossless.dll and the settings
         GameUpscaler.env(this, id, env);   // the Upscaler (Game settings, the in-game panel): the game's own upscaler and the present's scaling
+        String packPath = getIntent().getStringExtra("pack");
+        File packDir = packPath == null ? null : new File(packPath);
         int rsc = Prefs.renderScale(this, id);
-        if (rsc != Prefs.RENDER_SCALE_DEFAULT) env.add("DM_RENDER_SCALE=" + Prefs.RENDER_SCALES[rsc]);
+        if (rsc != Prefs.RENDER_SCALE_DEFAULT && Profile.hasRenderScale(packDir)) env.add("DM_RENDER_SCALE=" + Prefs.RENDER_SCALES[rsc]);
         if (Prefs.drsGame(id)) { int[] drs = Prefs.DRS[Prefs.drs(this, id)]; env.add("DM_DRS=" + drs[0] + "," + drs[1]); }   // dynamic resolution range (Prefs.DRS)
         int cap = Prefs.fpsCap(this, id);   // the game's own frame rate cap (its in-game panel, its Game settings), else the main screen's (unset: the profile's fps_target)
         if (Prefs.paced(id)) {   // speed follows the measured rate: presents on the host's own tick at the display's refresh rate, no interval locking, and a frame limit (Prefs.PACE_CAPS)

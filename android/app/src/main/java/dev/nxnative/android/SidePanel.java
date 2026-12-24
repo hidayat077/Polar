@@ -471,8 +471,8 @@ final class SidePanel extends FrameLayout {
         }
         android.widget.CheckBox docked = new android.widget.CheckBox(act);
         docked.setText(Tx.s(R.string.settings_docked_mode));
-        docked.setChecked(Prefs.dockedMode(act));
-        docked.setOnCheckedChangeListener((b, on) -> { Prefs.dockedMode(act, on); pushLiveCtl("opmode " + (on ? 1 : 0)); });
+        docked.setChecked(Prefs.dockedMode(act, game()));
+        docked.setOnCheckedChangeListener((b, on) -> { Prefs.dockedMode(act, game(), on); pushLiveCtl("opmode " + (on ? 1 : 0)); });
         box.addView(docked);
         fpsNow = note("");
         boolean simple = Prefs.simpleRes(act, game());   // a game with Resolution presets, tester rows off: no Upscaler or Dynamic resolution here (Settings › Help › Tester settings)

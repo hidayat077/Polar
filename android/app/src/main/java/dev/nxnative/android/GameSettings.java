@@ -388,8 +388,13 @@ final class GameSettings {
                 picture.add(prepared(new Ui.Setting(a, "🎬", Tx.s(R.string.game_3d_scene), v -> scene(a, g, again)), sceneValue(a, g, SceneRes.presets(prof))).chevron(a));
         }
         if (prof != null && prof.renderCfg()) renderRows(a, g, prof, picture, again);   // Resolution, Upscaling quality, Graphics quality instead of Resolution (a render_cfg row)
-        picture.add(new Ui.Setting(a, "🔎", "Render scale (Handheld/Docked)", v -> renderScale(a, g, again))
-                .value(dflt(Prefs.ownRenderScale(a, id), Prefs.RENDER_SCALE_SHORT[Prefs.renderScale(a, id)])).chevron(a));
+        if (!simple && Profile.hasRenderScale(g.packDir != null ? new File(g.packDir) : null))
+            picture.add(new Ui.Setting(a, "🔎", "Render scale (Handheld/Docked)", v -> renderScale(a, g, again))
+                    .value(dflt(Prefs.ownRenderScale(a, id), Prefs.RENDER_SCALE_SHORT[Prefs.renderScale(a, id)])).chevron(a));
+        picture.add(new Ui.Setting(a, "🖥️", Tx.s(R.string.settings_docked_mode), v -> ownChoice(a, g, Tx.s(R.string.settings_docked_mode), new String[] {Tx.s(R.string.game_on), Tx.s(R.string.game_off)},
+                Prefs.ownDockedMode(a, id) ? (Prefs.dockedMode(a, id) ? 0 : 1) : -1,
+                Prefs.dockedMode(a) ? Tx.s(R.string.game_on) : Tx.s(R.string.game_off), w -> Prefs.dockedMode(a, id, w < 0 ? null : w == 0), again))
+                .value(ownLabel(Prefs.ownDockedMode(a, id), Prefs.dockedMode(a, id) ? Tx.s(R.string.game_on) : Tx.s(R.string.game_off))).chevron(a));
         if (simple) {   // the Upscaler stays as stored (GameActivity reads the preference); only testers change it for a game with Resolution presets
         } else if (Prefs.dlssGame(id)) {   // a game on the DLSS stand-in (game.tsv dlss_standin): its Upscaler is the stand-in (GSR2's sliders under GSR 2, the sharpness under FSR 1)
             int dm = GameUpscaler.dlssMode(a, id);
