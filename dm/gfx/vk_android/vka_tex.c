@@ -937,15 +937,16 @@ static void img_hot_drop_locked(vka_img *im) {
 }
 static void hot_protect_outside(const vka_img *im) {
     if (!im || !im->mem || !im->L.size) return;
+    uint64_t dsz = nvn_tex_data_size(&im->L);
     uint64_t t0 = now_ns();
     if (!im->hot.dyn || im->hot.hi <= im->hot.lo) {
-        nvn_dirty_protect(im->mem, im->L.size);
+        nvn_dirty_protect(im->mem, dsz);
         t_prot_ns += now_ns() - t0;
         return;
     }
     if (im->hot.lo >= VKA_HOT_PAGE) nvn_dirty_protect(im->mem, im->hot.lo);
-    if (im->L.size > im->hot.hi && im->L.size - im->hot.hi >= VKA_HOT_PAGE)
-        nvn_dirty_protect(im->mem + im->hot.hi, im->L.size - im->hot.hi);
+    if (dsz > im->hot.hi && dsz - im->hot.hi >= VKA_HOT_PAGE)
+        nvn_dirty_protect(im->mem + im->hot.hi, dsz - im->hot.hi);
     t_prot_ns += now_ns() - t0;
 }
 // GW-skip protect: re-arm write-protection without trapping hot.dyn pages back to PROT_READ.
@@ -954,18 +955,19 @@ static void hot_protect_outside(const vka_img *im) {
 // unprotected hot span keeps polling without mprotect fault storms.
 static void img_protect_for_gw_skip(vka_img *im) {
     if (!im || !im->track || !im->mem || !im->L.size) return;
+    uint64_t dsz = nvn_tex_data_size(&im->L);
     if (!im->hot.dyn) {
-        if (!nvn_dirty_span_all_protected(im->span, im->mem, im->L.size)) {
+        if (!nvn_dirty_span_all_protected(im->span, im->mem, dsz)) {
             uint64_t t0 = now_ns();
-            nvn_dirty_protect(im->mem, im->L.size);
+            nvn_dirty_protect(im->mem, dsz);
             t_prot_ns += now_ns() - t0;
         }
         return;
     }
-    uint64_t size = im->L.size;
+    uint64_t size = dsz;
     int need = 0;
     if (im->hot.lo >= VKA_HOT_PAGE && !nvn_dirty_span_all_protected(im->span, im->mem, im->hot.lo)) need = 1;
-    if (!need && im->L.size > im->hot.hi && im->L.size - im->hot.hi >= VKA_HOT_PAGE && !nvn_dirty_span_all_protected(im->span, im->mem + im->hot.hi, size - im->hot.hi)) need = 1;
+    if (!need && size > im->hot.hi && size - im->hot.hi >= VKA_HOT_PAGE && !nvn_dirty_span_all_protected(im->span, im->mem + im->hot.hi, size - im->hot.hi)) need = 1;
     if (need) hot_protect_outside(im);
 }
 // Time and bytes of uploads from guest memory (deswizzle / row copy into scratch and the copy commands), on the replay thread: the [longframe] line's "texture uploads ... MB / ms"
@@ -1039,7 +1041,7 @@ static int storage_mode(const tex_t *t, const uint8_t *c, const vka_fmt *f, int 
              && mem_any_mapped(c, t)) want = ST_FILL;
     // No later CPU writes to follow: a pool the CPU cannot access, a virtual pool (its pages are not the storage's), storage outside every tracked pool, or tracking off
     int trk = VKA_ENV("DM_VK_TEX_TRACK", 1) != 0;   // live: textures made from now on
-    if (want == ST_TRACK && !is_vid && (!trk || (pf & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_VIRTUAL)) || !nvn_dirty_span(t->mem, t->L.size))) want = ST_FILL;
+    if (want == ST_TRACK && !is_vid && (!trk || (pf & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_VIRTUAL)) || !nvn_dirty_span(t->mem, nvn_tex_data_size(&t->L)))) want = ST_FILL;
     // Diagnostic DM_VK_ZEROLOG=<n>: the first n textures made as zero images whose storage holds data (virtual pools left out: their range may be reserved, inaccessible memory) (what they are, and whether their first use was a sample)
     { int zl = VKA_ENV("DM_VK_ZEROLOG", 0); static _Atomic int nz;
       if (zl > 0 && want == ST_ZERO && !(pf & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && atomic_load(&nz) < zl && mem_any_mapped(c, t) && atomic_fetch_add(&nz, 1) < zl)

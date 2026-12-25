@@ -97,8 +97,17 @@ static void samples_xy(int s, uint32_t *sx, uint32_t *sy) {
 // decodes as its error colour (magenta clothes)
 // Yoshi's Crafted World ships its streamed textures pre-swizzled in the 64 KB tile shapes below (sparse_tile_h): a 384×384 DXT5 level is 32 GOBs × two 8-GOB block rows (0x40000 bytes, 16-GOB blocks
 // gave 0x30000), a 1350×270 BGRA8 one 88 GOBs × three 16-GOB block rows. UE sizes its upload buffer from the host's layout, and the larger level data overran it into the heap
-enum { SPARSE_TILE = 0x10000 };
+enum { SPARSE_TILE = 0x10000, BIG_PAGE = 0x10000 };
 static int sparse_of(const nvn_texdesc *d) { return (d->flags & 0x20) && !(d->flags & 0x50) && d->target != 10; }
+static int is_depth_stencil_fmt(int f) { return f >= 0x31 && f <= 0x36; }   // STENCIL8 .. DEPTH32F_STENCIL8
+// Block-linear textures with NVN_TEXTURE_FLAGS_COMPRESSIBLE (0x8) whose format takes a hardware compression kind
+// (Tegra Maxwell NvKind: depth/stencil 0x31..0x36, or uncompressed 4/8/16-byte color C32/C64/C128; 1- and 2-byte
+// color formats and block-compressed formats BC/ASTC stay on Generic_16BX2 / 512-byte alignment).
+static int compressible_of(const nvn_texdesc *d, fmt_t t) {
+    if (!(d->flags & 0x8) || (d->flags & 0x50) || d->target == 10 || !t.bpb) return 0;
+    if (is_depth_stencil_fmt(d->format)) return 1;
+    return t.bw == 1 && t.bh == 1 && (t.bpb == 4 || t.bpb == 8 || t.bpb == 16);
+}
 // A sparse 2D texture without a packaged layout whose level 0 is at least one tile wide and high takes the block height of its 64 KB tile instead of the automatic one: the tile's shape in blocks is the standard one,
 // 256×256 / 256×128 / 128×128 / 128×64 / 64×64 blocks for 1 / 2 / 4 / 8 / 16 bytes per block, so its rows make a block height of 32 / 16 / 16 / 8 / 8 GOBs
 // (log2 5 / 4 / 4 / 3 / 3); -1 for other block sizes. OCTOPATH TRAVELER's world map (4096×2048 BC1, 512 block rows) is laid out in 8 GOBs where the automatic rule gives 16:
@@ -194,6 +203,17 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
     o->layer_size = ls;
     o->size = layered ? ls * z : ls;
     o->align = sparse_of(d) ? SPARSE_TILE : 512;
+    // Compressible memory kinds align total storage size and alignment to the 64 KiB big-page boundary
+    // while keeping layer_size unpadded for array views (fixes m_BuffSize == size asserts).
+    if (compressible_of(d, t)) {
+        o->size = (o->size + BIG_PAGE - 1) & ~(uint64_t)(BIG_PAGE - 1);
+        o->align = BIG_PAGE;
+    }
+}
+
+uint64_t nvn_tex_data_size(const nvn_texlayout *l) {
+    uint64_t n = l->layer_size * l->layers;
+    return n && n < l->size ? n : l->size;
 }
 
 uint64_t nvn_tex_level_offset(const nvn_texdesc *d, unsigned level) {
