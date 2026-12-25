@@ -1,4 +1,5 @@
 name	class	meaning
+DMSH_SPV_LIB	path	optional path (or bare name) to the native C SPIR-V accelerator `libdmsh_spv.so` (`dm/gfx/tools/dmsh_spv.c`), loaded via ctypes by `vk_android_spv.py` to accelerate `promote_locals()` without holding the GIL; unset uses `libdmsh_spv.so` on Android or the Python fallback elsewhere
 DMSH_VK_BATCH	switch	`=<n>` shaders per translator call in `vk_android_build.py` (default 64)
 DMSH_VK_DELTA_FROM	path	older Android shader libraries a delta update of `vk_android_build.py` may keep entries of (paths separated by `:`; each a `dmsh_vk.lib`, a `v-<V>` folder or a folder of them; default the output's other `v-<V>` folders; the app passes the pack's `shaders/`)
 DMSH_VK_KEEP	switch	`0` makes `vk_android_build.py` delete its result folder once the library is written

@@ -564,6 +564,133 @@ def _module_sort_size(src):
         return 0
 
 
+def _rewrite_log_progress(log_path):
+    """Latest (done, total) fraction from patch_nso.py's 'progress <d> <t> <phase>' lines in log_path."""
+    try:
+        with open(log_path, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            end = f.tell()
+            f.seek(max(0, end - 8192))
+            lines = f.read().decode('utf-8', 'replace').splitlines()
+    except OSError:
+        return 0.0
+    for ln in reversed(lines):
+        if ln.startswith('progress '):
+            parts = ln.split()
+            if len(parts) >= 3:
+                try:
+                    d, t = int(parts[1]), int(parts[2])
+                    if t > 0: return max(0.0, min(1.0, d / t))
+                except ValueError:
+                    pass
+    return 0.0
+
+
+def _rewrite_in_process_parallel(g, todo, files, size, out, total, jobs):
+    """Run independent NSO module rewrites concurrently in Python 3.14 sub-interpreters (no fork(), patch_nso.py untouched).
+    Returns True if handled, False to fall back to the serial loop (e.g. Python without concurrent.interpreters)."""
+    try:
+        from concurrent import interpreters as ci
+    except ImportError:
+        return False
+    import json, threading
+    order = sorted(todo, key=lambda m: (-size[m], m))
+    max_w = max(1, min(jobs, len(order)))
+    if max_w < 2: return False
+    script = str(REPO / 'dm/tools/patch_nso.py')
+    base_env = dict(os.environ)
+    sys_path = json.dumps(sys.path)
+    setup_code = '''if 1:
+    import json, os, sys
+    sys.argv, sys.path[:] = json.loads(argv), json.loads(path)
+    _env = json.loads(env)
+    for _k in set(os.environ) - set(_env): del os.environ[_k]
+    for _k, _v in _env.items():
+        if os.environ.get(_k) != _v: os.environ[_k] = _v
+'''
+    run_code = '''if 1:
+    import json, runpy, sys, traceback
+    rc = 0
+    _lf = open(log_path, 'w', encoding='utf-8', buffering=1)
+    _old_out, _old_err = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = _lf
+    try:
+        runpy.run_path(script, run_name='__main__')
+    except SystemExit as e:
+        rc = 0 if e.code in (0, None) else (e.code if isinstance(e.code, int) else 1)
+    except BaseException:
+        traceback.print_exc()
+        rc = 1
+    finally:
+        sys.stdout, sys.stderr = _old_out, _old_err
+        _lf.close()
+    results.put(json.dumps([mod, rc]))
+'''
+    results = ci.create_queue()
+    pending = list(order)
+    running = {}   # mod -> (thread, interp, log_path, t0)
+    done_frac = {}
+    last_shown = -1
+    first_err = None
+    def launch(m):
+        src, _ = todo[m]
+        kf = out / f'{m}.android.key'; kf.unlink(missing_ok=True)
+        st = staging(out, m)
+        shutil.rmtree(st, ignore_errors=True)
+        log_path = out / f'rewrite_{m}.log'
+        env = dict(base_env, DM_GAME=g.id, DM_REWRITE_J='1')
+        argv = [script, str(files[m]), str(st), m, '--target', 'android']
+        it = ci.create()
+        it.prepare_main(argv=json.dumps(argv), path=sys_path, env=json.dumps(env), script=script, mod=m, log_path=str(log_path), results=results)
+        it.exec(setup_code)
+        def worker():
+            try: it.exec(run_code)
+            except Exception:
+                results.put(json.dumps([m, 1]))
+        print(f'  {m}: rewriting {src} (in process, parallel)', flush=True)
+        t = threading.Thread(target=worker, name=f'rw-{m}')
+        running[m] = (t, it, log_path, time.monotonic())
+        t.start()
+    try:
+        while pending and len(running) < max_w:
+            launch(pending.pop(0))
+    except Exception as e:
+        if not running: return False
+        first_err = f'sub-interpreter launch failed: {e}'
+    stage(f'rewriting {", ".join(running)} ({len(done_frac) + len(running)} of {len(order)})')
+    while running:
+        try:
+            item = results.get_nowait()
+        except ci.QueueEmpty:
+            acc = sum(done_frac.get(m, 0.0) * size[m] for m in order)
+            for m, (_, _, lp, _) in running.items():
+                acc += _rewrite_log_progress(lp) * size[m]
+            pct = min(999, int(1000 * acc // total))
+            if pct > last_shown:
+                print(f'progress {pct} 1000 code', flush=True)
+                last_shown = pct
+            time.sleep(0.5)
+            continue
+        m, rc = json.loads(item)
+        th, it, lp, t0 = running.pop(m)
+        th.join()
+        try: it.close()
+        except Exception: pass
+        if rc:
+            tail = lp.read_text(errors='replace').splitlines()[-20:]
+            if first_err is None:
+                first_err = f'patch_nso.py exit code {rc} on {m}:\n' + '\n'.join(tail)
+        else:
+            swap_in(out, m, todo[m][1])
+            done_frac[m] = 1.0
+            print(f'  {m}: done ({time.monotonic() - t0:.1f} s)', flush=True)
+        while pending and first_err is None and len(running) < max_w:
+            launch(pending.pop(0))
+    if first_err is not None:
+        raise Error(first_err)
+    return True
+
+
 def rewrite(py, srcs, out, jobs, g, in_process=False):
     """patch_nso.py --target android on each module into out (each its own <module>.* files); a module whose key file matches is kept. Each module is
     rewritten into a staging folder and swapped in when it is complete (swap_in), so a run stopped part way never leaves new code with old tables.
@@ -589,6 +716,9 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
         size = {m: max(1, nso_text_size(f)) for m, f in files.items()}
         base, total = 0, sum(size.values())
         if todo: print('progress 0 1000 code', flush=True)
+        if not arm32 and len(todo) >= 2 and jobs >= 2 and _rewrite_in_process_parallel(g, todo, files, size, out, total, jobs):
+            print('progress 1000 1000 code', flush=True)
+            return
         for n, (m, (src, key)) in enumerate(todo.items(), 1):
             kf = out / f'{m}.android.key'; kf.unlink(missing_ok=True)
             shutil.rmtree(staging(out, m), ignore_errors=True)

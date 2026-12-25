@@ -531,10 +531,13 @@ public final class PackService extends Service {
         // The shaders step is resumable by shader: each result is a file in the app's own storage (Job.results, DMSH_VK_RESULTS) and a rerun skips the shaders that have one; it writes the
         // library (lib/v-<DMSH_VK_CHAIN>/) from the results at its end. The pack step copies the library into the pack (--shader-cache)
         switch (s) {
-            case "rewrite":
+            case "rewrite": {
+                ActivityManager.MemoryInfo rmi = memoryInfo();
+                int rwJobs = Math.min(2, PackPolicy.memoryWorkers(CpuCores.shaderWorkers(), rmi != null ? rmi.availMem : 0, rmi != null && rmi.lowMemory));
                 tool = "scripts/pack_android.py";
-                argv = new String[] {dump.getPath(), "--version", v, "--out", pack.getPath(), "--code-only", "-j", "1", "--in-process"};
+                argv = new String[] {dump.getPath(), "--version", v, "--out", pack.getPath(), "--code-only", "-j", String.valueOf(rwJobs), "--in-process"};
                 break;
+            }
             case "split":
                 // only outputs a stopped run may have half written: the split writes them all at its end; what it kept is in Job.splitScan. The marker goes first
                 Outputs.begin(split);

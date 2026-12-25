@@ -1,9 +1,35 @@
 """SPIR-V reading and the few rewrites the Android Vulkan library needs (vk_android_build.py): the descriptor set / binding renumbering into the Vulkan ABI
 (dm/gfx/nvn/dmsh_abi_vk.h), vertex outputs that start as (0, 0, 0, 1), the GL depth and alpha test constants, the integer-output and dual-source variants, the
 viewport mask and index of a geometry shader, and the facts the reflection reads (resources, vertex inputs, colour outputs, capabilities). The translator's modules are taken as they come; every rewrite keeps the module valid for spirv-val --target-env vulkan1.3."""
-import array, collections, itertools, struct, sys
+import array, collections, ctypes, itertools, os, struct, sys
 
 _LITTLE = sys.byteorder == 'little'
+_SPV_LIB_ENV = 'DMSH_SPV_LIB'
+
+
+def _load_spv_lib():
+    """Optional native C accelerator libdmsh_spv.so (dmsh_spv.c) via ctypes; None falls back to Python."""
+    if not _LITTLE: return None
+    candidates = []
+    if (env := os.environ.get(_SPV_LIB_ENV)): candidates.append(env)
+    elif sys.platform == 'android' or os.environ.get('ANDROID_ROOT'): candidates.append('libdmsh_spv.so')
+    else:
+        local = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'libdmsh_spv.so')
+        if os.path.isfile(local): candidates.append(local)
+    for path in candidates:
+        try:
+            lib = ctypes.CDLL(path)
+            fn = lib.spv_promote_locals
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+                           ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+            fn.restype = ctypes.c_int
+            return fn
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
+_C_PROMOTE_LOCALS = _load_spv_lib()
 
 MAGIC = 0x07230203
 # opcodes
@@ -1963,7 +1989,43 @@ def promote_locals(m):
     and lowered helper arguments do not leave tens of thousands of Function variables for the driver's pre-SSA passes (nir_opt_copy_prop_vars)"""
     lower_image_offsets(m)
     simplify_helpers(m)
+    def _promote_c():
+        if _C_PROMOTE_LOCALS is None: return False
+        if not any(sc == SC_FUNCTION for _, sc in m.vars.values()): return True
+        raw = m.data()
+        nwords = len(raw) // 4
+        if nwords < 5: return True
+        out_buf = ctypes.create_string_buffer(len(raw))
+        out_nwords = ctypes.c_size_t(0)
+        rem_cap = 4096
+        rem_buf = (ctypes.c_uint32 * rem_cap)()
+        out_rem = ctypes.c_size_t(0)
+        rc = _C_PROMOTE_LOCALS(raw, nwords, out_buf, nwords, ctypes.byref(out_nwords), rem_buf, rem_cap, ctypes.byref(out_rem))
+        if rc == 0: return True
+        if rc < 0: return False
+        nw = out_nwords.value
+        a = array.array('I')
+        a.frombytes(memoryview(out_buf)[:nw * 4])
+        w = a.tolist()
+        m.header = w[:5]
+        new_ins = []; append = new_ins.append; i = 5
+        while i < nw:
+            n = w[i] >> 16
+            if not n or i + n > nw: return False
+            append(w[i:i + n]); i += n
+        m.ins = new_ins
+        nrem = out_rem.value
+        if nrem <= rem_cap:
+            names, vars_ = m.names, m.vars
+            for j in range(nrem):
+                v = rem_buf[j]
+                names.pop(v, None)
+                vars_.pop(v, None)
+        else:
+            m.index()
+        return True
     def _promote():
+        if _promote_c(): return
         decos = m.decos
         ins = m.ins
         fn_spans = []

@@ -77,6 +77,10 @@ if [[ $WHAT == all || $WHAT == python || $WHAT == zbic ]]; then
   $=CC -shared -fPIC -O2 -Wall -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libcra.so -Wl,-z,max-page-size=16384 -o $S/lib/libcra.so $HERE/../../dm/gfx/tools/cra_unscramble.c
   $BIN/llvm-strip --strip-debug $S/lib/libcra.so
   if grep -qaF "$HOME" $S/lib/libcra.so; then echo "[RED] $S/lib/libcra.so names this machine's home folder"; exit 1; fi
+  # libdmsh_spv.so (dm/gfx/tools/dmsh_spv.c): native C accelerator for hot SPIR-V passes in vk_android_spv.py (loaded optionally via ctypes, releases GIL)
+  $=CC -shared -fPIC -O2 -Wall -Wextra -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libdmsh_spv.so -Wl,-z,max-page-size=16384 -o $S/lib/libdmsh_spv.so $HERE/../../dm/gfx/tools/dmsh_spv.c
+  $BIN/llvm-strip --strip-debug $S/lib/libdmsh_spv.so
+  if grep -qaF "$HOME" $S/lib/libdmsh_spv.so; then echo "[RED] $S/lib/libdmsh_spv.so names this machine's home folder"; exit 1; fi
 fi
 if [[ $WHAT == all || $WHAT == tools ]]; then
   [ -d $S/lib ] || { echo "[RED] $S has no lib/: run build.sh $W python first"; exit 1; }
