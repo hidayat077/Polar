@@ -586,6 +586,32 @@ def _rewrite_log_progress(log_path):
     return 0.0
 
 
+def _nso_lz4_predecompress(path):
+    """Pre-decompress LZ4 segments of an NSO file in the parent interpreter (python-lz4 C extension refuses to load in sub-interpreters).
+    Returns (blob: bytes, map_json: str) mapping SHA-256 hex of compressed segment -> [offset, length]."""
+    import hashlib, json, struct
+    try:
+        d = Path(path).read_bytes()
+        if len(d) < 0x100 or d[:4] != b'NSO0': return b'', '{}'
+        flags = struct.unpack_from('<I', d, 0xc)[0]
+        if flags & 0x80: return b'', '{}'   # NSO_ZSTD: does not import lz4.block
+        if not (flags & 0x7): return b'', '{}'
+        import lz4.block
+        blob = bytearray()
+        meta = {}
+        for i in range(3):
+            if not ((flags >> i) & 1): continue
+            fo, _, sz = struct.unpack_from('<III', d, 0x10 + 0x10 * i)
+            csz = struct.unpack_from('<I', d, 0x60 + 4 * i)[0]
+            raw = d[fo:fo + csz]
+            dec = lz4.block.decompress(raw, uncompressed_size=sz)
+            meta[hashlib.sha256(raw).hexdigest()] = [len(blob), len(dec)]
+            blob += dec
+        return bytes(blob), json.dumps(meta)
+    except Exception:
+        return b'', '{}'
+
+
 def _rewrite_in_process_parallel(g, todo, files, size, out, total, jobs):
     """Run independent NSO module rewrites concurrently in Python 3.14 sub-interpreters (no fork(), patch_nso.py untouched).
     Returns True if handled, False to fall back to the serial loop (e.g. Python without concurrent.interpreters)."""
@@ -609,13 +635,27 @@ def _rewrite_in_process_parallel(g, todo, files, size, out, total, jobs):
         if os.environ.get(_k) != _v: os.environ[_k] = _v
 '''
     run_code = '''if 1:
-    import json, runpy, signal, sys, traceback
+    import hashlib, json, runpy, signal, sys, traceback, types
     rc = 0
     _lf = open(log_path, 'w', encoding='utf-8', buffering=1)
     _old_out, _old_err = sys.stdout, sys.stderr
     _old_signal = signal.signal
     sys.stdout = sys.stderr = _lf
     signal.signal = lambda *_a, **_kw: None   # sub-interpreters cannot install signal handlers (patch_nso.py line 30)
+    _lz4_map = json.loads(lz4_map)
+    if _lz4_map:   # python-lz4 refuses to load in sub-interpreters: serve segments pre-decompressed by the parent
+        class _LZ4BlockError(Exception): pass
+        def _lz4_decompress(data, uncompressed_size=-1, **_kw):
+            hit = _lz4_map.get(hashlib.sha256(data).hexdigest())
+            if hit is None: raise _LZ4BlockError('segment not pre-decompressed for sub-interpreter')
+            return lz4_blob[hit[0]:hit[0] + hit[1]]
+        _lz4 = types.ModuleType('lz4')
+        _lz4b = types.ModuleType('lz4.block')
+        _lz4b.LZ4BlockError = _LZ4BlockError
+        _lz4b.decompress = _lz4_decompress
+        _lz4.block = _lz4b
+        sys.modules['lz4'] = _lz4
+        sys.modules['lz4.block'] = _lz4b
     try:
         runpy.run_path(script, run_name='__main__')
     except SystemExit as e:
@@ -643,8 +683,10 @@ def _rewrite_in_process_parallel(g, todo, files, size, out, total, jobs):
         log_path = out / f'rewrite_{m}.log'
         env = dict(base_env, DM_GAME=g.id, DM_REWRITE_J='1')
         argv = [script, str(files[m]), str(st), m, '--target', 'android']
+        lz4_blob, lz4_map = _nso_lz4_predecompress(files[m])
         it = ci.create()
-        it.prepare_main(argv=json.dumps(argv), path=sys_path, env=json.dumps(env), script=script, mod=m, log_path=str(log_path), results=results)
+        it.prepare_main(argv=json.dumps(argv), path=sys_path, env=json.dumps(env), script=script, mod=m,
+                        log_path=str(log_path), results=results, lz4_blob=lz4_blob, lz4_map=lz4_map)
         it.exec(setup_code)
         def worker():
             try: it.exec(run_code)
