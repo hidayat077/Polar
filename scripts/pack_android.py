@@ -43,7 +43,7 @@ import game
 sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
 import dmsh_chain
 
-REWRITER = ('patch_nso.py', 'nso.py', 'nso_code.py', 'nso_asm.py', 'nso_match.py', 'sdk_patches.py', 'engine_patches.py', 'jump_solver.py', 'ue_cvar.py', 'ue_malloc.py', 'fps_target.py',
+REWRITER = ('patch_nso.py', 'exefs_patch.py', 'nso.py', 'nso_code.py', 'nso_asm.py', 'nso_match.py', 'sdk_patches.py', 'engine_patches.py', 'jump_solver.py', 'ue_cvar.py', 'ue_malloc.py', 'fps_target.py',
             'ue_region.py', 'loader_census.py', 'monolith_fps.py', 'ue_fixed_rate.py', 'unity_fps.py', 'unity_bucket.py', 'ue_ring.py', 'snowdrop_pools.py', 'monolith_region.py', 're_engine_region.py')
 FORMAT = 1   # pack.tsv format; the launcher refuses another
 
@@ -1083,7 +1083,10 @@ def main():
     ap.add_argument('--keep-code', action='store_true', help='do not rewrite: the pack\'s modules must be there with their key files (the phone\'s pack step)')
     ap.add_argument('--made-by', help='who makes this pack, written as its made_by row (the phone\'s pack step: "app <version>"; the launcher then updates the pack\'s code by itself when only the tools changed)')
     ap.add_argument('--in-process', action='store_true', help='run the rewriter in this process, no subprocesses (the phone\'s packer); the shader library must be current or left out')
+    ap.add_argument('--exefs-patches', action='append', default=[], help='folder of Atmosphère/IPSwitch ExeFS code patches (*.ips, *.pchtxt) to bake before rewriting (repeatable, sets DM_EXEFS_PATCHES)')
     a = ap.parse_args()
+    if a.exefs_patches:
+        os.environ['DM_EXEFS_PATCHES'] = os.pathsep.join(a.exefs_patches)
     if WINDOWS:
         for s in (sys.stdout, sys.stderr): s.reconfigure(encoding='utf-8', errors='backslashreplace')   # as the tools' output (child_env): one encoding for the reader
         if not a.in_process: _job = windows_job()   # noqa: F841  (held until the process ends)

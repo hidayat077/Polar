@@ -23,7 +23,7 @@ if capstone.cs_version()[0] != 5:   # the rewriter uses Capstone 5's names (CS_A
     sys.exit(f'[RED] Capstone {capstone.__version__} is unsupported; the rewriter requires Capstone 5.x. Run: {shlex.join([sys.executable, "-m", "pip", "install", "capstone>=5,<6"])}')
 from capstone import *
 from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG
-import nso, nso_asm
+import exefs_patch, nso, nso_asm
 from nso_asm import *   # the instruction encoders (B, ADRP, LDRX, ...), shared with the per-build patch files
 
 # The NSP script terminates a failed or cancelled rewrite with SIGTERM. Exit through the pool's context manager so it reaps the workers too.
@@ -62,6 +62,23 @@ src, outdir, NAME = ARGS
 # An NSO, or an NRO (a module the game loads at run time with nn::ro, Super Smash Bros. Ultimate's fighter code), rewritten as an NSO of the same layout would be. nso.py checks the file
 # against its header before anything is allocated (a damaged module stops here with a [RED] line)
 MOD = nso.cli_read(src)
+# ---- Code patches of mods (DM_EXEFS_PATCHES; exefs_patch.py) ----
+EXEFS_BAKED, EXEFS_WRITTEN, EXEFS_DATA_RANGES = [], set(), []
+if os.environ.get('DM_EXEFS_PATCHES'):
+    try:
+        _ex_files = exefs_patch.files_for(exefs_patch.split_dirs(os.environ['DM_EXEFS_PATCHES']), MOD.build_id.hex())
+        if _ex_files:
+            _ex_before = bytes(MOD.image)
+            EXEFS_BAKED, EXEFS_WRITTEN = exefs_patch.apply(MOD.image, len(MOD.image), _ex_files)
+            _ex_code, _ex_data = exefs_patch.code_words(MOD.image, _ex_before, EXEFS_WRITTEN, MOD.text_end, Cs(CS_ARCH_ARM64, CS_MODE_ARM))
+            EXEFS_DATA_RANGES = exefs_patch.data_ranges(_ex_data)
+            print(f'{NAME}: ExeFS code patches baked in: {len(EXEFS_BAKED)} file(s), {len(EXEFS_WRITTEN)} bytes; in text {len(_ex_code)} code words, {len(_ex_data)} data words left intact')
+    except exefs_patch.Error as e:
+        sys.exit(f'[RED] {NAME}: {e}')
+def check_exefs_conflict(off, length, what):
+    w = globals().get('EXEFS_WRITTEN')
+    if w and any(o in w for o in range(off, off + length)):
+        sys.exit(f'[RED] {NAME}: ExeFS code patch conflicts with {what} at {off:#x}')
 bss = MOD.bss
 # Every jump between the patch area and the code is a B (±128 MB). A patch area appended after the image (with bss) cannot reach the code when it would start beyond 112 MB (leaving 16 MB for the patch area): Metroid Dread's main has about 1.8 GB of bss (the engine's static heap); Engage's main starts its patch area at about 103 MB and keeps it after the image.
 # The patch area then sits FRONT bytes before the module base (PATCH_OFF is negative), and the output file holds only text + ro + data (FILE_IMAGE_LEN) followed by the patch area; the loader supplies zero pages for bss and the key page (IMAGE_SIZE is the whole image).
@@ -233,6 +250,7 @@ if (BUILD_ID in PATCHES['FRAME_STEP'] or FS_MATCH) and NAME == 'main' and not FA
     PATCH_OFF += 0x10000
 for off, ob, nb, why in cuts:
     ob, nb = bytes.fromhex(ob), bytes.fromhex(nb)
+    check_exefs_conflict(off, len(ob), f'rewriter cut ({why})')
     assert len(ob) == len(nb) and IMG[off:off + len(ob)] == ob, f'cut original bytes mismatch {off:#x}: {bytes(IMG[off:off + len(ob)]).hex()}'
     IMG[off:off + len(nb)] = nb
 # Key page indices are fixed; the key page content is written by the loader as "actual key number × 8".
@@ -725,20 +743,76 @@ def site_obs(off, oid, word, replay=None):
 # ---- Exclusive windows ----
 EXCL_LD = ('ldxr', 'ldaxr', 'ldxp', 'ldaxp', 'ldxrb', 'ldaxrb', 'ldxrh', 'ldaxrh')
 EXCL_ST = ('stxr', 'stlxr', 'stxp', 'stlxp', 'stxrb', 'stlxrb', 'stxrh', 'stlxrh')
+def _excl_kind(m):
+    return m.replace('ldax', 'ldx').replace('stlx', 'stx')[2:]
+def split_window(insl, i, by_addr, out_stores=()):
+    """An exclusive load that reaches a non-adjacent store-exclusive with no fall-through before the tail:
+    1) through an unconditional b over an unrelated block (PvZ Battle for Neighborville);
+    2) store-first compare-exchange (Super Mario Party 1.0.0: stlxr; cbnz status,load; ...; ldaxr; cmp; b.eq store; b clrex).
+    Returns (head, head_ft, tail), False when the load is a backward retry of an earlier forward window's store, or None."""
+    load = insl[i]
+    k = i + 1; branched = False
+    while k < len(insl) and k - i < 16:
+        if insl[k].address != insl[k - 1].address + 4: return None
+        m = insl[k].mnemonic
+        if m == 'b.eq' and not branched and k - i <= 8:
+            pos = by_addr.get(insl[k].operands[-1].imm)
+            if pos is not None and pos + 1 < i:
+                st, status = insl[pos], insl[pos + 1]
+                if (status.address == st.address + 4 and st.mnemonic in EXCL_ST
+                        and _excl_kind(load.mnemonic) == _excl_kind(st.mnemonic)
+                        and load.operands[-1].mem.base == st.operands[-1].mem.base
+                        and load.reg_name(load.operands[0].reg)[0] == st.reg_name(st.operands[1].reg)[0]
+                        and status.mnemonic == 'cbnz' and status.operands[0].reg == st.operands[0].reg
+                        and status.operands[-1].imm == load.address
+                        and k + 1 < len(insl) and insl[k + 1].address == insl[k].address + 4):
+                    end = insl[k + 1]
+                    if end.mnemonic == 'b':
+                        q = by_addr.get(end.operands[-1].imm)
+                        end = insl[q] if q is not None else None
+                    if end is not None and end.mnemonic == 'clrex':
+                        if st.address in out_stores: return False
+                        if pos > 0 and insl[pos - 1].address + 4 == st.address and insl[pos - 1].mnemonic in ('b', 'ret', 'br', 'udf', 'brk', 'hlt'):
+                            return insl[i:k + 1], insl[k].address + 4, [st, status]
+                        return None
+        if m == 'b':
+            tgt = insl[k].operands[-1].imm
+            pos = by_addr.get(tgt)
+            if pos is None or pos == 0 or pos == k + 1 or i <= pos <= k: return None
+            if insl[pos - 1].address + 4 != insl[pos].address or insl[pos - 1].mnemonic not in ('b', 'ret', 'br', 'udf', 'brk', 'hlt'): return None
+            j = pos
+            while j < len(insl) and (k - i + 1) + (j - pos) < 16:
+                if j > pos and insl[j].address != insl[j - 1].address + 4: return None
+                mj = insl[j].mnemonic
+                if mj in EXCL_ST:
+                    if j + 1 < len(insl) and insl[j + 1].address == insl[j].address + 4 and insl[j + 1].mnemonic in ('cbz', 'cbnz'): j += 1
+                    seg1, seg2 = insl[i:k + 1], insl[pos:j + 1]
+                    return None if {x.address for x in seg1} & {x.address for x in seg2} else (seg1, None, seg2)
+                if mj in EXCL_LD or mj in ('clrex', 'b', 'ret', 'bl', 'br', 'blr', 'udf', 'brk', 'hlt', 'svc'): return None
+                j += 1
+            return None
+        if m in EXCL_ST or m in EXCL_LD or m in ('clrex', 'ret', 'bl', 'br', 'blr', 'udf', 'brk', 'hlt', 'svc'): return None
+        if m in ('cbz', 'cbnz', 'tbz', 'tbnz') or m.startswith('b.'): branched = True
+        k += 1
+    return None
+
 def find_windows(insl):
-    out = []
+    out, splits, by_addr, out_stores = [], [], None, set()
     for i, ins in enumerate(insl):
         if ins.mnemonic not in EXCL_LD: continue
+        if by_addr is None: by_addr = {x.address: idx for idx, x in enumerate(insl)}
+        if (sp := split_window(insl, i, by_addr, out_stores)) is not None:
+            if sp is not False and any(has18(x) for seg in (sp[0], sp[2]) for x in seg): splits.append(sp)
+            continue
         j = i
         while j < len(insl) and insl[j].mnemonic not in EXCL_ST: j += 1
         if j >= len(insl) or j - i >= 16: continue
-        # Another exclusive load before the store: this one has no store of its own (a retry block, see retry_block); spanning both would merge two sequences
-        # (Tears of the Kingdom main+0x5a4674: ldxr w18; cmp; b.eq <stxr of 0x5a427c>; ...; 0x5a469c: ldxr w13; and; stxr; cbnz, a loop other code branches to)
         if any(x.mnemonic in EXCL_LD for x in insl[i + 1:j]): continue
+        st_addr = insl[j].address
         if j + 1 < len(insl) and insl[j + 1].mnemonic in ('cbz', 'cbnz'): j += 1
         seg = insl[i:j + 1]
-        if any(has18(x) for x in seg): out.append(seg)
-    return out
+        if any(has18(x) for x in seg): out.append(seg); out_stores.add(st_addr)
+    return out, splits
 
 def window_adrp(x, S, pc):
     """An adrp inside a window, copied to pc: the same page from the copy's address (x18 as its stand-in S). Pikmin 4 1.1.1 main+0x43da140 (Unreal Engine 4.26.2): ldaxr x9,[x9]; cmp; b.ne;
@@ -831,28 +905,31 @@ def site_retry_window(parts):
     start = here()
     emit(STP(S, T, 31, -16)); emit_tp(T); emit_slot_addr(T, S, 'K18'); emit(LDRX(S, T))
     pos, at = {}, here()
-    for seg, _ in parts:
+    for seg, ft in parts:
         for x in seg: pos[x.address] = at; at += 4
-        at += 16
+        if ft is not None: at += 16
     exits, ex_targets = at, []
     for seg, ft in parts:
         for x in seg:
             w = struct.unpack('<I', x.bytes)[0]
             if has18(x): w = subst(x, S)
             m, pc = x.mnemonic, here()
-            if m in ('cbz', 'cbnz', 'tbz', 'tbnz') or m.startswith('b.'):
+            if m in ('b', 'cbz', 'cbnz', 'tbz', 'tbnz') or m.startswith('b.'):
                 tgt = x.operands[-1].imm
+                if m == 'b': assert tgt in pos, f'branch leaves split window {x.address:x}'
                 if tgt not in pos and tgt not in ex_targets: ex_targets.append(tgt)
                 newt = pos[tgt] if tgt in pos else exits + 16 * ex_targets.index(tgt)
                 off = (newt - pc) >> 2
-                if m in ('tbz', 'tbnz'): w = (w & 0xFFF8001F) | ((off & 0x3FFF) << 5)
+                if m == 'b': w = B(pc, newt)
+                elif m in ('tbz', 'tbnz'): w = (w & 0xFFF8001F) | ((off & 0x3FFF) << 5)
                 else: w = (w & 0xFF00001F) | ((off & 0x7FFFF) << 5)
                 dd = dis(w, pc); assert dd.operands[-1].imm == newt and dd.mnemonic == m
             elif m == 'adrp': w = window_adrp(x, S, pc)
             else:
                 assert m not in ('adr', 'adrp', 'b', 'bl', 'br', 'blr', 'ret') and not (m == 'ldr' and '[' not in x.op_str), hex(x.address)
             emit(w)
-        emit(STRX(S, T)); emit(LDP(S, T, 31, -16)); emit(BX(here(), ft)); emit(NOP)
+        if ft is not None:
+            emit(STRX(S, T)); emit(LDP(S, T, 31, -16)); emit(BX(here(), ft)); emit(NOP)
     for t in ex_targets:
         emit(STRX(S, T)); emit(LDP(S, T, 31, -16)); emit(BX(here(), t)); emit(NOP)
     return start
@@ -888,6 +965,8 @@ starts = sorted(x for x in starts if x < TEXT_END)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nso_code
 DATA_BLOCKS = nso_code.data_blocks(IMG, TEXT_END, md)
+if EXEFS_DATA_RANGES:
+    DATA_BLOCKS = sorted(set(DATA_BLOCKS) | set(EXEFS_DATA_RANGES))
 CODE_RANGES = list(zip([0] + [e for _, e in DATA_BLOCKS], [s for s, _ in DATA_BLOCKS] + [TEXT_END]))
 
 # ---- Hops: branches beyond a b's reach (GAP above) ----
@@ -946,6 +1025,48 @@ ORDERED = set(exclusive_order_sites(IMG, CODE_RANGES))   # changed_runs leaves t
 for o in ORDERED:
     struct.pack_into('<I', IMG, o, struct.unpack_from('<I', IMG, o)[0] | 0x8000)   # ldxr → ldaxr, stxr → stlxr, ldxp → ldaxp, stxp → stlxp
 if ORDERED: stats['exclusive_ordered'] = len(ORDERED)
+def exclusive_swap_spill_sites(img, ranges):
+    """(offset, swpal, store, mov_zero) of 4-instruction atomic-exchange loops with a frame-local stack spill between ldaxr* and stlxr*:
+      L: ldaxr[b|h] Rt, [Rn]
+         str/stur   Rt, [sp|x29, #imm]
+         stlxr[b|h] Ws, Rv, [Rn]
+         cbnz       Ws/Xs, L
+    Lowered in place to ARMv8.1-A LSE (swpal[b|h]; <spill>; mov Ws, wzr; nop)."""
+    cands = []
+    for s, e in ranges:
+        for m in re.finditer(rb'[\x08\x48\x88\xC8]', img[s:e]):
+            o = s + m.start() - 3
+            if o & 3 or o < s or o + 16 > e: continue
+            w0, w1, w2, w3 = struct.unpack_from('<4I', img, o)
+            if w0 & 0x3FFFFC00 != 0x085FFC00: continue
+            sz, rn, rt = w0 >> 30 & 3, w0 >> 5 & 31, w0 & 31
+            if rt == 31 or rt == rn: continue
+            if w1 & 0x3FC00000 != 0x39000000 and w1 & 0x3FE00C00 != 0x38000000: continue
+            rb = w1 >> 5 & 31
+            if rb not in (29, 31) or (w1 & 31) != rt: continue
+            if w2 & 0x3FE0FC00 != 0x0800FC00 or (w2 >> 30 & 3) != sz: continue
+            ws, rn2, rv = w2 >> 16 & 31, w2 >> 5 & 31, w2 & 31
+            if rn2 != rn or ws == 31 or ws == rn or ws == rv or ws == rb or rv == rt: continue
+            if 18 in (rn, rt, rv, ws): continue
+            if w3 & 0x7FFFFFFF != (0x35FFFFA0 | ws): continue
+            swpal = sz << 30 | 0x38E08000 | rv << 16 | rn << 5 | rt
+            cands.append((o, swpal, w1, 0x2A1F03E0 | ws))
+    if not cands: return []
+    mids = {o + k for o, _, _, _ in cands for k in (4, 8, 12)}
+    hit = set()
+    for s, e in ranges:
+        for at in range(s, e, 4):
+            w = struct.unpack_from('<I', img, at)[0]; t = w >> 24
+            if t == 0x54 and not w & 0x10 or t & 0x7E == 0x34: d = (w >> 5) & 0x7FFFF; d -= (d & 0x40000) << 1
+            elif t & 0x7E == 0x36: d = (w >> 5) & 0x3FFF; d -= (d & 0x2000) << 1
+            elif t & 0x7C == 0x14: d = w & 0x3FFFFFF; d -= (d & 0x2000000) << 1
+            else: continue
+            dest = at + 4 * d
+            if dest in mids: hit.add(dest)
+    return [c for c in cands if not any(c[0] + k in hit for k in (4, 8, 12))]
+for o, swpal, st, clr in exclusive_swap_spill_sites(IMG, CODE_RANGES):
+    struct.pack_into('<4I', IMG, o, swpal, st, clr, 0xD503201F)
+    stat('exclusive_swap_spill')
 def odd_sp_frames(img, ranges, md):
     """(sub offset, add offset, size) of stack frames whose size is not a multiple of 16: sub sp, sp, #imm, then within 64 instructions add sp, sp, #imm with the same imm. Horizon leaves stack
     alignment checking off for user code, Apple's kernel does not, so the first sp-based access in such a frame faults (SIGBUS, addr=0). Civilization VII's main has four hand-written blocks
@@ -1125,7 +1246,7 @@ def func_of(a):
     i = bisect.bisect_right(starts, a) - 1
     if i >= 0: return (starts[i], starts[i + 1] if i + 1 < len(starts) else TEXT_END)
     return (max((e for s, e in DATA_BLOCKS if e <= a), default=0), starts[0]) if starts else (a, a + 4)
-done = set(); windows = []; jumps = {}; tabjumps = {}; tailcalls = set(); retries = []
+done = set(); windows = []; split_windows = []; jumps = {}; tabjumps = {}; tailcalls = set(); retries = []
 def tail_call_at_end(insl, j):
     """The br x18 is an indirect tail call, not a jump table: the last write of x18 before it is a plain pointer load and the br ends the function. Ace Attorney Investigations Collection
     (Unity 2022.3 IL2CPP) main+0x1d271bc: ldr x18,[x0,#0x18]; ...; ldr x16,[sp]; ...; br x18, a thunk that moves stack arguments and jumps to the method pointer at +0x18"""
@@ -1139,7 +1260,7 @@ def tail_call_padded(insl, j):
     if j + 1 >= len(insl) or any(not (p.mnemonic == 'nop' or p.mnemonic == 'udf' and p.op_str == '#0') for p in insl[j + 1:]): return False
     if any(b.address != a.address + 4 for a, b in zip(insl, insl[1:])): return False
     for p in insl[:j]:
-        if p.mnemonic not in ('mov', 'ldr', 'ldrh', 'ldp', 'add', 'str', 'stp'): return False
+        if p.mnemonic not in ('mov', 'ldr', 'ldrb', 'ldrh', 'ldur', 'ldurb', 'ldurh', 'ldp', 'add', 'str', 'strb', 'strh', 'stur', 'sturb', 'sturh', 'stp'): return False
         if {p.reg_name(r) for r in p.regs_access()[1]} & {'sp', 'wsp', 'fp', 'lr', 'x29', 'w29', 'x30', 'w30'}: return False
     for p in reversed(insl[:j]):
         if not {'x18', 'w18'} & {p.reg_name(r) for r in p.regs_access()[1]}: continue
@@ -1292,7 +1413,7 @@ def pieces(fa, fb):
     b = [0] + cuts + [n]
     return [(fa + 4 * p, fa + 4 * q) for p, q in zip(b, b[1:])], far
 funcs = sorted({func_of(a) for a, (k, _) in kinds.items() if k == 'x18'})
-far_into, rmid_all, newly_accepted = [], set(), set()
+far_into, rmid_all, newly_accepted, split_mid = [], set(), set(), set()
 if any(fb - fa > BIG_FN for fa, fb in funcs):
     sites18 = sorted(a for a, (k, _) in kinds.items() if k == 'x18'); split = []
     for fa, fb in funcs:
@@ -1397,7 +1518,7 @@ def analyse_fn(fa, fb):
     """Analyse one function (or piece) and return plain picklable data so in_parallel can run it across forked workers."""
     insl = disasm_fn(fa, fb)
     by_address = None
-    ws = find_windows(insl)
+    ws, sps = find_windows(insl)
     fn_done = set()
     fn_new = set()
     fn_selects = {}
@@ -1405,9 +1526,20 @@ def analyse_fn(fa, fb):
     fn_tabjumps = {}
     fn_tailcalls = set()
     fn_retries = []
+    fn_splits = []
+    fn_split_mid = set()
     for wseg in ws:
         fn_done |= {x.address for x in wseg}
         if any(x.mnemonic == 'b' for x in wseg): fn_new.add(wseg[0].address)
+    for seg1, ft1, seg2 in sps:
+        both = seg1 + seg2
+        assert not any(x.address in fn_done for x in both), f'split window overlaps a window {seg1[0].address:x}'
+        ws.append(both)
+        a1, a2 = [x.address for x in seg1], [x.address for x in seg2]
+        fn_splits.append((a1, a2))
+        fn_retries.append((a1, ft1, a2, seg2[-1].address + 4))
+        fn_done |= {x.address for x in both}
+        fn_split_mid |= {x.address for x in both[1:]}
     for j, ins in enumerate(insl):
         if ins.mnemonic == 'csel' and fa in function_ends and ins.address < function_ends[fa] <= fb and ins.address not in fn_done:
             if args := select_x18(ins):
@@ -1464,8 +1596,8 @@ def analyse_fn(fa, fb):
                     assert x.operands[-1].imm not in rmid, f'branch into retry block {x.address:x}'
         for a_, tgt in fn_tabjumps.items():
             assert not any(t in inwin and t not in heads for t in tgt), f'jump table target into window {a_:x}'
-    fn_ws = [[x.address for x in wseg] for wseg in ws]
-    return fn_ws, fn_done, fn_new, fn_selects, fn_jumps, fn_tabjumps, fn_tailcalls, fn_retries, rmid, solved.get((fa, fb))
+    fn_ws = [[x.address for x in wseg] for wseg in ws if wseg not in [s1 + s2 for s1, _, s2 in sps]]
+    return fn_ws, fn_splits, fn_split_mid, fn_done, fn_new, fn_selects, fn_jumps, fn_tabjumps, fn_tailcalls, fn_retries, rmid, solved.get((fa, fb))
 progress('functions')
 cand_funcs, any_br18 = [], False
 for fa, fb in funcs:
@@ -1477,8 +1609,10 @@ for fa, fb in funcs:
 if any_br18 and WORKERS >= 2 and 'fork' in multiprocessing.get_all_start_methods() and len(cand_funcs) >= 2:
     _ensure_entries()
 fn_results = in_parallel(analyse_fn, cand_funcs, 'functions') if cand_funcs else []
-for (fa, fb), (fn_ws, fn_done, fn_new, fn_selects, fn_jumps, fn_tabjumps, fn_tailcalls, fn_retries, rmid, fn_solved) in zip(cand_funcs, fn_results):
+for (fa, fb), (fn_ws, fn_splits, fn_split_mid, fn_done, fn_new, fn_selects, fn_jumps, fn_tabjumps, fn_tailcalls, fn_retries, rmid, fn_solved) in zip(cand_funcs, fn_results):
     for waddrs in fn_ws: windows.append(_reconstruct_ins(waddrs))
+    for a1, a2 in fn_splits: split_windows.append((_reconstruct_ins(a1), _reconstruct_ins(a2)))
+    split_mid |= fn_split_mid
     done |= fn_done
     newly_accepted |= fn_new
     selects.update(fn_selects)
@@ -1490,15 +1624,17 @@ for (fa, fb), (fn_ws, fn_done, fn_new, fn_selects, fn_jumps, fn_tabjumps, fn_tai
     rmid_all |= rmid
     if fn_solved is not None: solved[(fa, fb)] = fn_solved
 if far_into:   # functions analysed in pieces (pieces above): their far b / bl, and every jump table's targets (a cut may follow a br x18), may not land inside a window or a retry block
-    win_mid = {x.address for wseg in windows for x in wseg[1:]}
+    win_mid = {x.address for wseg in windows for x in wseg[1:]} | split_mid
     for at, to in far_into: assert to not in win_mid and to not in rmid_all, f'far branch into a window or retry block {at:x}'
     for at, tgt in tabjumps.items(): assert not any(t in win_mid or t in rmid_all for t in tgt), f'jump table target into a window or retry block {at:x}'
+elif split_mid:
+    for at, tgt in tabjumps.items(): assert not any(t in split_mid for t in tgt), f'jump table target into window {at:x}'
 
 # Direct branches from other functions were not part of the per-function entry check above.
 for w in windows:
     if w[0].address in newly_accepted:
         assert all(b.address == a.address + 4 for a, b in zip(w, w[1:])), f'noncontiguous window {w[0].address:x}'
-new_mid = {x.address for w in windows if w[0].address in newly_accepted for x in w[1:]}
+new_mid = {x.address for w in windows if w[0].address in newly_accepted for x in w[1:]} | split_mid
 # A table's targets in another function (or piece) are entries there that its proof did not see: prove those functions again with them
 fstarts = [fa for fa, _ in funcs]
 def range_of(a):
@@ -2099,7 +2235,14 @@ else:
     open(P('patched.bin'), 'wb').write(IMG + bytearray(PATCH_OFF - len(IMG)) + patch)
 import hashlib
 with open(os.path.join(outdir, 'build_src.sha256'), 'w', encoding='utf-8', newline='\n') as f:   # the same for every module: the rewriter and every patch file, by path from dm/tools
-    for src_ in (os.path.abspath(__file__), nso.__file__, nso_code.__file__, nso_asm.__file__, ue_cvar.__file__, ue_malloc.__file__, fps_target.__file__, monolith_fps.__file__, ue_fixed_rate.__file__, unity_fps.__file__, unity_bucket.__file__, ue_region.__file__, ue_ring.__file__, snowdrop_pools.__file__, monolith_region.__file__, re_engine_region.__file__, os.path.join(os.path.dirname(ue_malloc.__file__), 'loader_census.py'), *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__))).replace(os.sep, "/")}\n')
+    for src_ in (os.path.abspath(__file__), exefs_patch.__file__, nso.__file__, nso_code.__file__, nso_asm.__file__, ue_cvar.__file__, ue_malloc.__file__, fps_target.__file__, monolith_fps.__file__, ue_fixed_rate.__file__, unity_fps.__file__, unity_bucket.__file__, ue_region.__file__, ue_ring.__file__, snowdrop_pools.__file__, monolith_region.__file__, re_engine_region.__file__, os.path.join(os.path.dirname(ue_malloc.__file__), 'loader_census.py'), *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__))).replace(os.sep, "/")}\n')
+if EXEFS_BAKED:
+    _ex_dirs = exefs_patch.split_dirs(os.environ.get('DM_EXEFS_PATCHES'))
+    with open(P('exefs.tsv'), 'w') as f:
+        f.write(f'# {NAME} {MOD.build_id.hex()[:32]}: ExeFS code patches baked in by patch_nso.py (exefs_patch.py): fnv64 of the file, its name, its path\n')
+        for p_, h_, _r in EXEFS_BAKED: f.write(f'{h_}\t{exefs_patch.display_name(p_, _ex_dirs)}\t{p_}\n')
+elif os.path.exists(P('exefs.tsv')):
+    os.unlink(P('exefs.tsv'))
 with open(P('fixups.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     f.write(f'# PATCH_OFF\t{PATCH_OFF:#x}\n# KEY_PAGE_OFF\t{KEY_PAGE_OFF:#x}\n# KEY_PAGE_SIZE\t0x4000\n# TEXT_END\t{TEXT_END:#x}\n# RO_OFF\t{RO_OFF:#x}\n# DATA_OFF\t{DATA_OFF:#x}\n')
     if FAR: f.write(f'# IMAGE_SIZE\t{IMAGE_SIZE:#x}\n# FILE_IMAGE_LEN\t{FILE_IMAGE_LEN:#x}\n')   # patch area before the base (negative PATCH_OFF): whole image size, length of the image part of the file
@@ -2135,6 +2278,7 @@ with open(P('sites.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     for a in sorted(kinds):
         if a not in done: f.write(f'{a:#x}\t{kinds[a][0]}\n')
     for wseg in windows: f.write(f'{wseg[0].address:#x}\tW\t{wseg[-1].address + 4:#x}\n')
+    for seg1, seg2 in split_windows: f.write(f'{seg1[0].address:#x}\tW\t{seg1[-1].address + 4:#x}\t{seg2[0].address:#x}\t{seg2[-1].address + 4:#x}\n')
     for a, (b, c) in jumps.items(): f.write(f'{a:#x}\tJ\t{b:#x}\t{c}\n')
     for a, tgt in tabjumps.items(): f.write(f'{a:#x}\tT\t' + ' '.join(f'{t:#x}' for t in tgt) + '\n')   # offset-table jump and all its targets
     for t, bes, n in spin_sites: f.write(f'{t:#x}\tS\t' + ' '.join(f'{b:#x}' for b in bes) + '\n')   # spin wait: its head and the back-edges that enter its copy
@@ -2152,6 +2296,9 @@ def changed_runs():
             words.update(w for w in range(o, min(o + 0x1000, TEXT_END), 4) if IMG[w:w + 4] != ORIG_TEXT[w:w + 4]
                          and not (w in ORDERED and struct.unpack_from('<I', IMG, w)[0] == struct.unpack_from('<I', ORIG_TEXT, w)[0] | 0x8000))   # ordering alone
     for wseg in windows: words.update(range(wseg[0].address, wseg[-1].address + 4, 4))
+    for seg1, seg2 in split_windows:
+        words.update(range(seg1[0].address, seg1[-1].address + 4, 4))
+        words.update(range(seg2[0].address, seg2[-1].address + 4, 4))
     for g in spin_regions:
         for a in g['R']:
             n = g['nodes'][a]; pre = n.get('pre', 0)
