@@ -3229,8 +3229,12 @@ def _locate_redengine_histogram_clear_barrier_404(module):
     s_off = img.find(needle, text_end)
     if s_off < 0 or img.find(needle, s_off + 1) >= 0:
         raise MatchError('expected unique nvnCommandBufferBarrier string')
-    refs = [i for i in range(len(ws) - 1)
-            if (ws[i] & 0x9f00001f) == 0x90000001 and adrp_add_target(img, i * 4) == s_off]
+    import re
+    refs = []
+    for m in re.finditer(rb'[\x90\xb0\xd0\xf0]', img[3:module.text_end:4]):
+        i = m.start()
+        if i + 1 < len(ws) and (ws[i] & 0x9f00001f) == 0x90000001 and adrp_add_target(img, i * 4) == s_off:
+            refs.append(i)
     if len(refs) != 1:
         raise MatchError(f'expected 1 nvnCommandBufferBarrier string reference, found {len(refs)}')
 
@@ -4507,18 +4511,23 @@ def _hal_basil_hash_refs(module, hash_val):
     starts = sorted(module.functions)
     ends = [module.functions[s] for s in starts]
     hits = []
-    for i in range(len(words) - 5):
-        if (words[i] & 0xffffffe0) != w_lo or (words[i + 1] & 0xffffffe0) != w_hi or (words[i] & 31) != (words[i + 1] & 31):
-            continue
-        pos = bisect.bisect_right(starts, i * 4) - 1
-        if pos < 0 or not (starts[pos] <= i * 4 < ends[pos]):
-            continue
-        reg_fn = starts[pos]
-        for j in range(i + 2, min(ends[pos] // 4 - 1, i + 6)):
-            tgt = adrp_add_target(module.image, j * 4)
-            if tgt is not None and tgt in module.functions:
-                hits.append((reg_fn, i * 4, tgt))
-                break
+    img_b = module.image
+    te = module.text_end
+    pat3 = bytes([(w_lo >> 8) & 0xff, (w_lo >> 16) & 0xff, (w_lo >> 24) & 0xff])
+    pos_b = img_b.find(pat3, 1, te)
+    while pos_b >= 0:
+        if pos_b % 4 == 1:
+            i = (pos_b - 1) // 4
+            if i + 5 < len(words) and (words[i] & 0xffffffe0) == w_lo and (words[i + 1] & 0xffffffe0) == w_hi and (words[i] & 31) == (words[i + 1] & 31):
+                pos = bisect.bisect_right(starts, i * 4) - 1
+                if pos >= 0 and starts[pos] <= i * 4 < ends[pos]:
+                    reg_fn = starts[pos]
+                    for j in range(i + 2, min(ends[pos] // 4 - 1, i + 6)):
+                        tgt = adrp_add_target(img_b, j * 4)
+                        if tgt is not None and tgt in module.functions:
+                            hits.append((reg_fn, i * 4, tgt))
+                            break
+        pos_b = img_b.find(pat3, pos_b + 1, te)
     return hits
 
 
@@ -5005,7 +5014,16 @@ def _locate_ktgl_batch_inflate_tasks(module):
             return starts[i]
         return None
 
-    for idx_abs, w_cap in enumerate(ws):
+    img_b = module.image
+    te = module.text_end
+    pos_b = img_b.find(b'\x4e\xd3', 2, te)
+    while pos_b >= 0:
+        if pos_b % 4 != 2:
+            pos_b = img_b.find(b'\x4e\xd3', pos_b + 1, te)
+            continue
+        idx_abs = (pos_b - 2) // 4
+        pos_b = img_b.find(b'\x4e\xd3', pos_b + 4, te)
+        w_cap = ws[idx_abs]
         if (w_cap & 0xfffffc00) != 0xd34efc00:  # lsr xChunks, xRem, #14
             continue
         r_chunks, r_rem = w_cap & 31, (w_cap >> 5) & 31
@@ -5301,7 +5319,16 @@ def _locate_gsys_model_cmd_pool(module):
         return fn_s, got_pair[0], got_pair[1], mgr_alloc
 
     hits = []
-    for k, w in enumerate(ws):
+    img_b = module.image
+    te = module.text_end
+    pos_b = img_b.find(b'\x08\x91', 2, te)
+    while pos_b >= 0:
+        if pos_b % 4 != 2:
+            pos_b = img_b.find(b'\x08\x91', pos_b + 1, te)
+            continue
+        k = (pos_b - 2) // 4
+        pos_b = img_b.find(b'\x08\x91', pos_b + 4, te)
+        w = ws[k]
         if (w & 0xfffffc00) != 0x91080c00:   # add xTmp, xSize, #0x203
             continue
         r_tmp, r_size = w & 31, (w >> 5) & 31

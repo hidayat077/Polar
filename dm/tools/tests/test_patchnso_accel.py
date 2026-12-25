@@ -125,6 +125,18 @@ class PatchNsoAccelTest(unittest.TestCase):
         self.assertEqual(kept, 2)
         self.assertEqual(list(keep), [1, 0, 0, 1, 0])
 
+    def test_count_sure_valid(self):
+        fn = self.lib.pns_count_sure_valid
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
+        fn.restype = ctypes.c_uint64
+        # 4 unconditionally valid instructions + 2 undecodable zeros
+        words = [0xD503201F, 0xD65F03C0, 0xB9400008, 0x91000421, 0x00000000, 0x00000000]
+        img = bytearray(struct.pack(f'<{len(words)}I', *words))
+        buf = (ctypes.c_char * len(img)).from_buffer(img)
+        self.assertEqual(fn(buf, 0, len(img), 0), 4)
+        self.assertEqual(fn(buf, 0, len(img), 3), 3)  # early exit at target
+        self.assertEqual(fn(buf, 0, len(img), 5), 4)  # below target
+
 
 if __name__ == '__main__':
     unittest.main()
