@@ -2833,10 +2833,10 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                 if (!s) {
                     static int def_lin = -1;
                     if (def_lin < 0) def_lin = VKA_ENV("DM_VK_SAMP_DEFAULT_LINEAR", 0) != 0;
-                    if (def_lin) {
+                    if (def_lin && !(r[i].tid > 0 && vka_tex_id_class_rec(r[i].tid) != 0)) {
                         static _Atomic int nl;
-                        if (atomic_fetch_add(&nl, 1) < 8)
-                            VLOG("samp default linear: shader %016llx binding %u tid %d sid %d (DM_VK_SAMP_DEFAULT_LINEAR=1)", (unsigned long long)sh->key, r[i].binding, r[i].tid, r[i].sid);
+                        if (!atomic_exchange(&nl, 1))
+                            VLOG("samp default linear active (first hit: shader %016llx binding %u tid %d sid %d; DM_VK_SAMP_DEFAULT_LINEAR=1)", (unsigned long long)sh->key, r[i].binding, r[i].tid, r[i].sid);
                         s = vka_samp_default_linear();
                     } else {
                         s = vka_samp_default();
