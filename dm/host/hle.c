@@ -128,6 +128,7 @@ uint64_t gate_dispatch(uint64_t ret_addr, uint64_t *regs) {
         if (g->ret == ret_addr) switch (g->kind) {
             case G_CNTPCT: case G_CNTVCT: {
                 guest_clock_read_wait();
+                dm_clock_poll(g->orig, regs);
                 uint64_t t = guest_ticks();    // the system counter (19.2 / 31.25 MHz); original instruction mrs xN, cntpct_el0, arg = N
                 regs[g->arg] = t;
                 return t;
