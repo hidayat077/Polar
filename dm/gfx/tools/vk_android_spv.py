@@ -34,13 +34,22 @@ CAPS = {1: 'Shader', 2: 'Geometry', 3: 'Tessellation', 25: 'ImageGatherExtended'
         5013: 'ImageGatherBiasLodAMD', 5568: 'IntegerFunctions2INTEL', 5283: 'MeshShadingEXT'}
 
 
+_PACK_U32 = struct.Struct('<I').pack
+
+
 def string_at(words, i):
     """A nul-terminated literal string starting at words[i] → (text, index of the word after it)"""
     out = bytearray()
-    while i < len(words):
-        b = struct.pack('<I', words[i]); i += 1
-        if 0 in b: out += b[:b.index(0)]; break
-        out += b
+    nw = len(words)
+    pack = _PACK_U32
+    while i < nw:
+        w = words[i]; i += 1
+        if (w & 0xff) and (w & 0xff00) and (w & 0xff0000) and (w & 0xff000000):
+            out += pack(w)
+            continue
+        b = pack(w)
+        out += b[:b.index(0)]
+        break
     return out.decode('utf-8', 'replace'), i
 
 
@@ -504,7 +513,11 @@ def strip_unused_caps(m):
         if drop_il and op == OP_EXTENSION and string_at(x, 1)[0] == 'SPV_EXT_fragment_shader_interlock': continue
         if drop_il and op == OP_EXECUTION_MODE and x[2] in INTERLOCK_MODES: continue
         keep.append(x)
-    m.ins = keep; m.index()
+    m.ins = keep
+    m.caps = [c for c in m.caps if c not in drop]
+    if drop_il:
+        m.exts = [e for e in m.exts if e != 'SPV_EXT_fragment_shader_interlock']
+        m.modes = [md for md in m.modes if md[0] not in INTERLOCK_MODES]
     return sorted(CAPS.get(c, str(c)) for c in drop)
 
 
@@ -521,21 +534,26 @@ def safe_inversesqrt(m):
     glsl = next(iter(sets))
     ft = m.find_type(OP_TYPE_FLOAT, 32)
     if not ft: return 0
-    sites = [x for x in m.ins if len(x) == 6 and x[0] & 0xffff == OP_EXT_INST and x[1] == ft and x[3] == glsl and x[4] == GLSL_INVERSE_SQRT
-             and m.int_type(ft) is None and m.op(ft) == OP_TYPE_FLOAT]
+    ins = m.ins
+    sites = [k for k, x in enumerate(ins) if len(x) == 6 and x[0] & 0xffff == OP_EXT_INST and x[1] == ft and x[3] == glsl and x[4] == GLSL_INVERSE_SQRT]
     if not sites: return 0
+    prev_len = len(ins)
     tiny = m.add_const(ft, 0x00800000)
-    out, n = [], 0
-    for x in m.ins:
-        if x in sites:
-            r = m.new_id()
-            out.append([7 << 16 | OP_EXT_INST, ft, r, glsl, 80, x[5], tiny])
-            out.append([x[0], x[1], x[2], x[3], x[4], r])
-            n += 1
-        else:
-            out.append(x)
+    ins = m.ins
+    delta = len(ins) - prev_len
+    if delta: sites = [k + delta for k in sites]
+    out, prev = [], 0
+    append = out.append; extend = out.extend
+    for k in sites:
+        extend(ins[prev:k])
+        x = ins[k]
+        r = m.new_id()
+        append([7 << 16 | OP_EXT_INST, ft, r, glsl, 80, x[5], tiny])
+        append([x[0], x[1], x[2], x[3], x[4], r])
+        prev = k + 1
+    extend(ins[prev:])
     m.ins = out
-    return n
+    return len(sites)
 
 
 def precise_minmax(m):
@@ -1166,23 +1184,31 @@ NO_RESULT_OPS = {OP_STORE, OP_CONTROL_BARRIER, OP_MEMORY_BARRIER, OP_RETURN, OP_
 
 def _remap_operands(x, remap):
     op = x[0] & 0xffff
+    g = remap.get
     if op == OP_EXT_INST:
         for i in range(5, len(x)):
-            if x[i] in remap: x[i] = remap[x[i]]
+            v = g(x[i])
+            if v is not None: x[i] = v
     elif op == OP_COMPOSITE_EXTRACT:
-        if x[3] in remap: x[3] = remap[x[3]]
+        v = g(x[3])
+        if v is not None: x[3] = v
     elif op in (OP_COMPOSITE_INSERT, OP_VECTOR_SHUFFLE):
-        if x[3] in remap: x[3] = remap[x[3]]
-        if x[4] in remap: x[4] = remap[x[4]]
+        v = g(x[3])
+        if v is not None: x[3] = v
+        v = g(x[4])
+        if v is not None: x[4] = v
     elif op in (OP_LOOP_MERGE, OP_SELECTION_MERGE): pass
     elif op == OP_SWITCH:
-        if x[1] in remap: x[1] = remap[x[1]]
+        v = g(x[1])
+        if v is not None: x[1] = v
     elif op in NO_RESULT_OPS:
         for i in range(1, len(x)):
-            if x[i] in remap: x[i] = remap[x[i]]
+            v = g(x[i])
+            if v is not None: x[i] = v
     else:
         for i in range(3, len(x)):
-            if x[i] in remap: x[i] = remap[x[i]]
+            v = g(x[i])
+            if v is not None: x[i] = v
 
 
 OP_CONVERT_U_TO_PTR, OP_ATOMIC_OR = 120, 241
@@ -1678,6 +1704,8 @@ def _cached_load_fn(m, h, n, cache, helper, T):
 def lower_image_offsets(m):
     """Lower dynamic Offset operands on OpImageFetch instructions to explicit coordinate addition (OpIAdd),
     satisfying Vulkan 1.3 SPIR-V VUID-RuntimeSpirv-Offset-10213."""
+    if not any((x[0] & 0xffff) == 95 and len(x) >= 6 and (x[5] & 0x10) for x in m.ins):
+        return lower_sample_offsets(m)
     type_of = {}
     for x in m.ins:
         if len(x) >= 3 and x[1] in m.types:
@@ -1956,9 +1984,9 @@ def promote_locals(m):
             body = ins[a:e + 1]
             dominates = None
             changed_fn = False
-            while True:
-                fvars = {x[2] for x in body if (x[0] & 0xffff) == OP_VARIABLE and len(x) == 4 and x[3] == SC_FUNCTION and x[2] not in decos}
-                if not fvars: break
+            fvars = {x[2] for x in body if (x[0] & 0xffff) == OP_VARIABLE and len(x) == 4 and x[3] == SC_FUNCTION and x[2] not in decos}
+            always_bad = set()
+            while fvars:
                 need_cfg = dominates is None
                 blks = [] if need_cfg else None
                 preds = {} if need_cfg else None
@@ -1971,13 +1999,19 @@ def promote_locals(m):
                         blk = x[1]
                         if need_cfg: blks.append(blk); preds.setdefault(blk, set())
                         continue
-                    if need_cfg:
-                        if op == OP_BRANCH: preds.setdefault(x[1], set()).add(blk)
-                        elif op == OP_BRANCH_CONDITIONAL:
+                    if op == OP_BRANCH:
+                        if need_cfg: preds.setdefault(x[1], set()).add(blk)
+                        continue
+                    if op == OP_BRANCH_CONDITIONAL:
+                        if need_cfg:
                             preds.setdefault(x[2], set()).add(blk); preds.setdefault(x[3], set()).add(blk)
-                        elif op == OP_SWITCH:
+                        continue
+                    if op == OP_SWITCH:
+                        if need_cfg:
                             preds.setdefault(x[2], set()).add(blk)
                             for t in x[4::2]: preds.setdefault(t, set()).add(blk)
+                        continue
+                    if op == OP_RETURN or op == OP_FUNCTION_END: continue
                     if op == OP_VARIABLE and x[2] in fvars: continue
                     if op == OP_STORE and len(x) == 3 and x[1] in fvars and x[2] not in fvars:
                         v = x[1]
@@ -1991,6 +2025,7 @@ def promote_locals(m):
                         for w in x[1:]:
                             if w in fvars: bad.add(w)
                 if need_cfg and not blks: break
+                always_bad |= bad
                 cand = fvars - bad
                 if not cand: break
                 if dominates is None:
@@ -2013,15 +2048,18 @@ def promote_locals(m):
                         while v in remap: v = remap[v]
                         remap[k] = v
                 out = []; out_append = out.append
+                remap_isdisjoint = set(remap).isdisjoint if remap else None
                 for x in body:
                     op = x[0] & 0xffff
                     if op == OP_VARIABLE and x[2] in good: continue
                     if op == OP_STORE and len(x) == 3 and x[1] in good: continue
                     if op == OP_LOAD and len(x) == 4 and x[3] in good: continue
-                    if remap: _remap_operands(x, remap)
+                    if remap_isdisjoint is not None and not remap_isdisjoint(x): _remap_operands(x, remap)
                     out_append(x)
                 body = out
                 all_good |= good
+                fvars -= good
+                fvars -= always_bad
                 changed_fn = True
             if changed_fn: new_bodies[a] = (e, body)
         if not new_bodies: return
@@ -2033,7 +2071,10 @@ def promote_locals(m):
             pos = e + 1
         if pos < n_ins: rebuilt.extend(ins[pos:])
         m.ins = rebuilt
-        m.index()
+        names, vars_ = m.names, m.vars
+        for v in all_good:
+            names.pop(v, None)
+            vars_.pop(v, None)
     _promote()
     if simplify_helpers(m): _promote()
 
