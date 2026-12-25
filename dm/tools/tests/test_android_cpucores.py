@@ -53,7 +53,11 @@ class Workers(unittest.TestCase):
         self.assertEqual(got['workers'], '3')
 
     def test_service_sets_it(self):
-        self.assertIn('PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(PackPolicy.workers(CpuCores.shaderWorkers(), thermal)))', SERVICE.read_text())
+        src = SERVICE.read_text()
+        self.assertIn('PackPolicy.memoryWorkers(CpuCores.shaderWorkers(), availMem, lowMem)', src)
+        self.assertIn('PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(maxShaderProcs))', src)
+        self.assertIn('PackEngine.setenv("DMSH_VK_WORKERS_FILE", workersFile.getPath())', src)
+        self.assertIn('PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "3")', src)
 
 
 if __name__ == '__main__':

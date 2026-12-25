@@ -1,5 +1,6 @@
 package dev.nxnative.android;
 
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -88,6 +89,9 @@ public final class PackService extends Service {
     private volatile boolean heatOverride;   // Go on anyway: the heat pause is lifted while this service runs the job
     private int batteryPct = 100, thermal;
     private boolean charging = true;
+    private final Object workersLock = new Object();
+    private int shaderMaxWorkers = 1, shaderActiveWorkers;
+    private File workersFile;
     private long lastNote, lastSave, lastSend;
     private final PowerManager.OnThermalStatusChangedListener thermalListener = s -> { thermal = s; policy(); };
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
@@ -268,10 +272,40 @@ public final class PackService extends Service {
         }
     }
 
+    private ActivityManager.MemoryInfo memoryInfo() {
+        ActivityManager am = getSystemService(ActivityManager.class);
+        if (am == null) return null;
+        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        return mi;
+    }
+
+    private void updateShaderWorkers(boolean logChange) {
+        int prev = 0, want = 0;
+        Job j = job;
+        synchronized (workersLock) {
+            if (workersFile == null || shaderMaxWorkers < 2) return;
+            want = PackPolicy.workers(shaderMaxWorkers, thermal);
+            if (want == shaderActiveWorkers) return;
+            try {
+                File tmp = new File(workersFile.getPath() + ".tmp");
+                Files.write(tmp.toPath(), (want + "\n").getBytes(StandardCharsets.US_ASCII));
+                if (!tmp.renameTo(workersFile)) Files.write(workersFile.toPath(), (want + "\n").getBytes(StandardCharsets.US_ASCII));
+                prev = shaderActiveWorkers;
+                shaderActiveWorkers = want;
+            } catch (IOException e) {
+                Log.w(TAG, "cannot write " + workersFile + ": " + e);
+                return;
+            }
+        }
+        if (logChange && prev > 0 && j != null) stepLog(j, "shader workers: " + prev + " -> " + want + " (" + readings() + ")");
+    }
+
     private String readings() { return PackPolicy.readings(batteryPct, charging, thermal, headroom()); }
 
-    /** The automatic pause (PackPolicy): below 20 % on battery. Heat does not pause: a step started hot uses one worker */
+    /** The automatic pause (PackPolicy): below 20 % on battery. Heat does not pause: it steps the shader workers down and back up (updateShaderWorkers) */
     private void policy() {
+        updateShaderWorkers(true);
         String r = PackPolicy.reason(batteryPct, charging, thermal, autoReason, heatOverride);
         String was = autoReason;
         autoReason = r;
@@ -597,11 +631,15 @@ public final class PackService extends Service {
             for (ShaderResults.Failed f : again) b.append("[retry] translating again, it failed before: ").append(f).append('\n');
             if (b.length() > 0) Files.write(log.toPath(), b.toString().getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
         }
-        int workers = PackPolicy.workers(Runtime.getRuntime().availableProcessors() - 2, thermal);   // heat: one worker, never a pause (PackPolicy)
+        ActivityManager.MemoryInfo mi = s.equals("shaders") ? memoryInfo() : null;
+        long availMem = mi != null ? mi.availMem : 0;
+        boolean lowMem = mi != null && mi.lowMemory;
+        int maxShaderProcs = s.equals("shaders") ? PackPolicy.memoryWorkers(CpuCores.shaderWorkers(), availMem, lowMem) : 1;
+        int workers = PackPolicy.workers(Runtime.getRuntime().availableProcessors() - 2, thermal);   // heat: stepped down, never a pause (PackPolicy)
         PackEngine.setenv("DM_GAME", j.titleId());
         PackEngine.setenv("DM_REWRITE_J", "1");
         PackEngine.setenv("NX_PACK_JOBS", String.valueOf(workers));
-        PackEngine.setenv("J", s.equals("split") ? "1" : String.valueOf(workers));   // the split's J is its process pool: 1 = in this process
+        PackEngine.setenv("J", s.equals("split") ? "1" : (s.equals("shaders") ? String.valueOf(maxShaderProcs) : String.valueOf(workers)));   // split: 1 = in this process; shaders: 1 thread per sub-interpreter, gated by workersFile
         PackEngine.setenv("DM_SPLIT_RESUME", splitScan.getPath());   // the split's kept scan results (only shader_split.py reads it)
         // the dump the split's RomFS is of: a program n > 0 (a Switch 2 Edition's program 1) keeps its shaders in its application's add-ons, which the split then
         // reads too, as pack_android.py does (scripts/pack_dump.py split_addons; Polar issue #356: only the base's RomFS was read)
@@ -642,15 +680,41 @@ public final class PackService extends Service {
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
         // a library without every shader is a failed step, never a finished one; with Try anyway (the player's choice, warned that parts may not show) it is written
         PackEngine.setenv("DMSH_VK_REQUIRE_ALL", j.tryAnyway() ? "0" : "1");
-        PackEngine.setenv("DMSH_VK_XLATE_J", "2");       // two translator calls at once: more threads of one process add little on the phone (android/ONDEVICE.md, The translator on the phone); the env file below can change it
+        PackEngine.setenv("DMSH_VK_XLATE_J", s.equals("shaders") ? String.valueOf(Math.min(2, maxShaderProcs)) : "2");       // two translator calls at once across workers (android/ONDEVICE.md); the env file below can change it
+        PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "3");   // fast on-device compression (saves CPU and heat; entry_hash ignores compressed bytes); env.txt can override
         // worker interpreters (sub-interpreters of this process, each with its own GIL: the Python half no longer runs on one core), one a big or mid core, at most 4
-        // (CpuCores; android/SHADERS.md#build); the library is the same for any count. J above is then the threads of all the workers together
-        PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(PackPolicy.workers(CpuCores.shaderWorkers(), thermal)));
+        // (CpuCores; android/SHADERS.md#build), capped by available memory (PackPolicy.memoryWorkers) and dynamically gated by thermal status (DMSH_VK_WORKERS_FILE).
+        PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(maxShaderProcs));
         // Tests: ondevice/env.txt, KEY=VALUE lines, overrides any of the above for the tools (e.g. DMSH_VK_XLATE_J=6 to compare the translator's threads)
+        boolean envOverridesWorkers = false, envOverridesWorkersFile = false;
         File envFile = new File(od, "env.txt");
         if (envFile.isFile()) for (String l : Files.readAllLines(envFile.toPath(), StandardCharsets.UTF_8)) {
             int eq = l.indexOf('=');
-            if (eq > 0 && !l.startsWith("#")) { PackEngine.setenv(l.substring(0, eq).trim(), l.substring(eq + 1).trim()); Files.write(log.toPath(), ("[env.txt] " + l.trim() + "\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND); }
+            if (eq > 0 && !l.startsWith("#")) {
+                String k = l.substring(0, eq).trim(), val = l.substring(eq + 1).trim();
+                if (k.equals("DMSH_VK_PROCS") || k.equals("J") || k.equals("DMSH_VK_WORKERS_FILE")) envOverridesWorkers = true;
+                if (k.equals("DMSH_VK_WORKERS_FILE")) envOverridesWorkersFile = true;
+                PackEngine.setenv(k, val);
+                Files.write(log.toPath(), ("[env.txt] " + l.trim() + "\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+            }
+        }
+        if (s.equals("shaders") && maxShaderProcs >= 2 && !envOverridesWorkers) {
+            synchronized (workersLock) {
+                workersFile = new File(getCacheDir(), "pack-workers.txt");
+                shaderMaxWorkers = maxShaderProcs;
+                shaderActiveWorkers = 0;
+            }
+            updateShaderWorkers(false);
+            PackEngine.setenv("DMSH_VK_WORKERS_FILE", workersFile.getPath());
+            String memNote = availMem > 0 ? (availMem / (1024L * 1024L)) + " MB free" + (lowMem ? ", lowMemory" : "") : "memory unknown";
+            Files.write(log.toPath(), ("[pack] shader workers: max " + maxShaderProcs + " (" + memNote + "), active " + shaderActiveWorkers + " (" + readings() + ")\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+        } else {
+            synchronized (workersLock) {
+                workersFile = null;
+                shaderMaxWorkers = 1;
+                shaderActiveWorkers = 0;
+            }
+            if (!envOverridesWorkersFile) PackEngine.setenv("DMSH_VK_WORKERS_FILE", "");
         }
         if (s.equals("shaders")) j.shadersMissing(0, 0);   // the step's own count (Tail), not an earlier run's
         Intent oodleIntent = null;
@@ -678,6 +742,12 @@ public final class PackService extends Service {
             code = engine.run(tool, argv, log.getPath());
         } finally {
             inTool = false;
+            synchronized (workersLock) {
+                if (workersFile != null) workersFile.delete();
+                workersFile = null;
+                shaderMaxWorkers = 1;
+                shaderActiveWorkers = 0;
+            }
             tail.finish();
             if (oodleIntent != null) {
                 stopService(oodleIntent);

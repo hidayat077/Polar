@@ -208,6 +208,33 @@ class Targeted(unittest.TestCase):
         self.assertIn('not taken, the profile has no shader_map.tsv', said)
         self.same(full, t)
 
+    def test_profile_files_handles_at_offset_sources(self):   # REDengine 3 caches (shadernx.cache@0x...#GLSLC@0x0): '@' separates the RomFS file from its record offset
+        (self.prof / 'shader_map.tsv').write_text(
+            '# synthetic\n'
+            'vs_content.bin\t0\tvertex\t0000000000000001\t/content/content0/shadernx.cache@0x1daeb3b#GLSLC@0x0\n'
+            'ps_content.bin\t0\tpixel\t0000000000000002\t/Shader/pack.sarc/b.bnsh#BNSH@0x0#var0\n'
+            'vs_weird.bin\t0\tvertex\t0000000000000003\t/Shader/a@b.bnsh@0x40#GLSLC@0x0\n'
+        )
+        files = [
+            (str(self.rom / 'content/content0/shadernx.cache'), 'content/content0/shadernx.cache'),
+            (str(self.rom / 'Shader/pack.sarc'), 'Shader/pack.sarc'),
+            (str(self.rom / 'Shader/a@b.bnsh'), 'Shader/a@b.bnsh'),
+            (str(self.rom / 'Model/m00.bin'), 'Model/m00.bin'),
+        ]
+        env = {'DM_GAME': GAME, 'DM_GAMES_DIR': str(self.tmp / 'profiles')}
+        code = (
+            'import json, sys; sys.path.insert(0, sys.argv[1]); import shader_split as ss; '
+            'files = json.loads(sys.argv[2]); main = sys.argv[3]; '
+            'want, why = ss.profile_files(files, [main]); '
+            'print(json.dumps([sorted(want) if want is not None else None, why]))'
+        )
+        import json
+        r = subprocess.run([sys.executable, '-c', code, str(REPO / 'dm/gfx/tools'), json.dumps(files), str(self.main)],
+                           capture_output=True, text=True, env=dict(os.environ, **env), check=True)
+        want, why = json.loads(r.stdout)
+        self.assertIsNone(why)
+        self.assertEqual(want, ['Shader/a@b.bnsh', 'Shader/pack.sarc', 'content/content0/shadernx.cache'])
+
     @staticmethod
     def key(s): return ss.skey(*s)
 

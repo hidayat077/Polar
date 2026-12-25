@@ -5257,7 +5257,7 @@ def profile_files(files, main_v):
             if len(c) > 4 and c[0].endswith('.bin') and c[4].startswith('/') and not c[4].startswith(NOT_ROMFS): srcs.add(c[4][1:])
     rels, want = {r for _, r in files}, set()
     for s in srcs:
-        r = next((s[:i] for i in [i for i, ch in enumerate(s) if ch in '/#'] + [len(s)] if s[:i] in rels), None)
+        r = next((s[:i] for i in [i for i, ch in enumerate(s) if ch in '/#@'] + [len(s)] if s[:i] in rels), None)
         if r is None: return None, f'the profile\'s shader_map.tsv names /{s}, and the dump has no such file'
         want.add(r)
     # the files that hold only copies of shaders found earlier name no row's source, but their variations can pair them anew (Donkey Kong Bananza: 42 of its 15,576

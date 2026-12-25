@@ -790,7 +790,14 @@ def ps_variants(key, m):
 def key_int(k): return int(k, 16)
 
 
-ZSTD_LEVEL = 19   # SPIR-V of this translator compresses about 5:1 at 19 (3.5:1 at 3); a trained dictionary gained 1-7 % more and is not used
+def _zstd_level():
+    v = os.environ.get('DMSH_VK_ZSTD_LEVEL')
+    if not v: return 19
+    try: return max(1, min(19, int(v)))
+    except ValueError: return 19
+
+
+ZSTD_LEVEL = _zstd_level()   # SPIR-V of this translator compresses about 5:1 at 19 (3.5:1 at 3); on-device builds pass DMSH_VK_ZSTD_LEVEL=3 for speed and lower heat
 
 
 def pack_module(data):
@@ -1350,6 +1357,8 @@ class Pool:
     (a Pause: KeyboardInterrupt in this thread) and closes the interpreters. A worker's error ends the build as a thread's did"""
     def __init__(self, n, t):
         self.n, self.t, self.interps, self.threads, self.closed, self.stop = n, t, [], [], False, None
+        self.workers_file = os.environ.get('DMSH_VK_WORKERS_FILE') or ''
+        self._limit, self._limit_at = n, 0.0
         try:
             from concurrent import interpreters as ci
             self.gate, self.jobs, self.results, self.stop = (ci.create_queue() for _ in range(4))
@@ -1388,8 +1397,21 @@ class Pool:
                 except QueueEmpty: raise RuntimeError('every shader worker ended') from None
             time.sleep(0.01)
 
+    def active_limit(self):
+        """Current worker cap from DMSH_VK_WORKERS_FILE (re-read at most once a second), clamped to [1, self.n]. Unset keeps all workers active."""
+        if not self.workers_file: return self.n
+        now = time.monotonic()
+        if now - self._limit_at >= 1.0:
+            self._limit_at = now
+            try:
+                with open(self.workers_file, 'r', encoding='ascii') as f: v = int(f.read().strip())
+                self._limit = max(1, min(self.n, v))
+            except (OSError, ValueError):
+                pass
+        return self._limit
+
     def run(self, batches, count):
-        """Each batch translated by a worker; at most two batches a worker thread are queued, so a stop leaves the others unsent"""
+        """Each batch translated by a worker; in-flight batches are capped by active_limit() * t (or 2 * n * t when no DMSH_VK_WORKERS_FILE is set)."""
         sent = done = 0
         def send():
             nonlocal sent
@@ -1399,7 +1421,12 @@ class Pool:
                 where[k] = [name, i, offs[i], offs[i + 1] - offs[i]]
             ps_in = {p: sorted(PS_INPUTS[p]) for k in b for p in PAIRS.get(k, ()) if p in PS_INPUTS} if STAGE_OF[b[0]] == 'vs' else None
             self.jobs.put(json.dumps([sent, b, where, ps_in])); sent += 1
-        while sent < min(len(batches), 2 * self.n * self.t): send()
+        def cap():
+            return self.active_limit() * self.t if self.workers_file else 2 * self.n * self.t
+        def fill():
+            while sent < len(batches) and (sent - done) < cap(): send()
+            if sent < len(batches) and sent == done: send()
+        fill()
         while done < len(batches):
             kind, i, text = self.next()
             if kind == 'err': raise RuntimeError(f'shader worker, the batch from {batches[i][0]}: {text}')
@@ -1407,7 +1434,7 @@ class Pool:
             if kind != 'ok': raise RuntimeError(f'shader worker: {kind} for the batch from {batches[i][0]}')   # ('stopped': only after close)
             done += 1
             if count: progress('translate', len(batches[i]))
-            if sent < len(batches): send()
+            fill()
 
     def close(self):
         """Stop the workers (each ends after the shader in hand; a rerun translates what has no result) and close their interpreters"""
