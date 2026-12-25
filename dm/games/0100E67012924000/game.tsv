@@ -50,7 +50,10 @@ gpu_timestamps	segment
 # Adreno 650 A/B saved ~1.1-1.35 ms/frame (abf2d97e/d6491dd1 -0.66 to -0.94 ms, water VS a645b48a with
 # 37 divides in 2 loops -0.22 ms / -26%, 4c960b53 -0.10 ms, 7e064573 -0.10 ms) with clean visuals;
 # DM_VK_SAFE_RSQT stays at its default 1.
-game_env	DM_VK_SAFE_FDIV=0
+# REDengine 3 / Scaleform UI, fonts (bfd75fb6), bitmap UI (478d2d14), and YUV video (d9fb497c) bind sid=0
+# unregistered; DM_VK_SAMP_DEFAULT_LINEAR=1 switches the unregistered-sampler fallback from NEAREST to
+# NVN's default LINEAR (verified on device on 37ca35a to fix bloated/jagged UI and HUD text).
+game_env	DM_VK_SAFE_FDIV=0 DM_VK_SAMP_DEFAULT_LINEAR=1
 
 # ---- Shader split ----
 shader_groups	/bin/=bin /dlc/=dlc /content/=content

@@ -21,7 +21,7 @@ untested on device; `status` stays `bring-up` until then.
 | `sys_resource 0x400000` | `game.tsv` | the NPDM declares 4 MB of system resource |
 | `fps_target 60`, `present_interval game` | `game.tsv`, `hle_fpslock.c` | Verified on device: `present_interval display` caused bad frame pacing (game ran too fast), while `present_interval game` restores normal speed/pacing (game requests interval 2 = 30 fps) with clean visuals |
 | `gpu_timestamps segment` | `game.tsv` | REDengine 3's native Dynamic Resolution Scaling reads per-segment GPU timestamp deltas. Verified on device (`4f283d3b` and `8d59d5be`): activates automatically from profile (`counter timestamps: GPU time of their place in the submission`), dropping GPU busy p50 from 41–42 ms to ~26.5–32.5 ms depending on DRS resolution and locking ~29.7–30.0 fps in the forest scene |
-| `game_env DM_VK_SAFE_FDIV=0` | `game.tsv` | Verified on device (A/B on `4f283d3b` and profile auto-load on `8d59d5be`): saves ~1.1–1.35 ms/frame (`abf2d97e/d6491dd1` terrain −0.66 to −0.94 ms, `4c960b53/bd3ba75c` sibling −0.10 ms, `a645b48a` water VS with 37 divides in 2 loops −0.22 ms / −26%) with clean visuals, allowing REDengine 3 DRS to climb from `864x488..956x536` up to `1008x568..1064x596` at 30.0 fps; `DM_VK_SAFE_RSQT` stays at default `1` |
+| `game_env DM_VK_SAFE_FDIV=0 DM_VK_SAMP_DEFAULT_LINEAR=1` | `game.tsv` | `DM_VK_SAFE_FDIV=0` (A/B on `4f283d3b`, auto-load on `8d59d5be`): saves ~1.1–1.35 ms/frame (`abf2d97e/d6491dd1` terrain −0.66 to −0.94 ms, `4c960b53/bd3ba75c` sibling −0.10 ms, `a645b48a` water VS with 37 divides in 2 loops −0.22 ms / −26%) with clean visuals, raising DRS from `864x488..956x536` to `1008x568..1064x596` at 30.0 fps; `DM_VK_SAFE_RSQT` stays at default `1`. `DM_VK_SAMP_DEFAULT_LINEAR=1` (`37ca35ab`): Scaleform UI, fonts (`bfd75fb6`), bitmap UI (`478d2d14`), and YUV video (`d9fb497c`) bind `sid=0` unregistered; switching the unregistered-sampler fallback from `NEAREST` to NVN's default `LINEAR` fixes bloated/jagged UI & HUD text (matching Switch reference output) at locked 30.0 fps |
 | `depth_mode zero` | `game.tsv` | Verified on device from runtime logs (`near=0`) on this `main` build (`B151A224A429F9A7`); offline pipeline bases use `main0_z` |
 | `shader_groups /bin/=bin /dlc/=dlc /content/=content` | `game.tsv` | the split's source groups by RomFS top folder, as the Complete Edition sets them |
 
@@ -88,6 +88,12 @@ Tested on Realme RMX3371 (Snapdragon 870, Adreno 650, 8 GB RAM, Android 14 SDK 3
   `8d59d5be`; saves ~1.1–1.35 ms/frame (`abf2d97e/d6491dd1` terrain −0.66 to −0.94 ms, `4c960b53/bd3ba75c`
   sibling −0.10 ms, `a645b48a` water VS with 37 divides in 2 loops −0.22 ms / −26%) with clean visuals,
   raising DRS from `864x488..956x536` up to `1008x568..1064x596` at 30.0 fps.
+- **`game_env DM_VK_SAMP_DEFAULT_LINEAR=1` (`37ca35ab`):** confirmed on device that REDengine 3 / Scaleform
+  UI binds `sid=0` unregistered (`ver=0, nreg=36`) on glyph text (`bfd75fb65cc56ac0`, `R8_UNORM` `swz=1(2,2,2,2)`),
+  bitmap UI (`478d2d147784301f`), and YUV video (`d9fb497cdf31a9ad`), while `9d3aff22`/`c03b7730`/`8b80c7a2`
+  only execute float `OpImageFetch` (sampler-filter independent). `DM_VK_SAMP_DEFAULT_LINEAR=1` completely
+  fixed the bloated/jagged UI & HUD text (matching Switch reference output) with clean visuals and locked
+  30.0 fps in-game. Integer-format textures remain guarded on `vka_samp_default()` (`VK_FILTER_NEAREST`).
 - **Opt-in `DM_VK_TESS_MAX=1` benchmark (`9eebd705` / `12a62e42`, NOT set in `game.tsv`):** tested on
   `4f283d3b` (`=4` and `=1`) and `8d59d5be` (`clamp_one` `DM_VK_TESS_MAX=1` + profile `DM_VK_SAFE_FDIV=0`).
   All 3 TCS shaders (`0c96bcf31a95462f`, `8ede2caac38ea378`, `497b70d787925483`) patch cleanly (6 stores
