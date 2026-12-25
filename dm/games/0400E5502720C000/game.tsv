@@ -1,0 +1,35 @@
+# TRUXTON EXTREME (base package v0; the dump file name reads v1.0.3): Unity 6000.3.7f1 IL2CPP, NVN2. See README.md.
+# Profile made from a survey of the user's own .nup (read in place, no extraction of the RomFS); Android bring-up is still open.
+
+# ---- Identity ----
+title_id	0400E5502720C000
+program_id	0400E5502720C000
+
+# ---- App ----
+name	TRUXTON EXTREME
+ipa	TruxtonExtreme.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+# The .nup holds one base package (v0, the container's base marker, not the game's version) and no control data; the display version 1.0.3 is the player's bundleVersion string in Data/globalgamemanagers (and the dump file name).
+build	v0	1.0.3	main=a67c631ad8aba80f8d8b0f643f975c71	sdk=3ff960858cee62133f20c996f0b89f37
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# every module main imports from; rtld is replaced by the host
+modules	main sdk
+romfs_marker	Data/boot.config
+zip_store	.assets:.bundle:.dat:.json:.mp4:.ress
+
+# ---- Memory ----
+# The NPDM declares 16 MB of system resource (virtual address memory) and main never sets a heap, so the survey guess's layout: a 5 GB block with a 4.375 GB alias region, where the game maps its memory itself; the sdk is built for the Switch 2 (spec: Ounce, SDK 20), its 9 GB pool. Survey values, not measured on this game: confirm at bring-up (a heap-check run's [mem] heap line gives the request).
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0x240000000
+sys_resource	0x1000000
+
+# ---- Shader split ----
+shader_groups	/Data/=data
+shader_note	TRUXTON EXTREME shaders (Unity 6000.3.7f1, NVN2)
