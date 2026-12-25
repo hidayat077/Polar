@@ -85,6 +85,10 @@ if [[ $WHAT == all || $WHAT == python || $WHAT == zbic ]]; then
   $=CC -shared -fPIC -O2 -Wall -Wextra -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libueaes.so -Wl,-z,max-page-size=16384 -o $S/lib/libueaes.so $HERE/../../dm/gfx/tools/ue_aes.c
   $BIN/llvm-strip --strip-debug $S/lib/libueaes.so
   if grep -qaF "$HOME" $S/lib/libueaes.so; then echo "[RED] $S/lib/libueaes.so names this machine's home folder"; exit 1; fi
+  # libpatchnso.so (dm/tools/patchnso_accel.c): native C99 accelerator for x18/scan/spin pre-filter loops in patch_nso.py (loaded optionally via ctypes, releases GIL)
+  $=CC -shared -fPIC -O2 -Wall -Wextra -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libpatchnso.so -Wl,-z,max-page-size=16384 -o $S/lib/libpatchnso.so $HERE/../../dm/tools/patchnso_accel.c
+  $BIN/llvm-strip --strip-debug $S/lib/libpatchnso.so
+  if grep -qaF "$HOME" $S/lib/libpatchnso.so; then echo "[RED] $S/lib/libpatchnso.so names this machine's home folder"; exit 1; fi
 fi
 if [[ $WHAT == all || $WHAT == tools ]]; then
   [ -d $S/lib ] || { echo "[RED] $S has no lib/: run build.sh $W python first"; exit 1; }

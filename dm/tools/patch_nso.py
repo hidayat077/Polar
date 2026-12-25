@@ -46,6 +46,14 @@ def progress(phase, done=0, total=1):
     _progress_at[:] = [now, v]
     print(f'progress {v} 1000 {phase}', flush=True)
 progress('load')
+import ctypes, time as _pns_time
+_PNS_T0 = _pns_time.monotonic()
+_PNS_TIMES = {}
+_PNS_LAST = ['load', _PNS_T0]
+def _pns_lap(next_phase):
+    now = _pns_time.monotonic()
+    _PNS_TIMES[_PNS_LAST[0]] = _PNS_TIMES.get(_PNS_LAST[0], 0.0) + (now - _PNS_LAST[1])
+    _PNS_LAST[0], _PNS_LAST[1] = next_phase, now
 
 # Targets: where the rewritten code finds this thread's slots. apple (the default, the output as it always was): tpidrro_el0 is the pthread TSD array and a slot is
 # tpidrro_el0 + key page entry (the key number × 8). android: Linux keeps tpidrro_el0 at 0 for arm64 tasks and tpidr_el0 is Bionic's thread pointer, whose TCB word 2
@@ -1182,15 +1190,73 @@ elif trinity:
     stat('trinity_completer')
 md_lite = Cs(CS_ARCH_ARM64, CS_MODE_ARM)   # no details: the x18 scan reads only the operand text
 R18 = re.compile(r'\b[xw]18\b')
+import bisect
+_pns_lib_cache = []
+def _pns_lib():
+    """Optional native C99 accelerator libpatchnso.so (dm/tools/patchnso_accel.c) via ctypes; None falls back to Python."""
+    if _pns_lib_cache: return _pns_lib_cache[0]
+    cands = []
+    if 'DM_PATCHNSO_LIB' in os.environ:
+        v = os.environ['DM_PATCHNSO_LIB']
+        if v: cands.append(v)
+    elif sys.platform == 'android' or os.environ.get('ANDROID_ROOT'):
+        cands.append('libpatchnso.so')
+    else:
+        local = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'libpatchnso.so')
+        if os.path.isfile(local): cands.append(local)
+    lib = None
+    for p in cands:
+        try:
+            l = ctypes.CDLL(p)
+            l.pns_x18_filter.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t]
+            l.pns_x18_filter.restype = ctypes.c_int64
+            l.pns_scan_ranges.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint64,
+                ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+                ctypes.c_uint32,
+                ctypes.c_void_p, ctypes.c_size_t,
+                ctypes.c_void_p, ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t),
+            ]
+            l.pns_scan_ranges.restype = ctypes.c_int
+            l.pns_spin_filter.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint64,
+                ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            l.pns_spin_filter.restype = ctypes.c_int64
+            lib = l
+            break
+        except (OSError, AttributeError):
+            pass
+    _pns_lib_cache.append(lib)
+    return lib
+
 def x18_words(lo, hi):
     """offsets in [lo, hi) of the instructions whose operands name x18 / w18 (as has18).
     Pre-filters raw 32-bit words: any AArch64 instruction naming x18/w18 puts 18 (0x12) in one
     of the four 5-bit register fields (bits 4:0, 9:5, 14:10, 20:16), skipping ~97% of words."""
     out = set()
+    dl = md_lite.disasm_lite
+    lib = _pns_lib()
+    if lib is not None:
+        buf = (ctypes.c_char * len(IMG)).from_buffer(IMG)
+        n = lib.pns_x18_filter(buf, lo, hi, None, 0)
+        if n == 0:
+            return out
+        if n > 0:
+            arr = (ctypes.c_uint32 * n)()
+            if lib.pns_x18_filter(buf, lo, hi, arr, n) == n:
+                for i in range(n):
+                    addr = arr[i]
+                    ins = next(dl(IMG[addr:addr + 4], addr), None)
+                    if ins is not None and R18.search(ins[3]):
+                        out.add(addr)
+                return out
     data = bytes(IMG[lo:hi])
     n = len(data) // 4
     words = memoryview(data[:n * 4]).cast('I')
-    dl = md_lite.disasm_lite
     for i, w in enumerate(words):
         if (w & 0x1F) == 18 or ((w >> 5) & 0x1F) == 18 or ((w >> 10) & 0x1F) == 18 or ((w >> 16) & 0x1F) == 18:
             addr = lo + i * 4
@@ -1244,6 +1310,7 @@ def find_x18_words():
         words |= found
     return words
 
+_pns_lap('x18')
 progress('x18')
 x18 = find_x18_words()
 kinds = {}
@@ -1251,32 +1318,61 @@ kinds = {}
 SPIN_WIN, SPIN_TOPS = 512, {0x16, 0x17, 0x54, 0x34, 0x35, 0xB4, 0xB5, 0x36, 0x37, 0xB6, 0xB7}
 spin_cand = {}
 _UNPACK_U32 = struct.Struct('<I').unpack_from
+_pns_lap('scan')
 progress('scan')
 SCAN_WORDS = sum(e - s for s, e in CODE_RANGES) // 4 or 1
-n_scan = 0
-for _s, _e in CODE_RANGES:
-    for o in range(_s, _e, 4):
-        if not n_scan & 0xFFFFF: progress('scan', n_scan, SCAN_WORDS)
-        n_scan += 1
-        w = _UNPACK_U32(IMG, o)[0]
-        if w >> 24 in SPIN_TOPS:
-            t = w >> 24
-            if t in (0x16, 0x17): d = ((w & 0x3FFFFFF) - (1 << 26)) * 4
-            elif t & 0x7E == 0x36: d = (((w >> 5) & 0x3FFF) - (1 << 14)) * 4 if w & 0x40000 else 4
-            elif t == 0x54: d = (((w >> 5) & 0x7FFFF) - (1 << 19)) * 4 if w & 0x800000 and not w & 0x10 else 4
-            else: d = (((w >> 5) & 0x7FFFF) - (1 << 19)) * 4 if w & 0x800000 else 4
-            if -SPIN_WIN <= d <= 0: spin_cand.setdefault(o + d, []).append(o)
-        if w & 0xFFE0001F == 0xD4000001: kinds[o] = ('svc', (w >> 5) & 0xFFFF); continue
-        if w & 0xFFFFFFE0 == 0xD53BD040: kinds[o] = ('tpidr_r', None); continue
-        if w & 0xFFFFFFE0 == 0xD51BD040: kinds[o] = ('tpidr_w', None); continue
-        if w & 0xFFFFFFE0 == 0xD53BD060: kinds[o] = ('tpidrro_r', None); continue
-        if w & 0xFFFFFFE0 == 0xD53BE020: kinds[o] = ('cntpct', w & 31); continue
-        if w & 0xFFFFFFE0 == 0xD53BE040: kinds[o] = ('cntvct', w & 31); continue
-        # mrs xN, ctr_el0 (cache type): the Apple kernel does not expose it to user mode (SIGILL); SDK 16's nn::os::FlushDataCache reads it for the cache line size
-        if w & 0xFFFFFFE0 == 0xD53B0020: kinds[o] = ('ctr', w & 31); continue
-        # sub sp, sp, xN (extended register, LSL #0): sp may end up misaligned, which Horizon allows and Apple's kernel does not (site_sp_align); with x18 it is an x18 site (site_sp)
-        if w & 0xFFE0FFFF == 0xCB2063FF and (w >> 16) & 31 != 18: kinds[o] = ('sp_align', (w >> 16) & 31); continue
-        if o in x18: kinds[o] = ('x18', None)
+_scan_done_c = False
+_plib = _pns_lib()
+if _plib is not None and CODE_RANGES:
+    _nr = len(CODE_RANGES)
+    _rs = (ctypes.c_uint64 * _nr)(*(s for s, _ in CODE_RANGES))
+    _re = (ctypes.c_uint64 * _nr)(*(e for _, e in CODE_RANGES))
+    _buf = (ctypes.c_char * len(IMG)).from_buffer(IMG)
+    _nk = ctypes.c_size_t(0)
+    _ns = ctypes.c_size_t(0)
+    if _plib.pns_scan_ranges(_buf, len(IMG), _rs, _re, _nr, SPIN_WIN, None, 0, None, 0, ctypes.byref(_nk), ctypes.byref(_ns)) == 0:
+        _karr = (ctypes.c_uint32 * (_nk.value * 3))() if _nk.value else None
+        _sarr = (ctypes.c_uint32 * (_ns.value * 2))() if _ns.value else None
+        _nk2, _ns2 = ctypes.c_size_t(0), ctypes.c_size_t(0)
+        if _plib.pns_scan_ranges(_buf, len(IMG), _rs, _re, _nr, SPIN_WIN, _karr, _nk.value, _sarr, _ns.value, ctypes.byref(_nk2), ctypes.byref(_ns2)) == 0:
+            _KMAP = (None, 'svc', 'tpidr_r', 'tpidr_w', 'tpidrro_r', 'cntpct', 'cntvct', 'ctr', 'sp_align')
+            _sv = list(_sarr) if _sarr is not None else []
+            for _i in range(0, len(_sv), 2):
+                spin_cand.setdefault(_sv[_i], []).append(_sv[_i + 1])
+            _kv = list(_karr) if _karr is not None else []
+            for _i in range(0, len(_kv), 3):
+                _off, _kt, _par = _kv[_i], _kv[_i + 1], _kv[_i + 2]
+                _kn = _KMAP[_kt]
+                kinds[_off] = (_kn, None if _kt in (2, 3, 4) else _par)
+            for _xo in x18:
+                if _xo not in kinds:
+                    kinds[_xo] = ('x18', None)
+            _scan_done_c = True
+if not _scan_done_c:
+    n_scan = 0
+    for _s, _e in CODE_RANGES:
+        for o in range(_s, _e, 4):
+            if not n_scan & 0xFFFFF: progress('scan', n_scan, SCAN_WORDS)
+            n_scan += 1
+            w = _UNPACK_U32(IMG, o)[0]
+            if w >> 24 in SPIN_TOPS:
+                t = w >> 24
+                if t in (0x16, 0x17): d = ((w & 0x3FFFFFF) - (1 << 26)) * 4
+                elif t & 0x7E == 0x36: d = (((w >> 5) & 0x3FFF) - (1 << 14)) * 4 if w & 0x40000 else 4
+                elif t == 0x54: d = (((w >> 5) & 0x7FFFF) - (1 << 19)) * 4 if w & 0x800000 and not w & 0x10 else 4
+                else: d = (((w >> 5) & 0x7FFFF) - (1 << 19)) * 4 if w & 0x800000 else 4
+                if -SPIN_WIN <= d <= 0: spin_cand.setdefault(o + d, []).append(o)
+            if w & 0xFFE0001F == 0xD4000001: kinds[o] = ('svc', (w >> 5) & 0xFFFF); continue
+            if w & 0xFFFFFFE0 == 0xD53BD040: kinds[o] = ('tpidr_r', None); continue
+            if w & 0xFFFFFFE0 == 0xD51BD040: kinds[o] = ('tpidr_w', None); continue
+            if w & 0xFFFFFFE0 == 0xD53BD060: kinds[o] = ('tpidrro_r', None); continue
+            if w & 0xFFFFFFE0 == 0xD53BE020: kinds[o] = ('cntpct', w & 31); continue
+            if w & 0xFFFFFFE0 == 0xD53BE040: kinds[o] = ('cntvct', w & 31); continue
+            # mrs xN, ctr_el0 (cache type): the Apple kernel does not expose it to user mode (SIGILL); SDK 16's nn::os::FlushDataCache reads it for the cache line size
+            if w & 0xFFFFFFE0 == 0xD53B0020: kinds[o] = ('ctr', w & 31); continue
+            # sub sp, sp, xN (extended register, LSL #0): sp may end up misaligned, which Horizon allows and Apple's kernel does not (site_sp_align); with x18 it is an x18 site (site_sp)
+            if w & 0xFFE0FFFF == 0xCB2063FF and (w >> 16) & 31 != 18: kinds[o] = ('sp_align', (w >> 16) & 31); continue
+            if o in x18: kinds[o] = ('x18', None)
 
 # Take the instruction table per function, find the windows and jump tables
 import bisect
@@ -1640,6 +1736,7 @@ def analyse_fn(fa, fb):
             assert not any(t in inwin and t not in heads for t in tgt), f'jump table target into window {a_:x}'
     fn_ws = [[x.address for x in wseg] for wseg in ws if wseg not in [s1 + s2 for s1, _, s2 in sps]]
     return fn_ws, fn_splits, fn_split_mid, fn_done, fn_new, fn_selects, fn_jumps, fn_tabjumps, fn_tailcalls, fn_retries, rmid, solved.get((fa, fb))
+_pns_lap('functions')
 progress('functions')
 cand_funcs, any_br18 = [], False
 for fa, fb in funcs:
@@ -1712,6 +1809,7 @@ for wseg in windows:
     use_area(wseg[0].address); st, lo, hi = site_window(wseg); stat('window'); put_branch(lo, st)
 for parts in retries:
     use_area(parts[0][0][0].address); st = site_retry_window(parts); stat('retry_window'); put_branch(parts[0][0][0].address, st)
+_pns_lap('sites')
 progress('sites')
 for n_site, a in enumerate(sorted(kinds)):
     if not n_site & 0x3FFF: progress('sites', n_site, len(kinds))
@@ -2327,12 +2425,28 @@ def find_spin_regions():
     """spin_region for every candidate head that has one, in address order. Each job takes every nth head, so the slow stretches
     of code are spread across the workers. A region holds capstone objects, which can't be sent back from a worker, so the workers
     only say which heads have one and the regions are built again here."""
+    global spin_heads
+    lib = _pns_lib()
+    if lib is not None and spin_heads:
+        nh = len(spin_heads)
+        _h = (ctypes.c_uint32 * nh)(*spin_heads)
+        _hi = (ctypes.c_uint32 * nh)(*(max(spin_cand[T]) for T in spin_heads))
+        _nd = len(_SPIN_DATA_STARTS)
+        _ds = (ctypes.c_uint64 * _nd)(*_SPIN_DATA_STARTS) if _nd else None
+        _de = (ctypes.c_uint64 * _nd)(*_SPIN_DATA_ENDS) if _nd else None
+        _keep = (ctypes.c_uint8 * nh)()
+        _buf = (ctypes.c_char * len(IMG)).from_buffer(IMG)
+        if lib.pns_spin_filter(_buf, TEXT_END, _h, _hi, nh, _ds, _de, _nd, _keep) >= 0:
+            spin_heads = [T for T, k in zip(spin_heads, _keep) if k]
+    if not spin_heads:
+        return []
     step = min(8 * WORKERS if WORKERS > 1 else 64, len(spin_heads))   # one worker: 64 jobs only for finer progress lines (the regions are sorted below either way)
     heads = []
     for found in in_parallel(spin_heads_with_region, [(first, step) for first in range(step)], 'spin'):
         heads += found
     return [spin_region(T, spin_cand[T]) for T in sorted(heads)]
 
+_pns_lap('spin')
 progress('spin')
 spin_regions = find_spin_regions()   # all found on the unchanged image first: emitting patches back-edges
 spin_sites = [(g['T'], sorted(g['valid']), sum(len(g['nodes'][a]['ins']) for a in g['R'])) for g in spin_regions]
@@ -2340,6 +2454,7 @@ for g in spin_regions: spin_emit(g)
 if os.environ.get('DM_SPIN_LIST'):
     for T, bes, n in spin_sites: print(f'{NAME} spin wait {T:#x} ({n} instructions), back-edges ' + ' '.join(f'{b:#x}' for b in bes))
 
+_pns_lap('write')
 progress('write')
 os.makedirs(outdir, exist_ok=True)
 P = lambda ext: os.path.join(outdir, f'{NAME}.{ext}')
@@ -2454,5 +2569,8 @@ with open(P('changed.tsv'), 'w', encoding='utf-8', newline='\n') as f:
 with open(P('obs.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     f.write(f'# BUILD_ID\t{BUILD_ID}\n')
     for off, oid, ow, why in obs: f.write(f'{off:#x}\t{oid}\t{ow}\t{why}\n')
+_pns_lap('done')
+_pt_order = ('load', 'x18', 'scan', 'functions', 'sites', 'spin', 'write')
+print(f'{NAME} timing ({("native" if _pns_lib() is not None else "python")}): ' + ', '.join(f'{k} {_PNS_TIMES.get(k, 0.0):.1f}s' for k in _pt_order) + f' (total {_pns_time.monotonic() - _PNS_T0:.1f}s)')
 print(NAME, stats, 'cuts', len(cuts), 'obs', len(obs), 'patch', len(patch_front) + len(patch_back), 'PATCH_OFF', hex(PATCH_OFF), *(('BACK_OFF', hex(BACK_OFF), 'back', len(patch_back)) if TWO else ()), 'slot_refs', len(fix), 'gates', len(gates))
 if DATA_BLOCKS: print(NAME, 'data blocks left alone:', ', '.join(f'{s:#x}..{e:#x}' for s, e in DATA_BLOCKS))
