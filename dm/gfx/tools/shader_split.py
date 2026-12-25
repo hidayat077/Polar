@@ -5250,15 +5250,21 @@ def profile_files(files, main_v):
     for p in main_v:
         b = build_id(p)
         if b not in builds: return None, f'main\'s build {b} is not one the profile was made from ({", ".join(sorted(builds)) or "it has no build rows"})'
-    srcs = set()
+    opt = optional_keys()
+    srcs, req_srcs = set(), set()
     with open(m, encoding='utf-8') as f:
         for ln in f:
             c = ln.rstrip('\n').split('\t')
-            if len(c) > 4 and c[0].endswith('.bin') and c[4].startswith('/') and not c[4].startswith(NOT_ROMFS): srcs.add(c[4][1:])
+            if len(c) > 4 and c[0].endswith('.bin') and c[4].startswith('/') and not c[4].startswith(NOT_ROMFS):
+                s = c[4][1:]
+                srcs.add(s)
+                if c[3] not in opt: req_srcs.add(s)
     rels, want = {r for _, r in files}, set()
     for s in srcs:
         r = next((s[:i] for i in [i for i, ch in enumerate(s) if ch in '/#@'] + [len(s)] if s[:i] in rels), None)
-        if r is None: return None, f'the profile\'s shader_map.tsv names /{s}, and the dump has no such file'
+        if r is None:
+            if s in req_srcs: return None, f'the profile\'s shader_map.tsv names /{s}, and the dump has no such file'
+            continue
         want.add(r)
     # the files that hold only copies of shaders found earlier name no row's source, but their variations can pair them anew (Donkey Kong Bananza: 42 of its 15,576
     # pairs): the profile's shader_files.tsv (a full split's, DM_SPLIT_FILES) lists every file a shader was found in. One it names that the dump lacks is passed over:

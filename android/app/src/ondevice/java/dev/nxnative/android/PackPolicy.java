@@ -17,7 +17,7 @@ final class PackPolicy {
     /** PowerManager.THERMAL_STATUS_* (API 29) */
     static final int NONE = 0, LIGHT = 1, MODERATE = 2, SEVERE = 3, CRITICAL = 4, EMERGENCY = 5, SHUTDOWN = 6;
     static final int BATTERY_MIN = 20;
-    static final int SEVERE_WORKERS = 2;
+    static final int SEVERE_WORKERS = 3;
 
     /** Why the job waits ("battery"), null when it may run. The other arguments are kept for the callers and the tests: heat is not a reason */
     static String reason(int batteryPct, boolean charging, int thermal, String was, boolean heatOverride) {

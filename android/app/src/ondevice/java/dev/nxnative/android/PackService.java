@@ -680,8 +680,8 @@ public final class PackService extends Service {
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
         // a library without every shader is a failed step, never a finished one; with Try anyway (the player's choice, warned that parts may not show) it is written
         PackEngine.setenv("DMSH_VK_REQUIRE_ALL", j.tryAnyway() ? "0" : "1");
-        PackEngine.setenv("DMSH_VK_XLATE_J", s.equals("shaders") ? String.valueOf(Math.min(2, maxShaderProcs)) : "2");       // two translator calls at once across workers (android/ONDEVICE.md); the env file below can change it
-        PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "3");   // fast on-device compression (saves CPU and heat; entry_hash ignores compressed bytes); env.txt can override
+        PackEngine.setenv("DMSH_VK_XLATE_J", s.equals("shaders") ? String.valueOf(Math.min(3, maxShaderProcs)) : "2");       // up to 3 translator calls at once across workers; env.txt can override
+        PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "1");   // fast on-device compression (saves CPU and heat; entry_hash ignores compressed bytes); env.txt can override
         // worker interpreters (sub-interpreters of this process, each with its own GIL: the Python half no longer runs on one core), one a big or mid core, at most 4
         // (CpuCores; android/SHADERS.md#build), capped by available memory (PackPolicy.memoryWorkers) and dynamically gated by thermal status (DMSH_VK_WORKERS_FILE).
         PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(maxShaderProcs));

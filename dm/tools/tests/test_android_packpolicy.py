@@ -32,12 +32,12 @@ class Policy(unittest.TestCase):
     def reasons(self, *lines):
         return [l.split('\t')[:2] for l in self.run_on(*lines)[:-1]]
 
-    def test_heat_never_pauses(self):   # heat only steps workers down (at most 2 at SEVERE, 1 from CRITICAL); no thermal status, with or without Go on anyway, pauses the job
+    def test_heat_never_pauses(self):   # heat only steps workers down (at most 3 at SEVERE, 1 from CRITICAL); no thermal status, with or without Go on anyway, pauses the job
         rows = [f'80 0 {th} {was} {ov}' for th in range(7) for was in ('-', 'thermal') for ov in (0, 1)]
         self.assertEqual(set(r[0] for r in self.reasons(*rows)), {'-'})
         self.assertEqual(set(r[1] for r in self.reasons(*rows)), {'false'})   # no heat pause, so nothing for Go on anyway to lift
         self.assertEqual(self.run_on('workers 6 0', 'workers 6 2', 'workers 6 3', 'workers 1 3', 'workers 6 4', 'workers 0 0', 'workers 6 6')[:7],
-                         ['6', '6', '2', '1', '1', '1', '1'])
+                         ['6', '6', '3', '1', '1', '1', '1'])
 
     def test_memory_workers(self):   # 8 GB RAM guard: each sub-interpreter keeps a copy of the profile tables (~100-250 MB)
         mib = 1024 * 1024

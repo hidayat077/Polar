@@ -235,6 +235,35 @@ class Targeted(unittest.TestCase):
         self.assertIsNone(why)
         self.assertEqual(want, ['Shader/a@b.bnsh', 'Shader/pack.sarc', 'content/content0/shadernx.cache'])
 
+    def test_profile_files_skips_missing_optional_dlc_sources(self):   # base-only dump lacking optional DLC files (e.g. /aoc/dlc/...) still takes targeted split
+        (self.prof / 'shader_map.tsv').write_text(
+            '# synthetic\n'
+            'vs_content.bin\t0\tvertex\t0000000000000001\t/content/content0/shadernx.cache@0x10#GLSLC@0x0\n'
+            'vs_dlc.bin\t0\tvertex\t0000000000000002\t/aoc/dlc/ep1/content/shadernx.cache@0xf91bcc#GLSLC@0x0\n'
+        )
+        (self.prof / 'shader_optional.tsv').write_text('# optional\n0000000000000002\tdlc ep1\n')
+        files = [(str(self.rom / 'content/content0/shadernx.cache'), 'content/content0/shadernx.cache')]
+        env = {'DM_GAME': GAME, 'DM_GAMES_DIR': str(self.tmp / 'profiles')}
+        code = (
+            'import json, sys; sys.path.insert(0, sys.argv[1]); import shader_split as ss; '
+            'files = json.loads(sys.argv[2]); main = sys.argv[3]; '
+            'want, why = ss.profile_files(files, [main]); '
+            'print(json.dumps([sorted(want) if want is not None else None, why]))'
+        )
+        import json
+        r = subprocess.run([sys.executable, '-c', code, str(REPO / 'dm/gfx/tools'), json.dumps(files), str(self.main)],
+                           capture_output=True, text=True, env=dict(os.environ, **env), check=True)
+        want, why = json.loads(r.stdout)
+        self.assertIsNone(why)
+        self.assertEqual(want, ['content/content0/shadernx.cache'])
+        # Missing file referenced by a non-optional key must still fall back to full scan
+        (self.prof / 'shader_optional.tsv').write_text('# empty\n')
+        r = subprocess.run([sys.executable, '-c', code, str(REPO / 'dm/gfx/tools'), json.dumps(files), str(self.main)],
+                           capture_output=True, text=True, env=dict(os.environ, **env), check=True)
+        want, why = json.loads(r.stdout)
+        self.assertIsNone(want)
+        self.assertIn('/aoc/dlc/ep1/content/shadernx.cache@0xf91bcc#GLSLC@0x0', why)
+
     @staticmethod
     def key(s): return ss.skey(*s)
 
