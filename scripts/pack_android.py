@@ -255,6 +255,50 @@ def ensure_arm32_xlate(workdir):
     return exe
 
 
+ACCEL_LIBS = {
+    'DM_PATCHNSO_LIB': ('libpatchnso', 'dm/tools/patchnso_accel.c'),
+    'DMSH_SPV_LIB': ('libdmsh_spv', 'dm/gfx/tools/dmsh_spv.c'),
+    'DM_UE_AES_LIB': ('libueaes', 'dm/gfx/tools/ue_aes.c'),
+}
+
+
+def ensure_accel_lib(tools_dir, env_var):
+    """Compile an optional zero-dependency C99 accelerator into tools_dir on POSIX hosts (reused while its source matches).
+    Returns the library path, or None on Android/Windows, without a C compiler, or if compilation fails (callers keep Python fallback)."""
+    if WINDOWS or sys.platform == 'android' or os.environ.get('ANDROID_ROOT'): return None
+    base, src_rel = ACCEL_LIBS[env_var]
+    src = REPO / src_rel
+    if not src.is_file(): return None
+    ext = '.dylib' if sys.platform == 'darwin' else '.so'
+    lib = tools_dir / f'{base}{ext}'
+    kf = tools_dir / f'{base}.key'
+    h = hashlib.sha256(); part(h, src.name, src.read_bytes())
+    key = h.hexdigest()
+    if lib.is_file() and kf.is_file() and kf.read_text().strip() == key: return lib
+    cc = shutil.which('clang') or shutil.which('cc') or shutil.which('gcc')
+    if not cc: return None
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    tmp = tools_dir / f'{base}.{os.getpid()}.partial'
+    r = subprocess.run([cc, '-O2', '-shared', '-fPIC', str(src), '-o', str(tmp)], capture_output=True, text=True)
+    if r.returncode:
+        tmp.unlink(missing_ok=True)
+        print(f'tools: {lib.name} build skipped ({cc} exit {r.returncode}); using Python fallback', flush=True)
+        return None
+    os.replace(tmp, lib); write_lf(kf, key + '\n')
+    print(f'tools: built {lib.name} into {tools_dir}', flush=True)
+    return lib
+
+
+def accel_env(tools_dir, *env_vars):
+    """Return {env_var: path} for requested accelerators unless explicitly overridden in os.environ."""
+    extra = {}
+    for ev in env_vars:
+        if ev in os.environ: continue
+        p = ensure_accel_lib(tools_dir, ev)
+        if p is not None: extra[ev] = str(p)
+    return extra
+
+
 def rewrite_keys(src, g, pack=None):
     """Every key that counts as the current rewriter's, rewrite_key's first: for the current REWRITER files and each with earlier equivalent bytes (EQUIV) in
     their place, the current key (ROWS), then the v1 key with the profile's game.tsv, then the v1 key with pack/game.tsv when pack names a pack folder that has
@@ -795,11 +839,12 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
     try:
         # Largest module first so main does not sit alone at the tail on multi-core hosts.
         pending = sorted(todo, key=lambda m: (-_module_sort_size(todo[m][0]), m))
+        rw_accel = accel_env(out.parent / 'tools', 'DM_PATCHNSO_LIB') if not arm32 else {}
         while pending or procs:
             while pending and len(procs) < max_procs:
                 m = pending.pop(0); kf = out / f'{m}.android.key'; kf.unlink(missing_ok=True); shutil.rmtree(staging(out, m), ignore_errors=True)
                 rw_j = _rewrite_workers(cpus, max_procs, len(procs) + 1 + len(pending))
-                env = child_env(DM_GAME=g.id, DM_REWRITE_J=rw_j)
+                env = child_env(DM_GAME=g.id, DM_REWRITE_J=rw_j, **({} if (arm32 and not m.startswith('nro')) else rw_accel))
                 print(f'  {m}: rewriting {todo[m][0]} (DM_REWRITE_J={rw_j})', flush=True)
                 log = open(out / f'rewrite_{m}.log', 'w')
                 if arm32 and not m.startswith('nro'):
@@ -856,7 +901,7 @@ def rewrite_variants(py, srcs, out, g, in_process=False):
             if in_process: rc = run_in_process(REPO / 'dm/tools/patch_nso.py', args, {'DM_GAME': g.id, 'DM_REWRITE_J': '1', 'DM_PATCH_VARIANT': v}, log)
             else:
                 with open(log, 'w') as f:
-                    rc = subprocess.call([py, str(REPO / 'dm/tools/patch_nso.py'), *args], env=child_env(DM_GAME=g.id, DM_PATCH_VARIANT=v), stdout=f, stderr=subprocess.STDOUT)
+                    rc = subprocess.call([py, str(REPO / 'dm/tools/patch_nso.py'), *args], env=child_env(DM_GAME=g.id, DM_PATCH_VARIANT=v, **accel_env(out.parent / 'tools', 'DM_PATCHNSO_LIB')), stdout=f, stderr=subprocess.STDOUT)
             if rc:
                 tail = log.read_text(errors='replace').splitlines()[-20:]
                 raise Error(f'patch_nso.py exit code {rc} on {m} (variant {v}):\n' + '\n'.join(tail))
@@ -1060,6 +1105,7 @@ def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: th
     split_j = os.environ.get('J') or str(max(1, min(os.cpu_count() or 2, 4)))
     # DM_UE_DECODE makes shader_split.py decode Unreal archives on this PC with the ooz worker (dm/third_party/ooz); the folders are beside the other shader work
     env = child_env(DM_GAME=g.id, DM_SPLIT_TARGETED='1', J=split_j,
+                    **accel_env(pkg.parent.parent / 'tools', 'DM_UE_AES_LIB'),
                     **({'DM_SPLIT_SELECTED': split_sel} if split_sel is not None else {}),
                     **({'DM_NRO_DIR': str(nros)} if nros else {}),
                     **({'DM_UE_DECODE': str(pkg.parent / 'ue_shaders')} if ooz else {}),
@@ -1142,7 +1188,7 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
         py = shader_python(a.shader_python)
         print(f'shaders: building the Vulkan library {lib} from {pkg} with {py} (J={a.J}; about 10 minutes on DKB)', flush=True)
         swork = shader_work(a, work); swork.mkdir(parents=True, exist_ok=True)   # beside a --shader-cache folder (shader_work)
-        env = child_env(DM_GAME=g.id, J=str(a.J), WORK=str(swork))
+        env = child_env(DM_GAME=g.id, J=str(a.J), WORK=str(swork), **accel_env(work / 'tools', 'DMSH_SPV_LIB'))
         keys = selected_keys(g.dir)   # a profile with a selected set (shader_seen.tsv): only its shaders, as the phone builds them (PackService, ShaderLibs.selection)
         if keys is not None:
             if not keys: raise Error(f'the profile\'s shader_seen.tsv names none of the shaders of its shader_map.tsv')
