@@ -73,9 +73,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
             }
 
             // 0xf55 and 0xf56 move convergence barrier B15 to and from R26 around warp shuffles (BMOV): Hyrule Warriors: Age of Imprisonment's pixel shaders
-            // 02e49c189b769074 and 49241cf469c76830 save it before each block of SHFL and restore it after, 16 times each. With the barriers themselves no-ops,
-            // they are too: no other instruction reads R26 after them, and the general register next to the barrier field (R15) is read live by an FMUL.
-            foreach (int op in new[] { 0xf55, 0xf56 })
+            // 02e49c189b769074 and 49241cf469c76830 save it before each block of SHFL and restore it after, 16 times each. 0x355 and 0x356 are the general-register
+            // BMOV.32[.CLEAR] Rd, B# / BMOV.32 B#, Rb forms (The Elder Scrolls IV: Oblivion Remastered's 16 cs_global compute shaders, e.g. bc0ba9935ea9a856,
+            // saving and restoring B0 around nested BSSY/BSYNC/BREAK). With the barriers themselves no-ops, they are too: in all observed shaders the saved register
+            // is read only by the matching restore.
+            foreach (int op in new[] { 0x355, 0x356, 0xf55, 0xf56 })
             {
                 X(op, InstName.Nop, InstEmit.ANop, InstProps.None, writesRd: false);
             }
@@ -439,6 +441,17 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return context.FPAbsNeg(AGet(context, s), s.Abs, s.Neg, fpType);
         }
 
+        // A 64-bit float operand (F64): a 32-bit immediate supplies the high word with the low word zero (as on Maxwell);
+        // registers, uniform registers and constant buffers supply the 64-bit pair low word first.
+        private static Operand ADouble(EmitterContext context, ASrc s)
+        {
+            Operand raw = s.Kind == AKind.Imm
+                ? context.PackDouble2x32(Const(0), Const(s.Value))
+                : context.PackDouble2x32(AGet(context, s), AGetHigh(context, s));
+
+            return context.FPAbsNeg(raw, s.Abs, s.Neg, Instruction.FP64);
+        }
+
         private static Operand AInt(EmitterContext context, ASrc s)
         {
             if (s.Abs)
@@ -532,8 +545,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return result;
         }
 
-        // BRX Ra, imm: to the next instruction + Ra + imm; the decoder found the targets in the c1 jump table. Each target but the last is taken where the
-        // address matches; the last one unconditionally (Ra holds one of the table's values).
+        // BRX Ra, imm: to the next instruction + Ra + imm; the decoder found the targets in the c1 jump table. Ra holds one of the table's values, so the
+        // last target is taken unconditionally. As Maxwell's Brx: when every target but the last comes after the BRX block and has it as its only
+        // predecessor, the targets are chained (each checks the address on entry and goes on to the next), which structures as nested if/else; otherwise
+        // the branches are emitted in descending order. Ascending sequential branches made a goto flag per target, carried around a loop that holds the BRX.
         public static void ABrx(EmitterContext context)
         {
             InstOp currOp = context.CurrOp;
@@ -547,13 +562,32 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             long next = (long)currOp.Address + Decoder.AmpereInstSize + op.BranchOffset;
             Operand address = context.IAdd(Register(op.Ra, op.Opcode == AmpereOpcodes.Brxu ? RegisterType.Uniform : RegisterType.Gpr), Const((int)next));
-            Block[] targets = context.CurrBlock.Successors.Skip(startIndex).OrderBy(b => b.Address).ToArray();
+            Block[] targets = context.CurrBlock.Successors.Skip(startIndex).OrderBy(b => b.Address).DistinctBy(b => b.Address).ToArray();
+            Block fallThrough = startIndex != 0 ? context.CurrBlock.Successors[0] : null;
+            bool chain = true;
 
-            for (int i = 0; i < targets.Length; i++)
+            // A target the BRX's own predicate can fall through to would check an address the skipped BRX never computed
+            for (int i = 0; i < targets.Length - 1 && chain; i++)
+            {
+                chain = targets[i].Predecessors.Count == 1 && targets[i].Address > context.CurrBlock.Address && targets[i] != fallThrough;
+            }
+
+            if (chain)
+            {
+                for (int i = 0; i < targets.Length - 1; i++)
+                {
+                    context.SetBrxTarget(targets[i].Address, address, (int)targets[i].Address, targets[i + 1].Address);
+                }
+
+                context.Branch(context.GetLabel(targets[0].Address));
+                return;
+            }
+
+            for (int i = targets.Length - 1; i >= 0; i--)
             {
                 Operand label = context.GetLabel(targets[i].Address);
 
-                if (i == targets.Length - 1)
+                if (i == 0)
                 {
                     context.Branch(label);
                 }
