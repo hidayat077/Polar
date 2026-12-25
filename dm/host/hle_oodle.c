@@ -183,6 +183,10 @@ static void write_all(int fd, const void *p, size_t n) {
 }
 static uint64_t read_u32_le(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
+void guest_thread_init(void);   // thread.c: sets K18, KTLS, KTLR (required before running any rewritten guest code on a new pthread)
+void guest_gate_stack(int own_stack);   // thread.c: sets KGATE and its SVC gate stack
+void crash_thread_init(void);   // crash.c: per-thread signal alternate stack
+
 typedef struct {
     const uint8_t *in_data;
     const uint64_t *in_off;
@@ -193,34 +197,66 @@ typedef struct {
     uint32_t n;
     uint32_t next;
     uint32_t bad;
+    uint32_t wave_gen;
+    int done_cnt;
+    int active_nt;
+    int stop;
     pthread_mutex_t mu;
+    pthread_cond_t cv_work;
+    pthread_cond_t cv_done;
 } oodle_batch_t;
 
 static void *oodle_batch_worker(void *arg) {
     oodle_batch_t *b = (oodle_batch_t *)arg;
+    // Rewritten guest code reads/writes K18/KTLS/KTLR/KGATE via TLS_SLOT_APP (Android) or pthread keys (Apple).
+    // Without this init, a fresh pthread faults immediately on the first rewritten x18 access (e.g. OT0 main+0x4f9d588).
+    crash_thread_init();
+    guest_thread_init();
+    guest_gate_stack(0);
     size_t scratch_n = 16u << 20;
     uint8_t *scratch = malloc(scratch_n);
-    if (!scratch) return NULL;
+    uint32_t seen = 0;
     for (;;) {
         pthread_mutex_lock(&b->mu);
-        uint32_t i = b->next++;
-        pthread_mutex_unlock(&b->mu);
-        if (i >= b->n) break;
-        uint32_t cl = b->cl[i], rl = b->rl[i];
-        uint8_t *r = malloc(rl ? rl : 1);
-        if (!r) { pthread_mutex_lock(&b->mu); b->bad++; pthread_mutex_unlock(&b->mu); continue; }
-        int64_t got = dec_run(b->in_data + b->in_off[i], (int64_t)cl, r, (int64_t)rl, scratch, (int64_t)scratch_n);
-        uint32_t ol = got == (int64_t)rl ? rl : 0;
-        if (!ol) {
-            pthread_mutex_lock(&b->mu);
-            if (b->bad++ < 8) LOG("[RED] DM_OODLE_SERVE batch: record %u (%u → %u bytes) failed (decoder returned %lld)", i, cl, rl, (long long)got);
+        while (!b->stop && b->wave_gen == seen)
+            pthread_cond_wait(&b->cv_work, &b->mu);
+        if (b->stop) { pthread_mutex_unlock(&b->mu); break; }
+        seen = b->wave_gen;
+        if (!scratch) {
+            b->bad++;
+            if (++b->done_cnt == b->active_nt) pthread_cond_signal(&b->cv_done);
             pthread_mutex_unlock(&b->mu);
-            free(r);
-            b->out_buf[i] = NULL;
-        } else {
-            b->out_buf[i] = r;
+            continue;
         }
-        b->out_len[i] = ol;
+        for (;;) {
+            uint32_t i = b->next;
+            if (i >= b->n) break;
+            b->next = i + 1;
+            const uint8_t *src = b->in_data + b->in_off[i];
+            uint32_t cl = b->cl[i], rl = b->rl[i];
+            pthread_mutex_unlock(&b->mu);
+            uint8_t *r = malloc(rl ? rl : 1);
+            if (!r) {
+                pthread_mutex_lock(&b->mu);
+                b->bad++;
+                continue;
+            }
+            int64_t got = dec_run(src, (int64_t)cl, r, (int64_t)rl, scratch, (int64_t)scratch_n);
+            uint32_t ol = got == (int64_t)rl ? rl : 0;
+            if (!ol) {
+                pthread_mutex_lock(&b->mu);
+                if (b->bad++ < 8) LOG("[RED] DM_OODLE_SERVE batch: record %u (%u → %u bytes) failed (decoder returned %lld)", i, cl, rl, (long long)got);
+                pthread_mutex_unlock(&b->mu);
+                free(r);
+                b->out_buf[i] = NULL;
+            } else {
+                b->out_buf[i] = r;
+            }
+            b->out_len[i] = ol;
+            pthread_mutex_lock(&b->mu);
+        }
+        if (++b->done_cnt == b->active_nt) pthread_cond_signal(&b->cv_done);
+        pthread_mutex_unlock(&b->mu);
     }
     free(scratch);
     return NULL;
@@ -305,27 +341,53 @@ static int run_oodle_file_job(const char *job_path) {
         if (!parse_ok) {
             bad = 1;
         } else {
-            /* Decode in bounded waves so peak output RAM stays small on 8 GB phones (<= ~64 MiB live per wave). */
+            /* Decode in bounded waves with persistent workers so guest_gate_stack(0) is allocated once per worker
+               and peak output RAM stays small on 8 GB phones (<= ~64 MiB live per wave). */
             uint32_t wave = 256;
-            oodle_batch_t b = { in_data, in_off, cls, rls, out_buf, out_len, 0, 0, 0, PTHREAD_MUTEX_INITIALIZER };
-            for (uint32_t s = 0; s < n; s += wave) {
-                uint32_t e = s + wave < n ? s + wave : n;
-                uint32_t wn = e - s;
-                b.in_off = in_off + s; b.cl = cls + s; b.rl = rls + s;
-                b.out_buf = out_buf + s; b.out_len = out_len + s;
-                b.n = wn; b.next = 0;
-                pthread_t ths[4];
-                int nt = nthreads; if ((uint32_t)nt > wn) nt = (int)wn;
-                for (int t = 0; t < nt; t++) pthread_create(&ths[t], NULL, oodle_batch_worker, &b);
-                for (int t = 0; t < nt; t++) pthread_join(ths[t], NULL);
-                for (uint32_t i = 0; i < wn; i++) {
-                    uint32_t ol = out_len[s + i];
-                    fwrite(&ol, 4, 1, out);
-                    if (ol && out_buf[s + i]) { fwrite(out_buf[s + i], 1, ol, out); raw_total += ol; }
-                    free(out_buf[s + i]); out_buf[s + i] = NULL;
-                }
+            oodle_batch_t b = {
+                in_data, in_off, cls, rls, out_buf, out_len,
+                0, 0, 0, 0, 0, 0, 0,
+                PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER
+            };
+            pthread_t ths[4];
+            int nt = 0;
+            for (int t = 0; t < nthreads; t++) {
+                if (pthread_create(&ths[nt], NULL, oodle_batch_worker, &b) == 0) nt++;
             }
-            bad = b.bad;
+            if (nt == 0) {
+                LOG("[RED] DM_OODLE_SERVE batch: pthread_create failed for all %d workers", nthreads);
+                bad = 1;
+            } else {
+                b.active_nt = nt;
+                for (uint32_t s = 0; s < n; s += wave) {
+                    uint32_t e = s + wave < n ? s + wave : n;
+                    uint32_t wn = e - s;
+                    pthread_mutex_lock(&b.mu);
+                    b.in_off = in_off + s; b.cl = cls + s; b.rl = rls + s;
+                    b.out_buf = out_buf + s; b.out_len = out_len + s;
+                    b.n = wn; b.next = 0; b.done_cnt = 0;
+                    b.wave_gen++;
+                    pthread_cond_broadcast(&b.cv_work);
+                    while (b.done_cnt < b.active_nt)
+                        pthread_cond_wait(&b.cv_done, &b.mu);
+                    pthread_mutex_unlock(&b.mu);
+                    for (uint32_t i = 0; i < wn; i++) {
+                        uint32_t ol = out_len[s + i];
+                        fwrite(&ol, 4, 1, out);
+                        if (ol && out_buf[s + i]) { fwrite(out_buf[s + i], 1, ol, out); raw_total += ol; }
+                        free(out_buf[s + i]); out_buf[s + i] = NULL;
+                    }
+                }
+                pthread_mutex_lock(&b.mu);
+                b.stop = 1;
+                pthread_cond_broadcast(&b.cv_work);
+                pthread_mutex_unlock(&b.mu);
+                for (int t = 0; t < nt; t++) pthread_join(ths[t], NULL);
+                bad = b.bad;
+                nthreads = nt;
+            }
+            pthread_cond_destroy(&b.cv_done);
+            pthread_cond_destroy(&b.cv_work);
             pthread_mutex_destroy(&b.mu);
         }
         free(in_off); free(cls); free(rls); free(out_buf); free(out_len);
