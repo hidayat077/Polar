@@ -435,6 +435,24 @@ def sep_sampler_id_ubo(name):
     return sb - 3, ((h >> 14) & 0x3fff) * 4
 
 
+def sep_sampler_id_tex(name):
+    """Texture slot of a type-2 handle (SeparateSamplerId) from o0 only: dmsh_build.py's decode_tex()
+    only excludes o1 for ty == 3, so any c[sb] sampler word offset o1*4 in 0x20..0x167 (e.g. 0x28 -> reg 1)
+    was stolen as a combined c[2] slot instead of o0's separate-texture slot."""
+    m = re.match(r'[a-z]+_t\w*?_cb(\d+)_([0-9A-F]+)', name)
+    if not m: return None
+    slots, h = int(m.group(1)), int(m.group(2), 16)
+    tb = slots & 0xffff
+    o0, ty = h & 0x3fff, h >> 28
+    if ty != 2 or tb != 2: return None
+    b = o0 * 4
+    if abi.C2_TEX <= b < abi.C2_SEPTEX and (b - abi.C2_TEX) % abi.C2_ROW == 0:
+        return (b - abi.C2_TEX) // abi.C2_ROW
+    if abi.C2_SEPTEX <= b < abi.C2_SAMP and (b - abi.C2_SEPTEX) % abi.C2_ROW == 0:
+        return abi.SEPTEX_SLOT0 + (b - abi.C2_SEPTEX) // abi.C2_ROW
+    return None
+
+
 def sampler_half(name):
     """The sampler of a texture name, as dmsh_build.py reflect gives the MSL <name>Smplr member: (kind, reg, off)"""
     ut = NS['decode_ubo_tex'](name)
@@ -514,8 +532,10 @@ def classify(stage, r, res, m):
             t, s, ty = d
             e.update(kind=abi.KIND_SAMP_ID, reg=NS['const_sampler'](nm)) if ty == 3 else e.update(kind=abi.KIND_SAMP, reg=s) if ty else e.update(kind=abi.KIND_SAMP_TEX, reg=t)
         else:
+            t, s, ty = d
             img = re.match(r'[a-z]+_i', nm)
-            e.update(kind=abi.KIND_IMG if img else abi.KIND_TBUF if desc == spv.VK_UNIFORM_TEXEL else abi.KIND_TEX, reg=d[0])
+            if ty == 2 and not img: t = sep_sampler_id_tex(nm)
+            e.update(kind=abi.KIND_IMG if img else abi.KIND_TBUF if desc == spv.VK_UNIFORM_TEXEL else abi.KIND_TEX, reg=t)
             if e['kind'] == abi.KIND_TEX and e['reg'] in res.get('fetch1d', ()): e['flags'] |= VK['BF_FETCH1D']
     else: e['kind'] = abi.KIND_UNKNOWN
     if desc == spv.VK_COMBINED and e['kind'] in (abi.KIND_TEX, abi.KIND_TEX_UBO):
