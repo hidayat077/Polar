@@ -5575,6 +5575,14 @@ VkSampler vka_samp_default(void) {
               vk.vkCreateSampler(V.dev, &ci, NULL, &s); }
     return s;
 }
+VkSampler vka_samp_default_linear(void) {
+    static VkSampler s;
+    if (!s) { VkSamplerCreateInfo ci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
+                                         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0.25f};
+              vk.vkCreateSampler(V.dev, &ci, NULL, &s); }
+    return s;
+}
 
 // DM_VK_GW_UNCHANGED_SKIP Tier 2 for one image (the gw scan and the deferred-opaque drain in
 // vka_tex_prepare share this exact check): adaptive-backoff decide (cur_frame is this prepare's

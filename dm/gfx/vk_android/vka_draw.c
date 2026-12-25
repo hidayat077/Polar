@@ -2830,7 +2830,18 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
             }
             if (r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || r[i].desc == VK_DESCRIPTOR_TYPE_SAMPLER) {
                 s = r[i].sid ? vka_samp_id_rec(r[i].sid) : VK_NULL_HANDLE;
-                if (!s) s = vka_samp_default();
+                if (!s) {
+                    static int def_lin = -1;
+                    if (def_lin < 0) def_lin = VKA_ENV("DM_VK_SAMP_DEFAULT_LINEAR", 0) != 0;
+                    if (def_lin) {
+                        static _Atomic int nl;
+                        if (atomic_fetch_add(&nl, 1) < 8)
+                            VLOG("samp default linear: shader %016llx binding %u tid %d sid %d (DM_VK_SAMP_DEFAULT_LINEAR=1)", (unsigned long long)sh->key, r[i].binding, r[i].tid, r[i].sid);
+                        s = vka_samp_default_linear();
+                    } else {
+                        s = vka_samp_default();
+                    }
+                }
             }
             *ii = (VkDescriptorImageInfo){s, v, lay};
             w->pImageInfo = ii; if (g_prof) { g_ps[4] += cntvct() - ti_; g_ps[5]++; }

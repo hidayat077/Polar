@@ -558,6 +558,7 @@ VkSampler vka_samp_id_rec(int id);
 VkSampler vka_samp_id(int id);                      // sampler ID id; VK_NULL_HANDLE = not registered
 void vka_samp_id_desc(int id, char *b, size_t n);   // sampler ID id described for diagnostics (including slot 0)
 VkSampler vka_samp_default(void);                   // the sampler an unbound sampler slot reads with (nearest, clamp to edge)
+VkSampler vka_samp_default_linear(void);            // opt-in linear fallback for unbound sampler slots (DM_VK_SAMP_DEFAULT_LINEAR)
 uint32_t vka_tex_fb_loop_take(void);                // attachment aspects sampled at an attached level of the open pass since the last call, then cleared
 void vka_tex_fb_loop_or(uint32_t mask);             // restore cached feedback loop aspects for a memoized stage write
 int vka_tex_bc_dirty_any(void);                        // lock-free check: any uncompressed block-storage image has a pending BC alias flush
