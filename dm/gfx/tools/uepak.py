@@ -240,6 +240,7 @@ LEGACY = (4, 5, 8, 9)   # legacy pak versions read (the per-file index); 11 has 
 #   compression method as an index (from 1) into the footer's method names, and version 11's footer: key GUID, encrypted flag, magic 0xcc from the end (0xcd in
 #   version 9, whose names are the footer's last 160 bytes), five 32-byte names after the SHA-1
 LEGACY_METHODS = {1: 'Zlib', 2: 'Gzip', 3: 'LZ5', 4: 'Custom'}   # compression flags of a legacy pak (3: DRAGON QUEST XI S's engine, see the header)
+BUILTIN_METHODS = ('', 'zlib', 'zstd', 'zstandard', 'lz4')   # pak entry methods Pak.read decodes in Python (case-insensitive); others (Oodle, LZ5) need decode=OodleHost
 
 def magic_back(f):
     """(how far from the end the footer's magic is, the pak version): a legacy footer is the last 0x2d bytes (magic 0x2c from the end); version 11's magic is 0xc8 from the end in
@@ -251,6 +252,12 @@ def magic_back(f):
         f.seek(-back, 2); m, ver = struct.unpack('<II', f.read(8))
         if m == PAK_MAGIC: return back, ver
     raise ValueError('no pak footer')
+
+def magic_in_tail(f, span=0x100):
+    """Whether the pak magic lies in the last span bytes: an Unreal pak, even with a footer magic_back / footer do not read (GitHub issue #2134: a version 9 footer at
+    0xcd, before that layout was read, left the pak out with no word, and the split of a game that keeps its shaders there ended with none)"""
+    size = f.seek(0, 2); f.seek(max(0, size - span))
+    return struct.pack('<I', PAK_MAGIC) in f.read()
 
 def pak_version(f):
     return magic_back(f)[1]
@@ -762,6 +769,18 @@ def unreal_paks(romfs, inline=None, mains=()):
         if inline is None or inl == inline: out.append(p)
     return out
 
+def pak_archives_need_decoder(romfs, mains=()):
+    """Whether any .ushaderbytecode entry in an Unreal pak under romfs uses a pak compression method Pak.read cannot decode in Python (such as Oodle)."""
+    keys = Keys(mains)
+    for pak in unreal_paks(romfs, inline=False, mains=mains):
+        p = Pak(pak, keys(pak))
+        with p.f:
+            for path in p.files:
+                if not path.endswith('.ushaderbytecode'): continue
+                e = p.entry(path)
+                if not e.get('deleted') and e['method'].lower() not in BUILTIN_METHODS: return True
+    return False
+
 def job(romfs, main_nso, work, decode=None):
     """The shader code archives of every pak under the RomFS into <work>/archives, and one Oodle job (<work>/oodle.job) of every compressed shader in them; <work>/job.json lists them.
     The shader libraries of IoStore containers (Unreal Engine 5.6, FINAL FANTASY RESONANCE: no archive in the pak) go there already decoded: their container blocks and shader groups are
@@ -786,23 +805,24 @@ def job(romfs, main_nso, work, decode=None):
             listing.append(dict(name=name, pak=os.path.relpath(t.path, romfs), path=f'chunk {t.ids[i].hex()}', shaders=len(archive(b)['shaders']), compressed=0, compression='IoStore, decoded'))
     for pak in unreal_paks(romfs, inline=False, mains=[main_nso]):
         p = Pak(pak, keys(pak))
-        for path in sorted(x for x in p.files if x.endswith('.ushaderbytecode')):
-            b = p.read(path); a = archive(b, f'{pak}: {path}'); name = os.path.basename(path)
-            comp = [i for i, (_, size, raw, _) in enumerate(a['shaders']) if size != raw]
-            # Write the private work file in the final layout as we decode: an LZ4 / zlib attempt that hits an Oodle block is replaced by the original archive below.
-            target = os.path.join(work, 'archives', name)
-            how = 'Oodle' if comp else ''
-            if comp:
-                local = zlib_records if a['version'] == ARCHIVE_V1 else lz4_records
-                try:
-                    with open(target, 'wb') as f: write_decoded_archive(f, b, a, local(b, a))
-                    comp, how = [], 'Zlib' if a['version'] == ARCHIVE_V1 else 'LZ4'   # decoded here: the Oodle job gets none of them
-                except (NotLz4, NotZlib): pass
-            if how not in ('LZ4', 'Zlib'):
-                with open(target, 'wb') as f: f.write(b)
-            for i in comp:
-                off, size, raw, _ = a['shaders'][i]; recs.append((name, i, b[a['code'] + off:a['code'] + off + size], raw))
-            listing.append(dict(name=name, pak=os.path.relpath(pak, romfs), path=path, shaders=len(a['shaders']), compressed=len(comp), compression=how))
+        with p.f:
+            for path in sorted(x for x in p.files if x.endswith('.ushaderbytecode') and not p.entry(x).get('deleted')):
+                b = p.read(path, decode=decode); a = archive(b, f'{pak}: {path}'); name = os.path.basename(path)
+                comp = [i for i, (_, size, raw, _) in enumerate(a['shaders']) if size != raw]
+                # Write the private work file in the final layout as we decode: an LZ4 / zlib attempt that hits an Oodle block is replaced by the original archive below.
+                target = os.path.join(work, 'archives', name)
+                how = 'Oodle' if comp else ''
+                if comp:
+                    local = zlib_records if a['version'] == ARCHIVE_V1 else lz4_records
+                    try:
+                        with open(target, 'wb') as f: write_decoded_archive(f, b, a, local(b, a))
+                        comp, how = [], 'Zlib' if a['version'] == ARCHIVE_V1 else 'LZ4'   # decoded here: the Oodle job gets none of them
+                    except (NotLz4, NotZlib): pass
+                if how not in ('LZ4', 'Zlib'):
+                    with open(target, 'wb') as f: f.write(b)
+                for i in comp:
+                    off, size, raw, _ = a['shaders'][i]; recs.append((name, i, b[a['code'] + off:a['code'] + off + size], raw))
+                listing.append(dict(name=name, pak=os.path.relpath(pak, romfs), path=path, shaders=len(a['shaders']), compressed=len(comp), compression=how))
     with open(os.path.join(work, 'oodle.job'), 'wb') as f:
         f.write(struct.pack('<II', JOB_MAGIC, len(recs)))
         for _, _, c, raw in recs: f.write(struct.pack('<II', len(c), raw)); f.write(c)
