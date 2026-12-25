@@ -408,6 +408,9 @@ tasks.register('apk', Copy) {
 //   lib/arm64-v8a/libdmsh_xlate.so, libSPIRV-Tools-shared.so   the translator and the validator, which vk_android_build.py loads through ctypes in that process
 //   lib/arm64-v8a/libzbicdec.so   the ZBIC decoder (dm/third_party/zstd-zbic), which nso.py loads through ctypes for the segments of system 22.0.0+ modules
 //   lib/arm64-v8a/libcra.so       the unscramble of Camelot's archive (dm/gfx/tools/cra_unscramble.c), which cra.py loads through ctypes in the shader split
+//   lib/arm64-v8a/libdmsh_spv.so  native C99 accelerator for promote_locals() in vk_android_spv.py (dm/gfx/tools/dmsh_spv.c)
+//   lib/arm64-v8a/libueaes.so     native C99 AES-256 ECB and UE pak key search accelerator for uepak.py (dm/gfx/tools/ue_aes.c)
+//   lib/arm64-v8a/libpatchnso.so  native C99 accelerator for x18/scan/spin/data_blocks in patch_nso.py (dm/tools/patchnso_accel.c)
 //   assets/pack/python.zip   the Python home (lib/python3.14 with lib-dynload, capstone, lz4), unpacked to filesDir by PackNative
 //   assets/pack/tools.zip    the repository's tools the job runs (scripts, dm/tools, dm/games/<game>, dm/gfx/tools without the Mac binaries, and the other sources DMSH_CHAIN
 //                            hashes), likewise
