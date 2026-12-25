@@ -366,6 +366,13 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Found on:** [Hogwarts Legacy](../../dm/games/0100F7E00C70E000/README.md) (1.0.5, SDK 17.5.4): every older-interface stream, dialogue at 24 kHz mono and music/ambience at 48 kHz stereo. Ported from Peanuts Native (`9b7811b` on top of `c2fc9bf`), whose comparison against a hardware decoder on the same line measured the dialogue's 8-16 kHz band 16 dB low before and 2.2 dB high after.
 - **Check:** `make -C dm/host/tests GAME=<id> run` (`t_opus_hw`: plain `opus_*` exported by the sdk stays on the sdk's software decoder; exported by a game module decodes with it, and a failed initialization leaves nothing behind). On a phone run, the `codec: hardware Opus decoder through the game's own libopus (opus_decode exported by main)` line and a `peak` near full scale in the `[codec] Opus` lines.
 
+### Hardware Opus takeovers overflowed a shallow guest stack (Android)
+
+- **Symptom:** (Android) `SIGSEGV`/`SEGV_ACCERR` writing inside `fprintf` while printing `[dm] codec: hardware Opus decoder through %s%s%s` from `popus_on()` in `hle_codec_HwOpusInit`, entering the main menu.
+- **Cause:** the `[codec]` `LOG` lines, the game's own `libopus` decode, and `HwOpusExecute`'s 6 KB packet buffer ran directly on the calling guest thread's stack, which can be only one committed page deep.
+- **Fix:** `dm/host/hle_codec.c` (`f6b91750`) switches the Opus takeovers that reach `popus_on()` / `LOG`, decode with the guest `libopus`, or hold a packet buffer to `HLE_FORCE_BIG`: `HwOpusInit`, `Fini`, `Rate`, `Ch`, `Reset`, `Decode`, `HwOpusMsDecode`, `HwOpusMgrDecInit`, `HwOpusEnqueue`, `HwOpusExecute`, and `HwOpusDequeue`. The two 9-argument inits (`HwOpusMsInit`, `HwOpusMgrInit`) stay plain because a stack switch would lose their stack-borne arguments. `dm/host/tests/t_opus_hw.c` adds the `dm_bigstack_enter` stub (`br x16`).
+- **Found on:** [The Witcher 3: Wild Hunt](../../dm/games/0100E67012924000/README.md) (Standard Edition `v262144` / 4.04b, Realme RMX3371, Adreno 650, Turnip `v27.0.0-R3`): verified on device — main menu crash resolved, and 11 Opus decoders run cleanly in gameplay with 0 failed frames.
+
 ## Timing and catch-up
 
 ### At least one rendered frame between two updates
