@@ -502,6 +502,30 @@ static void safe_fdiv(uint64_t key, uint32_t **w, size_t *nb) {
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("shader %016llx: scalar divides guarded against a zero divisor (DM_VK_SAFE_FDIV)", (unsigned long long)key);
     free(*w); *w = o; *nb = on * sizeof **w;
 }
+// Generic opt-in TCS tessellation level clamp/scale (vka_spv_tess_clamp).
+// DM_VK_TESS_MAX (restart, default 0.0 = off; (0,1) clamped to 1.0f), DM_VK_TESS_SCALE (restart, default 1.0 = off).
+static void tess_clamp(uint64_t key, int stage, uint32_t **w, size_t *nb) {
+    if (stage != DMSH_VK_STAGE_TCS) return;
+    double mx = VKA_ENVF("DM_VK_TESS_MAX", 0.0);
+    float max_level = 0.0f;
+    if (mx > 0.0 && isfinite(mx)) {
+        max_level = (float)mx;
+        if (!(max_level > 0.0f) || !isfinite(max_level)) max_level = 0.0f;
+        else if (max_level < 1.0f) max_level = 1.0f;
+    }
+    double sc = VKA_ENVF("DM_VK_TESS_SCALE", 1.0);
+    float scale = 1.0f;
+    if (sc > 0.0 && isfinite(sc)) {
+        scale = (float)sc;
+        if (!(scale > 0.0f) || !isfinite(scale)) scale = 1.0f;
+    }
+    if (max_level == 0.0f && scale == 1.0f) return;
+    size_t on = 0; int ch = 0; char e[256] = "";
+    uint32_t *o = vka_spv_tess_clamp(*w, *nb / sizeof **w, max_level, scale, &on, &ch, e, sizeof e);
+    if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: TCS tessellation levels not clamped/scaled: %s", (unsigned long long)key, e); } return; }
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("shader %016llx: TCS tessellation levels clamped/scaled (%d store(s), max=%.2f scale=%.2f; DM_VK_TESS_MAX/SCALE)", (unsigned long long)key, ch, max_level, scale);
+    free(*w); *w = o; *nb = on * sizeof **w;
+}
 // GLSL.std.450 Sqrt/Log2 guards: insert NMax(x,guard) before Sqrt/Log2 to prevent NaN generation
 // from degenerate inputs. DM_VK_SAFE_FLOAT bitmask: 1=safe_fminmax (Sqrt/Log2 guards) only,
 // 2=sanitize_outputs only, 3=both (default 0 globally; enabled via game_env where needed).
@@ -590,6 +614,7 @@ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_
     gs_fill(key, e->stage, w, nb);
     safe_rsqrt(key, w, nb);
     safe_fdiv(key, w, nb);
+    tess_clamp(key, e->stage, w, nb);
     safe_fminmax(key, w, nb);
     sanitize_outputs(key, e->stage, w, nb);
     pool_texel_retype(key, w, nb);   // (after sanitize_outputs, so its float OpImageWrite operands are still float when it runs)

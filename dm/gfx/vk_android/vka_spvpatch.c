@@ -4083,3 +4083,332 @@ fail:
 #undef NU_FAIL
 #undef NU_ERR
 }
+
+// Generic opt-in TCS tessellation level clamp/scale (DM_VK_TESS_MAX / DM_VK_TESS_SCALE).
+// Rewrites every OpStore targeting Output BuiltIn TessLevelOuter (11) or TessLevelInner (12) in a TessellationControl (1) module:
+//   pos = OpFOrdGreaterThan(v, 0.0f)   // false for <= 0.0, -0.0, and NaN
+//   nv  = v
+//   if (use_scale) nv = GLSL NMax(OpFMul(nv, scale), 1.0f)
+//   if (use_max)   nv = GLSL NMin(nv, max_level)
+//   out = OpSelect(pos, nv, v)         // strictly preserves <= 0.0 discards and NaN
+// Handles standalone variables (OpDecorate BuiltIn 11|12) and interface-block struct members (OpMemberDecorate BuiltIn 11|12),
+// scalar element stores via OpAccessChain / OpInBoundsAccessChain, and whole-array float[N] stores (1 <= N <= 4).
+uint32_t *vka_spv_tess_clamp(const uint32_t *w, size_t nw, float max_level, float scale,
+                             size_t *out_nw, int *changed, char *err, size_t errn) {
+    enum {
+        OpExtInstImport = 11, OpExtInst = 12, OpMemoryModel = 14, OpEntryPoint = 15,
+        OpTypeBool = 20, OpTypeInt = 21, OpTypeFloat = 22, OpTypeArray = 28,
+        OpTypePointer = 32, OpConstant = 43, OpFunction = 54, OpVariable = 59,
+        OpStore = 62, OpAccessChain = 65, OpInBoundsAccessChain = 66,
+        OpDecorate = 71, OpMemberDecorate = 72,
+        OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCopyObject = 83,
+        OpFMul = 133, OpSelect = 169, OpFOrdGreaterThan = 186,
+        ExecTessControl = 1, SCOutput = 3, DecBuiltIn = 11,
+        BITessLevelOuter = 11, BITessLevelInner = 12,
+        GLSL_NMin = 79, GLSL_NMax = 80,
+        PTR_NONE = 0, PTR_SCALAR = 1, PTR_ARRAY = 2
+    };
+    typedef struct { uint32_t sid, member; } tmember_t;
+    typedef struct { size_t pos; uint32_t arr_type, arr_len; uint8_t is_array; } tsite_t;
+
+    if (changed) *changed = 0;
+    if (out_nw) *out_nw = 0;
+    if (err && errn) err[0] = 0;
+
+    int use_scale = isfinite(scale) && scale > 0.0f && scale != 1.0f;
+    int use_max = isfinite(max_level) && max_level > 0.0f;
+    if (!use_scale && !use_max) return NULL;
+    if (use_max && max_level < 1.0f) max_level = 1.0f;
+
+    if (!w || !out_nw || nw < 5 || w[0] != 0x07230203u || w[3] == 0 || w[3] > 0x3fffffffu) {
+        if (err && errn) snprintf(err, errn, "not SPIR-V");
+        return NULL;
+    }
+
+    uint32_t bound = w[3];
+    uint32_t ftype = 0, bt = 0, glsl_set = 0;
+    uint32_t fzero = 0, fone = 0, fscale = 0, fmax = 0;
+    uint32_t scale_bits = 0, max_bits = 0;
+    memcpy(&scale_bits, &scale, 4);
+    memcpy(&max_bits, &max_level, 4);
+
+    size_t mem_model_idx = nw, first_fn = nw;
+    int is_tcs = 0;
+
+    uint8_t *is_tess_var = calloc(bound, 1);
+    uint8_t *is_tess_struct = calloc(bound, 1);
+    uint8_t *is_i32_ty = calloc(bound, 1);
+    uint8_t *has_iconst = calloc(bound, 1);
+    uint32_t *iconst = calloc(bound, sizeof *iconst);
+    uint32_t *arr_elem = calloc(bound, sizeof *arr_elem);
+    uint32_t *arr_len_id = calloc(bound, sizeof *arr_len_id);
+    uint32_t *ptr_sc = calloc(bound, sizeof *ptr_sc);
+    uint32_t *ptr_ptee = calloc(bound, sizeof *ptr_ptee);
+    uint8_t *var_sc = calloc(bound, 1);
+    uint32_t *var_ty = calloc(bound, sizeof *var_ty);
+    uint8_t *ptr_kind = calloc(bound, 1);
+    uint32_t *ptr_arr_ty = calloc(bound, sizeof *ptr_arr_ty);
+    tmember_t *tmem = NULL; size_t ntmem = 0;
+    tsite_t *sites = NULL; size_t ns = 0;
+    vec_t o = {0};
+
+    if (!is_tess_var || !is_tess_struct || !is_i32_ty || !has_iconst || !iconst ||
+        !arr_elem || !arr_len_id || !ptr_sc || !ptr_ptee || !var_sc || !var_ty ||
+        !ptr_kind || !ptr_arr_ty) {
+        if (err && errn) snprintf(err, errn, "out of memory");
+        goto cleanup;
+    }
+
+    // Pass 1: header scan (ExecutionModel, GLSL.std.450, decorations, types, constants, variables)
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffffu, len = w[i] >> 16;
+        if (!len || len > nw - i) {
+            if (err && errn) snprintf(err, errn, "bad instruction at word %zu", i);
+            goto cleanup;
+        }
+        if (op == OpExtInstImport && len == 6 && !memcmp(w + i + 2, "GLSL.std.450", 13)) {
+            glsl_set = w[i + 1];
+        } else if (op == OpMemoryModel && mem_model_idx == nw) {
+            mem_model_idx = i;
+        } else if (op == OpEntryPoint && len >= 4 && w[i + 1] == ExecTessControl) {
+            is_tcs = 1;
+        } else if (op == OpDecorate && len >= 4 && w[i + 1] < bound &&
+                   w[i + 2] == DecBuiltIn && (w[i + 3] == BITessLevelOuter || w[i + 3] == BITessLevelInner)) {
+            is_tess_var[w[i + 1]] = 1;
+        } else if (op == OpMemberDecorate && len >= 5 && w[i + 1] < bound &&
+                   w[i + 3] == DecBuiltIn && (w[i + 4] == BITessLevelOuter || w[i + 4] == BITessLevelInner)) {
+            tmember_t *p = realloc(tmem, (ntmem + 1) * sizeof *tmem);
+            if (!p) { if (err && errn) snprintf(err, errn, "out of memory"); goto cleanup; }
+            tmem = p;
+            tmem[ntmem].sid = w[i + 1];
+            tmem[ntmem].member = w[i + 2];
+            ntmem++;
+            is_tess_struct[w[i + 1]] = 1;
+        } else if (op == OpTypeBool && len == 2 && w[i + 1] < bound) {
+            bt = w[i + 1];
+        } else if (op == OpTypeFloat && len >= 3 && w[i + 2] == 32 && w[i + 1] < bound) {
+            ftype = w[i + 1];
+        } else if (op == OpTypeInt && len >= 4 && w[i + 2] == 32 && w[i + 1] < bound) {
+            is_i32_ty[w[i + 1]] = 1;
+        } else if (op == OpConstant && len == 4 && w[i + 2] < bound) {
+            if (ftype && w[i + 1] == ftype) {
+                uint32_t bits = w[i + 3];
+                if (bits == 0x00000000u) fzero = w[i + 2];
+                else if (bits == 0x3f800000u) fone = w[i + 2];
+                if (use_scale && bits == scale_bits) fscale = w[i + 2];
+                if (use_max && bits == max_bits) fmax = w[i + 2];
+            } else if (w[i + 1] < bound && is_i32_ty[w[i + 1]]) {
+                has_iconst[w[i + 2]] = 1;
+                iconst[w[i + 2]] = w[i + 3];
+            }
+        } else if (op == OpTypeArray && len == 4 && w[i + 1] < bound) {
+            arr_elem[w[i + 1]] = w[i + 2];
+            arr_len_id[w[i + 1]] = w[i + 3];
+        } else if (op == OpTypePointer && len == 4 && w[i + 1] < bound) {
+            ptr_sc[w[i + 1]] = w[i + 2];
+            ptr_ptee[w[i + 1]] = w[i + 3];
+        } else if (op == OpVariable && len >= 4 && w[i + 2] < bound) {
+            var_ty[w[i + 2]] = w[i + 1];
+            var_sc[w[i + 2]] = (uint8_t)w[i + 3];
+        } else if (op == OpFunction && first_fn == nw) {
+            first_fn = i;
+        }
+        i += len;
+    }
+
+    if (!is_tcs || !ftype || mem_model_idx == nw || first_fn == nw) goto cleanup;
+
+    // Seed Output TessLevel pointers (standalone variables only; struct members resolved via OpAccessChain)
+    int any_target = ntmem > 0;
+    for (uint32_t id = 1; id < bound; id++) {
+        if (is_tess_var[id] && var_sc[id] == SCOutput && var_ty[id] < bound) {
+            uint32_t ptee = ptr_ptee[var_ty[id]];
+            if (ptee < bound && arr_elem[ptee] == ftype) {
+                ptr_kind[id] = PTR_ARRAY;
+                ptr_arr_ty[id] = ptee;
+                any_target = 1;
+            }
+        }
+    }
+    if (!any_target) goto cleanup;
+
+    // Pass 2: track derived pointers and collect OpStore sites targeting TessLevelOuter/Inner
+    for (size_t i = first_fn; i < nw;) {
+        uint32_t op = w[i] & 0xffffu, len = w[i] >> 16;
+        if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4 && w[i + 2] < bound && w[i + 3] < bound) {
+            uint32_t res_ty = w[i + 1], res_id = w[i + 2], base = w[i + 3];
+            if (res_ty < bound && ptr_sc[res_ty] == SCOutput) {
+                uint32_t res_ptee = ptr_ptee[res_ty];
+                if (ptr_kind[base] == PTR_ARRAY) {
+                    if (len == 4) {
+                        ptr_kind[res_id] = PTR_ARRAY;
+                        ptr_arr_ty[res_id] = ptr_arr_ty[base];
+                    } else if (len == 5 && res_ptee == ftype) {
+                        ptr_kind[res_id] = PTR_SCALAR;
+                    }
+                } else if (var_sc[base] == SCOutput && var_ty[base] < bound) {
+                    uint32_t st = ptr_ptee[var_ty[base]];
+                    if (st < bound && is_tess_struct[st] && len >= 5 && w[i + 4] < bound && has_iconst[w[i + 4]]) {
+                        uint32_t mem = iconst[w[i + 4]];
+                        int hit = 0;
+                        for (size_t m = 0; m < ntmem; m++) {
+                            if (tmem[m].sid == st && tmem[m].member == mem) { hit = 1; break; }
+                        }
+                        if (hit) {
+                            if (len == 5 && res_ptee < bound && arr_elem[res_ptee] == ftype) {
+                                ptr_kind[res_id] = PTR_ARRAY;
+                                ptr_arr_ty[res_id] = res_ptee;
+                            } else if (len == 6 && res_ptee == ftype) {
+                                ptr_kind[res_id] = PTR_SCALAR;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (op == OpCopyObject && len == 4 && w[i + 2] < bound && w[i + 3] < bound) {
+            if (ptr_kind[w[i + 3]]) {
+                ptr_kind[w[i + 2]] = ptr_kind[w[i + 3]];
+                ptr_arr_ty[w[i + 2]] = ptr_arr_ty[w[i + 3]];
+            }
+        } else if (op == OpStore && len >= 3 && w[i + 1] < bound && ptr_kind[w[i + 1]]) {
+            uint32_t ptr = w[i + 1];
+            if (ptr_kind[ptr] == PTR_SCALAR) {
+                tsite_t *p = realloc(sites, (ns + 1) * sizeof *sites);
+                if (!p) { if (err && errn) snprintf(err, errn, "out of memory"); goto cleanup; }
+                sites = p;
+                sites[ns++] = (tsite_t){i, 0, 1, 0};
+            } else if (ptr_kind[ptr] == PTR_ARRAY) {
+                uint32_t at = ptr_arr_ty[ptr];
+                if (at < bound && arr_len_id[at] < bound && has_iconst[arr_len_id[at]]) {
+                    uint32_t n = iconst[arr_len_id[at]];
+                    if (n >= 1 && n <= 4) {
+                        tsite_t *p = realloc(sites, (ns + 1) * sizeof *sites);
+                        if (!p) { if (err && errn) snprintf(err, errn, "out of memory"); goto cleanup; }
+                        sites = p;
+                        sites[ns++] = (tsite_t){i, at, n, 1};
+                    }
+                }
+            }
+        }
+        i += len;
+    }
+
+    if (!ns) goto cleanup;
+
+    // Allocate missing header IDs
+    uint32_t nb = bound;
+    uint32_t mk_glsl = !glsl_set ? nb++ : 0;
+    uint32_t mk_bt = !bt ? nb++ : 0;
+    uint32_t mk_zero = !fzero ? nb++ : 0;
+    uint32_t mk_one = (use_scale && !fone) ? nb++ : 0;
+    uint32_t mk_scale = (use_scale && !fscale) ? nb++ : 0;
+    uint32_t mk_max = (use_max && !fmax) ? nb++ : 0;
+    if (!glsl_set) glsl_set = mk_glsl;
+    if (!bt) bt = mk_bt;
+    if (!fzero) fzero = mk_zero;
+    if (use_scale && !fone) fone = mk_one;
+    if (use_scale && !fscale) fscale = mk_scale;
+    if (use_max && !fmax) fmax = mk_max;
+
+    // Pass 3: emit rewritten module
+    if (!put_n(&o, w, 5)) goto oom;
+    size_t si = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t len = w[i] >> 16;
+        if (i == mem_model_idx && mk_glsl) {
+            uint32_t imp[6] = {6u << 16 | OpExtInstImport, mk_glsl, 0, 0, 0, 0};
+            memcpy(imp + 2, "GLSL.std.450", 12);
+            if (!put_n(&o, imp, 6)) goto oom;
+        }
+        if (i == first_fn) {
+            if (mk_bt) { uint32_t x[2] = {2u << 16 | OpTypeBool, mk_bt}; if (!put_n(&o, x, 2)) goto oom; }
+            if (mk_zero) { uint32_t x[4] = {4u << 16 | OpConstant, ftype, mk_zero, 0x00000000u}; if (!put_n(&o, x, 4)) goto oom; }
+            if (mk_one) { uint32_t x[4] = {4u << 16 | OpConstant, ftype, mk_one, 0x3f800000u}; if (!put_n(&o, x, 4)) goto oom; }
+            if (mk_scale) { uint32_t x[4] = {4u << 16 | OpConstant, ftype, mk_scale, scale_bits}; if (!put_n(&o, x, 4)) goto oom; }
+            if (mk_max) { uint32_t x[4] = {4u << 16 | OpConstant, ftype, mk_max, max_bits}; if (!put_n(&o, x, 4)) goto oom; }
+        }
+        if (si < ns && sites[si].pos == i) {
+            tsite_t s = sites[si++];
+            uint32_t ptr = w[i + 1], val = w[i + 2];
+            uint32_t out_val = 0;
+            if (!s.is_array) {
+                uint32_t pos_id = nb++;
+                uint32_t gt[5] = {5u << 16 | OpFOrdGreaterThan, bt, pos_id, val, fzero};
+                if (!put_n(&o, gt, 5)) goto oom;
+                uint32_t nv = val;
+                if (use_scale) {
+                    uint32_t mul_id = nb++, max1_id = nb++;
+                    uint32_t mul[5] = {5u << 16 | OpFMul, ftype, mul_id, nv, fscale};
+                    uint32_t nmx[7] = {7u << 16 | OpExtInst, ftype, max1_id, glsl_set, GLSL_NMax, mul_id, fone};
+                    if (!put_n(&o, mul, 5) || !put_n(&o, nmx, 7)) goto oom;
+                    nv = max1_id;
+                }
+                if (use_max) {
+                    uint32_t min_id = nb++;
+                    uint32_t nmn[7] = {7u << 16 | OpExtInst, ftype, min_id, glsl_set, GLSL_NMin, nv, fmax};
+                    if (!put_n(&o, nmn, 7)) goto oom;
+                    nv = min_id;
+                }
+                out_val = nb++;
+                uint32_t sel[6] = {6u << 16 | OpSelect, ftype, out_val, pos_id, nv, val};
+                if (!put_n(&o, sel, 6)) goto oom;
+            } else {
+                uint32_t elem_out[4] = {0};
+                for (uint32_t k = 0; k < s.arr_len; k++) {
+                    uint32_t ek = nb++;
+                    uint32_t ex[5] = {5u << 16 | OpCompositeExtract, ftype, ek, val, k};
+                    if (!put_n(&o, ex, 5)) goto oom;
+                    uint32_t pos_id = nb++;
+                    uint32_t gt[5] = {5u << 16 | OpFOrdGreaterThan, bt, pos_id, ek, fzero};
+                    if (!put_n(&o, gt, 5)) goto oom;
+                    uint32_t nv = ek;
+                    if (use_scale) {
+                        uint32_t mul_id = nb++, max1_id = nb++;
+                        uint32_t mul[5] = {5u << 16 | OpFMul, ftype, mul_id, nv, fscale};
+                        uint32_t nmx[7] = {7u << 16 | OpExtInst, ftype, max1_id, glsl_set, GLSL_NMax, mul_id, fone};
+                        if (!put_n(&o, mul, 5) || !put_n(&o, nmx, 7)) goto oom;
+                        nv = max1_id;
+                    }
+                    if (use_max) {
+                        uint32_t min_id = nb++;
+                        uint32_t nmn[7] = {7u << 16 | OpExtInst, ftype, min_id, glsl_set, GLSL_NMin, nv, fmax};
+                        if (!put_n(&o, nmn, 7)) goto oom;
+                        nv = min_id;
+                    }
+                    elem_out[k] = nb++;
+                    uint32_t sel[6] = {6u << 16 | OpSelect, ftype, elem_out[k], pos_id, nv, ek};
+                    if (!put_n(&o, sel, 6)) goto oom;
+                }
+                out_val = nb++;
+                uint32_t cc[7];
+                cc[0] = (3u + s.arr_len) << 16 | OpCompositeConstruct;
+                cc[1] = s.arr_type;
+                cc[2] = out_val;
+                for (uint32_t k = 0; k < s.arr_len; k++) cc[3 + k] = elem_out[k];
+                if (!put_n(&o, cc, 3u + s.arr_len)) goto oom;
+            }
+            uint32_t st_hdr = (len << 16) | OpStore;
+            if (!put_n(&o, &st_hdr, 1) || !put_n(&o, &ptr, 1) || !put_n(&o, &out_val, 1)) goto oom;
+            if (len > 3 && !put_n(&o, w + i + 3, len - 3)) goto oom;
+        } else {
+            if (!put_n(&o, w + i, len)) goto oom;
+        }
+        i += len;
+    }
+
+    o.w[3] = nb;
+    *out_nw = o.n;
+    if (changed) *changed = (int)ns;
+    free(is_tess_var); free(is_tess_struct); free(is_i32_ty); free(has_iconst); free(iconst);
+    free(arr_elem); free(arr_len_id); free(ptr_sc); free(ptr_ptee); free(var_sc); free(var_ty);
+    free(ptr_kind); free(ptr_arr_ty); free(tmem); free(sites);
+    return o.w;
+
+oom:
+    if (err && errn) snprintf(err, errn, "out of memory");
+cleanup:
+    free(is_tess_var); free(is_tess_struct); free(is_i32_ty); free(has_iconst); free(iconst);
+    free(arr_elem); free(arr_len_id); free(ptr_sc); free(ptr_ptee); free(var_sc); free(var_ty);
+    free(ptr_kind); free(ptr_arr_ty); free(tmem); free(sites); free(o.w);
+    return NULL;
+}

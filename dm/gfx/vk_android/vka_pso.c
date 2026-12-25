@@ -364,6 +364,28 @@ static uint64_t spv_cache_salt(void) {
         s ^= (uint64_t)(!!VKA_ENV("DM_VK_SNAP_CLAMP", 1)) << 37;   // DM_VK_SNAP_CLAMP mixed in (bit 37: above DM_VK_SANITIZE_MAX's <<5 field, bits 5..36); vka_spv_snap_clamp runs at vkCreateShaderModule time (csm_pfb)
         s ^= (uint64_t)(!!VKA_ENV("DM_VK_POOL_FB_ELECT", 1)) << 38;   // DM_VK_POOL_FB_ELECT mixed in (bit 38, likewise free); vka_tex_pfb_flags reads it when a module is made
         s ^= (uint64_t)(!!VKA_ENV("DM_VK_POOL_TEXEL_RETYPE", 1)) << 39;   // DM_VK_POOL_TEXEL_RETYPE mixed in (bit 39, likewise free); pool_texel_retype reads it when a module is made
+        // DM_VK_TESS_MAX / DM_VK_TESS_SCALE: leave s untouched at defaults (max=0, scale=1) so existing caches stay valid
+        { double mx = VKA_ENVF("DM_VK_TESS_MAX", 0.0); float f = 0.0f;
+          if (mx > 0.0 && isfinite(mx)) {
+              f = (float)mx;
+              if (!(f > 0.0f) || !isfinite(f)) f = 0.0f;
+              else if (f < 1.0f) f = 1.0f;
+          }
+          if (f > 0.0f) {
+              uint32_t bits; memcpy(&bits, &f, 4);
+              uint64_t h = ((uint64_t)bits ^ 0x9e3779b9u) * 0xbf58476d1ce4e5b9ULL;
+              s ^= h ^ (h >> 30);
+          } }
+        { double sc = VKA_ENVF("DM_VK_TESS_SCALE", 1.0); float f = 1.0f;
+          if (sc > 0.0 && isfinite(sc)) {
+              f = (float)sc;
+              if (!(f > 0.0f) || !isfinite(f)) f = 1.0f;
+          }
+          if (f != 1.0f) {
+              uint32_t bits; memcpy(&bits, &f, 4);
+              uint64_t h = ((uint64_t)bits ^ 0x7f4a7c15u) * 0x94d049bb133111ebULL;
+              s ^= h ^ (h >> 27);
+          } }
         g_spv_cache_salt = s;
     }
     return g_spv_cache_salt;
