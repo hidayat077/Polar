@@ -115,6 +115,7 @@ enum {
     OP_DLSS,   // NVN2's DLSS evaluation (p_dlss; hle_nvn.c "NVN2's DLSS")
     OP_DISCARD_COLOR, OP_DISCARD_DS,   // nvnCommandBufferDiscardColor / DiscardDepthStencil (TBDR DONT_CARE hints)
     OP_REPORT_VALUE,                   // nvnCommandBufferReportValue (16-byte NVNcounterData { (uint64_t)value, timestamp })
+    OP_PATCH_SIZE,                     // nvnCommandBufferSetPatchSize (tessellation control points per patch)
     OP_COUNT_
 };
 // Payload (immediately follows op_hdr)
@@ -135,6 +136,7 @@ typedef struct {
 typedef struct { int32_t x, y, w, h; } p_scissor;
 typedef struct { float n, f; } p_depth_range;
 typedef struct { uint32_t on, index; } p_prim_restart;
+typedef struct { int32_t size; } p_patch_size;
 typedef struct { int32_t on; } p_depth_clamp;   // SetDepthClamp: depth outside [near, far] is clamped instead of clipped (Metal's depth clip mode)
 typedef struct { int32_t first, n; uint8_t sw[16][4]; } p_vp_swizzle;   // SetViewportSwizzles: per viewport the source of clip x, y, z, w (NVNviewportSwizzle) XOR the identity (0, 2, 4, 6), so 0 = unchanged
 typedef struct { const prog_t *prog; int32_t stages; } p_bind_program;

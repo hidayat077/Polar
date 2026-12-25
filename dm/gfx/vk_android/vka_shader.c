@@ -1090,14 +1090,14 @@ static void shader_classify_binds(vka_shader *s) {
     if (!s->e || !s->b) return;
     for (unsigned i = 0; i < s->e->bind_count; i++) {
         const dmsh_vk_bind *b = &s->b[i];
-        if (b->kind == DMSH_VK_KIND_TEX_UBO || b->kind == DMSH_VK_KIND_SAMP_UBO ||
+        if (b->kind == DMSH_VK_KIND_TEX_UBO || b->kind == DMSH_VK_KIND_SAMP_UBO || b->kind == DMSH_VK_KIND_SAMP_ID_UBO ||
             b->kind == DMSH_VK_KIND_SBUF_UBO || b->kind == DMSH_VK_KIND_IMG_UBO ||
-            b->skind == DMSH_VK_KIND_SAMP_UBO)
+            b->skind == DMSH_VK_KIND_SAMP_UBO || b->skind == DMSH_VK_KIND_SAMP_ID_UBO)
             s->has_ubo_ind = 1;
-        if ((b->kind == DMSH_VK_KIND_TEX_UBO || b->kind == DMSH_VK_KIND_SAMP_UBO ||
+        if ((b->kind == DMSH_VK_KIND_TEX_UBO || b->kind == DMSH_VK_KIND_SAMP_UBO || b->kind == DMSH_VK_KIND_SAMP_ID_UBO ||
              b->kind == DMSH_VK_KIND_SBUF_UBO || b->kind == DMSH_VK_KIND_IMG_UBO) && b->reg >= 0 && b->reg < 16)
             s->ubo_ind_mask |= (uint16_t)(1u << b->reg);
-        if (b->skind == DMSH_VK_KIND_SAMP_UBO && b->sreg >= 0 && b->sreg < 16)
+        if ((b->skind == DMSH_VK_KIND_SAMP_UBO || b->skind == DMSH_VK_KIND_SAMP_ID_UBO) && b->sreg >= 0 && b->sreg < 16)
             s->ubo_ind_mask |= (uint16_t)(1u << b->sreg);
         if ((b->flags & VKA_BF_TABPOOL) && b->reserved >= 1 && b->reserved <= 16)
             s->tp_ubo_mask |= (uint16_t)(1u << (b->reserved - 1));

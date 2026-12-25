@@ -779,6 +779,7 @@ DM_VK_TBUF_BUDGET_MB	developer	Graphics			text			both
 DM_VK_TBUF_HASH_ADAPT	developer	Graphics			text			both							
 DM_VK_TBUF_HASH_DIRTY	developer	Graphics			text			both							
 DM_VK_TBUF_HASH_MAX_KB	developer	Graphics			text			both							
+DM_VK_TESS	developer	Diagnostics			text		On	both							
 DM_VK_TEST_HANG	developer	Diagnostics			text			both							
 DM_VK_TEXU_ELEM	developer	Diagnostics			text			both							
 DM_VK_TEXU_SWAP	developer	Diagnostics			text			both							

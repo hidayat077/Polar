@@ -321,6 +321,38 @@ static void test_walk(void) {
               "tex_ubo array, empty element stays unbound: %d, %d/%d what %d, %d/%d", na2, r[0].tid, r[0].sid, r[1].what, r[2].tid, r[2].sid);
         memcpy(g_mem + 0xa8, &tw[1], 4);
     }
+    // Handle type 2 (SeparateSamplerId, DMSH_VK_KIND_SAMP_ID_UBO): raw unshifted 12-bit sampler ID in uniform buffer low bits,
+    // shifted << 20 only at combine time (The Witcher 3: texture in c[2], raw sampler ID in c[10] = slot 7 or compute c[7] = slot 4)
+    {
+        dmsh_vk_bind sidb = {.kind = DMSH_VK_KIND_TEX, .desc = 1, .binding = 257, .count = 1, .reg = 128, .skind = DMSH_VK_KIND_SAMP_ID_UBO, .sreg = 7, .soff = 0x4, .dim = 1};
+        dmsh_vk_entry es2 = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};
+        static vka_bstate ws; memcpy(&ws, &s, sizeof ws);
+        ws.tex[1][128] = 771; ws.ubo[1][7] = (vka_range){0x10000, 256}; ws.tex_base = 100; ws.samp_base = 200;
+        uint32_t raw5 = 5, raw_dirty = 0xABCD0005u, raw0 = 0;
+        memcpy(g_mem + 0x4, &raw5, 4);
+        int nw = vka_walk(&ws, 1, &es2, &sidb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 871 && r[0].sid == 205, "samp_id_ubo raw 5: %d tid %d sid %d", nw, r[0].tid, r[0].sid);
+        memcpy(g_mem + 0x4, &raw_dirty, 4);
+        nw = vka_walk(&ws, 1, &es2, &sidb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 871 && r[0].sid == 205, "samp_id_ubo masks to 12 bits: %d sid %d", nw, r[0].sid);
+        memcpy(g_mem + 0x4, &raw0, 4);
+        nw = vka_walk(&ws, 1, &es2, &sidb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 871 && r[0].sid == 0, "samp_id_ubo zero stays 0: %d sid %d", nw, r[0].sid);
+        dmsh_vk_bind solo = {.kind = DMSH_VK_KIND_SAMP_ID_UBO, .desc = 0, .binding = 258, .count = 1, .reg = 7, .off = 0x4};
+        memcpy(g_mem + 0x4, &raw5, 4);
+        nw = vka_walk(&ws, 1, &es2, &solo, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 0 && r[0].sid == 205, "samp_id_ubo standalone: %d what %d sid %d", nw, r[0].what, r[0].sid);
+        // TCS (NVN stage 3) and TES (NVN stage 4) walk with CBUF + TEX + SAMP_ID_UBO
+        ws.ubo[3][0] = (vka_range){0x10000, 256}; ws.ubo[4][7] = (vka_range){0x10000, 256}; ws.tex[4][128] = 42;
+        dmsh_vk_bind tcs_b = {.kind = DMSH_VK_KIND_CBUF, .desc = 6, .binding = 64, .count = 1, .reg = 0};
+        dmsh_vk_entry tcs_e = {.stage = DMSH_VK_STAGE_TCS, .bind_count = 1};
+        nw = vka_walk(&ws, 3, &tcs_e, &tcs_b, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(nw == 1 && r[0].what == VKA_R_BUF && r[0].addr == 0x10000, "tcs stage 3 cbuf walk: %d what %d (%s)", nw, r[0].what, why);
+        dmsh_vk_bind tes_b = {.kind = DMSH_VK_KIND_TEX, .desc = 1, .binding = 130, .count = 1, .reg = 128, .skind = DMSH_VK_KIND_SAMP_ID_UBO, .sreg = 7, .soff = 0x4, .dim = 1};
+        dmsh_vk_entry tes_e = {.stage = DMSH_VK_STAGE_TES, .bind_count = 1};
+        nw = vka_walk(&ws, 4, &tes_e, &tes_b, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 142 && r[0].sid == 205, "tes stage 4 samp_id_ubo walk: %d tid %d sid %d (%s)", nw, r[0].tid, r[0].sid, why);
+    }
     // A storage buffer off the device's alignment is refused (SHADERS.md open problem 2)
     dmsh_vk_bind un = {.kind = DMSH_VK_KIND_SBUF, .desc = 7, .binding = 256, .count = 1, .reg = 4};
     dmsh_vk_entry e1 = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};
@@ -474,6 +506,7 @@ static void test_compat(void) {
     }
     CHECK(!strcmp(list, DMSH_VK_ABI_COMPAT), "DMSH_VK_ABI_COMPAT \"%s\", the table's rows \"%s\"", DMSH_VK_ABI_COMPAT, list);
     CHECK(vka_abi_compat_of("674db0a4ff79") == (int)VKA_ABI_LOG_PAGES, "674db0a4ff79: differences %d", vka_abi_compat_of("674db0a4ff79"));
+    CHECK(vka_abi_compat_of("4e357a381fe5") == 0, "4e357a381fe5: differences %d", vka_abi_compat_of("4e357a381fe5"));
     CHECK(vka_abi_compat_of(DMSH_VK_ABI) == -1 && vka_abi_compat_of("0123456789ab") == -1, "a row that is no older ABI");
 
     // A library of another version with the older ABI is taken by the host's ABI (by_abi 2, its differences), not by another ABI asked, and never as its own version

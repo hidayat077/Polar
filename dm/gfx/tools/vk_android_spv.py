@@ -333,6 +333,44 @@ def gl_depth(m, spec_id):
     return n > 0
 
 
+EM_SPACING_EQUAL, EM_SPACING_FRAC_EVEN, EM_SPACING_FRAC_ODD = 1, 2, 3
+EM_ORDER_CW, EM_ORDER_CCW = 4, 5
+EM_POINT_MODE = 10
+EM_TRIANGLES, EM_QUADS, EM_ISOLINES = 22, 24, 25
+
+
+def tess_mode(m, prim, spacing, cw, point=False):
+    """Rewrite a TES module's OpExecutionMode domain, spacing, winding (inverted for Vulkan's
+    default UPPER_LEFT domain origin to match SpirvGenerator.cs), and optional PointMode.
+    Returns True if the module was modified."""
+    want_prim = {'triangles': EM_TRIANGLES, 'quads': EM_QUADS, 'isolines': EM_ISOLINES}[prim]
+    want_spac = {'equal': EM_SPACING_EQUAL, 'fractional_even': EM_SPACING_FRAC_EVEN, 'fractional_odd': EM_SPACING_FRAC_ODD}[spacing]
+    want_order = EM_ORDER_CCW if cw else EM_ORDER_CW   # UPPER_LEFT flips domain winding relative to GL LOWER_LEFT
+    entry = m.entry_function()
+    changed, has_point, insert_at = False, False, None
+    out = []
+    for x in m.ins:
+        if (x[0] & 0xffff) == OP_EXECUTION_MODE and len(x) == 3 and x[1] == entry:
+            em = x[2]
+            insert_at = len(out) + 1
+            if em in (EM_TRIANGLES, EM_QUADS, EM_ISOLINES):
+                if em != want_prim: x = [x[0], x[1], want_prim]; changed = True
+            elif em in (EM_SPACING_EQUAL, EM_SPACING_FRAC_EVEN, EM_SPACING_FRAC_ODD):
+                if em != want_spac: x = [x[0], x[1], want_spac]; changed = True
+            elif em in (EM_ORDER_CW, EM_ORDER_CCW):
+                if em != want_order: x = [x[0], x[1], want_order]; changed = True
+            elif em == EM_POINT_MODE:
+                if not point: changed = True; continue   # drop PointMode
+                has_point = True
+        out.append(x)
+    if point and not has_point and insert_at is not None:
+        out.insert(insert_at, [(3 << 16) | OP_EXECUTION_MODE, entry, EM_POINT_MODE])
+        changed = True
+    if changed:
+        m.ins = out
+    return changed
+
+
 def value_uses(m):
     """id → [(instruction, operand position)] for the instructions of function bodies whose operands are ids at known positions"""
     u = {}

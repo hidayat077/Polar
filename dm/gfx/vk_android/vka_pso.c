@@ -384,7 +384,7 @@ static void mono_cache_startup(const char *dir, uint64_t lib_hash, int gl_depth)
 static void svar_record(const vka_svar_rec *rec);
 static int vkf_int_class(uint32_t f);
 static uint64_t mem_total_mb(void);
-static void precomp_fill_dyn(VkDynamicState *out_dyn, VkPipelineDynamicStateCreateInfo *out_dy, int part);
+static void precomp_fill_dyn(VkDynamicState *out_dyn, VkPipelineDynamicStateCreateInfo *out_dy, int part, int tess);
 static VkPipelineCache shard_pc_acquire(uint64_t shader_key, int *out_slot) {
     if (out_slot) *out_slot = -1;
     if (!g_gpl_cache_on || !g_shard_store.map_base || !g_shard_store.table || !g_shard_store.shard_count || !shader_key)
@@ -1625,7 +1625,7 @@ static void dyn_of(const pstate *P, int part, VkDynamicState *out, VkPipelineDyn
 static uint64_t mem_avail_mb(void);
 int plat_maps_count(int *max);
 
-static void precomp_fill_dyn(VkDynamicState *out_dyn, VkPipelineDynamicStateCreateInfo *out_dy, int part) {
+static void precomp_fill_dyn(VkDynamicState *out_dyn, VkPipelineDynamicStateCreateInfo *out_dy, int part, int tess) {
     static const VkDynamicState base[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE,
         VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE,
         VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
@@ -1638,6 +1638,7 @@ static void precomp_fill_dyn(VkDynamicState *out_dyn, VkPipelineDynamicStateCrea
     if (V.fb_loop && (dyn_part_mask(VK_DYNAMIC_STATE_ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT;
     if ((eds & VKA_EDS_DEPTH_CLAMP) && (dyn_part_mask(VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT;
     if ((eds & VKA_EDS_POLYGON_MODE) && (dyn_part_mask(VK_DYNAMIC_STATE_POLYGON_MODE_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_POLYGON_MODE_EXT;
+    if (tess && (eds & VKA_EDS_PATCH_CP) && (dyn_part_mask(VK_DYNAMIC_STATE_PATCH_CONTROL_POINTS_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_PATCH_CONTROL_POINTS_EXT;
     if ((eds & VKA_EDS_RAST_SAMPLES) && (dyn_part_mask(VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT;
     if ((eds & VKA_EDS_SAMPLE_MASK) && (dyn_part_mask(VK_DYNAMIC_STATE_SAMPLE_MASK_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_SAMPLE_MASK_EXT;
     if ((eds & VKA_EDS_ALPHA_TO_COV) && (dyn_part_mask(VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT;
@@ -1679,7 +1680,7 @@ static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCa
         vka_layout lay;
         if (!vka_layout_pre_of(sh, &lay)) { (*c_fail)++; goto done; }
         VkDynamicState dl[40]; VkPipelineDynamicStateCreateInfo dy;
-        precomp_fill_dyn(dl, &dy, L_PRE);
+        precomp_fill_dyn(dl, &dy, L_PRE, 0);
         VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
         VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth = 1.0f};
         VkBool32 gl_true = VK_TRUE;
@@ -1720,7 +1721,7 @@ static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCa
         vka_layout lay;
         if (!vka_layout_fs_of(&tmp, &lay)) { (*c_fail)++; goto done; }
         VkDynamicState dl[40]; VkPipelineDynamicStateCreateInfo dy;
-        precomp_fill_dyn(dl, &dy, L_FS);
+        precomp_fill_dyn(dl, &dy, L_FS, 0);
         VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .maxDepthBounds = 1.0f};
         uint32_t pin = (ps.e->flags & DMSH_VK_F_SUBGROUP) ? vka_shader_sg_pin(DMSH_VK_STAGE_FS) : 0;
         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rsg = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, .requiredSubgroupSize = pin};
@@ -2169,7 +2170,7 @@ static void svar_compile_one(const vka_shlib *L, const vka_svar_rec *rec, VkPipe
         vka_layout lay;
         if (!vka_layout_fs_of(&tmp, &lay)) { (*fail_n)++; goto done; }
         VkDynamicState dl[40]; VkPipelineDynamicStateCreateInfo dy;
-        precomp_fill_dyn(dl, &dy, L_FS);
+        precomp_fill_dyn(dl, &dy, L_FS, 0);
         uint32_t afunc = rec->alpha_func;
         VkSpecializationMapEntry ae = {DMSH_VK_SPEC_ALPHA_FUNC, 0, sizeof afunc};
         VkSpecializationInfo aspec = {1, &ae, sizeof afunc, &afunc};
@@ -2206,11 +2207,11 @@ static void svar_compile_one(const vka_shlib *L, const vka_svar_rec *rec, VkPipe
         vka_layout lay;
         if (!vka_layout_pre_of(sh, &lay)) { (*fail_n)++; goto done; }
         VkDynamicState dl[40]; VkPipelineDynamicStateCreateInfo dy;
-        precomp_fill_dyn(dl, &dy, L_PRE);
+        int tess = (st_idx == 3 || st_idx == 4);
+        precomp_fill_dyn(dl, &dy, L_PRE, tess);
         VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
         VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth = 1.0f};
         VkPipelineTessellationStateCreateInfo ts = {VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO, .patchControlPoints = 3};
-        int tess = (st_idx == 3 || st_idx == 4);
         VkBool32 gl_true = VK_TRUE;
         VkSpecializationMapEntry me = {DMSH_VK_SPEC_GL_DEPTH, 0, sizeof gl_true};
         VkSpecializationInfo spec = {1, &me, sizeof gl_true, &gl_true};
@@ -2770,7 +2771,13 @@ static void *opt_main(void *a) {
     }
     return NULL;
 }
+// Under V.gpl_indep, pstate_fill_ex(..., mono=1) clears eds = 0u and bakes patchControlPoints = 3.
+// Keep tessellation pipelines on p_hybrid / GPL so VKA_EDS_PATCH_CP stays dynamic on Boot #1 and Boot #2+.
+static int tess_keep_dyn(vka_shader *const sh[VKA_NSTAGE]) {
+    return V.gpl_indep && (V.eds_mask & VKA_EDS_PATCH_CP) && (sh[3] || sh[4]);
+}
 static void opt_queue(gval *g, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k) {
+    if (tess_keep_dyn(sh)) return;
     static int ok;
     opt_job *j = malloc(sizeof *j); if (!j) return;
     j->next = NULL; j->g = g; memcpy(j->sh, sh, sizeof j->sh); j->lay = *lay; j->k = *k;
@@ -3260,7 +3267,7 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
         vka_layout lay_indep_saved = {0};
         pstate *P = malloc(sizeof *P);
         if (P && gpl_on() && !sh[7]) {   // (the cache-only try needs pipelineCreationCacheControl, which GPL is on with)
-            VkPipelineCache pc_mono_probe = g_gpl_cache_on ? (g_mono_cache_loaded ? g_pc_mono : VK_NULL_HANDLE) : (V.gpl_indep ? g_pc : VK_NULL_HANDLE);
+            VkPipelineCache pc_mono_probe = tess_keep_dyn(sh) ? VK_NULL_HANDLE : g_gpl_cache_on ? (g_mono_cache_loaded ? g_pc_mono : VK_NULL_HANDLE) : (V.gpl_indep ? g_pc : VK_NULL_HANDLE);
             if (pc_mono_probe && V.cache_ctl && pstate_fill_ex(P, sh, lay_mono, k_canon, 1)) {
                 P->ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
                 uint64_t tm0 = now_ns();
@@ -3334,10 +3341,10 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
     VkPipeline p = VK_NULL_HANDLE; int linked = 0, have_indep = 0;
     vka_layout lay_indep_saved = {0};
     pstate *P = malloc(sizeof *P);
-    int pw_gpl = prewarm && V.gpl_indep && !V.gpl_lto && VKA_ENV("DM_VK_PREWARM_GPL", 1);
+    int pw_gpl = prewarm && V.gpl_indep && ((!V.gpl_lto && VKA_ENV("DM_VK_PREWARM_GPL", 1)) || tess_keep_dyn(sh));
     if (P) {
         if ((!prewarm || pw_gpl) && gpl_on() && !sh[7]) {
-            VkPipelineCache pc_mono_probe = g_gpl_cache_on ? (g_mono_cache_loaded ? g_pc_mono : VK_NULL_HANDLE) : (V.gpl_indep ? g_pc : VK_NULL_HANDLE);
+            VkPipelineCache pc_mono_probe = tess_keep_dyn(sh) ? VK_NULL_HANDLE : g_gpl_cache_on ? (g_mono_cache_loaded ? g_pc_mono : VK_NULL_HANDLE) : (V.gpl_indep ? g_pc : VK_NULL_HANDLE);
             if (pc_mono_probe && V.cache_ctl && pstate_fill_ex(P, sh, lay_mono, k_canon, 1)) {
                 P->ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
                 uint64_t tm0 = now_ns();
@@ -3359,7 +3366,7 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
                 vka_layout lay_gpl = *lay_mono;
                 int have_gpl_lay = V.gpl_indep ? vka_layout_of(sh, 0, &lay_gpl) : 1;
                 if (have_gpl_lay && pstate_fill_ex(P, sh, &lay_gpl, &k_rt, 0)) {
-                    if (async || pw_gpl || (V.gpl_indep && !V.gpl_lto)) {
+                    if (async || pw_gpl || (V.gpl_indep && (!V.gpl_lto || tess_keep_dyn(sh)))) {
                         uint64_t t1 = now_ns();
                         p = gpl_link(P, &k_rt, 0);
                         uint64_t d2 = now_ns() - t1;

@@ -14,9 +14,9 @@
 
 // The host ABI the rows were checked against: when DMSH_VK_ABI moves, the table is not used (vka_abi_compat_of) until its rows are checked again against the new
 // headers and this line is raised (the unit test t_android_shlib fails meanwhile)
-#define VKA_ABI_COMPAT_FOR "4e357a381fe5"
+#define VKA_ABI_COMPAT_FOR "abd0416b2496"
 // The rows' ABIs, space-separated, in the table's order: what the launcher reads (build.gradle NX_DMSH_VK_ABI_COMPAT, ShaderLibs.playable)
-#define DMSH_VK_ABI_COMPAT "228b73bd10f6 674db0a4ff79 4fbeb79f5ab7 1bdea87a8878 ddd94eb8d4d3"
+#define DMSH_VK_ABI_COMPAT "228b73bd10f6 674db0a4ff79 4fbeb79f5ab7 1bdea87a8878 ddd94eb8d4d3 4e357a381fe5"
 
 typedef struct { const char *abi; unsigned differs; } vka_abi_compat_row;
 static const vka_abi_compat_row vka_abi_compat[] = {
@@ -32,6 +32,8 @@ static const vka_abi_compat_row vka_abi_compat[] = {
     {"1bdea87a8878", 0},
     // Before pooled storage images (dmsh_abi_vk.h DMSH_VK_KIND_IMG_POOL, the pool set's texel binding): additive, an older library holds no such binding
     {"ddd94eb8d4d3", 0},
+    // Before handle type 2 raw sampler IDs in uniform buffers (dmsh_abi_vk.h DMSH_VK_KIND_SAMP_ID_UBO): additive, an older library holds no such kind
+    {"4e357a381fe5", 0},
 };
 enum { VKA_ABI_COMPAT_N = sizeof vka_abi_compat / sizeof vka_abi_compat[0] };
 

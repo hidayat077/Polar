@@ -2228,7 +2228,7 @@ static int memu_allowed(uint32_t op) {
     case OP_REPORT_COUNTER: case OP_REPORT_VALUE: case OP_RESET_COUNTER: case OP_FENCE_SYNC: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR:
     case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_VBUF1: case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_SAMP:
     case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_BLEND_COLOR: case OP_DEPTH_CLAMP: case OP_TF_BIND: case OP_TF_STATE:
-    case OP_RAST_DISCARD: case OP_VP_SWIZZLE: case OP_PRIM_RESTART: case OP_ALPHA_REF: case OP_PUSH_CONST: return 1;
+    case OP_RAST_DISCARD: case OP_VP_SWIZZLE: case OP_PRIM_RESTART: case OP_ALPHA_REF: case OP_PATCH_SIZE: case OP_PUSH_CONST: return 1;
     default: return 0;
     }
 }
@@ -2507,7 +2507,7 @@ static int tbdr_pass_scan(const uint8_t *p) {
             case OP_BIND_UBO_SMALL: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_SAMP:
             case OP_BIND_IMG: case OP_POLY_OFFSET: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_BLEND_COLOR:
             case OP_DEPTH_CLAMP: case OP_TF_BIND: case OP_TF_STATE: case OP_VP_SWIZZLE: case OP_PRIM_RESTART:
-            case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_COPY_STRIDE: case OP_REPORT_COUNTER: case OP_REPORT_VALUE: case OP_RESET_COUNTER:
+            case OP_ALPHA_REF: case OP_PATCH_SIZE: case OP_PUSH_CONST: case OP_COPY_STRIDE: case OP_REPORT_COUNTER: case OP_REPORT_VALUE: case OP_RESET_COUNTER:
             case OP_FENCE_SYNC: case OP_SIGNAL_EVENT: case OP_BEGIN: case OP_RENDER_COND:
                 break;
             case OP_UPDATE_UB:
@@ -2595,7 +2595,7 @@ static int tbdr_pass_scan(const uint8_t *p) {
                        h.op == OP_BIND_TEX1 || h.op == OP_BIND_SAMP || h.op == OP_BIND_IMG || h.op == OP_POLY_OFFSET ||
                        h.op == OP_SET_TEX_POOL || h.op == OP_SET_SAMP_POOL || h.op == OP_BLEND_COLOR || h.op == OP_DEPTH_CLAMP ||
                        h.op == OP_STENCIL || h.op == OP_TF_BIND || h.op == OP_TF_STATE || h.op == OP_VP_SWIZZLE ||
-                       h.op == OP_PRIM_RESTART || h.op == OP_ALPHA_REF || h.op == OP_PUSH_CONST || h.op == OP_COPY_STRIDE ||
+                       h.op == OP_PRIM_RESTART || h.op == OP_ALPHA_REF || h.op == OP_PATCH_SIZE || h.op == OP_PUSH_CONST || h.op == OP_COPY_STRIDE ||
                        h.op == OP_REPORT_COUNTER || h.op == OP_REPORT_VALUE || h.op == OP_RESET_COUNTER || h.op == OP_FENCE_SYNC || h.op == OP_SIGNAL_EVENT ||
                        h.op == OP_BEGIN || h.op == OP_RAST_DISCARD || h.op == OP_BARRIER || h.op == OP_UPDATE_UB ||
                        h.op == OP_CLEAR_BUF || h.op == OP_COPY_B2B) {

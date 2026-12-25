@@ -412,22 +412,35 @@ MESH_PRIM = collections.defaultdict(set, {p: s for p, s in MESH_PRIM.items() if 
 for _p in [p for p in MESH_PRIM if VS_OF.get(p)]:
     print(f'[RED] pixel shader {_p} is drawn with mesh programs (per-primitive inputs {sorted(MESH_PRIM[_p])}) and with vertex shaders {sorted(VS_OF[_p])[:3]}: its inputs are left per vertex', flush=True)
     del MESH_PRIM[_p]
-KIND_TEX_DYN, KIND_SAMP_DYN, KIND_IMG_POOL = 'tex_dyn', 'samp_dyn', 'img_pool'   # Vulkan-only kinds (dmsh_abi_vk.h): Ryujinx's fallback arrays of 32 buffer textures / samplers (profile key tex_dyn_slots), and the pool-length storage image array for bindless atomics
+KIND_TEX_DYN, KIND_SAMP_DYN, KIND_IMG_POOL, KIND_SAMP_ID_UBO = 'tex_dyn', 'samp_dyn', 'img_pool', 'samp_id_ubo'   # Vulkan-only kinds (dmsh_abi_vk.h): fallback arrays (tex_dyn_slots), pool-length storage images, and type-2 raw sampler IDs in UBOs
 KIND = {abi.KIND_CBUF: 'CBUF', abi.KIND_C1: 'C1', abi.KIND_DRVCB: 'DRVCB', abi.KIND_SUPPORT: 'SUPPORT', abi.KIND_SBUF: 'SBUF', abi.KIND_SBUF_UBO: 'SBUF_UBO', abi.KIND_UBO_PTR: 'UBO_PTR',
         abi.KIND_TEX: 'TEX', abi.KIND_TBUF: 'TBUF', abi.KIND_IMG: 'IMG', abi.KIND_SAMP: 'SAMP', abi.KIND_SAMP_TEX: 'SAMP_TEX', abi.KIND_SAMP_ID: 'SAMP_ID', abi.KIND_TEX_UBO: 'TEX_UBO',
         abi.KIND_SAMP_UBO: 'SAMP_UBO', abi.KIND_TEX_C2A: 'TEX_C2A', abi.KIND_SAMP_C2A: 'SAMP_C2A', abi.KIND_TEX_POOL: 'TEX_POOL', abi.KIND_SAMP_POOL: 'SAMP_POOL',
         abi.KIND_GMEM_MAP: 'GMEM_MAP', abi.KIND_GMEM_LOG: 'GMEM_LOG', abi.KIND_SHARED_SPILL: 'SHARED_SPILL', abi.KIND_IMG_UBO: 'IMG_UBO', abi.KIND_UNKNOWN: 'UNKNOWN',
-        KIND_TEX_DYN: 'TEX_DYN', KIND_SAMP_DYN: 'SAMP_DYN', KIND_IMG_POOL: 'IMG_POOL'}
+        KIND_TEX_DYN: 'TEX_DYN', KIND_SAMP_DYN: 'SAMP_DYN', KIND_IMG_POOL: 'IMG_POOL', KIND_SAMP_ID_UBO: 'SAMP_ID_UBO'}
 KIND_NUM = {k: VK['KIND_' + v] for k, v in KIND.items()}
 SLOT_KINDS = {abi.KIND_CBUF, abi.KIND_SAMP, abi.KIND_SAMP_TEX, abi.KIND_TEX, abi.KIND_IMG, abi.KIND_TBUF, abi.KIND_SBUF, abi.KIND_UBO_PTR, abi.KIND_SBUF_UBO, abi.KIND_TEX_UBO, abi.KIND_SAMP_UBO, abi.KIND_SAMP_ID,
-              abi.KIND_IMG_UBO}
+              abi.KIND_IMG_UBO, KIND_SAMP_ID_UBO}
 POOL_SUFFIX = '_cb0_40000000'   # a handle traced to no slot indexes the pools by its IDs (Program.cs QueryTextureArrayLengthFromPool; dmsh_build.py pool_arrays)
+
+
+def sep_sampler_id_ubo(name):
+    """A type-2 handle (SeparateSamplerId) whose raw unshifted 12-bit sampler ID sits in a game uniform buffer c[3..16]
+    (The Witcher 3: texture in c[2], raw sampler ID in c[10] = slot 7 or compute c[7] = slot 4). → (uniform slot, byte offset) or None"""
+    m = re.match(r'[a-z]+_t\w*?_cb(\d+)_([0-9A-F]+)', name)
+    if not m: return None
+    slots, h = int(m.group(1)), int(m.group(2), 16)
+    sb = (slots >> 16) - 1 if slots >> 16 else (slots & 0xffff)
+    if not (h >> 28 == 2 and 3 <= sb <= 16): return None
+    return sb - 3, ((h >> 14) & 0x3fff) * 4
 
 
 def sampler_half(name):
     """The sampler of a texture name, as dmsh_build.py reflect gives the MSL <name>Smplr member: (kind, reg, off)"""
     ut = NS['decode_ubo_tex'](name)
     if ut: return (abi.KIND_SAMP_ID, ut[1][1], 0) if ut[1][0] == 'id' else (abi.KIND_SAMP_UBO, ut[1][0], ut[1][1])
+    sid_ubo = sep_sampler_id_ubo(name)
+    if sid_ubo: return KIND_SAMP_ID_UBO, sid_ubo[0], sid_ubo[1]
     d = NS['decode_tex'](name)
     if not d: return abi.KIND_UNKNOWN, None, 0
     t, s, ty = d
@@ -492,6 +505,8 @@ def classify(stage, r, res, m):
     elif texlike and desc != spv.VK_UNIFORM_TEXEL and ubo_tex_c2_sampler(nm):   # texture in a game uniform buffer, sampler in c2 (its sampler half: sampler_half, KIND_SAMP)
         (treg, toff), s = ubo_tex_c2_sampler(nm)
         e.update(kind=abi.KIND_SAMP, reg=s) if desc == spv.VK_SAMPLER else e.update(kind=abi.KIND_TEX_UBO, reg=treg, off=toff)
+    elif texlike and desc == spv.VK_SAMPLER and (sid_ubo := sep_sampler_id_ubo(nm)):
+        e.update(kind=KIND_SAMP_ID_UBO, reg=sid_ubo[0], off=sid_ubo[1])
     elif texlike:
         d = NS['decode_tex'](nm)
         if not d: e['kind'] = abi.KIND_UNKNOWN
@@ -627,7 +642,31 @@ def translate(jobs_list, w, tag):
 PS_INPUTS = {}   # pixel shader key → the input locations it reads (for its vertex shaders' padding)
 
 
-def finish(key, w, job, c1):
+GL_TESS_PRIM = {0x0004: 'triangles', 0x0007: 'quads', 0x8E7A: 'isolines'}
+GL_TESS_SPACING = {0x0202: 'equal', 0x8E7B: 'fractional_odd', 0x8E7C: 'fractional_even'}
+GL_TESS_ORDER = {0x0900: True, 0x0901: False}   # True = GL_CW, False = GL_CCW
+
+
+def tess_mode_of(stage, rec):
+    """Generic NVN1 GLSLC domain-shader tessellation mode from control +0x738..+0x744.
+    Returns {'prim': str, 'spacing': str, 'cw': bool, 'point': bool} or None."""
+    if stage != 'ds': return None
+    ci = rec.find(bytes.fromhex('34127698'))
+    if ci < 0 or dmsh_ampere.is_nvn2(rec[ci:]): return None
+    ctl = rec[ci:]
+    if len(ctl) < 0x748: return None
+    prim_v, spac_v, pt_v, ord_v = struct.unpack_from('<4I', ctl, 0x738)
+    if prim_v == 0 and spac_v == 0 and ord_v == 0: return None
+    prim = GL_TESS_PRIM.get(prim_v)
+    spacing = GL_TESS_SPACING.get(spac_v)
+    cw = GL_TESS_ORDER.get(ord_v)
+    if prim is None or spacing is None or cw is None:
+        print(f'[RED] unknown GLSLC tess mode: prim={prim_v:#x} spacing={spac_v:#x} point={pt_v:#x} order={ord_v:#x}', flush=True)
+        return None
+    return {'prim': prim, 'spacing': spacing, 'cw': cw, 'point': pt_v != 0}
+
+
+def finish(key, w, job, c1, tess_mode=None):
     stage = job['stage']; sp = os.path.join(w, key + '.spv')
     res = json.load(open(os.path.join(w, key + '.res.json')))
     m = spv.Module(open(sp, 'rb').read())
@@ -671,6 +710,8 @@ def finish(key, w, job, c1):
     if stage == 'ms':   # the translator adds the constant itself (job gl_depth_spec: a mesh program may not read its outputs back)
         gl = any(d.get(spv.DEC_SPEC_ID) == [VK['SPEC_GL_DEPTH']] for d in m.decos.values())
     alpha = stage == 'ps' and spv.alpha_test(m, VK['SPEC_ALPHA_FUNC'])
+    if stage == 'ds' and tess_mode:
+        spv.tess_mode(m, tess_mode['prim'], tess_mode['spacing'], tess_mode['cw'], tess_mode['point'])
     mods = [(VK['MOD_BASE'], m.data())]
     uint_mask, iout = 0, None
     if stage == 'ps':   # the variants of the same module (dmsh_abi_vk.h DMSH_VK_MOD_*)
@@ -700,7 +741,7 @@ def finish(key, w, job, c1):
             if not sp: e['kind'] = abi.KIND_UNKNOWN; continue   # (the replay then refuses the shader)
             e['bytes'] = sp['bytes']; shared = sp['workgroup']
     refl = {'key': key, 'stage': stage, 'source': f'{name}#{k}', 'pc_paired': pc_of[key], 'c1': c1.hex(), 'local': job.get('local') or [1, 1, 1], 'shared': shared,
-            'notes': res['notes'], 'vs_pad': pad, 'mesh': res.get('mesh'), 'ps_prim': prim, 'caps_dropped': dropped, 'caps_added': added, 'precise': n_precise, 'hmma_lds': hmma, 'drv_reads': drv_reads(binds, m), 'tf': job.get('tf'), **fa,
+            'notes': res['notes'], 'vs_pad': pad, 'mesh': res.get('mesh'), 'ps_prim': prim, 'caps_dropped': dropped, 'caps_added': added, 'precise': n_precise, 'hmma_lds': hmma, 'drv_reads': drv_reads(binds, m), 'tf': job.get('tf'), **({'tess_mode': tess_mode} if tess_mode else {}), **fa,
             'bindings': [{kk: v for kk, v in e.items() if kk not in ('id', 'tbind', 'index')} for e in binds]}
     loose = os.environ.get('DMSH_VK_LOOSE') == '1'
     return 'ok', '', (refl, [(variant, len(data), *pack_module(data), data if loose else None) for variant, data in mods])   # compressed here, in parallel
@@ -997,9 +1038,9 @@ def close_packs():
     packs.clear()
 
 
-def fin(key, bd, job, c1, xerr):
+def fin(key, bd, job, c1, xerr, tess_mode=None):
     if key in xerr or not os.path.exists(os.path.join(bd, key + '.spv')): return key, 'translation failed', xerr.get(key, 'no spv'), None
-    try: return (key,) + finish(key, bd, job, c1)
+    try: return (key,) + finish(key, bd, job, c1, tess_mode)
     except (ValueError, KeyError, IndexError, StopIteration) as e: return key, 'reflection failed', f'{type(e).__name__}: {e}'[:160], None
 
 
@@ -1008,10 +1049,12 @@ def stopped(): return False   # (a worker's says whether the parent wants it to 
 
 def run_batch(batch, count=True):
     """Translate a batch of shaders in one translator call, finish each (fin) and write its result file (count: they are in the progress's total)"""
-    bd = tempfile.mkdtemp(prefix='b_', dir=w); jobs, c1s = {}, {}
+    bd = tempfile.mkdtemp(prefix='b_', dir=w); jobs, c1s, tmodes = {}, {}, {}
     for key in batch:
         name, k = loc[key]
-        jobs[key], c1s[key] = NS['job_for'](key, name, _rec(name, k), bd)
+        rec = _rec(name, k)
+        jobs[key], c1s[key] = NS['job_for'](key, name, rec, bd)
+        tmodes[key] = tess_mode_of(STAGE_OF[key], rec)
         jobs[key].update(ANSWERS)
         if STAGE_OF[key] == 'ms': jobs[key]['gl_depth_spec'] = VK['SPEC_GL_DEPTH']
     r = translate([jobs[k] for k in batch], bd, batch[0])
@@ -1025,7 +1068,7 @@ def run_batch(batch, count=True):
     tmps = []
     for key in batch:
         if stopped(): break   # a worker told to stop (Pool.close): the shaders left have no result, a rerun translates them
-        res = fin(key, bd, jobs[key], c1s[key], xerr)
+        res = fin(key, bd, jobs[key], c1s[key], xerr, tmodes[key])
         if res[1] == 'translation failed' and key not in xerr: continue   # neither a module nor the translator's reason: not a result (a rerun translates it again)
         tmps.append((write_result(key, *res[1:], PS_INPUTS.get(key) if STAGE_OF[key] != 'vs' else None, sync=False), key))
     sync_results(tmps)

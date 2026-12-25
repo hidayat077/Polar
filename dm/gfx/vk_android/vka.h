@@ -724,6 +724,7 @@ typedef struct {
     p_poly_offset po; float vp[16][4]; float dr[2]; int has_vp, depth_clamp; uint8_t vp_sw[16][4];
     uint8_t vp_origin[16];             // per viewport: the recording device's window origin, 1 + NVNwindowOriginMode (p_viewports.origin), 0 = the device origin now
     float blend_color[4], alpha_ref;
+    uint32_t patch_cp;
     p_prim_restart restart; int rast_discard, tf_on;
     p_tf_bind tf[4]; uint64_t tf_off[4];   // the capture buffers bound and the bytes captured into each since the capture began (kept by the replay: the draws' record counts are known)
     int inited;

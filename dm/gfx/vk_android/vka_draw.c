@@ -553,7 +553,7 @@ void vka_dstate_reset(vka_dstate *d) {   // NVN's defaults (nvn_mtl.m state_rese
     d->color = (color_st){0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS}; d->chmask.mask = 0xffffffffu;
     d->poly = (poly_st){NVN_FACE_NONE, NVN_FRONT_FACE_CCW, NVN_POLYGON_MODE_FILL, 0};
     d->ds = (ds_st){0, 1, NVN_DEPTH_FUNC_LESS, 0, NVN_STENCIL_FUNC_ALWAYS, NVN_STENCIL_FUNC_ALWAYS, 1, 1, 1, 1, 1, 1};
-    d->st_vmask[0] = d->st_vmask[1] = d->st_wmask[0] = d->st_wmask[1] = 0xff; d->dr[1] = 1; d->b.samples = 1;
+    d->st_vmask[0] = d->st_vmask[1] = d->st_wmask[0] = d->st_wmask[1] = 0xff; d->dr[1] = 1; d->b.samples = 1; d->patch_cp = 3;
     d->s_vfmt = vka_stamp(); d->s_vbuf = vka_stamp(); d->s_push = vka_stamp();
     for (int st = 0; st < VKA_NSTAGE; st++) { d->s_ubo[st] = vka_stamp(); d->s_ssbo[st] = vka_stamp(); d->s_tex[st] = vka_stamp(); }
 }
@@ -622,6 +622,7 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a) {
     case OP_VP_SWIZZLE: { const p_vp_swizzle *b = a; if (b->first >= 0 && b->first + b->n <= 16) memcpy(d->vp_sw[b->first], b->sw, 4 * (size_t)b->n); break; }
     case OP_BLEND_COLOR: memcpy(d->blend_color, ((const p_blend_color *)a)->rgba, 16); break;
     case OP_ALPHA_REF: d->alpha_ref = ((const p_alpha_ref *)a)->ref; break;
+    case OP_PATCH_SIZE: { int32_t n = ((const p_patch_size *)a)->size; d->patch_cp = n > 0 ? (uint32_t)n : 3u; break; }
     case OP_PUSH_CONST: { const p_push_const *b = a; if ((uint32_t)b->offset + b->size <= DMSH_PUSH_SIZE && memcmp(d->b.push[b->compute ? 1 : 0] + b->offset, b->data, b->size)) { memcpy(d->b.push[b->compute ? 1 : 0] + b->offset, b->data, b->size); d->s_push = vka_stamp(); } break; }
     case OP_TF_BIND: { const p_tf_bind *b = a; if (b->index >= 0 && b->index < 4) d->tf[b->index] = *b; break; }
     case OP_TF_STATE: { const p_tf_state *b = a; d->tf_on = b->what == 0 || b->what == 3; if (b->what == 0) memset(d->tf_off, 0, sizeof d->tf_off); break; }   // (the control buffer's saved counters are not kept: open, vka_draw.c g_tf_cap)
@@ -4824,7 +4825,22 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     else if (!mesh) {
         topo = topology(prim, &expand);
         if (expand < 0) SKIP("primitive type %d not on Vulkan: the draw is skipped", prim);
-        if (topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST) SKIP("tessellation patches are not on Vulkan yet (no patch size is recorded): the draw is skipped");
+        if (topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST) {
+            if (!VKA_ENV("DM_VK_TESS", 1)) {
+                static int once;
+                if (!once) { once = 1; VLOG("tessellation patch draws skipped (DM_VK_TESS=0)"); }
+                g_skipped++; return;
+            }
+            if (!V.tess) SKIP("tessellation patches are not supported on this device: the draw is skipped");
+            if (!(sh[3] && sh[4])) SKIP("tessellation patch draw missing stage (TCS %d TES %d): the draw is skipped", sh[3] != NULL, sh[4] != NULL);
+            uint32_t max_cp = V.props.limits.maxTessellationPatchSize ? V.props.limits.maxTessellationPatchSize : 32u;
+            uint32_t cp = d->patch_cp ? d->patch_cp : 3u;
+            if (cp < 1 || cp > max_cp) SKIP("tessellation patch size %u out of range [1, %u]: the draw is skipped", cp, max_cp);
+            if (!(V.eds_mask & VKA_EDS_PATCH_CP) && cp != 3u)
+                SKIP("tessellation patch size %u needs dynamic patchControlPoints (VKA_EDS_PATCH_CP unavailable): the draw is skipped", cp);
+        } else if (sh[3] || sh[4]) {
+            SKIP("non-patch draw (primitive type %d) with tessellation stage bound (TCS %d TES %d): the draw is skipped", prim, sh[3] != NULL, sh[4] != NULL);
+        }
     }
     uint64_t ind = memu_e ? 0 : dw ? dw->ind : di->ind;
     // A geometry shader that writes memory makes those writes in the run that claims its primitive (vka_spv_gs_claim): a zeroed word per primitive at VKA_GS_CLAIM_BINDING.
@@ -5204,7 +5220,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (vka_classic_rp()) eds &= ~(uint32_t)(VKA_EDS_RAST_SAMPLES | VKA_EDS_SAMPLE_MASK);
         if (eds & VKA_EDS_DEPTH_CLAMP) DY_SET1(VKA_DYN_DCLAMP, dclamp, k.depth_clamp ? 1u : 0u, vk.vkCmdSetDepthClampEnableEXT(g_cb, DY.dclamp));
         if (eds & VKA_EDS_POLYGON_MODE) DY_SET1(VKA_DYN_PMODE, pmode, (uint32_t)k.poly_mode, vk.vkCmdSetPolygonModeEXT(g_cb, (VkPolygonMode)DY.pmode));
-        if (!mesh && (sh[3] || sh[4]) && (eds & VKA_EDS_PATCH_CP)) DY_SET1(VKA_DYN_PATCH_CP, patch_cp, 3u, vk.vkCmdSetPatchControlPointsEXT(g_cb, DY.patch_cp));
+        if (!mesh && (sh[3] || sh[4]) && (eds & VKA_EDS_PATCH_CP)) DY_SET1(VKA_DYN_PATCH_CP, patch_cp, d->patch_cp ? d->patch_cp : 3u, vk.vkCmdSetPatchControlPointsEXT(g_cb, DY.patch_cp));
         if (eds & VKA_EDS_RAST_SAMPLES) DY_SET1(VKA_DYN_RSAMP, rsamp, (uint32_t)(k.samples ? k.samples : 1), vk.vkCmdSetRasterizationSamplesEXT(g_cb, (VkSampleCountFlagBits)DY.rsamp));
         if (eds & VKA_EDS_SAMPLE_MASK) {
             uint32_t sc = k.samples ? k.samples : 1u, sm = 0xFFFFFFFFu;

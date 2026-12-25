@@ -20,10 +20,13 @@ def functions(path, *names):
 
 NS = {'re': re, 'os': os, 'abi': abi, 'TEX_BASE': abi.C2_TEX, 'IMG_BASE': abi.C2_IMG, 'IMG_SLOTS': abi.C2_IMG_SLOTS, 'SEPTEX_BASE': abi.C2_SEPTEX,
       'SEPTEX_SLOT0': abi.SEPTEX_SLOT0, 'SAMP_BASE': abi.C2_SAMP}
-exec(compile(ast.Module(body=functions(TOOLS / 'dmsh_build.py', 'decode_tex', 'decode_ubo_tex'), type_ignores=[]), 'dmsh_build.py', 'exec'), NS)
+exec(compile(ast.Module(body=functions(TOOLS / 'dmsh_build.py', 'decode_tex', 'const_sampler', 'decode_ubo_tex'), type_ignores=[]), 'dmsh_build.py', 'exec'), NS)
 NS['NS'] = NS   # vk_android_build.py reaches the borrowed decoders through NS[...]
-exec(compile(ast.Module(body=functions(TOOLS / 'vk_android_build.py', 'ubo_tex_c2_sampler'), type_ignores=[]), 'vk_android_build.py', 'exec'), NS)
+NS['KIND_SAMP_ID_UBO'] = 'samp_id_ubo'
+exec(compile(ast.Module(body=functions(TOOLS / 'vk_android_build.py', 'ubo_tex_c2_sampler', 'sep_sampler_id_ubo', 'sampler_half'), type_ignores=[]), 'vk_android_build.py', 'exec'), NS)
 f = NS['ubo_tex_c2_sampler']
+g = NS['sep_sampler_id_ubo']
+sh = NS['sampler_half']
 
 
 class UboTexC2Sampler(unittest.TestCase):
@@ -41,6 +44,26 @@ class UboTexC2Sampler(unittest.TestCase):
         self.assertIsNone(f('fp_t_cb196610_1017815A'))      # both in c2: decode_tex
         self.assertIsNone(f('fp_t_cb65538_3041005C'))       # type 3 (constant sampler)
         self.assertIsNone(NS['decode_ubo_tex']('fp_t2d_cb196615_10568000'))   # why the branch exists
+
+
+class SepSamplerIdUbo(unittest.TestCase):
+    def test_witcher3_handles(self):   # handle type 2: raw unshifted 12-bit sampler ID in c[10] (slot 7) or compute c[7] (slot 4)
+        self.assertEqual(g('fp_t_cb720898_2000005A'), (7, 0x0))
+        self.assertEqual(sh('fp_t_cb720898_2000005A'), ('samp_id_ubo', 7, 0x0))
+        self.assertEqual(g('fp_t_cb720898_2000405C'), (7, 0x4))
+        self.assertEqual(sh('fp_t_cb720898_2000405C'), ('samp_id_ubo', 7, 0x4))
+        self.assertEqual(g('cp_t_cb524290_2002807C'), (4, 0x28))
+        self.assertEqual(sh('cp_t_cb524290_2002807C'), ('samp_id_ubo', 4, 0x28))
+
+    def test_non_matching(self):
+        self.assertIsNone(g('fp_t_cb7_2A'))                 # type 0 in UBO
+        self.assertIsNone(g('fp_t_cb262151_1000C02A'))      # type 1, sampler in c[3]
+        self.assertIsNone(g('fp_t_cb65538_3041005C'))       # type 3 (constant sampler)
+        self.assertIsNone(g('fp_t_cb196610_2017815A'))      # type 2 with sb == 2 (c[2])
+        self.assertIsNone(g('fp_t_tcb_5C'))                 # c[2] combined
+        self.assertEqual(sh('fp_t_cb262151_1000C02A'), (abi.KIND_SAMP_UBO, 0, 0xC))
+        self.assertEqual(sh('fp_t_cb65538_3041005C'), (abi.KIND_SAMP_ID, 0x104, 0))
+        self.assertEqual(sh('fp_t_tcb_5C'), (abi.KIND_SAMP_TEX, 129, 0))
 
 
 if __name__ == '__main__':
