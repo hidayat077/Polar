@@ -686,7 +686,7 @@ static inline int vka_precompile_target_workers(int max_workers, double elapsed_
     (void)elapsed_s;
     if (abort_early) *abort_early = 0;
     if (max_workers < 1) max_workers = 1;
-    if (max_workers > 4) max_workers = 4;
+    if (max_workers > 8) max_workers = 8;
     int target = max_workers;
     if (avail_mb > 0) {
         if (avail_mb < 600) {
