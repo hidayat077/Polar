@@ -1239,29 +1239,33 @@ kinds = {}
 # Spin wait candidates (see "Spin waits" below): backward direct branches (b, b.cond, cbz / cbnz, tbz / tbnz) at most SPIN_WIN bytes back, by target
 SPIN_WIN, SPIN_TOPS = 512, {0x16, 0x17, 0x54, 0x34, 0x35, 0xB4, 0xB5, 0x36, 0x37, 0xB6, 0xB7}
 spin_cand = {}
+_UNPACK_U32 = struct.Struct('<I').unpack_from
 progress('scan')
 SCAN_WORDS = sum(e - s for s, e in CODE_RANGES) // 4 or 1
-for n_scan, o in enumerate(o for s, e in CODE_RANGES for o in range(s, e, 4)):
-    if not n_scan & 0xFFFFF: progress('scan', n_scan, SCAN_WORDS)
-    w = struct.unpack_from('<I', IMG, o)[0]
-    if w >> 24 in SPIN_TOPS:
-        t = w >> 24
-        if t in (0x16, 0x17): d = ((w & 0x3FFFFFF) - (1 << 26)) * 4
-        elif t & 0x7E == 0x36: d = (((w >> 5) & 0x3FFF) - (1 << 14)) * 4 if w & 0x40000 else 4
-        elif t == 0x54: d = (((w >> 5) & 0x7FFFF) - (1 << 19)) * 4 if w & 0x800000 and not w & 0x10 else 4
-        else: d = (((w >> 5) & 0x7FFFF) - (1 << 19)) * 4 if w & 0x800000 else 4
-        if -SPIN_WIN <= d <= 0: spin_cand.setdefault(o + d, []).append(o)
-    if w & 0xFFE0001F == 0xD4000001: kinds[o] = ('svc', (w >> 5) & 0xFFFF); continue
-    if w & 0xFFFFFFE0 == 0xD53BD040: kinds[o] = ('tpidr_r', None); continue
-    if w & 0xFFFFFFE0 == 0xD51BD040: kinds[o] = ('tpidr_w', None); continue
-    if w & 0xFFFFFFE0 == 0xD53BD060: kinds[o] = ('tpidrro_r', None); continue
-    if w & 0xFFFFFFE0 == 0xD53BE020: kinds[o] = ('cntpct', w & 31); continue
-    if w & 0xFFFFFFE0 == 0xD53BE040: kinds[o] = ('cntvct', w & 31); continue
-    # mrs xN, ctr_el0 (cache type): the Apple kernel does not expose it to user mode (SIGILL); SDK 16's nn::os::FlushDataCache reads it for the cache line size
-    if w & 0xFFFFFFE0 == 0xD53B0020: kinds[o] = ('ctr', w & 31); continue
-    # sub sp, sp, xN (extended register, LSL #0): sp may end up misaligned, which Horizon allows and Apple's kernel does not (site_sp_align); with x18 it is an x18 site (site_sp)
-    if w & 0xFFE0FFFF == 0xCB2063FF and (w >> 16) & 31 != 18: kinds[o] = ('sp_align', (w >> 16) & 31); continue
-    if o in x18: kinds[o] = ('x18', None)
+n_scan = 0
+for _s, _e in CODE_RANGES:
+    for o in range(_s, _e, 4):
+        if not n_scan & 0xFFFFF: progress('scan', n_scan, SCAN_WORDS)
+        n_scan += 1
+        w = _UNPACK_U32(IMG, o)[0]
+        if w >> 24 in SPIN_TOPS:
+            t = w >> 24
+            if t in (0x16, 0x17): d = ((w & 0x3FFFFFF) - (1 << 26)) * 4
+            elif t & 0x7E == 0x36: d = (((w >> 5) & 0x3FFF) - (1 << 14)) * 4 if w & 0x40000 else 4
+            elif t == 0x54: d = (((w >> 5) & 0x7FFFF) - (1 << 19)) * 4 if w & 0x800000 and not w & 0x10 else 4
+            else: d = (((w >> 5) & 0x7FFFF) - (1 << 19)) * 4 if w & 0x800000 else 4
+            if -SPIN_WIN <= d <= 0: spin_cand.setdefault(o + d, []).append(o)
+        if w & 0xFFE0001F == 0xD4000001: kinds[o] = ('svc', (w >> 5) & 0xFFFF); continue
+        if w & 0xFFFFFFE0 == 0xD53BD040: kinds[o] = ('tpidr_r', None); continue
+        if w & 0xFFFFFFE0 == 0xD51BD040: kinds[o] = ('tpidr_w', None); continue
+        if w & 0xFFFFFFE0 == 0xD53BD060: kinds[o] = ('tpidrro_r', None); continue
+        if w & 0xFFFFFFE0 == 0xD53BE020: kinds[o] = ('cntpct', w & 31); continue
+        if w & 0xFFFFFFE0 == 0xD53BE040: kinds[o] = ('cntvct', w & 31); continue
+        # mrs xN, ctr_el0 (cache type): the Apple kernel does not expose it to user mode (SIGILL); SDK 16's nn::os::FlushDataCache reads it for the cache line size
+        if w & 0xFFFFFFE0 == 0xD53B0020: kinds[o] = ('ctr', w & 31); continue
+        # sub sp, sp, xN (extended register, LSL #0): sp may end up misaligned, which Horizon allows and Apple's kernel does not (site_sp_align); with x18 it is an x18 site (site_sp)
+        if w & 0xFFE0FFFF == 0xCB2063FF and (w >> 16) & 31 != 18: kinds[o] = ('sp_align', (w >> 16) & 31); continue
+        if o in x18: kinds[o] = ('x18', None)
 
 # Take the instruction table per function, find the windows and jump tables
 import bisect
@@ -1936,16 +1940,26 @@ SPIN_LSE = ('ldadd', 'ldclr', 'ldeor', 'ldset', 'ldsmax', 'ldsmin', 'ldumax', 'l
 SPIN_BAD = {'bl', 'blr', 'br', 'ret', 'eret', 'svc', 'hvc', 'smc', 'brk', 'hlt', 'udf', 'mrs', 'msr', 'sys', 'sysl', 'wfe', 'wfi', 'sev', 'sevl', 'clrex', 'dc', 'ic', 'at',
             'tlbi', 'drps', 'dcps1', 'dcps2', 'dcps3', 'blraa', 'blrab', 'blraaz', 'blrabz', 'braa', 'brab', 'braaz', 'brabz', 'retaa', 'retab', 'eretaa', 'eretab'}
 spin_dec = {}
+spin_rw_cache = {}
 def spin_ins(a):
-    if a not in spin_dec: spin_dec[a] = next(md.disasm(bytes(IMG[a:a + 4]), a), None)
-    return spin_dec[a]
+    ins = spin_dec.get(a)
+    if ins is None and a not in spin_dec:
+        ins = next(md.disasm(bytes(IMG[a:a + 4]), a), None)
+        spin_dec[a] = ins
+    return ins
+_SPIN_NORM = {'fp': 'x29', 'lr': 'x30', 'wsp': 'sp', 'sp': 'sp', 'wzr': None, 'xzr': None, 'nzcv': 'nzcv'}
+for _i in range(31):
+    _SPIN_NORM[f'w{_i}'] = _SPIN_NORM[f'x{_i}'] = f'x{_i}'
+for _i in range(32):
+    for _p in ('b', 'h', 's', 'd', 'q', 'v'): _SPIN_NORM[f'{_p}{_i}'] = f'v{_i}'
 def spin_norm(n):
-    n = {'fp': 'x29', 'lr': 'x30', 'wsp': 'sp'}.get(n, n)
-    if n in ('wzr', 'xzr'): return None
+    if n in _SPIN_NORM: return _SPIN_NORM[n]
     m = re.fullmatch(r'[wx](\d+)', n)
-    if m: return 'x' + m.group(1)
+    if m: _SPIN_NORM[n] = r = 'x' + m.group(1); return r
     m = re.fullmatch(r'[bhsdqv](\d+)', n)
-    return 'v' + m.group(1) if m else n
+    r = 'v' + m.group(1) if m else n
+    _SPIN_NORM[n] = r
+    return r
 def spin_rw(ins):
     """(registers read, registers written), w / x and the vector views merged. Capstone's own lists are not enough: it lists a compare's first operand as written and the flags
     as read by cbz / tbz, and leaves out the destination of adds (sdk+0x31033c in Paper Mario: The Thousand-Year Door, adds w9,w9,#8; b.ne: a counted loop). So every register
@@ -1983,6 +1997,7 @@ def spin_rmw(a):
     if r(l[1], 1) != r(l[0], 0) or r(l[2], 1) != r(l[1], 0) or r(l[3], 0) != r(l[2], 0) or l[3].operands[1].imm != a: return None
     k = l[1].operands[2].imm * (1 if l[1].mnemonic == 'add' else -1)
     return spin_norm(l[0].reg_name(base.base)), k, {spin_norm(r(l[0], 0)), spin_norm(r(l[1], 0)), spin_norm(r(l[2], 0))} - {None}, l
+_SPIN_LOCK_M0 = ('ldxr', 'ldaxr', 'stlr', 'ldr', 'ldrb', 'ldrh')
 def spin_lock(a):
     """An exclusive spin lock sequence or a test loop entered at a → (kind, xN, its instructions, how many of them come before a, how many from a on, registers read, registers written)
     'acq'  ld(a)xr wA,[xN]; cbz wA,+16; clrex; b <the load>; st(l)xr wS,wK,[xN]; cbnz wS,<the load>    test-and-set, retried until the store succeeds (wK not zero)
@@ -1991,12 +2006,25 @@ def spin_lock(a):
            ld(a)xr wA,[xN]; cmp wA,#k; b.ne <the load>; st(l)xr wS,wzr,[xN]; cbnz wS,<the load>           the same without clrex
     'tst'  ldr|ldrb|ldrh wA,[xN{,#imm}]; cmp wA,#k; b.eq|b.ne <the load>                                 a test loop that only another thread ends
     The forms without clrex retry the exclusive load at once: the next exclusive load replaces the reservation the failed test left"""
-    l = [spin_ins(a + 4 * i) for i in range(6)]
-    if l[0] is None: return None
+    l0 = spin_ins(a)
+    if l0 is None: return None
+    m0 = l0.mnemonic
+    if m0 not in _SPIN_LOCK_M0: return None
     r = lambda x, i: x.reg_name(x.operands[i].reg)
     plain = lambda x, i: x.operands[i].type == ARM64_OP_MEM and not x.operands[i].mem.index and not x.operands[i].mem.disp
-    m0 = l[0].mnemonic
-    if m0 in ('ldxr', 'ldaxr') and None not in l and r(l[0], 0).startswith('w') and plain(l[0], 1):
+    if m0 == 'stlr':
+        if len(l0.operands) == 2 and r(l0, 0) in ('wzr', 'xzr') and plain(l0, 1):
+            bn = spin_norm(l0.reg_name(l0.operands[1].mem.base)); return ('rel', bn, [l0], 0, 1, {bn}, set())
+        return None
+    if m0 in ('ldr', 'ldrb', 'ldrh'):
+        if len(l0.operands) != 2 or not r(l0, 0).startswith('w') or l0.operands[1].type != ARM64_OP_MEM or l0.operands[1].mem.index or l0.writeback: return None
+        l1 = spin_ins(a + 4); l2 = spin_ins(a + 8)
+        if (l1 is not None and l2 is not None and l1.mnemonic == 'cmp' and r(l1, 0) == r(l0, 0) and l1.operands[1].type == ARM64_OP_IMM
+                and l2.mnemonic in ('b.eq', 'b.ne') and l2.operands[0].imm == a):
+            bn = spin_norm(l0.reg_name(l0.operands[1].mem.base)); return ('tst', bn, [l0, l1, l2], 0, 3, {bn}, {spin_norm(r(l0, 0)), 'nzcv'})
+        return None
+    l = [l0, spin_ins(a + 4), spin_ins(a + 8), spin_ins(a + 12), spin_ins(a + 16), spin_ins(a + 20)]
+    if None not in l and r(l[0], 0).startswith('w') and plain(l[0], 1):
         base = l[0].operands[1].mem.base; bn = spin_norm(l[0].reg_name(base))
         if (l[1].mnemonic == 'cbnz' and r(l[1], 0) == r(l[0], 0) and l[1].operands[1].imm == a
                 and l[2].mnemonic in ('stxr', 'stlxr') and plain(l[2], 2) and l[2].operands[2].mem.base == base and r(l[2], 1) not in ('wzr', 'xzr')
@@ -2015,12 +2043,6 @@ def spin_lock(a):
                 and l[2].mnemonic == 'b.ne' and l[2].operands[0].imm == a - 4 and l[3].mnemonic in ('stxr', 'stlxr') and r(l[3], 1) == 'wzr'
                 and plain(l[3], 2) and l[3].operands[2].mem.base == base and l[4].mnemonic == 'cbnz' and r(l[4], 0) == r(l[3], 0) and l[4].operands[1].imm == a):
             return ('rel', bn, [p] + l[:5], 1, 5, {bn}, {spin_norm(r(l[0], 0)), spin_norm(r(l[3], 0)), 'nzcv'})
-    if m0 == 'stlr' and len(l[0].operands) == 2 and r(l[0], 0) in ('wzr', 'xzr') and plain(l[0], 1):
-        bn = spin_norm(l[0].reg_name(l[0].operands[1].mem.base)); return ('rel', bn, l[:1], 0, 1, {bn}, set())
-    if (m0 in ('ldr', 'ldrb', 'ldrh') and None not in l[:3] and len(l[0].operands) == 2 and r(l[0], 0).startswith('w') and l[0].operands[1].type == ARM64_OP_MEM
-            and not l[0].operands[1].mem.index and not l[0].writeback and l[1].mnemonic == 'cmp' and r(l[1], 0) == r(l[0], 0) and l[1].operands[1].type == ARM64_OP_IMM
-            and l[2].mnemonic in ('b.eq', 'b.ne') and l[2].operands[0].imm == a):
-        bn = spin_norm(l[0].reg_name(l[0].operands[1].mem.base)); return ('tst', bn, l[:3], 0, 3, {bn}, {spin_norm(r(l[0], 0)), 'nzcv'})
     return None
 def spin_store(ins):
     """str / strb / strh / stur / sturb / sturh of a w register or zr to [xN{,#imm}] (no writeback, no register offset) → (value register or None for zr, base register), or None"""
@@ -2048,10 +2070,11 @@ SPIN_STOP = ((0xFC000000, 0x94000000), (0xFE000000, 0xD6000000), (0xFF000000, 0x
 def spin_quick(T, hi):
     """a back-edge to T can be reached from T without passing a word of SPIN_STOP (only such heads get the full check, which decodes)"""
     seen, todo = set(), [T]
+    unpack_u32 = _UNPACK_U32
     while todo:
         a = todo.pop()
         if a in seen or not T <= a <= hi: continue
-        seen.add(a); w = struct.unpack_from('<I', IMG, a)[0]; t = w >> 24
+        seen.add(a); w = unpack_u32(IMG, a)[0]; t = w >> 24
         if 0x14 <= t <= 0x17: succ = (a + (((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) * 4,)
         elif t == 0x54 or t & 0x7E == 0x34: succ = (a + ((((w >> 5) & 0x7FFFF) ^ 0x40000) - 0x40000) * 4, a + 4)
         elif t & 0x7E == 0x36: succ = (a + ((((w >> 5) & 0x3FFF) ^ 0x2000) - 0x2000) * 4, a + 4)
@@ -2078,6 +2101,7 @@ def spin_region(T, bes):
     # The decode cache serves one head's searches (up to ten over the same code). Kept for every head it held a detailed capstone instruction
     # for every word any search reached, gigabytes on a large main (Mario Kart World), and on a phone capstone ran out of memory (CS_ERR_MEM)
     spin_dec.clear()
+    spin_rw_cache.clear()
     lk = spin_lock(T)
     for head in (True, False) if lk and lk[0] in ('acq', 'rel') else (True,):
         ban = set()
@@ -2097,23 +2121,26 @@ def spin_region1(T, bes, ban, stores, head):
         a = todo.pop()
         if a in nodes or a in bad: continue
         if a in ban: bad.add(a); continue
-        rmw = spin_rmw(a) if a + 12 <= hi and struct.unpack_from('<I', IMG, a)[0] & 0x3FE00000 == 0x08400000 else None   # ldxr / ldaxr
+        rmw = spin_rmw(a) if a + 12 <= hi and _UNPACK_U32(IMG, a)[0] & 0x3FE00000 == 0x08400000 else None   # ldxr / ldaxr
         lk = None if rmw else spin_lock(a)
         if lk and a == T and (lk[0] == 'tst' or not head): lk = None   # the region's own test loop, or a lock sequence taken as plain instructions (spin_region)
         if rmw:
             n = {'kind': 'rmw', 'base': rmw[0], 'k': rmw[1], 'ins': rmw[3], 'uses': {rmw[0]}, 'defs': rmw[2], 'succ': [a + 16]}
         elif lk:
             n = {'kind': lk[0], 'base': lk[1], 'k': {'acq': 1, 'rel': -1, 'tst': 0}[lk[0]], 'ins': lk[2], 'pre': lk[3], 'uses': lk[5], 'defs': lk[6], 'succ': [a + 4 * lk[4]]}
-        elif stores and spin_store(spin_ins(a)):
-            x = spin_ins(a); st = spin_store(x); n = {'kind': 'stc', 'st': st, 'ins': [x], 'uses': {st[1]} | ({st[0]} - {None}), 'defs': set(), 'succ': [a + 4]}
         else:
-            x = spin_ins(a); k = spin_kind(x)
-            if k is None: bad.add(a); continue
-            if k == 'br':
-                t = x.operands[-1].imm
-                succ = [t] if x.mnemonic == 'b' else [t, a + 4]
-            else: succ = [a + 4]
-            n = {'kind': k, 'ins': [x], 'succ': succ}
+            x = spin_ins(a)
+            st = spin_store(x) if stores else None
+            if st:
+                n = {'kind': 'stc', 'st': st, 'ins': [x], 'uses': {st[1]} | ({st[0]} - {None}), 'defs': set(), 'succ': [a + 4]}
+            else:
+                k = spin_kind(x)
+                if k is None: bad.add(a); continue
+                if k == 'br':
+                    t = x.operands[-1].imm
+                    succ = [t] if x.mnemonic == 'b' else [t, a + 4]
+                else: succ = [a + 4]
+                n = {'kind': k, 'ins': [x], 'succ': succ}
         pre = n.get('pre', 0)
         if any(a + 4 * (i - pre) in spin_touched for i in range(len(n['ins']))): bad.add(a); continue
         nodes[a] = n
@@ -2124,15 +2151,25 @@ def spin_region1(T, bes, ban, stores, head):
             elif T < s <= hi: todo.append(s)
     if not back or inner & set(nodes) or any(s in inner for n in nodes.values() for s in n['succ']): return None
     def prune(ends):
-        keep, more = set(ends), True
-        while more:
-            more = False
-            for a, n in nodes.items():
-                if a not in keep and any(s in keep and s != T for s in n['succ']): keep.add(a); more = True
+        rpreds = {}
+        for a, n in nodes.items():
+            for s in n['succ']:
+                if s != T and s in nodes: rpreds.setdefault(s, []).append(a)
+        keep, st = set(ends), list(ends)
+        while st:
+            cur = st.pop()
+            for p in rpreds.get(cur, ()):
+                if p not in keep: keep.add(p); st.append(p)
         return keep
     R = prune(back)
     for a in R:
-        if 'uses' not in nodes[a]: nodes[a]['uses'], nodes[a]['defs'] = spin_rw(nodes[a]['ins'][0])
+        n = nodes[a]
+        if 'uses' not in n:
+            rw = spin_rw_cache.get(a)
+            if rw is None:
+                rw = spin_rw(n['ins'][0])
+                spin_rw_cache[a] = rw
+            n['uses'], n['defs'] = rw
     # every path from T to a back-edge: no inner cycle, and the exclusive adds on each address (a register between two writes to it) sum to 0
     bad_back, cnt = set(), [0, 0]
     def walk(a, onpath, ver, delta):

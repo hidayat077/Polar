@@ -3040,6 +3040,40 @@ def oodle(comp, n):
     if s is None: oodle_red(comp, n)
     return s
 
+def oodle_file_job(job_path):
+    """Run an entire DMOJ oodle.job -> oodle.job.out directly inside the Android OodleService process (zero per-shader socket round-trips, multi-threaded C).
+    Returns True on success, False if unavailable or failed (caller may fall back to per-record oodle())."""
+    global _OODLE, _ASK
+    sock_name = os.environ.get('DM_OODLE_ANDROID_SOCKET')
+    if not sock_name: return False
+    if _OODLE is None:
+        import socket, time
+        s = None
+        for _ in range(200):
+            try:
+                c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                c.connect('\0' + sock_name)
+                s = c
+                break
+            except OSError:
+                time.sleep(0.05)
+        if s is None:
+            red(f'cannot connect to Android Oodle service socket {sock_name} (see the work folder\'s logs/oodle.log)')
+        err = _HostLog(os.environ.get('DM_OODLE_ANDROID_LOG', ''))
+        _OODLE = (_SockPipe(s), err)
+    p, err = _OODLE
+    _ASK = (p, err)
+    pb = str(job_path).encode('utf-8')
+    if not pb or len(pb) >= 1024: return False
+    try:
+        p.stdin.write(struct.pack('<QQ', 0x4a4f4d444a4f4d44, len(pb)))
+        p.stdin.write(pb)
+        p.stdin.flush()
+        ok = struct.unpack('<Q', p.stdout.read(8))[0]
+        return ok == 1
+    except (OSError, struct.error):
+        return False
+
 def oodle_supposed(comp, n):
     """A stream a blind scan only supposes (uepak.shader_map_entries): None when the decoder refuses it, or main has no decoder to refuse it (hle_oodle.c lzd_find: OCTOPATH TRAVELER's Unreal 4.18 links no
     Oodle). A host that is gone for any other reason is red, as it says nothing about the stream"""

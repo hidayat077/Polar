@@ -74,17 +74,25 @@ def decode(romfs, main_nso, out, worker=None, decoder=None):
         print('ue: ' + '; '.join(f'{x["name"]} {x["shaders"]:,} shaders' + (f' ({x["compression"]})' if x.get('compression') else '') for x in listing)
               + (f'; decoding {n:,} with the ooz worker' if n else ''), flush=True)
         if n:
-            dec = dec or host()
-            with open(os.path.join(work, 'oodle.job'), 'rb') as f, open(os.path.join(work, 'oodle.job.out.partial'), 'wb') as o:
-                magic, count = struct.unpack('<II', f.read(8))
-                if magic != uepak.JOB_MAGIC or count != n: raise ValueError('the Oodle job file does not match its listing')
-                o.write(struct.pack('<II', uepak.OUT_MAGIC, n))
-                for k in range(n):
-                    size, raw = struct.unpack('<II', f.read(8))
-                    d = dec(f.read(size), raw)
-                    o.write(struct.pack('<I', len(d))); o.write(d)
-                    if k % 2000 == 0: print(f'ue: decoded {k:,} of {n:,}', flush=True)
-            os.replace(os.path.join(work, 'oodle.job.out.partial'), os.path.join(work, 'oodle.job.out'))
+            job_file = os.path.join(work, 'oodle.job')
+            batch_ok = False
+            if worker is None and decoder is not None:
+                _job_fn = getattr(decoder, 'decode_job', None) or getattr(sys.modules.get('__main__'), 'oodle_file_job', None)
+                if _job_fn is not None and _job_fn(job_file):
+                    batch_ok = True
+                    print(f'ue: decoded all {n:,} shaders via batched file job', flush=True)
+            if not batch_ok:
+                dec = dec or host()
+                with open(job_file, 'rb') as f, open(os.path.join(work, 'oodle.job.out.partial'), 'wb') as o:
+                    magic, count = struct.unpack('<II', f.read(8))
+                    if magic != uepak.JOB_MAGIC or count != n: raise ValueError('the Oodle job file does not match its listing')
+                    o.write(struct.pack('<II', uepak.OUT_MAGIC, n))
+                    for k in range(n):
+                        size, raw = struct.unpack('<II', f.read(8))
+                        d = dec(f.read(size), raw)
+                        o.write(struct.pack('<I', len(d))); o.write(d)
+                        if k % 2000 == 0: print(f'ue: decoded {k:,} of {n:,}', flush=True)
+                os.replace(os.path.join(work, 'oodle.job.out.partial'), os.path.join(work, 'oodle.job.out'))
     finally:
         if dec: dec.close()
     uepak.finish(work, part)
