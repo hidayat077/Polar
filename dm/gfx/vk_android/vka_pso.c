@@ -1898,6 +1898,7 @@ typedef struct {
     _Atomic uint64_t open_ns, base_vk_ns, retype_vk_ns, destroy_ns, pc_cache_ns, shard_io_ns;
     _Atomic uint32_t base_pipes, retype_pipes, sync_n;
     _Atomic uint64_t worker_sum, worker_samples;
+    _Atomic int thermal_throttled;
 } precomp_ctx;
 
 typedef struct {
@@ -1939,8 +1940,15 @@ static void *precomp_worker(void *arg_) {
             int tgt = vka_precompile_target_workers(ctx->max_workers, elapsed_s, av, maps, mx, &abort_early);
             int th_st = vka_perf_thermal_status();
             float th_hr = vka_perf_thermal_headroom();
-            // Step down to 2 workers only on real sustained heat (skip false-positive thermal=3 with headroom < 1.05 or unavailable).
-            int hot = th_st >= 4 || (th_st >= 3 && th_hr >= 1.05f);
+            // Hysteresis thermal guard: step down to 2 workers at thermal>=4 or (thermal>=3 && headroom>=1.15);
+            // recover only when thermal<3 or headroom<=1.02 so steady 1.05-1.06 readings don't ping-pong.
+            int hot = atomic_load_explicit(&ctx->thermal_throttled, memory_order_relaxed);
+            if (!hot) {
+                if (th_st >= 4 || (th_st >= 3 && th_hr >= 1.15f)) hot = 1;
+            } else {
+                if (th_st < 3 || (th_st == 3 && th_hr >= 0.0f && th_hr <= 1.02f)) hot = 0;
+            }
+            atomic_store_explicit(&ctx->thermal_throttled, hot, memory_order_relaxed);
             if (!abort_early && hot && tgt > 2) tgt = 2;
             if (abort_early) {
                 VLOG("boot precompile: stopping early for memory/maps safety (MemAvailable %llu MiB, maps %d / %d)", (unsigned long long)av, maps, mx);
@@ -2161,6 +2169,7 @@ static void vka_boot_precompile_run(const vka_shlib *L, int rw_fd, vka_gpl_shard
     atomic_init(&ctx.destroy_ns, 0); atomic_init(&ctx.pc_cache_ns, 0); atomic_init(&ctx.shard_io_ns, 0);
     atomic_init(&ctx.base_pipes, 0); atomic_init(&ctx.retype_pipes, 0); atomic_init(&ctx.sync_n, 0);
     atomic_init(&ctx.worker_sum, (uint64_t)max_w); atomic_init(&ctx.worker_samples, 1);
+    atomic_init(&ctx.thermal_throttled, 0);
 
     pthread_t th[PRECOMP_MAX_WORKERS];
     precomp_arg args[PRECOMP_MAX_WORKERS];
@@ -2864,7 +2873,8 @@ static uint64_t g_opt_waiting;
 static _Atomic uint32_t g_pw_done; static int g_pw_threads;   // prewarm threads started / finished (defined here for opt_main; used by pw_main below)
 static void *opt_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-psopt"); vka_fp_host("vk-psopt");
-    pso_pin_bg(1);
+    // Pin to little cores only so background GPL->monolithic compiles never steal mid cores from vk-replay/vk-enc during scene transitions.
+    pso_pin_bg(0);
     // Under the game's threads, as the prewarm and asynchronous threads: nothing waits for an optimized pipeline (its linked one draws meanwhile). Before 2026-11-10 it kept
     // the priority of the thread that queued its first job: nice 10 when that was an asynchronous thread, but the replay thread's -8 without DM_VK_PSO_ASYNC (the default),
     // so every optimized compile (60-130 ms each on Turnip) competed with the recording and the game's threads for a core
