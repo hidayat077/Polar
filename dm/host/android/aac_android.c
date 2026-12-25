@@ -60,7 +60,10 @@ static void drain(maac *m, int64_t wait_us) {
             AMediaFormat *f = AMediaCodec_getOutputFormat(m->c); int32_t v;
             if (AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &v) && v > 0 && v <= RS_MAXCH) m->och = v;
             if (AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_PCM_ENCODING, &v)) m->enc = v == 4 ? 4 : 2;
-            if (AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_SAMPLE_RATE, &v) && v != m->rate && !m->red++) LOG("[RED] movie: the AAC decoder outputs %d Hz for a %d Hz track (SBR); played as it comes", v, m->rate);
+            if (AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_SAMPLE_RATE, &v) && v > 0 && v != m->rate) {
+                LOG("[movie] AAC: decoder output sample rate %d Hz (core %d Hz, SBR)", v, m->rate);
+                m->rate = v;
+            }
             if (m->och != m->ch) LOG("[movie] AAC: the decoder outputs %d channels for a %d-channel track: mapped", m->och, m->ch);
             AMediaFormat_delete(f); continue;
         }

@@ -103,9 +103,16 @@ target_include_directories(dav1d PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/dav1d_confi
 target_compile_options(dav1d PRIVATE -O2 -w -fvisibility=hidden)
 target_compile_definitions(dav1d PRIVATE _GNU_SOURCE)
 
+# libopus 1.5.2 decoder subset (dm/third_party/opus): single-stream and multi-stream hwopus decoders isolated from guest modules (dm/host/hle_codec.c)
+file(GLOB_RECURSE OPUS_C CONFIGURE_DEPENDS ${TP}/opus/*.c)
+add_library(opus STATIC ${OPUS_C})
+target_include_directories(opus PRIVATE ${TP}/opus ${TP}/opus/include ${TP}/opus/celt ${TP}/opus/silk ${TP}/opus/src)
+target_compile_definitions(opus PRIVATE OPUS_BUILD USE_ALLOCA HAVE_LRINTF HAVE_LRINT OPUS_ARM_MAY_HAVE_NEON_INTR OPUS_ARM_PRESUME_NEON_INTR OPUS_ARM_PRESUME_AARCH64_NEON_INTR)
+target_compile_options(opus PRIVATE -O2 -w -fvisibility=hidden)
+
 # Shared compile/link configuration for a libnxhost target
 function(_nxhost_configure tgt incdir)
-  target_include_directories(${tgt} PRIVATE ${incdir} ${GEN} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/dav1d/include ${TP}/stb_vorbis ${HOST} ${NX_COOP_VENDOR_DIR})
+  target_include_directories(${tgt} PRIVATE ${incdir} ${GEN} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/dav1d/include ${TP}/opus/include ${TP}/stb_vorbis ${HOST} ${NX_COOP_VENDOR_DIR})
   # DM_NUP_ZSTD: compressed files of a NUP container are decompressed with zstddec (dm/host/nup_image.h)
   target_compile_definitions(${tgt} PRIVATE _GNU_SOURCE DM_NUP_ZSTD NX_COOP_VENDOR=${NX_COOP_VENDOR} $<$<BOOL:${NX_LSFG}>:NX_LSFG>)
   # Hidden visibility: the assembly reaches C symbols with adrp, which a shared library allows only for symbols it binds itself.
@@ -114,7 +121,7 @@ function(_nxhost_configure tgt incdir)
   target_compile_options(${tgt} PRIVATE -O2 -g -Wall -Wno-unused-function -Wno-format -fvisibility=hidden $<$<COMPILE_LANGUAGE:C>:-moutline-atomics -flto=thin>)
   target_link_options(${tgt} PRIVATE -flto=thin -Wl,--lto-O2 -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--error-limit=0 -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
   set_target_properties(${tgt} PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
-  target_link_libraries(${tgt} PRIVATE vpx dav1d zstddec aaudio mediandk android log m dl z)   # libvulkan.so is opened at run time (vka_dev.c)
+  target_link_libraries(${tgt} PRIVATE vpx dav1d opus zstddec aaudio mediandk android log m dl z)   # libvulkan.so is opened at run time (vka_dev.c)
 endfunction()
 
 # The ARM32 bridges header (hle_arm32.c's generated AAPCS-VFP marshallers), generated from the HLE_FORCE/NVN declarations as dm/host/Makefile makes it
