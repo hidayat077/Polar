@@ -1355,7 +1355,7 @@ void vka_pso_builds_log(void) {
     if (!n) VLOG("  being made now: no pipeline");
 }
 static int record_compile_outcome(const VkPipelineCreationFeedback *fb_all, const VkPipelineCreationFeedback *fb_st, uint32_t nst,
-                                  int has_cache, uint64_t dur_ns, const char *what, uint64_t vs, uint64_t fs);
+                                  int has_cache, uint64_t dur_ns, uint64_t shard_acq_ns, const char *what, uint64_t vs, uint64_t fs);
 // The whole pipeline (optimized), with creation feedback (core in 1.3) for the line of a slow one: whether the pipeline cache had it and each stage's share. how: NULL = on the
 // frame path (counted as the frame's), else where it was made (" in the background", " (prewarm)")
 static VkPipeline full_pipeline(pstate *P, vka_shader *const sh[VKA_NSTAGE], const char *how) {
@@ -1372,7 +1372,7 @@ static VkPipeline full_pipeline(pstate *P, vka_shader *const sh[VKA_NSTAGE], con
     build_end(bslot);
     P->ci.pNext = fbi.pNext;
     uint64_t dns = now_ns() - t0; double ms_ = dns / 1e6;
-    if (!how && !r && p) record_compile_outcome(&fb_all, fb_st, P->ns, pc_use != VK_NULL_HANDLE, dns, "whole graphics pipeline", pre0 ? pre0->key : 0, sh[1] ? sh[1]->key : 0);
+    if (!how && !r && p) record_compile_outcome(&fb_all, fb_st, P->ns, pc_use != VK_NULL_HANDLE, dns, 0, "whole graphics pipeline", pre0 ? pre0->key : 0, sh[1] ? sh[1]->key : 0);
     if (g_gpl_cache_on && g_pc_mono && !r && p) {
         int valid = (fb_all.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) != 0;
         int hit = (fb_all.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) != 0;
@@ -1459,7 +1459,7 @@ static _Atomic uint64_t g_retype_shard_hit, g_retype_shard_miss;   // Boot #1 mi
 static _Atomic int g_retype_miss_logged;                           // bounded diagnostic lines (max 12)
 
 static int record_compile_outcome(const VkPipelineCreationFeedback *fb_all, const VkPipelineCreationFeedback *fb_st, uint32_t nst,
-                                  int has_cache, uint64_t dur_ns, const char *what, uint64_t vs, uint64_t fs) {
+                                  int has_cache, uint64_t dur_ns, uint64_t shard_acq_ns, const char *what, uint64_t vs, uint64_t fs) {
     int valid = (fb_all->flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) != 0;
     int hit = (fb_all->flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) != 0;
     int all_st_valid = nst > 0, all_st_hit = nst > 0;
@@ -1472,8 +1472,9 @@ static int record_compile_outcome(const VkPipelineCreationFeedback *fb_all, cons
         return 1;
     } else {
         uint64_t m = atomic_fetch_add_explicit(&g_ir3_miss, 1, memory_order_relaxed) + 1;
-        if (m <= 32) VLOG("ir3_compiler_miss #%llu (%s, vs %016llx fs %016llx, %.1f ms)",
-                          (unsigned long long)m, what, (unsigned long long)vs, (unsigned long long)fs, dur_ns / 1e6);
+        if (m <= 32) VLOG("ir3_compiler_miss #%llu (%s, vs %016llx fs %016llx, %.1f ms, shard_acq %.1f ms, fb %#x st0 %#x)",
+                          (unsigned long long)m, what, (unsigned long long)vs, (unsigned long long)fs,
+                          dur_ns / 1e6, shard_acq_ns / 1e6, (unsigned)fb_all->flags, nst ? (unsigned)fb_st[0].flags : 0u);
         return 0;
     }
 }
@@ -1544,6 +1545,7 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
     uint64_t shard_key = (kind == L_FS) ? fs : (vs ? vs : fs);
     VkPipeline p = VK_NULL_HANDLE; VkResult r = VK_ERROR_UNKNOWN;
     int from_shard_local = 0, has_cache = 0, settled = 0, used_g_pc = 0;
+    uint64_t shard_acq_ns = 0, vk_ns = 0;
     // A retyped L_PRE / L_FS stage probes g_pc_retype, then the shader's Boot #1 mini-shard,
     // both cache-only. Non-retyped stages keep the single-cache path below.
     if (use_cache && pc_override && pc_override == g_pc_retype && V.cache_ctl &&
@@ -1554,9 +1556,13 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
             settled = 1; has_cache = 1;
         } else if (g_gpl_cache_on) {
             p = VK_NULL_HANDLE;
+            uint64_t sa0 = now_ns();
             VkPipelineCache shard_pc = shard_pc_acquire(shard_key, &shard_slot);
+            shard_acq_ns += now_ns() - sa0;
             if (shard_pc != VK_NULL_HANDLE) {
+                uint64_t vk0 = now_ns();
                 r = retype_probe_gfx(ci, shard_pc, &p);        // 2: Boot #1 mini-shard
+                vk_ns += now_ns() - vk0;
                 shard_pc_release(shard_slot); shard_slot = -1;
                 if (r == VK_SUCCESS && p) {
                     atomic_fetch_add_explicit(&g_retype_shard_hit, 1, memory_order_relaxed);
@@ -1573,13 +1579,19 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
         }
     }
     if (!settled && !cache_only) {
-        VkPipelineCache pc_use = !use_cache ? VK_NULL_HANDLE
-                               : pc_override ? pc_override
-                               : (g_gpl_cache_on && (kind == L_PRE || kind == L_FS || kind == L_PREFS)) ? shard_pc_acquire(shard_key, &shard_slot)
-                               : g_pc;
+        VkPipelineCache pc_use = VK_NULL_HANDLE;
+        if (!use_cache) pc_use = VK_NULL_HANDLE;
+        else if (pc_override) pc_use = pc_override;
+        else if (g_gpl_cache_on && (kind == L_PRE || kind == L_FS || kind == L_PREFS)) {
+            uint64_t sa0 = now_ns();
+            pc_use = shard_pc_acquire(shard_key, &shard_slot);
+            shard_acq_ns += now_ns() - sa0;
+        } else pc_use = g_pc;
         has_cache = pc_use != VK_NULL_HANDLE;
         used_g_pc = (pc_use == g_pc && g_pc != VK_NULL_HANDLE);
+        uint64_t vk0 = now_ns();
         r = vk.vkCreateGraphicsPipelines(V.dev, pc_use, 1, ci, NULL, &p);
+        vk_ns = now_ns() - vk0;
     } else if (!settled) {
         // DM_VK_PSO_ASYNC cache-only try: both caches missed, report a miss without compiling.
         r = VK_PIPELINE_COMPILE_REQUIRED; p = VK_NULL_HANDLE;
@@ -1590,6 +1602,12 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
     ci->flags = orig_flags;
     uint64_t dns = now_ns() - t0;
     double ms_ = dns / 1e6;
+    if (shard_acq_ns >= 20000000ull) {
+        static _Atomic int nsa;
+        if (atomic_fetch_add(&nsa, 1) < 32)
+            VLOG("shard acquire slow (%s, vs %016llx fs %016llx): shard_acq %.1f ms, vk %.1f ms",
+                 g_lib_name[kind], (unsigned long long)vs, (unsigned long long)fs, shard_acq_ns / 1e6, vk_ns / 1e6);
+    }
     if (from_shard) *from_shard = from_shard_local;
     if (cache_only) {
         if (r != VK_SUCCESS || !p) return VK_NULL_HANDLE;
@@ -1605,7 +1623,7 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
     if (!r && p && nst) {
         // A Boot #1 mini-shard hit is a cache hit: never an ir3 miss, and never a reason to
         // grow the delta retype cache or the variant manifest.
-        int rehy = from_shard_local ? 1 : record_compile_outcome(&fb_all, fb_st, nst, has_cache, dns, g_lib_name[kind], vs, fs);
+        int rehy = from_shard_local ? 1 : record_compile_outcome(&fb_all, fb_st, nst, has_cache, vk_ns, shard_acq_ns, g_lib_name[kind], vs, fs);
         if (!rehy && !from_shard_local && pc_override && pc_override == g_pc_retype)
             atomic_store_explicit(&g_retype_dirty, 1, memory_order_relaxed);
     }
@@ -3756,9 +3774,14 @@ static void cs_build(gval *g, vka_shader *cs, const vka_layout *lay, VkShaderMod
     VkPipeline p = VK_NULL_HANDLE; VkResult r; int over = 0, from_shard = 0;
     uint32_t smax = V.props.limits.maxComputeSharedMemorySize;
     int shard_slot = -1;
-    VkPipelineCache pc_use = ((umask | smask) && g_pc_retype) ? g_pc_retype
-                           : g_gpl_cache_on ? shard_pc_acquire(cs->key, &shard_slot)
-                           : g_pc;
+    uint64_t shard_acq_ns = 0, vk_ns = 0;
+    VkPipelineCache pc_use = VK_NULL_HANDLE;
+    if ((umask | smask) && g_pc_retype) pc_use = g_pc_retype;
+    else if (g_gpl_cache_on) {
+        uint64_t sa0 = now_ns();
+        pc_use = shard_pc_acquire(cs->key, &shard_slot);
+        shard_acq_ns += now_ns() - sa0;
+    } else pc_use = g_pc;
     if (smax && cs->e->shared > smax && !VKA_ENV("DM_VK_CS_SHARED_OVER", 0)) {
         r = VK_ERROR_FEATURE_NOT_PRESENT; over = 1;
         static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VRED("compute program %016llx takes %u bytes of shared memory, the device at most %u: not made, its dispatches are skipped (the first 16 are logged; the count is in the pipeline line)", (unsigned long long)cs->key, cs->e->shared, smax);
@@ -3770,22 +3793,30 @@ static void cs_build(gval *g, vka_shader *cs, const vka_layout *lay, VkShaderMod
             if (r == VK_SUCCESS && p) atomic_fetch_add_explicit(&g_retype_delta_hit, 1, memory_order_relaxed);
             else if (g_gpl_cache_on) {
                 p = VK_NULL_HANDLE;
+                uint64_t sa0 = now_ns();
                 VkPipelineCache shard_pc = shard_pc_acquire(cs->key, &shard_slot);
+                shard_acq_ns += now_ns() - sa0;
                 if (shard_pc != VK_NULL_HANDLE) {
+                    uint64_t vk0 = now_ns();
                     r = retype_probe_cs(&ci, shard_pc, &p);            // 2: Boot #1 mini-shard
+                    vk_ns += now_ns() - vk0;
                     shard_pc_release(shard_slot); shard_slot = -1;
                     if (r == VK_SUCCESS && p) { atomic_fetch_add_explicit(&g_retype_shard_hit, 1, memory_order_relaxed); from_shard = 1; }
                     else { atomic_fetch_add_explicit(&g_retype_shard_miss, 1, memory_order_relaxed); p = VK_NULL_HANDLE; }
                 } else atomic_fetch_add_explicit(&g_retype_shard_miss, 1, memory_order_relaxed);
             }
         }
-        if (!from_shard && !(r == VK_SUCCESS && p)) r = vk.vkCreateComputePipelines(V.dev, pc_use, 1, &ci, NULL, &p);   // 3: live compile
+        if (!from_shard && !(r == VK_SUCCESS && p)) {
+            uint64_t vk0 = now_ns();
+            r = vk.vkCreateComputePipelines(V.dev, pc_use, 1, &ci, NULL, &p);   // 3: live compile
+            vk_ns = now_ns() - vk0;
+        }
         build_end(bs);
     }
     shard_pc_release(shard_slot);   // always; -1 is a no-op
     uint64_t dns = now_ns() - t0;
     if (!prewarm && !r && p && !from_shard) {
-        int rehy = record_compile_outcome(&fb_all, &fb_st, 1, pc_use != VK_NULL_HANDLE, dns, "compute pipeline", cs->key, 0);
+        int rehy = record_compile_outcome(&fb_all, &fb_st, 1, pc_use != VK_NULL_HANDLE, vk_ns, shard_acq_ns, "compute pipeline", cs->key, 0);
         if ((umask | smask) != 0) {
             vka_svar_rec vr = {0};
             vr.shader_hash = cs->key;
