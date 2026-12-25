@@ -59,8 +59,19 @@ typedef struct {
     uint64_t text_end, ro_off, data_off, key_page_off, key_page_size;   // From the rewriter fixups header
     uint64_t ue_malloc_vt;     // Unreal's FMallocBinned3 vtable, found by the rewriter (patch_nso.py, ue_malloc.py; hle_uemalloc.c); 0 = none
     unsigned ue_malloc_slot;   // the slot of its name getter, which names the slot layout
-    uint64_t fps_target_ptr;   // a target frame rate the game steps by, an int32 at [main + fps_target_ptr] + fps_target_field (patch_nso.py, fps_target.py; hle_fpslock.c); 0 = none
+    uint64_t fps_target_ptr;   // a target frame rate the game steps by, an int32/float at [main + fps_target_ptr] + fps_target_field (patch_nso.py, fps_target.py; hle_fpslock.c); 0 = none
     uint32_t fps_target_field;
+    uint8_t fps_target_copies; // consecutive float/int32 copies at fps_target_field (0 or 1 = single copy; 2 = active + backup)
+    int fps_target_f32;        // RE Engine MaxFps / Anvil FrameRateTarget / MT Framework is float
+    uint64_t fps_mode_u8;      // live 0/1/2 (30/60/120 fps) mode enum byte in main's writable data (Katana, fps_target.py); 0 = none
+    uint64_t fps_mode_i32;     // live 1/2/3 (30/60/120 fps) mode enum int32 in main's writable data (Katana 20-byte FPS table, fps_target.py); 0 = none
+    uint64_t fromsoft_flipper_table;   // FromSoftware CSFlipper target frame-time table in main's rodata (fps_target.py); 0 = none
+    uint32_t fromsoft_flipper_count;
+    uint64_t nlg_limit_ms;     // Next Level Games' 33.333 ms frame-limiter target float in main's rodata (fps_target.py); 0 = none
+    uint64_t cry_maxfps;       // CryEngine sys_MaxFPS int32 CVar in main's writable data (fps_target.py); 0 = none
+    uint64_t cry_render_period; // Saber CryEngine render-thread minimum frame period float in seconds (fps_target.py); 0 = none
+    uint64_t unity_nvn_count, unity_nvn_period;   // Unity NVN vblank waiter globals (unity_fps.py); 0 = none
+    int unity_nvn_single_vblank;                  // Unity NVN fresh-stamp waiter: clear elapsed threshold at vSyncCount == 1
     struct { char name[48]; uint64_t off; uint8_t is_ref; } ue_cvar[96];   // Unreal console variables found by their registered names (patch_nso.py, ue_cvar.py; UE_CVAR:<name> or UE_CVAR_REF:<name>): TAutoConsoleVariable (is_ref=0) or direct global FAutoConsoleVariableRef (is_ref=1)
     int n_ue_cvar;
     uint64_t monolith_interval; // Monolith's native frame interval, an int32 at main + this (monolith_fps.py; hle_fpslock.c); 0 = not found

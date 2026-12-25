@@ -642,7 +642,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 34861 at `+0x7b2e4c`: constructor logical width store (str x8,[x19,#0xbd0], 1280.0 double beside the 720.0 height at +0xbd8); width widened to the picture shape
   - gate 43053 at `+0xa422c4`: render-scale store (str x8,[x19,#0xc18]); the 0.75 perf default restored to 1.0 so the viewport fills the widened window
   - host [mew_wide.c:40](../../dm/host/android/mew_wide.c#L40): build check
-  - host [loader.c:1113](../../dm/host/loader.c#L1113): build check
+  - host [loader.c:1125](../../dm/host/loader.c#L1125): build check
 
 ### Minecraft Dungeons II
 
@@ -680,8 +680,8 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 302 at `+0x1a62ca8`: camera aspect division (fdiv s1,s1,s10, twice the camera aspect over the info field; perspective arm of the projection builder); dividend s1 scaled so the aspect becomes the picture shape
   - host [mouse_wide.c:20](../../dm/host/android/mouse_wide.c#L20): build check
   - host [hle_fpslock.c:101](../../dm/host/hle_fpslock.c#L101): engine frame limit set to fps_target: Unity targetFrameRate
-  - host [hle_fpslock.c:424](../../dm/host/hle_fpslock.c#L424): build check
-  - host [hle_fpslock.c:538](../../dm/host/hle_fpslock.c#L538): build check
+  - host [hle_fpslock.c:479](../../dm/host/hle_fpslock.c#L479): build check
+  - host [hle_fpslock.c:637](../../dm/host/hle_fpslock.c#L637): build check
 
 ### NARUTO SHIPPUDEN™: Ultimate Ninja® STORM 3 Full Burst
 
@@ -941,7 +941,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy Android audio watchdog NOP in main 1.3.1. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x37570/+0x37574 are validated before patching b.mi to nop
 
 - **1.3.1 `main`** `9d08cadc…`
-  - host [loader.c:1148](../../dm/host/loader.c#L1148): build check
+  - host [loader.c:1160](../../dm/host/loader.c#L1160): build check
 
 ### Super Mario Galaxy 2
 
@@ -950,7 +950,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy 2 Android audio watchdog skip in main 1.4.0. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x53d730/+0x53d734 are validated before patching b.pl to unconditional b (inverted polarity vs SMG1)
 
 - **1.4.0 `main`** `4c4513d9…`
-  - host [loader.c:1153](../../dm/host/loader.c#L1153): build check
+  - host [loader.c:1165](../../dm/host/loader.c#L1165): build check
 
 ### Super Smash Bros. Ultimate
 

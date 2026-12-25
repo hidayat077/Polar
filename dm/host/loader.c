@@ -302,6 +302,18 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "UE_MALLOC_SLOT")) m->ue_malloc_slot = (unsigned)v;
         else if (!strcmp(key, "FPS_TARGET_PTR")) m->fps_target_ptr = v;
         else if (!strcmp(key, "FPS_TARGET_FIELD")) m->fps_target_field = (uint32_t)v;
+        else if (!strcmp(key, "FPS_TARGET_F32")) m->fps_target_f32 = v == 1;
+        else if (!strcmp(key, "FPS_TARGET_COPIES")) m->fps_target_copies = (v >= 1 && v <= 4) ? (uint8_t)v : 0;
+        else if (!strcmp(key, "FPS_MODE_U8")) m->fps_mode_u8 = v;
+        else if (!strcmp(key, "FPS_MODE_I32")) m->fps_mode_i32 = v;
+        else if (!strcmp(key, "FROMSOFT_FLIPPER_TABLE")) m->fromsoft_flipper_table = v;
+        else if (!strcmp(key, "FROMSOFT_FLIPPER_COUNT")) m->fromsoft_flipper_count = (uint32_t)v;
+        else if (!strcmp(key, "NLG_LIMIT_MS")) m->nlg_limit_ms = v;
+        else if (!strcmp(key, "CRY_MAXFPS")) m->cry_maxfps = v;
+        else if (!strcmp(key, "CRY_RENDER_PERIOD")) m->cry_render_period = v;
+        else if (!strcmp(key, "UNITY_NVN_COUNT")) m->unity_nvn_count = v;
+        else if (!strcmp(key, "UNITY_NVN_PERIOD")) m->unity_nvn_period = v;
+        else if (!strcmp(key, "UNITY_NVN_SINGLE_VBLANK")) m->unity_nvn_single_vblank = v == 1;
         else if (!strcmp(key, "STEP_MAX")) m->step_max = (uint32_t)v;
         else if (!strcmp(key, "MONOLITH_INTERVAL")) m->monolith_interval = v;
         else if (!strcmp(key, "NATIVE_FPS_BLOCKED")) m->native_fps_blocked = v != 0;
