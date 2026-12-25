@@ -609,11 +609,13 @@ def _rewrite_in_process_parallel(g, todo, files, size, out, total, jobs):
         if os.environ.get(_k) != _v: os.environ[_k] = _v
 '''
     run_code = '''if 1:
-    import json, runpy, sys, traceback
+    import json, runpy, signal, sys, traceback
     rc = 0
     _lf = open(log_path, 'w', encoding='utf-8', buffering=1)
     _old_out, _old_err = sys.stdout, sys.stderr
+    _old_signal = signal.signal
     sys.stdout = sys.stderr = _lf
+    signal.signal = lambda *_a, **_kw: None   # sub-interpreters cannot install signal handlers (patch_nso.py line 30)
     try:
         runpy.run_path(script, run_name='__main__')
     except SystemExit as e:
@@ -622,6 +624,7 @@ def _rewrite_in_process_parallel(g, todo, files, size, out, total, jobs):
         traceback.print_exc()
         rc = 1
     finally:
+        signal.signal = _old_signal
         sys.stdout, sys.stderr = _old_out, _old_err
         _lf.close()
     results.put(json.dumps([mod, rc]))
