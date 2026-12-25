@@ -23,13 +23,78 @@ def _load_spv_lib():
             fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
                            ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
             fn.restype = ctypes.c_int
-            return fn
+            int_in = getattr(lib, 'spv_integer_only_inputs', None)
+            if int_in is not None:
+                int_in.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+                int_in.restype = ctypes.c_int
+            pre = getattr(lib, 'spv_prepass', None)
+            if pre is not None:
+                pre.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+                                ctypes.c_int, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+                                ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+                pre.restype = ctypes.c_int
+            return fn, int_in, pre
         except (OSError, AttributeError):
             continue
     return None
 
 
-_C_PROMOTE_LOCALS = _load_spv_lib()
+_SPV_LIB = _load_spv_lib()
+_C_PROMOTE_LOCALS = _SPV_LIB[0] if _SPV_LIB else None
+_C_INT_INPUTS = _SPV_LIB[1] if _SPV_LIB else None
+_C_PREPASS = _SPV_LIB[2] if _SPV_LIB else None
+
+SPV_NEED_LOWER_IMG_OFF   = 1 << 0
+SPV_NEED_SIMPLIFY_HELPER = 1 << 1
+SPV_NEED_SCALE_IDENTITY  = 1 << 2
+SPV_NEED_LOOP_POOL       = 1 << 3
+SPV_NEED_BUFFER_TEX      = 1 << 4
+SPV_NEED_QUERY_IMG_LOAD  = 1 << 5
+SPV_NEED_NONUNIFORM      = 1 << 6
+SPV_NEED_FORMATLESS_CAPS = 1 << 7
+SPV_NEED_TXQ_EXTRA       = 1 << 8
+SPV_NEED_SAFE_RSQ        = 1 << 9
+SPV_NEED_PROMOTE         = 1 << 10
+SPV_NEED_CACHE_RAW_LOAD  = 1 << 11
+SPV_NEED_HMMA            = 1 << 12
+SPV_NEED_PRIVATE_VP      = 1 << 13
+SPV_NEED_PROMOTED_IN_C   = 1 << 30
+
+
+def integer_only_inputs_bytes(data):
+    """Fast path for integer_only_inputs() directly on raw SPIR-V bytes via libdmsh_spv.so; returns dict or None if unavailable/fallback."""
+    if _C_INT_INPUTS is None or not data or len(data) % 4 or len(data) < 20: return None
+    out_cap = 256
+    out_locs = (ctypes.c_uint32 * out_cap)()
+    out_n = ctypes.c_size_t(0)
+    if _C_INT_INPUTS(data, len(data) // 4, out_locs, out_cap, ctypes.byref(out_n)) != 0: return None
+    return {str(out_locs[i]): 'uint' for i in range(out_n.value)}
+
+
+def prepass_bytes(data, do_promote=True):
+    """Run strip_unused_caps + precise_minmax + safe_inversesqrt + txq_extra_components + optional promote_locals in one flat C call.
+    Returns (new_bytes, dropped_cap_names, n_precise, needs_mask) or None if unavailable/fallback."""
+    if _C_PREPASS is None or not data or len(data) % 4 or len(data) < 20: return None
+    nw = len(data) // 4
+    out_cap = nw + 1024
+    out_needs = ctypes.c_uint32(0)
+    out_nprecise = ctypes.c_uint32(0)
+    drop_buf = (ctypes.c_uint32 * 32)()
+    out_ndrop = ctypes.c_size_t(0)
+    for _ in range(2):
+        out_buf = ctypes.create_string_buffer(out_cap * 4)
+        out_nw = ctypes.c_size_t(0)
+        rc = _C_PREPASS(data, nw, out_buf, out_cap, ctypes.byref(out_nw), 1 if do_promote else 0,
+                        ctypes.byref(out_needs), ctypes.byref(out_nprecise), drop_buf, 32, ctypes.byref(out_ndrop))
+        if rc == 0:
+            dropped = sorted(CAPS.get(drop_buf[i], str(drop_buf[i])) for i in range(out_ndrop.value))
+            res_bytes = bytes(memoryview(out_buf)[:out_nw.value * 4])
+            return res_bytes, dropped, int(out_nprecise.value), int(out_needs.value)
+        if rc == -2 and out_nw.value > out_cap:
+            out_cap = out_nw.value
+            continue
+        return None
+    return None
 
 MAGIC = 0x07230203
 # opcodes
@@ -102,6 +167,7 @@ class Module:
             if not n or i + n > nw: raise ValueError('malformed SPIR-V instruction at word %d' % i)
             append(w[i:i + n]); i += n
         self.ins = ins
+        self._needs = None
         self.index()
 
     def clone(self):
@@ -110,6 +176,7 @@ class Module:
         c.header = self.header.copy()
         ins = [x.copy() for x in self.ins]
         c.ins = ins
+        c._needs = self._needs
         c.names = self.names.copy()
         c.decos = {k: {dk: dv.copy() for dk, dv in v.items()} for k, v in self.decos.items()}
         c.consts = self.consts.copy()
@@ -618,6 +685,7 @@ CAP_READ_WITHOUT_FORMAT, CAP_WRITE_WITHOUT_FORMAT = 55, 56
 def formatless_storage_caps(m):
     """The capabilities a read or write of a storage image declared with format Unknown needs, which the translator leaves out (its images take the format of the answer
     table, and without an answer it declares none). → names of those added (the device features shaderStorageImageRead / WriteWithoutFormat)"""
+    if m._needs is not None and not (m._needs & SPV_NEED_FORMATLESS_CAPS): return []
     imgs = {i for i, x in m.types.items() if x[0] & 0xffff == OP_TYPE_IMAGE and x[7] == 2 and x[8] == 0}   # sampled 2 = storage, format 0 = Unknown
     if not imgs: return []
     typed = {}
@@ -911,6 +979,7 @@ OP_SAMPLED_IMAGE, OP_IMAGE = 86, 100
 
 def buffer_textures_split(m):
     """Rewrite OpTypeSampledImage(OpTypeImage Buffer) to plain OpTypeImage Buffer (UNIFORM_TEXEL_BUFFER) when loads are only unpacked via OpImage."""
+    if m._needs is not None and not (m._needs & SPV_NEED_BUFFER_TEX): return 0
     imgs = {i for i, x in m.types.items() if x[0] & 0xffff == OP_TYPE_IMAGE and x[3] == DIM_BUFFER and x[7] == 1}
     si = {i: x[2] for i, x in m.types.items() if x[0] & 0xffff == OP_TYPE_SAMPLED_IMAGE and x[2] in imgs}
     if not si: return 0
@@ -941,6 +1010,7 @@ def query_image_loads(m):
     `OpLoad %33[sampled] %490[ptr to %32]`, which spirv-val refuses; Persona 3 Reload's global compute shaders query texture sizes this way, 21 of them). The
     load becomes the image type and its OpImage uses (the query's conversion to the image) OpCopyObject, as buffer_textures_split does for buffer dim. A load
     with any other use is left as it is. → the loads repaired"""
+    if m._needs is not None and not (m._needs & SPV_NEED_QUERY_IMG_LOAD): return 0
     si = {i: x[2] for i, x in m.types.items() if x[0] & 0xffff == OP_TYPE_SAMPLED_IMAGE}
     if not si: return 0
     chains = {x[2]: x for x in m.ins if x[0] & 0xffff in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and len(x) > 3}
@@ -968,6 +1038,7 @@ def nonuniform_arrays(m):
     indexes non-uniformly (Ryujinx MarkNonUniform, QueryHostSupportsShaderNonUniformIndexing), which Program.cs leaves at the Metal default, no. Vulkan reads an unmarked index
     as the same in every invocation of a subgroup: an Adreno fragment wave covers 8x8 pixels and takes one invocation's descriptor for all of them, so a per-pixel index (Unreal's
     forward lighting choosing a light's shadow map, a material table indexed by the primitive) drew whole 8x8 blocks from another texture. → the number of values marked"""
+    if m._needs is not None and not (m._needs & SPV_NEED_NONUNIFORM): return 0
     descs = (OP_TYPE_IMAGE, OP_TYPE_SAMPLER, OP_TYPE_SAMPLED_IMAGE)
     arrays, storage = set(), False
     for vid, (ptr, sc) in m.vars.items():
@@ -1284,6 +1355,7 @@ def simplify_helpers(m):
     paths (the entry chosen last, the 2 MiB chunk's hint) are what make most lookups short now. The inPool branch goes only when it is the branch around the access
     (the physical pointer inside its true block): the helpers since a319e773 open with the last-entry and hint branches, whose blocks hold no access, so they keep
     every branch"""
+    if m._needs is not None and not (m._needs & SPV_NEED_SIMPLIFY_HELPER): return False
     ent = m.entry_function()
     ro_fns, changed = {}, False
     for f in [x[2] for x in m.ins if x[0] & 0xffff == OP_FUNCTION and x[2] != ent]:
@@ -1396,6 +1468,7 @@ def loop_pool_search(m):
     index and the step in two Function variables. The search stays whole (every entry of the table reachable) and its code is one step, not n: the driver inlines the
     helper at every call site (Ocarina of Time's mesh shader 73dc0b90c4082e43: 637 calls), and 13 unrolled steps there ran Qualcomm's compiler out of memory
     (std::bad_alloc: docs/reference/shaders.md, The pool table search cut back to 6 steps by a merge). → the number of searches made loops"""
+    if m._needs is not None and not (m._needs & SPV_NEED_LOOP_POOL): return 0
     ent = m.entry_function()
     i32b = m.find_type(OP_TYPE_BOOL)
     done = 0
@@ -1537,6 +1610,7 @@ def cache_raw_loads(m, tables):
     likely-taken branch a run: 77 lookups instead of 253, 2.8x faster on Turnip, 2x on Qualcomm's driver (docs/reference/shaders.md, Raw global memory loads one block
     each on Turnip). tables: the pool table variables (reflection kind GMEM_MAP). → the number of calls replaced"""
     if not tables: return 0
+    if m._needs is not None and not (m._needs & SPV_NEED_CACHE_RAW_LOAD): return 0
     ent = m.entry_function()
     fns = [x[2] for x in m.ins if x[0] & 0xffff == OP_FUNCTION]
     helpers = {f: h for f in fns if f != ent for h in [_raw_load_helper(m, f, tables)] if h}
@@ -1730,6 +1804,7 @@ def _cached_load_fn(m, h, n, cache, helper, T):
 def lower_image_offsets(m):
     """Lower dynamic Offset operands on OpImageFetch instructions to explicit coordinate addition (OpIAdd),
     satisfying Vulkan 1.3 SPIR-V VUID-RuntimeSpirv-Offset-10213."""
+    if m._needs is not None and not (m._needs & SPV_NEED_LOWER_IMG_OFF): return False
     if not any((x[0] & 0xffff) == 95 and len(x) >= 6 and (x[5] & 0x10) for x in m.ins):
         return lower_sample_offsets(m)
     type_of = {}
@@ -1938,6 +2013,7 @@ def scale_identity(m):
     without the calls, 3.7 s (docs/reference/memory.md "One driver compile can fill the process's memory maps alone"). A helper is recognised by its first block alone:
     a float loaded from the support buffer's render scales (or its absolute value) compared equal to 1.0, branching to a block that returns the first parameter, whose
     type is the function's result type. The helpers left without callers are removed. → calls replaced"""
+    if m._needs is not None and not (m._needs & SPV_NEED_SCALE_IDENTITY): return 0
     sup = {v for v, (ptr, sc) in m.vars.items() if m.names.get(v) == 'support_buffer' and sc == SC_UNIFORM}
     if not sup: return 0
     glsl = {x[1] for x in m.ins if x[0] & 0xffff == OP_EXT_INST_IMPORT and string_at(x, 2)[0] == 'GLSL.std.450'}
@@ -2198,6 +2274,7 @@ def hmma_lds(m, keep=None):
     keeping 3 (6.1 and 5.8 on Qualcomm's), and Splatoon Raiders' (372 calls on 222 tiles in one block, more values live around them) spills keeping 3 on both drivers:
     78 / 120 ms a dispatch (Qualcomm / Turnip) against 48 / 58 keeping 2 and 640 / over a second keeping all; DKB's blocks need no more than 2 (7.8 / 9.1 ms either way).
     → number of calls lowered (0: no helper of the translator's shape; the module is then unchanged)"""
+    if m._needs is not None and not (m._needs & SPV_NEED_HMMA): return 0
     h = hmma_helper(m)
     if h is None: return 0
     if keep is None: keep = HMMA_KEEP
@@ -2289,6 +2366,7 @@ def hmma_lds(m, keep=None):
     del m.ins[a:e + 1]
     m.ins = [y for y in m.ins if not (y[0] & 0xffff in (OP_NAME, OP_DECORATE) and y[1] in gone)]
     m.index()
+    m._needs = None
     promote_locals(m)
     return calls
 

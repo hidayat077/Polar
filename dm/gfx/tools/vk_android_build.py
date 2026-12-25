@@ -689,23 +689,38 @@ def tess_mode_of(stage, rec):
 def finish(key, w, job, c1, tess_mode=None):
     stage = job['stage']; sp = os.path.join(w, key + '.spv')
     res = json.load(open(os.path.join(w, key + '.res.json')))
-    m = spv.Module(open(sp, 'rb').read())
+    raw = open(sp, 'rb').read()
     if stage == 'vs':   # inputs used only as integer bits: translated again with uint inputs (dmsh_build.py int_inputs), as the vertex input format's class must match
-        extra = {l: t for l, t in spv.integer_only_inputs(m).items() if l not in job['attr']}
+        ii = spv.integer_only_inputs_bytes(raw)
+        if ii is None: ii = spv.integer_only_inputs(spv.Module(raw))
+        extra = {l: t for l, t in ii.items() if l not in job['attr']}
         if extra:
             job = dict(job, attr={**job['attr'], **extra})
             rx = translate([job], w, 'int_' + key)
             if rx.returncode or not os.path.exists(sp): return 'translation failed', ('integer-input retranslation: ' + rx.stderr.strip())[:160], None
-            res = json.load(open(os.path.join(w, key + '.res.json'))); m = spv.Module(open(sp, 'rb').read())
-    vcull = stage == 'gs' and spv.private_viewport_mask(m)   # before strip_unused_caps: the capability goes with the output
-    if stage == 'gs': spv.private_viewport_index(m)   # the ViewportIndex output, which no capability permits in a geometry shader (vk_android_spv.private_viewport_index)
-    dropped = spv.strip_unused_caps(m)
-    added = spv.formatless_storage_caps(m)
-    n_precise = spv.precise_minmax(m)
-    spv.safe_inversesqrt(m)
-    spv.txq_extra_components(m)   # a size query's component past the image's dimensions (vk_android_spv.py txq_extra_components)
-    hmma = stage == 'cs' and spv.hmma_lds(m)   # the HMMA helper's calls lowered at their sites, gathers shared (vk_android_spv.py hmma_lds)
-    if not hmma: spv.promote_locals(m)   # simplify GlobalToStorage helpers (binary search, CAS, branchless inPool) and promote single-store locals
+            res = json.load(open(os.path.join(w, key + '.res.json'))); raw = open(sp, 'rb').read()
+    pre = spv.prepass_bytes(raw, do_promote=True) if stage != 'gs' else None
+    if pre is not None:
+        raw2, dropped, n_precise, needs = pre
+        m = spv.Module(raw2)
+        m._needs = needs
+        vcull = False
+        added = spv.formatless_storage_caps(m)
+        hmma = stage == 'cs' and spv.hmma_lds(m)   # the HMMA helper's calls lowered at their sites, gathers shared (vk_android_spv.py hmma_lds)
+        if not hmma and not (needs & spv.SPV_NEED_PROMOTED_IN_C):
+            if needs & (spv.SPV_NEED_LOWER_IMG_OFF | spv.SPV_NEED_SIMPLIFY_HELPER | spv.SPV_NEED_PROMOTE):
+                spv.promote_locals(m)
+    else:
+        m = spv.Module(raw)
+        vcull = stage == 'gs' and spv.private_viewport_mask(m)   # before strip_unused_caps: the capability goes with the output
+        if stage == 'gs': spv.private_viewport_index(m)   # the ViewportIndex output, which no capability permits in a geometry shader (vk_android_spv.private_viewport_index)
+        dropped = spv.strip_unused_caps(m)
+        added = spv.formatless_storage_caps(m)
+        n_precise = spv.precise_minmax(m)
+        spv.safe_inversesqrt(m)
+        spv.txq_extra_components(m)   # a size query's component past the image's dimensions (vk_android_spv.py txq_extra_components)
+        hmma = stage == 'cs' and spv.hmma_lds(m)   # the HMMA helper's calls lowered at their sites, gathers shared (vk_android_spv.py hmma_lds)
+        if not hmma: spv.promote_locals(m)   # simplify GlobalToStorage helpers (binary search, CAS, branchless inPool) and promote single-store locals
     # the render-scale helpers' calls (the scales are always 1.0) replaced by their input (vk_android_spv.py scale_identity). After promote_locals: before it a helper
     # returns a load of the Function variable its parameter was stored to, not the parameter, and the pass matched none (Pokopia's af8f64d9f5542ef2: 0 calls replaced, 5,224 after)
     spv.scale_identity(m)
