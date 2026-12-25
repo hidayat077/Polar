@@ -39,12 +39,15 @@ for a run that shows what it fixes.
   footer names, and `content/content0/staticshadernx.cache` (619 engine shaders: lighting, post-processing
   and every compute shader), whose `FZLC` chunks join before scanning — plus the 413 GLSLC outputs embedded
   in `main` and 150 loose `.fxobj` shaders under `bin/shaders/` (e.g. the speedtree `leaves_vs.fxobj`
-  family). The split found 13,596 unique shaders with no `[RED]` lines: 10,623 vertex, 2,897 pixel, 46
+  family). The base split found 13,596 unique shaders with no `[RED]` lines: 10,623 vertex, 2,897 pixel, 46
   compute, 22 geometry, 5 domain and 3 hull, first appearing 8,186 in `content0/shadernx.cache`, 4,228 in
-  `patch0/shadernx.cache`, 619 in `staticshadernx.cache`, 413 in `main` and 150 in `bin/` (the DLC shader
-  caches sit under `content/patch0/dlc/` in this layout and add no first appearance beyond those). It makes
-  46 compute answers and 10,623 variation pairs (the 10,623 vertex shaders are single-stage, paired with a
-  cover of one pixel shader); `pso_pairs.tsv` is empty. Without the cache readers the split found only 563
+  `patch0/shadernx.cache`, 619 in `staticshadernx.cache`, 413 in `main` and 150 in `bin/` (the small DLC shader
+  caches under `content/patch0/dlc/` add no first appearance beyond those). Re-splitting with the two expansion
+  DLCs — *Blood and Wine* (`0100E67012925001`, `dlc/bob/`) and *Hearts of Stone* (`0100E67012925002`, `dlc/ep1/`)
+  — brings the profile to **18,005** unique shaders (compute 46, domain 9, geometry 22, hull 5, pixel 3,339,
+  vertex 14,584; 14,584 variation pairs, 48 `shader_facts.tsv` rows incl. the 3 merged `shader_facts_manual.tsv`
+  entries; `pso_pairs.tsv` is empty): 2,642 first appearing in `bob` and 1,767 in `ep1` (4,409 total, all listed
+  in `shader_optional.tsv` so base-only dumps still prepare cleanly via `ShaderLibs.absentOptional`). Without the cache readers the split found only 563
   shaders (the `main` and `bin/` ones): `rdhs_shaders` and `fzlc_shaders` in
   [`dm/gfx/tools/shader_split.py`](../../../dm/gfx/tools/shader_split.py) read the caches (ported from
   upstream nxnative, with `dm/tools/tests/test_split_redengine.py`), and a REDengine 3 texture cache is
