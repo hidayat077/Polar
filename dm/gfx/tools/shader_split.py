@@ -3822,7 +3822,7 @@ def unity_shaders(d, label, out, trees):
     import unityfs
     if COMMON is None: red(f'{label}: a Unity asset, but main has no Unity common string table')
     pairs = set(); empty = []   # the subprograms without code (below)
-    sers = unityfs.bundle_files(d) if d[:8] == b'UnityFS\0' else [('', d)]
+    sers = unityfs.bundle_files(d, skip_ress=True) if d[:8] == b'UnityFS\0' else [('', d)]
     for node, x in sers:
         if not unityfs.is_serialized(x): continue
         for cid, pid, o in unityfs.serialized_objects(x, COMMON, {unityfs.CLASS_SHADER}, trees):
@@ -4894,7 +4894,10 @@ def last_entries(found):   # {key: entry} of the last copy of each key, unchecke
 
 def nso_image(path):   # an NSO's image (dm/tools/nso.py); nso.Error (a ValueError) on a damaged file
     import nso
-    with open(path, 'rb') as f: return bytes(nso.load(f.read(), path).image)
+    with open(path, 'rb') as f: d = f.read()
+    m = nso.load(d, path)
+    del d
+    return bytes(m.image)
 
 def posix_rel(path, root):   # a file's path in the RomFS, with '/' on every system (Windows' relpath gives '\\'): the readers match these, and the map's source column records them
     r = os.path.relpath(path, root)
@@ -5307,7 +5310,7 @@ def profile_files(files, main_v):
                 if c[3] not in opt: req_srcs.add(s)
     rels, want = {r for _, r in files}, set()
     for s in srcs:
-        r = next((s[:i] for i in [i for i, ch in enumerate(s) if ch in '/#@'] + [len(s)] if s[:i] in rels), None)
+        r = next((s[:i] for i in [i for i, ch in enumerate(s) if ch in '/#@:'] + [len(s)] if s[:i] in rels), None)
         if r is None:
             if s in req_srcs: return None, f'the profile\'s shader_map.tsv names /{s}, and the dump has no such file'
             continue
@@ -5422,7 +5425,6 @@ def split_tables(results, big, files, dumps, J, common, zdicts, cache, targeted=
     for rel, uniq, pr, extra in results:
         if extra == 'defer': defer.append(rel)
         elif isinstance(extra, dict): trees.update(extra)
-    if defer and targeted: raise Fallback(f'found Unity serialized files without type trees ({defer[0]}), whose trees may come from files it left out')
     if defer:
         # a hash no bundle supplied takes the layout unityfs.py has for it (KNOWN_TREES); only here, so files a bundle lends a tree to keep their place in the tables (Ace Attorney's built-ins)
         import unityfs
@@ -5430,8 +5432,9 @@ def split_tables(results, big, files, dumps, J, common, zdicts, cache, targeted=
         byrel = {r: p for p, r in files}
         with pool(J, common, trees, zdicts) as ex: again = ([scan_file((byrel[r], r)) for r in defer] if isinstance(ex, InProcess) else   # workers' large results through a file (scan_batch_spilled)
                      [x for v in ex.map(scan_batch_spilled, [[(byrel[r], r)] for r in defer]) for x in unspill(v)])
-        for rel, uniq, pr, extra in again:
-            if extra == 'defer': red(f'{rel}: Unity serialized file without type trees, and no bundle has a Shader type tree of the same hash to borrow')
+        still = [rel for rel, _, _, extra in again if extra == 'defer']
+        if still and targeted: raise Fallback(f'found Unity serialized files without type trees ({still[0]}), whose trees may come from files it left out')
+        for rel in still: red(f'{rel}: Unity serialized file without type trees, and no bundle has a Shader type tree of the same hash to borrow')
         results = [r for r in results if r[3] != 'defer'] + again
     if dumps:
         have = {k for _, uniq, _, _ in results for k in uniq}

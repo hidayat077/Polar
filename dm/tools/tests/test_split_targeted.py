@@ -264,6 +264,51 @@ class Targeted(unittest.TestCase):
         self.assertIsNone(want)
         self.assertIn('/aoc/dlc/ep1/content/shadernx.cache@0xf91bcc#GLSLC@0x0', why)
 
+    def test_profile_files_handles_colon_bundle_sources(self):   # UnityFS bundles (a.bundle:CAB-...#Shader#var0.0): ':' separates the bundle file from its member
+        (self.prof / 'shader_map.tsv').write_text(
+            '# synthetic\n'
+            'vs_data.bin\t0\tvertex\t0000000000000001\t/Data/StreamingAssets/aa/group.bundle:CAB-abc123#TATSUJIN/Lit#var0.0\n'
+        )
+        files = [
+            (str(self.rom / 'Data/StreamingAssets/aa/group.bundle'), 'Data/StreamingAssets/aa/group.bundle'),
+            (str(self.rom / 'Data/StreamingAssets/comic.bundle'), 'Data/StreamingAssets/comic.bundle'),
+        ]
+        env = {'DM_GAME': GAME, 'DM_GAMES_DIR': str(self.tmp / 'profiles')}
+        code = (
+            'import json, sys; sys.path.insert(0, sys.argv[1]); import shader_split as ss; '
+            'files = json.loads(sys.argv[2]); main = sys.argv[3]; '
+            'want, why = ss.profile_files(files, [main]); '
+            'print(json.dumps([sorted(want) if want is not None else None, why]))'
+        )
+        import json
+        r = subprocess.run([sys.executable, '-c', code, str(REPO / 'dm/gfx/tools'), json.dumps(files), str(self.main)],
+                           capture_output=True, text=True, env=dict(os.environ, **env), check=True)
+        want, why = json.loads(r.stdout)
+        self.assertIsNone(why)
+        self.assertEqual(want, ['Data/StreamingAssets/aa/group.bundle'])
+
+    def test_unityfs_bundle_files_skip_ress(self):
+        import struct
+        sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
+        import unityfs
+        cab = b'CABDATA!' * 4
+        ress = b'RESSDATA' * 8
+        # Two uncompressed blocks: block 0 holds cab, block 1 holds ress
+        info = bytearray(16)
+        info += struct.pack('>i', 2)
+        info += struct.pack('>IIH', len(cab), len(cab), 0)
+        info += struct.pack('>IIH', len(ress), len(ress), 0)
+        info += struct.pack('>i', 2)
+        info += struct.pack('>qqI', 0, len(cab), 4) + b'CAB-test\0'
+        info += struct.pack('>qqI', len(cab), len(ress), 0) + b'CAB-test.resS\0'
+        head = b'UnityFS\0' + struct.pack('>I', 8) + b'5.x.x\0' + b'6000.3.7f1\0'
+        payload = bytes(info) + cab + ress
+        pad = (-((len(head) + 20))) & 15
+        total = len(head) + 20 + pad + len(payload)
+        bundle = head + struct.pack('>qIII', total, len(info), len(info), 0) + b'\0' * pad + payload
+        self.assertEqual(unityfs.bundle_files(bundle, skip_ress=False), [('CAB-test', cab), ('CAB-test.resS', ress)])
+        self.assertEqual(unityfs.bundle_files(bundle, skip_ress=True), [('CAB-test', cab)])
+
     @staticmethod
     def key(s): return ss.skey(*s)
 

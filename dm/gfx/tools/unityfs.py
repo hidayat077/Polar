@@ -33,8 +33,8 @@ def _decomp(raw, size, kind):
 def _cstr(d, p):
     e = d.index(b'\0', p); return d[p:e].decode('utf-8', 'replace'), e + 1
 
-def bundle_files(d):
-    """UnityFS bundle → [(path, bytes)]"""
+def bundle_files(d, skip_ress=False):
+    """UnityFS bundle → [(path, bytes)]; skip_ress skips raw .resS/.resource payload nodes and their blocks (saving GBs of RAM on large bundles)."""
     if d[:8] != b'UnityFS\0': raise ValueError('not UnityFS')
     fmt = struct.unpack_from('>I', d, 8)[0]
     _, p = _cstr(d, 12); _, p = _cstr(d, p)
@@ -45,18 +45,57 @@ def bundle_files(d):
     info = _decomp(info_raw, usz, flags & 0x3f)
     q = 16; nb = struct.unpack_from('>i', info, q)[0]; q += 4
     blocks = []
+    uoff = 0
+    if flags & 0x200: p = (p + 15) & ~15   # BlockInfoNeedPaddingAtStart
+    coff = p
     for _ in range(nb):
-        u, c, f = struct.unpack_from('>IIH', info, q); q += 10; blocks.append((u, c, f))
+        u, c, f = struct.unpack_from('>IIH', info, q); q += 10
+        blocks.append((uoff, u, coff, c, f & 0x3f))
+        uoff += u; coff += c
     nn = struct.unpack_from('>i', info, q)[0]; q += 4
     nodes = []
     for _ in range(nn):
         off, sz, f = struct.unpack_from('>qqI', info, q); q += 20
-        name, q = _cstr(info, q); nodes.append((off, sz, name))
-    if flags & 0x200: p = (p + 15) & ~15   # BlockInfoNeedPaddingAtStart
-    out = bytearray()
-    for u, c, f in blocks:
-        out += _decomp(d[p:p + c], u, f & 0x3f); p += c
-    return [(name, bytes(out[off:off + sz])) for off, sz, name in nodes]
+        name, q = _cstr(info, q)
+        if skip_ress and name.lower().endswith(('.ress', '.resource')): continue
+        nodes.append((off, sz, name))
+    if not nodes: return []
+    if not skip_ress:
+        out = bytearray()
+        for _, u, cp, c, f in blocks:
+            out += _decomp(d[cp:cp + c], u, f)
+        return [(name, bytes(out[off:off + sz])) for off, sz, name in nodes]
+    import bisect
+    b_ends = [bu + u for bu, u, _, _, _ in blocks]
+    last_bi, last_data = -1, b''
+    res = []
+    for off, sz, name in nodes:
+        if sz <= 0:
+            res.append((name, b'')); continue
+        end = off + sz
+        bi = bisect.bisect_right(b_ends, off)
+        if bi < len(blocks) and blocks[bi][0] <= off and b_ends[bi] >= end:
+            bu, u, cp, c, f = blocks[bi]
+            if bi != last_bi:
+                last_data = _decomp(d[cp:cp + c], u, f); last_bi = bi
+            s = off - bu
+            res.append((name, last_data[s:s + sz] if (s == 0 and sz == len(last_data)) else bytes(last_data[s:s + sz])))
+            continue
+        buf = bytearray(sz)
+        pos = off
+        while pos < end and bi < len(blocks):
+            bu, u, cp, c, f = blocks[bi]
+            bend = bu + u
+            if bend <= pos: bi += 1; continue
+            if bi != last_bi:
+                last_data = _decomp(d[cp:cp + c], u, f); last_bi = bi
+            lo = max(pos, bu) - bu
+            hi = min(end, bend) - bu
+            buf[pos - off:pos - off + (hi - lo)] = last_data[lo:hi]
+            pos = bu + hi
+            bi += 1
+        res.append((name, bytes(buf)))
+    return res
 
 def common_strings(image):
     """Unity's common string table in the game's main → {offset: string}"""
