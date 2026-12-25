@@ -1955,7 +1955,7 @@ spin_rw_cache = {}
 def spin_ins(a):
     ins = spin_dec.get(a)
     if ins is None and a not in spin_dec:
-        ins = next(md.disasm(bytes(IMG[a:a + 4]), a), None)
+        ins = next(md.disasm(IMG[a:a + 4], a), None)
         spin_dec[a] = ins
     return ins
 _SPIN_NORM = {'fp': 'x29', 'lr': 'x30', 'wsp': 'sp', 'sp': 'sp', 'wzr': None, 'xzr': None, 'nzcv': 'nzcv'}
@@ -2017,6 +2017,23 @@ def spin_lock(a):
            ld(a)xr wA,[xN]; cmp wA,#k; b.ne <the load>; st(l)xr wS,wzr,[xN]; cbnz wS,<the load>           the same without clrex
     'tst'  ldr|ldrb|ldrh wA,[xN{,#imm}]; cmp wA,#k; b.eq|b.ne <the load>                                 a test loop that only another thread ends
     The forms without clrex retry the exclusive load at once: the next exclusive load replaces the reservation the failed test left"""
+    if not 0 <= a < TEXT_END: return None
+    w0 = _UNPACK_U32(IMG, a)[0]
+    # Fast raw-word filter before calling Capstone detail=True on a:
+    #   stlr wzr/xzr:       (w0 & 0xBFFFFC1F) == 0x889FFC1F
+    #   ldxr/ldaxr (32/64): (w0 & 0xBFFF7C00) == 0x885F7C00
+    #   ldr/ldrb/ldrh tst:  followed by cmp wN,#imm (a+4) and b.eq/b.ne (a+8)
+    is_stlr = (w0 & 0xBFFFFC1F) == 0x889FFC1F
+    is_ldxr = (w0 & 0xBFFF7C00) == 0x885F7C00
+    if not is_stlr and not is_ldxr:
+        if a + 8 >= TEXT_END: return None
+        w1 = _UNPACK_U32(IMG, a + 4)[0]
+        w2 = _UNPACK_U32(IMG, a + 8)[0]
+        if (w1 & 0xFF80001F) != 0x7100001F or (w2 & 0xFF00001E) != 0x54000000: return None
+    elif is_ldxr:
+        if a + 12 >= TEXT_END: return None
+        w1 = _UNPACK_U32(IMG, a + 4)[0]
+        if (w1 & 0xFE000000) != 0x34000000 and (w1 & 0xFF80001F) != 0x7100001F: return None
     l0 = spin_ins(a)
     if l0 is None: return None
     m0 = l0.mnemonic
@@ -2100,6 +2117,15 @@ def spin_quick(T, hi):
         todo.extend(succ)
     return False
 class SpinNo(Exception): pass
+_SPIN_DATA_STARTS = [s for s, _ in DATA_BLOCKS]
+_SPIN_DATA_ENDS = [e for _, e in DATA_BLOCKS]
+_spin_saw_stc = [False]
+
+def _spin_in_data(T, hi):
+    if not _SPIN_DATA_STARTS: return False
+    i = bisect.bisect_right(_SPIN_DATA_ENDS, T)
+    return i < len(_SPIN_DATA_STARTS) and _SPIN_DATA_STARTS[i] < hi + 4
+
 def spin_region(T, bes):
     """the spin wait region with head T (bes: the backward branches to T found by the scan) → dict, or None. A store whose value or address a pass changes is no part of a region:
     the paths through it are dropped and the region is found again without them (a poll that takes its item once the wait is over stores the new cursor there). When the paths
@@ -2108,7 +2134,21 @@ def spin_region(T, bes):
     loop (a lock's wait for its holder, ld(a)xr; cbnz <the load>), found as plain instructions as before the lock rules"""
     # Check DATA_BLOCKS and spin_quick once BEFORE spin_lock(T): ~68% of candidate heads fail spin_quick and would otherwise call Capstone detail=True unnecessarily.
     hi = max(bes)
-    if any(s < hi + 4 and T < e for s, e in DATA_BLOCKS) or not spin_quick(T, hi): return None
+    if _spin_in_data(T, hi): return None
+    # Standalone 3- or 4-instruction atomic exclusive retry loops (ld(a)xr[b|h]; [add|sub]; st(l)xr[b|h]; cbnz T)
+    # exit past hi on their only fall-through and never form a spin wait region (back is always empty).
+    if hi == T + 12 and T + 16 <= TEXT_END:
+        w0, w1, w2, w3 = _UNPACK_U32(IMG, T)[0], _UNPACK_U32(IMG, T + 4)[0], _UNPACK_U32(IMG, T + 8)[0], _UNPACK_U32(IMG, T + 12)[0]
+        if ((w0 & 0xBFFF7C00) == 0x885F7C00 and ((w1 & 0x3FC00000) == 0x11000000 or (w1 & 0x3F200000) == 0x0B000000)
+                and (w2 & 0xBFE07C00) == 0x88007C00 and (w3 & 0xFF00001F) == (0x35000000 | ((w2 >> 16) & 31))
+                and ((w3 >> 5) & 0x7FFFF) == 0x7FFFD):
+            return None
+    elif hi == T + 8 and T + 12 <= TEXT_END:
+        w0, w1, w2 = _UNPACK_U32(IMG, T)[0], _UNPACK_U32(IMG, T + 4)[0], _UNPACK_U32(IMG, T + 8)[0]
+        if ((w0 & 0x7FFF7C00) == 0x085F7C00 and (w1 & 0x7FE07C00) == 0x08007C00
+                and (w2 & 0xFF00001F) == (0x35000000 | ((w1 >> 16) & 31)) and ((w2 >> 5) & 0x7FFFF) == 0x7FFFE):
+            return None
+    if not spin_quick(T, hi): return None
     # The decode cache serves one head's searches (up to ten over the same code). Kept for every head it held a detailed capstone instruction
     # for every word any search reached, gigabytes on a large main (Mario Kart World), and on a phone capstone ran out of memory (CS_ERR_MEM)
     spin_dec.clear()
@@ -2116,11 +2156,18 @@ def spin_region(T, bes):
     lk = spin_lock(T)
     for head in (True, False) if lk and lk[0] in ('acq', 'rel') else (True,):
         ban = set()
+        saw_stc = False
         for _ in range(8):
+            _spin_saw_stc[0] = False
             g = spin_region1(T, bes, ban, True, head)
+            if _spin_saw_stc[0]: saw_stc = True
             if not isinstance(g, set): break
             ban |= g
-        old = spin_region1(T, bes, set(), False, head)   # the region without stores, which the search took before: the wider one only when it covers its back-edges
+        # When no store node was ever encountered and ban is empty, stores=False would run the exact same search again.
+        if not ban and not saw_stc:
+            old = g
+        else:
+            old = spin_region1(T, bes, set(), False, head)   # the region without stores, which the search took before: the wider one only when it covers its back-edges
         g = g if isinstance(g, dict) and (not old or old['valid'] <= g['valid']) else old
         if g: break
     return g
@@ -2140,9 +2187,14 @@ def spin_region1(T, bes, ban, stores, head):
         elif lk:
             n = {'kind': lk[0], 'base': lk[1], 'k': {'acq': 1, 'rel': -1, 'tst': 0}[lk[0]], 'ins': lk[2], 'pre': lk[3], 'uses': lk[5], 'defs': lk[6], 'succ': [a + 4 * lk[4]]}
         else:
+            if a in spin_touched: bad.add(a); continue
+            wa = _UNPACK_U32(IMG, a)[0]
+            # Exclusive/release stores (stxr/stlxr/stxrb/stxrh/stlr/...) not matched by spin_rmw or spin_lock always fail spin_kind().
+            if (wa & 0x3F000000) == 0x08000000 and not ((wa >> 22) & 1): bad.add(a); continue
             x = spin_ins(a)
             st = spin_store(x) if stores else None
             if st:
+                _spin_saw_stc[0] = True
                 n = {'kind': 'stc', 'st': st, 'ins': [x], 'uses': {st[1]} | ({st[0]} - {None}), 'defs': set(), 'succ': [a + 4]}
             else:
                 k = spin_kind(x)
