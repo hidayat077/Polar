@@ -374,6 +374,7 @@ static uint64_t spv_cache_salt(void) {
           if (f > 0.0f) {
               uint32_t bits; memcpy(&bits, &f, 4);
               uint64_t h = ((uint64_t)bits ^ 0x9e3779b9u) * 0xbf58476d1ce4e5b9ULL;
+              if (f == 1.0f) h ^= 0x517cc1b727220a95ULL;   // invalidate old DM_VK_TESS_MAX=1 caches from before the clamp_one fast-path
               s ^= h ^ (h >> 30);
           } }
         { double sc = VKA_ENVF("DM_VK_TESS_SCALE", 1.0); float f = 1.0f;

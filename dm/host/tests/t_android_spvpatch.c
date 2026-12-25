@@ -1919,20 +1919,42 @@ static const uint32_t SPV_POOL_REFUSAL[215] = {
             free(p);
         }
 
-        // max < 1.0 clamped to 1.0f
-        ch = 0; on = 0; e[0] = 0;
-        p = vka_spv_tess_clamp(ts, tn, 0.25f, 1.0f, &on, &ch, e, sizeof e);
-        CHECK(p && ch == 6, "tess_clamp max=0.25->1.0 (%p ch=%d err=%s)", (void *)p, ch, e);
-        if (p) {
-            int found_one = 0;
-            for (size_t i = 5; i < on;) {
-                uint32_t op = p[i] & 0xffffu, ln = p[i] >> 16;
-                if (op == 43 && ln == 4 && p[i + 1] == 6u && p[i + 3] == 0x3f800000u) found_one = 1;
-                i += ln;
+        // max=1.0 / max=0.25->1.0 / max=1.0+scale=0.5 all take the clamp_one fast-path:
+        // OpSelect(OpFOrdGreaterThan(v, 0.0), 1.0, 0.0) with NO OpExtInst, NO OpFMul, NO GLSL.std.450 import inserted
+        {
+            static const struct { float mx, sc; const char *tag; } cases[] = {
+                {1.0f, 1.0f, "tcs scalar max=1"},
+                {0.25f, 1.0f, "tcs scalar max=0.25->1.0"},
+                {1.0f, 0.5f, "tcs scalar max=1 scale=0.5"},
+            };
+            for (size_t ci = 0; ci < sizeof cases / sizeof *cases; ci++) {
+                ch = 0; on = 0; e[0] = 0;
+                p = vka_spv_tess_clamp(ts, tn, cases[ci].mx, cases[ci].sc, &on, &ch, e, sizeof e);
+                CHECK(p && ch == 6, "%s (%p ch=%d err=%s)", cases[ci].tag, (void *)p, ch, e);
+                if (p) {
+                    int found_one = 0;
+                    uint32_t one_id = 0;
+                    for (size_t i = 5; i < on;) {
+                        uint32_t op = p[i] & 0xffffu, ln = p[i] >> 16;
+                        if (op == 43 && ln == 4 && p[i + 1] == 6u && p[i + 3] == 0x3f800000u) { found_one = 1; one_id = p[i + 2]; }
+                        i += ln;
+                    }
+                    int sel_ok = 0;
+                    for (size_t i = 5; i < on;) {
+                        uint32_t op = p[i] & 0xffffu, ln = p[i] >> 16;
+                        if (op == 169 && ln == 6 && p[i + 4] == one_id && p[i + 5] == 21u) sel_ok++;
+                        i += ln;
+                    }
+                    CHECK(found_one && sel_ok == 6, "%s select arms (one=%d sel_ok=%d)", cases[ci].tag, found_one, sel_ok);
+                    CHECK(count_op(p, on, 186) == 6 && count_op(p, on, 169) == 6 &&
+                          count_op(p, on, 12) == 0 && count_op(p, on, 133) == 0 && count_op(p, on, 11) == 0,
+                          "%s fast-path structure (gt=%d sel=%d ext=%d mul=%d imp=%d)",
+                          cases[ci].tag, count_op(p, on, 186), count_op(p, on, 169),
+                          count_op(p, on, 12), count_op(p, on, 133), count_op(p, on, 11));
+                    if (val) CHECK(validate(p, on, cases[ci].tag), "%s valid", cases[ci].tag);
+                    free(p);
+                }
             }
-            CHECK(found_one, "tess_clamp max=0.25 clamped constant to 1.0f");
-            if (val) CHECK(validate(p, on, "tcs scalar max=0.25->1.0"), "tcs scalar max=0.25->1.0 valid");
-            free(p);
         }
 
         // scale only (0.5) -> 6 FMul, 6 NMax, 6 gt, 6 sel
@@ -2016,6 +2038,20 @@ static const uint32_t SPV_POOL_REFUSAL[215] = {
                   count_op(p, on, 81), count_op(p, on, 80), count_op(p, on, 186),
                   count_op(p, on, 169), count_op(p, on, 133), count_op(p, on, 12), count_op(p, on, 11));
             if (val) CHECK(validate(p, on, "tcs struct max=6 scale=0.5"), "tcs struct max=6 scale=0.5 valid");
+            free(p);
+        }
+        // Whole-array struct clamp_one fast-path (max=1.0, scale=0.5)
+        ch = 0; on = 0; e[0] = 0;
+        p = vka_spv_tess_clamp(tb, bn, 1.0f, 0.5f, &on, &ch, e, sizeof e);
+        CHECK(p && ch == 2, "tess_clamp struct fast-path (%p ch=%d err=%s)", (void *)p, ch, e);
+        if (p) {
+            CHECK(count_op(p, on, 81) == 6 && count_op(p, on, 80) == 2 &&
+                  count_op(p, on, 186) == 6 && count_op(p, on, 169) == 6 &&
+                  count_op(p, on, 133) == 0 && count_op(p, on, 12) == 0,
+                  "tess_clamp struct fast-path structure (ex=%d cc=%d gt=%d sel=%d mul=%d ext=%d)",
+                  count_op(p, on, 81), count_op(p, on, 80), count_op(p, on, 186),
+                  count_op(p, on, 169), count_op(p, on, 133), count_op(p, on, 12));
+            if (val) CHECK(validate(p, on, "tcs struct max=1 scale=0.5"), "tcs struct max=1 scale=0.5 valid");
             free(p);
         }
 

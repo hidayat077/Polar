@@ -4086,11 +4086,14 @@ fail:
 
 // Generic opt-in TCS tessellation level clamp/scale (DM_VK_TESS_MAX / DM_VK_TESS_SCALE).
 // Rewrites every OpStore targeting Output BuiltIn TessLevelOuter (11) or TessLevelInner (12) in a TessellationControl (1) module:
-//   pos = OpFOrdGreaterThan(v, 0.0f)   // false for <= 0.0, -0.0, and NaN
-//   nv  = v
-//   if (use_scale) nv = GLSL NMax(OpFMul(nv, scale), 1.0f)
-//   if (use_max)   nv = GLSL NMin(nv, max_level)
-//   out = OpSelect(pos, nv, v)         // strictly preserves <= 0.0 discards and NaN
+//   When max_level == 1.0f (clamp_one fast-path, after clamping (0, 1) to 1.0f):
+//     out = OpSelect(OpFOrdGreaterThan(v, 0.0f), 1.0f, 0.0f)   // breaks magnitude deps for NIR DCE; no GLSL.std.450 needed
+//   Otherwise:
+//     pos = OpFOrdGreaterThan(v, 0.0f)   // false for <= 0.0, -0.0, and NaN
+//     nv  = v
+//     if (use_scale) nv = GLSL NMax(OpFMul(nv, scale), 1.0f)
+//     if (use_max)   nv = GLSL NMin(nv, max_level)
+//     out = OpSelect(pos, nv, v)         // strictly preserves <= 0.0 discards and NaN
 // Handles standalone variables (OpDecorate BuiltIn 11|12) and interface-block struct members (OpMemberDecorate BuiltIn 11|12),
 // scalar element stores via OpAccessChain / OpInBoundsAccessChain, and whole-array float[N] stores (1 <= N <= 4).
 uint32_t *vka_spv_tess_clamp(const uint32_t *w, size_t nw, float max_level, float scale,
@@ -4119,6 +4122,7 @@ uint32_t *vka_spv_tess_clamp(const uint32_t *w, size_t nw, float max_level, floa
     int use_max = isfinite(max_level) && max_level > 0.0f;
     if (!use_scale && !use_max) return NULL;
     if (use_max && max_level < 1.0f) max_level = 1.0f;
+    int clamp_one = use_max && max_level == 1.0f;
 
     if (!w || !out_nw || nw < 5 || w[0] != 0x07230203u || w[3] == 0 || w[3] > 0x3fffffffu) {
         if (err && errn) snprintf(err, errn, "not SPIR-V");
@@ -4297,18 +4301,18 @@ uint32_t *vka_spv_tess_clamp(const uint32_t *w, size_t nw, float max_level, floa
 
     // Allocate missing header IDs
     uint32_t nb = bound;
-    uint32_t mk_glsl = !glsl_set ? nb++ : 0;
+    uint32_t mk_glsl = (!clamp_one && !glsl_set) ? nb++ : 0;
     uint32_t mk_bt = !bt ? nb++ : 0;
     uint32_t mk_zero = !fzero ? nb++ : 0;
-    uint32_t mk_one = (use_scale && !fone) ? nb++ : 0;
-    uint32_t mk_scale = (use_scale && !fscale) ? nb++ : 0;
-    uint32_t mk_max = (use_max && !fmax) ? nb++ : 0;
-    if (!glsl_set) glsl_set = mk_glsl;
+    uint32_t mk_one = ((clamp_one || use_scale) && !fone) ? nb++ : 0;
+    uint32_t mk_scale = (!clamp_one && use_scale && !fscale) ? nb++ : 0;
+    uint32_t mk_max = (!clamp_one && use_max && !fmax) ? nb++ : 0;
+    if (!clamp_one && !glsl_set) glsl_set = mk_glsl;
     if (!bt) bt = mk_bt;
     if (!fzero) fzero = mk_zero;
-    if (use_scale && !fone) fone = mk_one;
-    if (use_scale && !fscale) fscale = mk_scale;
-    if (use_max && !fmax) fmax = mk_max;
+    if ((clamp_one || use_scale) && !fone) fone = mk_one;
+    if (!clamp_one && use_scale && !fscale) fscale = mk_scale;
+    if (!clamp_one && use_max && !fmax) fmax = mk_max;
 
     // Pass 3: emit rewritten module
     if (!put_n(&o, w, 5)) goto oom;
@@ -4335,33 +4339,12 @@ uint32_t *vka_spv_tess_clamp(const uint32_t *w, size_t nw, float max_level, floa
                 uint32_t pos_id = nb++;
                 uint32_t gt[5] = {5u << 16 | OpFOrdGreaterThan, bt, pos_id, val, fzero};
                 if (!put_n(&o, gt, 5)) goto oom;
-                uint32_t nv = val;
-                if (use_scale) {
-                    uint32_t mul_id = nb++, max1_id = nb++;
-                    uint32_t mul[5] = {5u << 16 | OpFMul, ftype, mul_id, nv, fscale};
-                    uint32_t nmx[7] = {7u << 16 | OpExtInst, ftype, max1_id, glsl_set, GLSL_NMax, mul_id, fone};
-                    if (!put_n(&o, mul, 5) || !put_n(&o, nmx, 7)) goto oom;
-                    nv = max1_id;
-                }
-                if (use_max) {
-                    uint32_t min_id = nb++;
-                    uint32_t nmn[7] = {7u << 16 | OpExtInst, ftype, min_id, glsl_set, GLSL_NMin, nv, fmax};
-                    if (!put_n(&o, nmn, 7)) goto oom;
-                    nv = min_id;
-                }
-                out_val = nb++;
-                uint32_t sel[6] = {6u << 16 | OpSelect, ftype, out_val, pos_id, nv, val};
-                if (!put_n(&o, sel, 6)) goto oom;
-            } else {
-                uint32_t elem_out[4] = {0};
-                for (uint32_t k = 0; k < s.arr_len; k++) {
-                    uint32_t ek = nb++;
-                    uint32_t ex[5] = {5u << 16 | OpCompositeExtract, ftype, ek, val, k};
-                    if (!put_n(&o, ex, 5)) goto oom;
-                    uint32_t pos_id = nb++;
-                    uint32_t gt[5] = {5u << 16 | OpFOrdGreaterThan, bt, pos_id, ek, fzero};
-                    if (!put_n(&o, gt, 5)) goto oom;
-                    uint32_t nv = ek;
+                if (clamp_one) {
+                    out_val = nb++;
+                    uint32_t sel[6] = {6u << 16 | OpSelect, ftype, out_val, pos_id, fone, fzero};
+                    if (!put_n(&o, sel, 6)) goto oom;
+                } else {
+                    uint32_t nv = val;
                     if (use_scale) {
                         uint32_t mul_id = nb++, max1_id = nb++;
                         uint32_t mul[5] = {5u << 16 | OpFMul, ftype, mul_id, nv, fscale};
@@ -4375,9 +4358,42 @@ uint32_t *vka_spv_tess_clamp(const uint32_t *w, size_t nw, float max_level, floa
                         if (!put_n(&o, nmn, 7)) goto oom;
                         nv = min_id;
                     }
-                    elem_out[k] = nb++;
-                    uint32_t sel[6] = {6u << 16 | OpSelect, ftype, elem_out[k], pos_id, nv, ek};
+                    out_val = nb++;
+                    uint32_t sel[6] = {6u << 16 | OpSelect, ftype, out_val, pos_id, nv, val};
                     if (!put_n(&o, sel, 6)) goto oom;
+                }
+            } else {
+                uint32_t elem_out[4] = {0};
+                for (uint32_t k = 0; k < s.arr_len; k++) {
+                    uint32_t ek = nb++;
+                    uint32_t ex[5] = {5u << 16 | OpCompositeExtract, ftype, ek, val, k};
+                    if (!put_n(&o, ex, 5)) goto oom;
+                    uint32_t pos_id = nb++;
+                    uint32_t gt[5] = {5u << 16 | OpFOrdGreaterThan, bt, pos_id, ek, fzero};
+                    if (!put_n(&o, gt, 5)) goto oom;
+                    if (clamp_one) {
+                        elem_out[k] = nb++;
+                        uint32_t sel[6] = {6u << 16 | OpSelect, ftype, elem_out[k], pos_id, fone, fzero};
+                        if (!put_n(&o, sel, 6)) goto oom;
+                    } else {
+                        uint32_t nv = ek;
+                        if (use_scale) {
+                            uint32_t mul_id = nb++, max1_id = nb++;
+                            uint32_t mul[5] = {5u << 16 | OpFMul, ftype, mul_id, nv, fscale};
+                            uint32_t nmx[7] = {7u << 16 | OpExtInst, ftype, max1_id, glsl_set, GLSL_NMax, mul_id, fone};
+                            if (!put_n(&o, mul, 5) || !put_n(&o, nmx, 7)) goto oom;
+                            nv = max1_id;
+                        }
+                        if (use_max) {
+                            uint32_t min_id = nb++;
+                            uint32_t nmn[7] = {7u << 16 | OpExtInst, ftype, min_id, glsl_set, GLSL_NMin, nv, fmax};
+                            if (!put_n(&o, nmn, 7)) goto oom;
+                            nv = min_id;
+                        }
+                        elem_out[k] = nb++;
+                        uint32_t sel[6] = {6u << 16 | OpSelect, ftype, elem_out[k], pos_id, nv, ek};
+                        if (!put_n(&o, sel, 6)) goto oom;
+                    }
                 }
                 out_val = nb++;
                 uint32_t cc[7];
