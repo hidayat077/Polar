@@ -19,6 +19,7 @@ depth rows are carried over from the Complete Edition profile, not measured for 
 | `sys_resource 0x400000` | `game.tsv` | the NPDM declares 4 MB of system resource |
 | `fps_target 60`, `present_interval game` | `game.tsv`, `hle_fpslock.c` | On-device testing showed `present_interval display` caused bad frame pacing (game ran too fast), while `DM_PRESENT_INTERVAL=game` restored normal speed by honoring the game's own present interval |
 | `gpu_timestamps segment` | `game.tsv` | REDengine 3's native Dynamic Resolution Scaling reads per-segment GPU timestamp deltas; device testing with `DM_NVN_GPU_TS=segment` dropped GPU busy p50 from 41–42 ms to 26.5–28.7 ms (locked 29.7–30.0 fps with clean visuals) |
+| `game_env DM_VK_SAFE_FDIV=0` | `game.tsv` | Adreno 650 A/B saved ~1.1–1.35 ms/frame (`abf2d97e/d6491dd1` −0.66 to −0.94 ms, water VS `a645b48a` with 37 divides in 2 loops −0.22 ms / −26%, `4c960b53` −0.10 ms, `7e064573` −0.10 ms) with clean visuals; `DM_VK_SAFE_RSQT` stays at default `1` |
 | `depth_mode zero` | `game.tsv` | Carried over from the Complete Edition, where the game selects near-zero NVN depth (`nvnDeviceSetDepthMode`, log: "depth mode near=0"); offline pipeline bases use `main0_z`. Unverified for this `main` build |
 | `shader_groups /bin/=bin /dlc/=dlc /content/=content` | `game.tsv` | the split's source groups by RomFS top folder, as the Complete Edition sets them |
 

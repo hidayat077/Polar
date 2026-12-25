@@ -47,6 +47,10 @@ present_interval	game
 # REDengine 3's native Dynamic Resolution Scaling reads per-segment GPU timestamp deltas; device testing
 # with DM_NVN_GPU_TS=segment dropped GPU busy p50 from 41-42 ms to 26.5-28.7 ms (29.7-30.0 fps).
 gpu_timestamps	segment
+# Adreno 650 A/B saved ~1.1-1.35 ms/frame (abf2d97e/d6491dd1 -0.66 to -0.94 ms, water VS a645b48a with
+# 37 divides in 2 loops -0.22 ms / -26%, 4c960b53 -0.10 ms, 7e064573 -0.10 ms) with clean visuals;
+# DM_VK_SAFE_RSQT stays at its default 1.
+game_env	DM_VK_SAFE_FDIV=0
 
 # ---- Shader split ----
 shader_groups	/bin/=bin /dlc/=dlc /content/=content
