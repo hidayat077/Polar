@@ -39,7 +39,7 @@ enum { BLK_SHIFT = 10, BLK = 1 << BLK_SHIFT, NBLK = 256, MAX_RANGE = BLK * NBLK 
 // it was in no pool) could not see a write made in between: the old pool's pages were made writable when it was destroyed, and the game wrote the next pool's data into them
 // without a fault. A stamp older than born therefore counts as written (nvn_dirty_since_span, nvn_dirty_bounds_since). Atomic: a reader through a kept handle may read it while
 // the slot is registered again; it then sees either value, and the next check, after the release store of live, sees the new one
-typedef struct { uintptr_t base, end, mem; _Atomic uint8_t *state; _Atomic uint64_t *gen, *sgen; _Atomic uint8_t *ever; size_t cap; _Atomic int live, red; int prot_inflight; _Atomic uint64_t born, rgen; } range_t;   // red: a write protection in it failed (logged once); prot_inflight: active nvn_dirty_protect() outside g_slot_mu (under g_slot_mu)
+typedef struct { uintptr_t base, end, mem; _Atomic uint8_t *state; _Atomic uint64_t *gen, *sgen; _Atomic uint8_t *ever; size_t cap; _Atomic int live, red; int prot_inflight, shared_n; _Atomic uint64_t born, rgen; } range_t;   // red: a write protection in it failed (logged once); prot_inflight: active nvn_dirty_protect() outside g_slot_mu (under g_slot_mu); shared_n: live ranges overlapping [base, end) (under g_slot_mu)
 static _Atomic(range_t *) g_blk[NBLK];
 static inline range_t *rg(int i) { return &atomic_load_explicit(&g_blk[i >> BLK_SHIFT], memory_order_acquire)[i & (BLK - 1)]; }
 static _Atomic int g_nr;
@@ -52,6 +52,7 @@ static uintptr_t g_pg, g_shift;
 static _Atomic uintptr_t g_bmask;
 static uintptr_t g_bwant; static _Atomic uint64_t g_ever; static uint64_t g_block_at; static int g_bmask_pending;   // the block mask to use; regions first protected, and the count where blocks start; pending promoted when g_nhold == 0 && g_nprot == 0
 static _Atomic uint64_t g_now = 1;
+static _Atomic uint64_t g_prot_begun, g_prot_done;   // read-only protection operations begun and finished: on_fault / prep_write rescan if one ran while releasing a shared page
 // Lock-free dirty-range summary ring (signal-handler safe: atomics only, no locks, no allocation).
 // Coalesced fault/unprotect runs push one [lo, hi) entry. If the ring overflows, wraps, a pool is added/removed
 // (g_dr_epoch moves), or any writer is mid-stamp (g_dr_enter != g_dr_exit), nvn_dirty_ranges_since() returns -1
@@ -256,7 +257,7 @@ static int release_page(range_t *r, uintptr_t p, _Atomic uint64_t *count) {
         if (!busy_wait(r, p)) return 0;
     }
 }
-static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t *count);
+static int release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t *count);
 // A write fault releases the run of protected pages around the faulting page (up to g_frun pages each way, DM_DIRTY_FAULT_RUN_KB, default 1024), in one mprotect, not
 // the page alone. Placed GPU memory is mapped by the kernel driver (/dev/kgsl-3d0), and its maps never merge again once split: a page made writable in the middle of a
 // read-only stretch left two more maps. Kirby and the Forgotten Land overwrites hundreds of MiB of protected texture storage when it loads an area (60,864 write faults
@@ -274,22 +275,33 @@ static void fault_run(range_t *r, uintptr_t *p, uintptr_t *q) {
 static int on_fault(void *addr, int is_write, void *uc) {
     (void)uc;
     if (!is_write) return 0;
-    uintptr_t a = (uintptr_t)addr; int ours = 0, n = atomic_load(&g_nr);
-    for (int i = 0; i < n; i++)   // Every range sharing the page must be released: releasing only one leaves the other range's state at "protected", and later writes no longer fault and are missed
-        { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) {
-            uintptr_t f = (a - r->base) >> g_shift, p = f, q = f;
-            if (atomic_load(&r->state[f]) == PG_PROT) {   // (a page this range never protected releases nothing around it)
-                if (g_bmask) block_bounds(r, &p, &q);
-                fault_run(r, &p, &q);
-                release_pages(r, p, q, &g_faults);   // (the faulting page among them, in one mprotect with its run)
-            }
-            ours |= release_page(r, f, &g_faults); } }   // its state now: NONE (released above or by another thread) claims it; still PROT tries the page alone
-    return ours;
+    uintptr_t a = (uintptr_t)addr;
+    int claimed = 0;
+    for (int tries = 0; tries < 1000; tries++) {
+        uint64_t pdone = atomic_load(&g_prot_done);
+        int ours = 0, n = atomic_load(&g_nr);
+        for (int i = 0; i < n; i++)   // Every range sharing the page must be released: releasing only one leaves the other range's state at "protected", and later writes no longer fault and are missed
+            { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) {
+                uintptr_t f = (a - r->base) >> g_shift, p = f, q = f;
+                if (atomic_load(&r->state[f]) == PG_PROT) {   // (a page this range never protected releases nothing around it)
+                    if (g_bmask) block_bounds(r, &p, &q);
+                    fault_run(r, &p, &q);
+                    ours |= release_pages(r, p, q, &g_faults);   // (the faulting page among them, in one mprotect with its run)
+                }
+                ours |= release_page(r, f, &g_faults); } }   // its state now: NONE (released above or by another thread) claims it; still PROT tries the page alone
+        if (ours) {
+            claimed = 1;
+            if (atomic_load(&g_prot_begun) == pdone) return 1;
+            continue;   // a concurrent protect ran during the scan and may have marked an earlier overlapping range PROT before our mp(RW) landed
+        }
+        return claimed;
+    }
+    return claimed;
 }
 // Unprotect pages p..q of a range with one mprotect per run of protected pages (a host write over a whole texture, e.g. WriteTexels, used to make one system call per 16 KB page:
 // Link's Awakening, about 275 a frame). Pages another thread is changing are handled one by one after the run so far is finished, so no BUSY page is held while waiting
-static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t *count) {
-    uintptr_t run = 0; int open = 0;
+static int release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t *count) {
+    uintptr_t run = 0; int open = 0, any = 0;
     for (uintptr_t i = p; i <= q + 1; i++) {
         uint8_t st = PG_PROT; int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
         if (took) { if (!open) { run = i; open = 1; } continue; }
@@ -298,30 +310,37 @@ static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t
                 // Linux changes protection mapping by mapping, so part of the run may have become writable: page by page, each page's state as it ends up
                 for (uintptr_t k = run; k < i; k++) {
                     if (mp(r->base + (k << g_shift), g_pg, PROT_READ | PROT_WRITE)) { atomic_store(&r->state[k], PG_PROT); continue; }   // still read-only: the write faults and is reported
-                    stamp_page(r, k); atomic_store(&r->state[k], PG_NONE); if (count) atomic_fetch_add(count, 1);
+                    stamp_page(r, k); atomic_store(&r->state[k], PG_NONE); any = 1; if (count) atomic_fetch_add(count, 1);
                 }
             } else {
                 atomic_fetch_add_explicit(&g_dr_enter, 1, memory_order_acq_rel);
                 for (uintptr_t k = run; k < i; k++) { stamp_page_raw(r, k); atomic_store(&r->state[k], PG_NONE); }
                 dirty_ring_push(r->base + (run << g_shift), r->base + (i << g_shift));
                 atomic_fetch_add_explicit(&g_dr_exit, 1, memory_order_release);
+                any = 1;
                 if (count) atomic_fetch_add(count, i - run);
             }
             open = 0;
         }
-        if (i <= q && st == PG_BUSY) release_page(r, i, count);   // another thread is changing it: wait, then unprotect it if it ended up protected
+        if (i <= q && st == PG_BUSY) any |= release_page(r, i, count);   // another thread is changing it: wait, then unprotect it if it ended up protected
     }
+    return any;
 }
 static void prep_write(void *addr, size_t len) {
-    uintptr_t a = (uintptr_t)addr, e = a + len; int n = atomic_load(&g_nr);
-    if (!len) return;
-    for (int i = 0; i < n; i++) {
-        range_t *r = rg(i);
-        if (!live_at(i) || e <= r->base || a >= r->end) continue;
-        uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
-        uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
-        if (g_bmask) block_bounds(r, &p, &q);
-        release_pages(r, p, q, &g_preps);
+    uintptr_t a = (uintptr_t)addr, e = a + len;
+    if (!len || e < a) return;
+    for (int tries = 0; tries < 1000; tries++) {
+        uint64_t pdone = atomic_load(&g_prot_done);
+        int n = atomic_load(&g_nr), released = 0;
+        for (int i = 0; i < n; i++) {
+            range_t *r = rg(i);
+            if (!live_at(i) || e <= r->base || a >= r->end) continue;
+            uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
+            uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
+            if (g_bmask) block_bounds(r, &p, &q);
+            released |= release_pages(r, p, q, &g_preps);
+        }
+        if (!released || atomic_load(&g_prot_begun) == pdone) break;
     }
 }
 
@@ -399,6 +418,13 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
         if (sgen && nb) memset((void *)sgen, 0, nb * sizeof *sgen);
     }
     r->base = base; r->end = end; r->mem = (uintptr_t)mem; r->state = state; r->gen = gen; r->sgen = sgen; r->ever = ever; r->prot_inflight = 0; atomic_store(&r->red, 0);
+    int shared = 0;
+    for (int i = 0; i < n; i++) {
+        if (i == slot || !live_at(i)) continue;
+        range_t *c = rg(i);
+        if (c->base < end && c->end > base) { c->shared_n++; shared++; }
+    }
+    r->shared_n = shared;
     atomic_store_explicit(&r->born, atomic_fetch_add(&g_now, 1) + 1, memory_order_relaxed); atomic_store_explicit(&r->rgen, 0, memory_order_relaxed); atomic_fetch_add(&g_now, 1);   // published by the release store of live below; stamps taken from now on are past it
     dirty_ring_invalidate();
     if (slot == n) atomic_store(&g_nr, n + 1);
@@ -426,7 +452,16 @@ void nvn_dirty_remove_range(const void *mem) {
         if (!r) break;
         if (r->prot_inflight == 0 && !dirty_overlaps_table(g_holds, DIRTY_HOLD_MAX, r->base, r->end)) {
             rb = r->base; re = r->end;
-            atomic_fetch_add(&g_range_epoch, 1); prep_write((void *)r->base, r->end - r->base); atomic_store_explicit(&r->live, 0, memory_order_release); atomic_fetch_sub(&g_live, 1); dirty_ring_invalidate(); atomic_fetch_add(&g_range_epoch, 1);
+            atomic_fetch_add(&g_range_epoch, 1); prep_write((void *)r->base, r->end - r->base);
+            if (r->shared_n) {
+                for (int i = 0; i < n; i++) {
+                    range_t *c = rg(i);
+                    if (c == r || !live_at(i)) continue;
+                    if (c->base < re && c->end > rb) c->shared_n--;
+                }
+                r->shared_n = 0;
+            }
+            atomic_store_explicit(&r->live, 0, memory_order_release); atomic_fetch_sub(&g_live, 1); dirty_ring_invalidate(); atomic_fetch_add(&g_range_epoch, 1);
             pthread_cond_broadcast(&g_slot_cv);
             break;
         }
@@ -472,53 +507,87 @@ void nvn_dirty_protect(const void *addr, size_t len) {
     if (bmask) block_bounds_mask(r, bmask, &p, &q);
     g_prots[pslot] = (dirty_iv){ alo, ahi, 1 };
     g_nprot++;
+    // When r overlaps sibling live ranges (shared_n > 0), pin every live range covering [alo, ahi) so sibling ranges' shared host pages are marked PG_PROT together.
+    enum { OV_STACK = 16 };
+    range_t *ov_s[OV_STACK]; range_t **ov = ov_s; int nov = 1; ov[0] = r;
     r->prot_inflight++;
+    if (r->shared_n) {
+        int nr = atomic_load(&g_nr), cap = OV_STACK;
+        for (int i = 0; i < nr; i++) {
+            range_t *c = rg(i);
+            if (c == r || !live_at(i) || c->end <= alo || c->base >= ahi) continue;
+            if (nov == cap) {
+                int ncap = cap * 2;
+                range_t **grown = ov == ov_s ? malloc((size_t)ncap * sizeof *grown) : realloc(ov, (size_t)ncap * sizeof *grown);
+                if (!grown) break;
+                if (ov == ov_s) memcpy(grown, ov_s, (size_t)nov * sizeof *grown);
+                ov = grown; cap = ncap;
+            }
+            c->prot_inflight++;
+            ov[nov++] = c;
+        }
+    }
     pthread_mutex_unlock(&g_slot_mu);
+    atomic_fetch_add(&g_prot_begun, 1);
     // Consecutive pages are merged into one mprotect; pages already PROT/BUSY break the run.
     // A BUSY page is waited out (with none of ours BUSY) and re-checked so no writable page is skipped.
     // Failed runs are rolled back to writable (GEN_UNPROT) so textures upload again instead of staying stale.
     uintptr_t run = 0, fa = 0; size_t fn = 0; int open = 0, fresh = 0, nfail = 0, ferr = 0, nstuck = 0, need_bmask_promote = 0;
-    for (uintptr_t i = p; i <= q + 1; i++) {
-        uint8_t st = PG_NONE;
-        int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
-        if (took && atomic_exchange_explicit(&r->ever[i], 1, memory_order_relaxed) == 0) {
-            if (!fresh) {
-                fresh = 1;
-                uint64_t ev = atomic_fetch_add_explicit(&g_ever, 1, memory_order_relaxed) + 1;
-                if (ev == g_block_at && g_bwant) need_bmask_promote = 1;
-            }
-        } else fresh = 0;
-        if (took && !open) { run = i; open = 1; }
-        if (!took && open) {
-            uintptr_t ra = r->base + (run << g_shift); size_t rn = (i - run) << g_shift;
-            uint64_t tm0 = plat_abs_time();
-            int err = mp(ra, rn, PROT_READ);
-            t_prot_mp_ns += dirty_ticks_to_ns(plat_abs_time() - tm0);
-            if (!err) { for (uintptr_t k = run; k < i; k++) { if (atomic_load(&r->gen[k]) == GEN_UNPROT) stamp_page(r, k); atomic_store(&r->state[k], PG_PROT); } }
-            else {
-                atomic_fetch_add_explicit(&g_dr_enter, 1, memory_order_acq_rel);
-                int rerr = mp(ra, rn, PROT_READ | PROT_WRITE);
-                for (uintptr_t k = run; k < i; k++) {
-                    int w = !rerr || !mp(r->base + (k << g_shift), g_pg, PROT_READ | PROT_WRITE);
-                    sgen_raise(r, k, GEN_UNPROT);
-                    atomic_store_explicit(&r->gen[k], GEN_UNPROT, memory_order_release);
-                    atomic_store(&r->state[k], w ? PG_NONE : PG_PROT); nstuck += !w;
-                }
-                dirty_ring_push(ra, ra + rn);
-                atomic_fetch_add_explicit(&g_now, 1, memory_order_release);
-                atomic_fetch_add_explicit(&g_dr_exit, 1, memory_order_release);
-                if (!nfail++) { fa = ra; fn = rn; ferr = err; }
-            }
-            open = 0;
+    for (int oi = 0; oi < nov; oi++) {
+        range_t *cr = ov[oi];
+        uintptr_t cp, cq;
+        if (oi == 0) { cp = p; cq = q; }
+        else {
+            uintptr_t clo = alo > cr->base ? alo : cr->base;
+            uintptr_t chi = ahi < cr->end ? ahi : cr->end;
+            if (clo >= chi) continue;
+            cp = (clo - cr->base) >> g_shift; cq = (chi - 1 - cr->base) >> g_shift;
         }
-        if (!took && i <= q && st == PG_BUSY && busy_wait_timed(r, i, 1)) i--;   // this page again
+        run = 0; open = 0; fresh = 0;
+        for (uintptr_t i = cp; i <= cq + 1; i++) {
+            uint8_t st = PG_NONE;
+            int took = i <= cq && atomic_compare_exchange_strong(&cr->state[i], &st, PG_BUSY);
+            if (took && atomic_exchange_explicit(&cr->ever[i], 1, memory_order_relaxed) == 0) {
+                if (!fresh) {
+                    fresh = 1;
+                    uint64_t ev = atomic_fetch_add_explicit(&g_ever, 1, memory_order_relaxed) + 1;
+                    if (ev == g_block_at && g_bwant) need_bmask_promote = 1;
+                }
+            } else fresh = 0;
+            if (took && !open) { run = i; open = 1; }
+            if (!took && open) {
+                uintptr_t ra = cr->base + (run << g_shift); size_t rn = (i - run) << g_shift;
+                uint64_t tm0 = plat_abs_time();
+                int err = mp(ra, rn, PROT_READ);
+                t_prot_mp_ns += dirty_ticks_to_ns(plat_abs_time() - tm0);
+                if (!err) { for (uintptr_t k = run; k < i; k++) { if (atomic_load(&cr->gen[k]) == GEN_UNPROT) stamp_page(cr, k); atomic_store(&cr->state[k], PG_PROT); } }
+                else {
+                    atomic_fetch_add_explicit(&g_dr_enter, 1, memory_order_acq_rel);
+                    int rerr = mp(ra, rn, PROT_READ | PROT_WRITE);
+                    for (uintptr_t k = run; k < i; k++) {
+                        int w = !rerr || !mp(cr->base + (k << g_shift), g_pg, PROT_READ | PROT_WRITE);
+                        sgen_raise(cr, k, GEN_UNPROT);
+                        atomic_store_explicit(&cr->gen[k], GEN_UNPROT, memory_order_release);
+                        atomic_store(&cr->state[k], w ? PG_NONE : PG_PROT); nstuck += !w;
+                    }
+                    dirty_ring_push(ra, ra + rn);
+                    atomic_fetch_add_explicit(&g_now, 1, memory_order_release);
+                    atomic_fetch_add_explicit(&g_dr_exit, 1, memory_order_release);
+                    if (!nfail++) { fa = ra; fn = rn; ferr = err; }
+                }
+                open = 0;
+            }
+            if (!took && i <= cq && st == PG_BUSY && busy_wait_timed(cr, i, 1)) i--;   // this page again
+        }
     }
+    atomic_fetch_add(&g_prot_done, 1);
     int red = nfail && !atomic_exchange(&r->red, 1); uintptr_t rb = r->base, re = r->end, rm = r->mem;
     uint64_t t_mu1 = plat_abs_time();
     pthread_mutex_lock(&g_slot_mu);
     t_prot_mu_ns += dirty_ticks_to_ns(plat_abs_time() - t_mu1);
     if (need_bmask_promote && g_bwant && atomic_load_explicit(&g_bmask, memory_order_relaxed) != g_bwant) g_bmask_pending = 1;
-    r->prot_inflight--;
+    for (int oi = 0; oi < nov; oi++) ov[oi]->prot_inflight--;
+    if (ov != ov_s) free(ov);
     g_prots[pslot].active = 0;
     g_nprot--;
     int did_promote = dirty_maybe_promote_bmask_locked();
