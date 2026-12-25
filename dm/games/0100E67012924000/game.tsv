@@ -44,6 +44,9 @@ sys_resource	0x400000
 # DM_PRESENT_INTERVAL=game restores normal speed by honoring the game's requested present interval (2 = 30 fps).
 fps_target	60
 present_interval	game
+# REDengine 3's native Dynamic Resolution Scaling reads per-segment GPU timestamp deltas; device testing
+# with DM_NVN_GPU_TS=segment dropped GPU busy p50 from 41-42 ms to 26.5-28.7 ms (29.7-30.0 fps).
+gpu_timestamps	segment
 
 # ---- Shader split ----
 shader_groups	/bin/=bin /dlc/=dlc /content/=content
