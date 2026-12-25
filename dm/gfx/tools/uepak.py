@@ -354,7 +354,8 @@ def _file_sig(p):
 
 def find_key(img, lo, hi, pak, first=(), ckeys=None):
     """The AES key that decrypts the index start to a short mount point: one of first (a key another pak of the game opened with), one main's code stores from two 16-byte literals
-    (code_keys), else one of main's 32-byte windows (read-only and data segments, 4-aligned, at least 20 distinct bytes)"""
+    (code_keys), else one of main's 32-byte windows (read-only and data segments, 4-aligned, at least 20 distinct bytes).
+    When libueaes.so is loaded, the native span scan (~40 ms) runs before code_keys() (~4-12 s across .text)."""
     with open(pak, 'rb') as f:
         _, ioff, _, _, _ = footer(f); f.seek(ioff); blk = f.read(16)
     def opens(k):   # the index starts with its mount point, an FString: length with the NUL (< 512), then a path from "." or "/": "../../../", or "/" in the empty paks beside
@@ -365,19 +366,19 @@ def find_key(img, lo, hi, pak, first=(), ckeys=None):
         return all(0x20 <= c < 0x7F for c in s[:n - 1]) and (len(s) < n or s[n - 1] == 0)
     for k in first:   # before code_keys, which reads all of main's code
         if opens(k): return k
+    lib = _ue_aes_lib() if sys.platform not in ('win32', 'darwin') else None
+    if lib is not None and hi > lo + 32:
+        out_key = ctypes.create_string_buffer(32)
+        # img may be bytes or bytearray; ctypes accepts bytes directly without copying the whole image if already bytes.
+        buf = img if isinstance(img, bytes) else bytes(img)
+        if lib.ue_find_key_in_span(buf, lo, hi, blk, out_key) >= 0:
+            return out_key.raw
     for k in (code_keys(img, lo) if ckeys is None else ckeys):
         if opens(k): return k
-    if sys.platform not in ('win32', 'darwin'):
-        lib = _ue_aes_lib()
-        if lib is not None and hi > lo + 32:
-            out_key = ctypes.create_string_buffer(32)
-            # img may be bytes or bytearray; ctypes accepts bytes directly without copying the whole image if already bytes.
-            buf = img if isinstance(img, bytes) else bytes(img)
-            if lib.ue_find_key_in_span(buf, lo, hi, blk, out_key) >= 0:
-                return out_key.raw
-    for a in range(lo, hi - 32, 4):
-        w = img[a:a + 32]
-        if len(set(w)) >= 20 and opens(w): return w
+    if lib is None:
+        for a in range(lo, hi - 32, 4):
+            w = img[a:a + 32]
+            if len(set(w)) >= 20 and opens(w): return w
     return None
 
 class Keys:
@@ -394,11 +395,33 @@ class Keys:
             k = _PAK_KEY_CACHE[psig]
             if k not in self.found: self.found.append(k)
             return k
+        has_native_aes = sys.platform not in ('win32', 'darwin') and _ue_aes_lib() is not None
         for m in self.mains:
             if m not in self.imgs: self.imgs[m] = nso_image(m)
             img, lo, hi = self.imgs[m]
             msig = _file_sig(m)
             ckeys = _CODE_KEYS_CACHE.get(msig) if msig is not None else None
+            if has_native_aes and ckeys is None:
+                # Try the ~40 ms native C ro/data span scan before paying seconds for code_keys().
+                k = find_key(img, lo, hi, pak, first=self.found, ckeys=())
+                if k:
+                    if k not in self.found: self.found.append(k)
+                    if psig is not None: _PAK_KEY_CACHE[psig] = k
+                    return k
+                ckeys = code_keys(img, lo)
+                if msig is not None: _CODE_KEYS_CACHE[msig] = ckeys
+                with open(pak, 'rb') as f:
+                    _, ioff, _, _, _ = footer(f); f.seek(ioff); blk = f.read(16)
+                for ck in ckeys:
+                    d = aes_decrypt(ck, blk)
+                    n = struct.unpack_from('<i', d)[0]
+                    if 1 < n < 512 and d[4] in b'./':
+                        s = d[4:min(4 + n, 16)]
+                        if all(0x20 <= c < 0x7F for c in s[:n - 1]) and (len(s) < n or s[n - 1] == 0):
+                            if ck not in self.found: self.found.append(ck)
+                            if psig is not None: _PAK_KEY_CACHE[psig] = ck
+                            return ck
+                continue
             if ckeys is None:
                 ckeys = code_keys(img, lo)
                 if msig is not None: _CODE_KEYS_CACHE[msig] = ckeys
