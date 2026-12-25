@@ -9,7 +9,7 @@ Found on Fire Emblem Fortune's Weave v131072 (Intelligent Systems' engine, its g
 asks for interval 60 / target). Checked on 100 mains on the drives (2026-11-03): it finds 55 of those 59 readers, and not one reader in any other main, Paper Mario: The Origami King
 and The Thousand-Year Door (Intelligent Systems' older engine) among them.
 Usage on its own: fps_target.py <module>... (what it finds in each)"""
-import struct, sys, os
+import re, struct, sys, os
 
 # A reader is the division of 60.0 by the field. Fortune's Weave has 59; a lone division of 60 by an int field (a rate in a menu, a timer) must not count as the game's step
 MIN_READERS = 8
@@ -79,7 +79,9 @@ def find(img, text_end, ro_off, data_off):
     word = lambda a: struct.unpack_from('<I', img, a)[0]
     global_of = globals_of(img)
     readers, stores = {}, {}
-    for i in range(0, text_end, 4):
+    # Top byte is always 0xbd for ldr sT, [xB, #F] (0xBD400000) and 0xb9 for str wK, [xB, #F] (0xB9000000).
+    for m in re.finditer(rb'[\xbd\xb9]', img[3:text_end:4]):
+        i = m.start() * 4
         u = word(i)
         if (u & 0xFFC00000) == 0xBD400000:   # ldr sT, [xB, #F]
             t, b, f = u & 31, (u >> 5) & 31, ((u >> 10) & 0xFFF) * 4

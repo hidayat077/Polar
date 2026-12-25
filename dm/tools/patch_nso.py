@@ -257,10 +257,13 @@ for off, ob, nb, why in cuts:
 KEYS = {'K18': 508, 'KTLS': 509, 'KTLR': 510, 'KGATE': 511}
 KEY_INDEX = {k: i for i, k in enumerate(('K18', 'KTLS', 'KTLR', 'KGATE'))}
 
+# Reuse one immutable snapshot across load-phase scanners instead of copying IMG (~100 MB+) 19 times.
+IMG_BYTES = bytes(IMG)
+
 # ---- Unreal console variables in main (dm/tools/ue_cvar.py finds them by their registered names, without a build ID) ----
 # The fixups table names each one's TAutoConsoleVariable (UE_CVAR:<name>); the host writes those the profile decides on (hle_fpslock.c, hle_uecvar.c)
 import ue_cvar
-UE_CVARS, ue_cvar_why = ue_cvar.find_all(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else ({}, [])
+UE_CVARS, ue_cvar_why = ue_cvar.find_all(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else ({}, [])
 if UE_CVARS: print(f'{NAME}: Unreal console variables (ue_cvar.py): ' + ', '.join(f'{n} (ref) at {o[0]:#x}' if isinstance(o, tuple) else f'{n} at {o:#x}' for n, o in UE_CVARS.items()))
 for w in ue_cvar_why:
     if w.startswith('[RED] '): print(f'[RED] {NAME}: Unreal console variable {w[6:]}: the host cannot write it')
@@ -269,53 +272,53 @@ for w in ue_cvar_why:
 # The fixups table names the global pointer and the field (FPS_TARGET_PTR, FPS_TARGET_FIELD); the host writes the profile's fps_target there (hle_fpslock.c)
 import fps_target
 DATA_END = len(MOD.image) + bss
-FPS_TARGET_PTR, FPS_TARGET_FIELD, fps_target_why = fps_target.find_float(bytes(IMG), TEXT_END, DATA_OFF, DATA_END) if NAME == 'main' else (None, None, '')
+FPS_TARGET_PTR, FPS_TARGET_FIELD, fps_target_why = fps_target.find_float(IMG_BYTES, TEXT_END, DATA_OFF, DATA_END) if NAME == 'main' else (None, None, '')
 FPS_TARGET_F32 = FPS_TARGET_PTR is not None
 FPS_TARGET_COPIES = 1
 if NAME == 'main' and not fps_target_why:
-    anvil_lim, anvil_why = fps_target.find_anvil_limiter(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF, DATA_END)
+    anvil_lim, anvil_why = fps_target.find_anvil_limiter(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF, DATA_END)
     if anvil_why:
         fps_target_why = anvil_why
         if anvil_lim:
             FPS_TARGET_PTR, FPS_TARGET_FIELD, _, FPS_TARGET_COPIES = anvil_lim
             FPS_TARGET_F32 = True
 if NAME == 'main' and not fps_target_why:
-    FPS_TARGET_PTR, FPS_TARGET_FIELD, fps_target_why = fps_target.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF)
+    FPS_TARGET_PTR, FPS_TARGET_FIELD, fps_target_why = fps_target.find(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF)
 if FPS_TARGET_PTR is not None: print(f'{NAME}: {fps_target_why} (fps_target.py)')
 elif fps_target_why.startswith('[RED] '): print(f'[RED] {NAME}: {fps_target_why[6:]}: the host cannot write it')
-FPS_MODE_U8, fps_mode_why = fps_target.find_katana_fps_mode(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF, DATA_END) if NAME == 'main' else (None, '')
+FPS_MODE_U8, fps_mode_why = fps_target.find_katana_fps_mode(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF, DATA_END) if NAME == 'main' else (None, '')
 if FPS_MODE_U8 is not None: print(f'{NAME}: {fps_mode_why} (fps_target.py)')
 elif fps_mode_why.startswith('[RED] '): print(f'[RED] {NAME}: {fps_mode_why[6:]}: the host cannot write it')
-FPS_MODE_I32, fps_mode_i32_why = fps_target.find_katana_fps_table_mode(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF, DATA_END) if NAME == 'main' and FPS_MODE_U8 is None else (None, '')
+FPS_MODE_I32, fps_mode_i32_why = fps_target.find_katana_fps_table_mode(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF, DATA_END) if NAME == 'main' and FPS_MODE_U8 is None else (None, '')
 if FPS_MODE_I32 is not None: print(f'{NAME}: {fps_mode_i32_why} (fps_target.py)')
 elif fps_mode_i32_why.startswith('[RED] '): print(f'[RED] {NAME}: {fps_mode_i32_why[6:]}: the host cannot write it')
-FROMSOFT_FLIPPER_TABLE, FROMSOFT_FLIPPER_COUNT, fromsoft_flipper_why = fps_target.fromsoft_flipper_table(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, 0, '')
+FROMSOFT_FLIPPER_TABLE, FROMSOFT_FLIPPER_COUNT, fromsoft_flipper_why = fps_target.fromsoft_flipper_table(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, 0, '')
 if FROMSOFT_FLIPPER_TABLE is not None: print(f'{NAME}: {fromsoft_flipper_why} (fps_target.py)')
 elif fromsoft_flipper_why.startswith('[RED] '): print(f'[RED] {NAME}: {fromsoft_flipper_why[6:]}: the host cannot write it')
-NLG_LIMIT_MS, nlg_why = fps_target.find_nlg_limiter(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, '')
+NLG_LIMIT_MS, nlg_why = fps_target.find_nlg_limiter(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, '')
 if NLG_LIMIT_MS is not None: print(f'{NAME}: {nlg_why} (fps_target.py)')
 elif nlg_why.startswith('[RED] '): print(f'[RED] {NAME}: {nlg_why[6:]}: the host cannot write it')
-CRYENGINE_FPS, cryengine_why = fps_target.find_cryengine_fps(ORIG_TEXT + bytes(IMG[TEXT_END:]), TEXT_END, RO_OFF, DATA_OFF, DATA_END) if NAME == 'main' else (None, '')
+CRYENGINE_FPS, cryengine_why = fps_target.find_cryengine_fps(ORIG_TEXT + IMG_BYTES[TEXT_END:], TEXT_END, RO_OFF, DATA_OFF, DATA_END) if NAME == 'main' else (None, '')
 if CRYENGINE_FPS is not None: print(f'{NAME}: {cryengine_why} (fps_target.py)')
 elif cryengine_why.startswith('[RED] '): print(f'[RED] {NAME}: {cryengine_why[6:]}: the host cannot write it')
 
 # ---- Monolith's native interval (the wait and simulation step share it; no game/build offsets) ----
 import monolith_fps
-MONOLITH_INTERVAL, monolith_why = monolith_fps.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, '')
+MONOLITH_INTERVAL, monolith_why = monolith_fps.find(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, '')
 if MONOLITH_INTERVAL is not None: print(f'{NAME}: {monolith_why} (monolith_fps.py)')
 elif monolith_why.startswith('[RED] '): print(f'[RED] {NAME}: {monolith_why[6:]}: the host cannot write it')
 
 # ---- Unreal's fixed frame rate (main: dm/tools/ue_fixed_rate.py finds UEngine::FixedFrameRate and bUseFixedFrameRate by their reflection entries and GEngine where the engine is made, without a build ID) ----
 # The fixups table names GEngine's offset, the property's and the flag's (UE_FIXED_RATE_PTR, UE_FIXED_RATE_FIELD, UE_FIXED_RATE_FLAG); the host writes the profile's fps_target there while the flag is set (hle_fpslock.c)
 import ue_fixed_rate
-UE_FIXED_PTR, UE_FIXED_FIELD, UE_FIXED_FLAG, ue_fixed_why = ue_fixed_rate.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' and UE_CVARS else (None, None, None, '')
+UE_FIXED_PTR, UE_FIXED_FIELD, UE_FIXED_FLAG, ue_fixed_why = ue_fixed_rate.find(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' and UE_CVARS else (None, None, None, '')
 if UE_FIXED_PTR is not None: print(f'{NAME}: {ue_fixed_why} (ue_fixed_rate.py)')
 elif ue_fixed_why.startswith('[RED] '): print(f'[RED] {NAME}: {ue_fixed_why[6:]}: the host cannot write it')
 
 # ---- Unity's frame rate (main: dm/tools/unity_fps.py finds Application.targetFrameRate and QualitySettings' vSyncCount through the engine's internal-call table, without a build ID) ----
 # The fixups table names their places (UNITY_TARGET_FPS; UNITY_QS_PTR, _IDX, _ARR, _SIZE, _VSYNC); the host writes the profile's fps_target there (hle_fpslock.c)
 import unity_fps
-UNITY_FPS, unity_why = unity_fps.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else ({}, '')
+UNITY_FPS, unity_why = unity_fps.find(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else ({}, '')
 if UNITY_FPS: print(f'{NAME}: {unity_why} (unity_fps.py)')
 if '[RED] ' in unity_why: print(f'[RED] {NAME}: {unity_why}: the host cannot write what is not read')
 
@@ -323,19 +326,22 @@ if '[RED] ' in unity_why: print(f'[RED] {NAME}: {unity_why}: the host cannot wri
 # Its constructor reserves 37 GB of address space for its pools. Its calls are cut, and observation gate OBS_UE_MALLOC goes on each (below), where x0 holds the object: the host gives
 # the object its own allocator's vtable there (dm/host/hle_uemalloc.c), whose place and slot layout the fixups table names (UE_MALLOC_VT, UE_MALLOC_SLOT)
 import ue_malloc
-UE_CALLS, UE_VT, UE_SLOT, ue_why = ue_malloc.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF)
+UE_CALLS, UE_VT, UE_SLOT, ue_why = ue_malloc.find(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF)
 for _c in UE_CALLS or ():
     cuts.append((_c, bytes(IMG[_c:_c + 4]).hex(), struct.pack('<I', NOP).hex(), f'{ue_why}: the constructor call → nop, gate OBS_UE_MALLOC on it (ue_malloc.py)'))
     struct.pack_into('<I', IMG, _c, NOP)
-if UE_CALLS: print(f'{NAME}: {ue_why}')
+if UE_CALLS:
+    IMG_BYTES = bytes(IMG)
+    print(f'{NAME}: {ue_why}')
 elif ue_why.startswith('[RED] '): print(f'[RED] {NAME}: {ue_why[6:]}: Unreal\'s own allocator runs')
 
 # ---- Unity's ALLOC_BUCKET BucketAllocator (main: dm/tools/unity_bucket.py finds its construction by the allocator's name, without a build ID) ----
 # Unity 2019 reserves (255 + 1) x 4 MB for it at once; its block limit is cut to what 256 MB holds (a platform limit: an iPhone's alias region is 4.375 GB)
 import unity_bucket
-UB_CUT, ub_why = unity_bucket.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, '')
+UB_CUT, ub_why = unity_bucket.find(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, '')
 if UB_CUT:
     cuts.append(UB_CUT); IMG[UB_CUT[0]:UB_CUT[0] + 4] = bytes.fromhex(UB_CUT[2])
+    IMG_BYTES = bytes(IMG)
     print(f'{NAME}: {ub_why}')
 elif ub_why.startswith('[RED] '): print(f'[RED] {NAME}: {ub_why[6:]}: its whole reservation stays')
 
@@ -343,19 +349,19 @@ elif ub_why.startswith('[RED] '): print(f'[RED] {NAME}: {ub_why[6:]}: its whole 
 # Observation gates OBS_SNOWDROP_POOLS and OBS_SNOWDROP_PAGES go on its 12 GB load and large-page limit (below): the host keeps the native 12 GB when alias_room() holds it,
 # and shrinks to the profile's snowdrop_pools (default 2048 512 1280 MB) otherwise
 import snowdrop_pools
-SD_SITES, sd_why = snowdrop_pools.find(bytes(IMG), TEXT_END) if NAME == 'main' else (None, '')
+SD_SITES, sd_why = snowdrop_pools.find(IMG_BYTES, TEXT_END) if NAME == 'main' else (None, '')
 if SD_SITES is not None: print(f'{NAME}: {sd_why}')
 elif sd_why.startswith('[RED] '): print(f'[RED] {NAME}: {sd_why[6:]}: its 12 GB reservation stays and fails on small alias')
 
 # ---- Monolith's 60 GB allocator wrapper (main: dm/tools/monolith_region.py finds its 4-instruction wrapper by its structure, without a build ID) ----
 import monolith_region
-MONOLITH_REGION, MONOLITH_REGION_COUNT, monolith_region_why = monolith_region.find(bytes(IMG), TEXT_END) if NAME == 'main' else (None, 0, '')
+MONOLITH_REGION, MONOLITH_REGION_COUNT, monolith_region_why = monolith_region.find(IMG_BYTES, TEXT_END) if NAME == 'main' else (None, 0, '')
 if MONOLITH_REGION is not None: print(f'{NAME}: {monolith_region_why}')
 elif monolith_region_why.startswith('[RED] '): print(f'[RED] {NAME}: {monolith_region_why[6:]}: its 60 GB reservation stays and fails on small alias')
 
 # ---- Switch 2 RE Engine virtual allocator (32 GB) and GPU pool budget clamps (16 GB) (main: dm/tools/re_engine_region.py) ----
 import re_engine_region
-RE_ENGINE_SITES, re_engine_why = re_engine_region.find(bytes(IMG), TEXT_END) if NAME == 'main' else (None, '')
+RE_ENGINE_SITES, re_engine_why = re_engine_region.find(IMG_BYTES, TEXT_END) if NAME == 'main' else (None, '')
 if RE_ENGINE_SITES is not None: print(f'{NAME}: {re_engine_why}')
 elif re_engine_why.startswith('[RED] '): print(f'[RED] {NAME}: {re_engine_why[6:]}: its 32 GB / 16 GB reservations stay and fail on small alias')
 
@@ -363,7 +369,7 @@ elif re_engine_why.startswith('[RED] '): print(f'[RED] {NAME}: {re_engine_why[6:
 # Observation gate OBS_UE_REGION goes on that store (below), the size register in the gate number's upper bits: the host gives the region what the alias region has room for there
 # (dm/host/hle_svc.c "Unreal's engine region"), where the engine would ask for 62 GB (16 GB in Unreal Engine 4.18)
 import ue_region
-UE_REGION, UE_REGION_REG, UE_REGION_X1, ue_region_why = ue_region.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, None, None, '')
+UE_REGION, UE_REGION_REG, UE_REGION_X1, ue_region_why = ue_region.find(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, None, None, '')
 if UE_REGION is not None: print(f'{NAME}: {ue_region_why}')
 elif ue_region_why.startswith('[RED] '): print(f'[RED] {NAME}: {ue_region_why[6:]}: the engine asks for its whole default region')
 
@@ -384,12 +390,12 @@ if NAME == 'main':
     sead_on = ['sead'] in profile_rows('fps_decouple')
     own = [(o, oid) for o, oid, _, _ in PATCHES['OBS'].get(BUILD_ID, []) if oid & 0xff == OBS_SEAD_RATE]
     for o, oid in own:
-        regs, why = sead_check(bytes(IMG), TEXT_END, o)
+        regs, why = sead_check(IMG_BYTES, TEXT_END, o)
         assert sead_on, f'{NAME} {BUILD_ID}: an OBS row for sead\'s frame-rate controller at {o:#x}, but the profile has no fps_decouple sead'
         assert regs and sead_param(regs) == oid >> 8, f'{NAME} {BUILD_ID}: the OBS row for sead\'s frame-rate controller at {o:#x}: {why or "its registers are not the site\'s"}'
         print(f'{NAME}: sead\'s frame-rate controller: 60 / interval at {o:#x} (the build\'s OBS row)')
     if not own:
-        off, regs, sead_why = sead_find(bytes(IMG), TEXT_END)
+        off, regs, sead_why = sead_find(IMG_BYTES, TEXT_END)
         if sead_why.startswith('[RED] '): print(f'[RED] {NAME}: {sead_why[6:]}: the game\'s speed keeps following its present interval' if sead_on else f'{NAME}: {sead_why[6:]}')
         elif off is not None and sead_on: SEAD_RATE, SEAD_REGS = off, regs; print(f'{NAME}: {sead_why}')
         elif off is not None: print(f'{NAME}: sead rate site found at main+{off:#x}; not used: the profile has no fps_decouple sead')
@@ -405,12 +411,17 @@ if any(oid & 0xff == OBS_MTF_SKIP for _, oid, _, _ in PATCHES['OBS'].get(BUILD_I
 # ---- Unreal's NVN dynamic buffers (main: dm/tools/ue_ring.py finds the load of their copy count, without a build ID) ----
 # Each write lock moves to the next copy with no fence, and a ring of 3 can come round to a copy that queued draws still read: one more copy widens the margin (a workaround: GitHub issue #1040)
 import ue_ring
-UE_RING, UE_RING_OLD, UE_RING_NEW, ue_ring_why = ue_ring.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, None, None, '')
+UE_RING, UE_RING_OLD, UE_RING_NEW, ue_ring_why = ue_ring.find(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, None, None, '')
 if UE_RING is not None:
     cuts.append((UE_RING, struct.pack('<I', UE_RING_OLD).hex(), struct.pack('<I', UE_RING_NEW).hex(), f'{ue_ring_why} (ue_ring.py)'))
     struct.pack_into('<I', IMG, UE_RING, UE_RING_NEW)
+    del IMG_BYTES
     print(f'{NAME}: {ue_ring_why}')
-elif ue_ring_why.startswith('[RED] '): print(f'[RED] {NAME}: {ue_ring_why[6:]}: its dynamic buffers keep 3 copies')
+elif ue_ring_why.startswith('[RED] '):
+    del IMG_BYTES
+    print(f'[RED] {NAME}: {ue_ring_why[6:]}: its dynamic buffers keep 3 copies')
+else:
+    del IMG_BYTES
 
 md = Cs(CS_ARCH_ARM64, CS_MODE_ARM); md.detail = True
 patch = bytearray(); fix = []; gates = []; stats = {}

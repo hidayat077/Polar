@@ -69,18 +69,23 @@ def decode(romfs, main_nso, out, worker=None, decoder=None):
     try:
         if uepak.io_shader_tocs(romfs):
             dec = host()   # IoStore libraries need a decoder before uepak.job can list their shader groups
+        t_job = time.time()
         listing, n = uepak.job(romfs, main_nso, work, decode=dec)
+        dt_job = time.time() - t_job
         if not listing: raise ValueError(f'the RomFS has Unreal paks, but none under {romfs} holds a shader code archive')
         print('ue: ' + '; '.join(f'{x["name"]} {x["shaders"]:,} shaders' + (f' ({x["compression"]})' if x.get('compression') else '') for x in listing)
-              + (f'; decoding {n:,} with the ooz worker' if n else ''), flush=True)
+              + (f'; decoding {n:,} with the ooz worker' if n else '') + f' (job {dt_job:.1f} s)', flush=True)
+        dt_dec = 0.0
         if n:
+            t_dec = time.time()
             job_file = os.path.join(work, 'oodle.job')
             batch_ok = False
             if worker is None and decoder is not None:
                 _job_fn = getattr(decoder, 'decode_job', None) or getattr(sys.modules.get('__main__'), 'oodle_file_job', None)
                 if _job_fn is not None and _job_fn(job_file):
                     batch_ok = True
-                    print(f'ue: decoded all {n:,} shaders via batched file job', flush=True)
+                    dt_dec = time.time() - t_dec
+                    print(f'ue: decoded all {n:,} shaders via batched file job in {dt_dec:.1f} s', flush=True)
             if not batch_ok:
                 dec = dec or host()
                 with open(job_file, 'rb') as f, open(os.path.join(work, 'oodle.job.out.partial'), 'wb') as o:
@@ -93,10 +98,13 @@ def decode(romfs, main_nso, out, worker=None, decoder=None):
                         o.write(struct.pack('<I', len(d))); o.write(d)
                         if k % 2000 == 0: print(f'ue: decoded {k:,} of {n:,}', flush=True)
                 os.replace(os.path.join(work, 'oodle.job.out.partial'), os.path.join(work, 'oodle.job.out'))
+                dt_dec = time.time() - t_dec
     finally:
         if dec: dec.close()
+    t_fin = time.time()
     uepak.finish(work, part)
+    dt_fin = time.time() - t_fin
     with open(os.path.join(part, 'stamp'), 'w') as f: f.write(st)
     rmtree(out); os.replace(part, out); rmtree(work)
-    print(f'ue: {len(listing)} archives decoded into {out} in {time.time() - t0:.1f} s', flush=True)
+    print(f'ue: {len(listing)} archives decoded into {out} in {time.time() - t0:.1f} s (job {dt_job:.1f} s, decode {dt_dec:.1f} s, finish {dt_fin:.1f} s)', flush=True)
     return out

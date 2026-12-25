@@ -81,6 +81,10 @@ if [[ $WHAT == all || $WHAT == python || $WHAT == zbic ]]; then
   $=CC -shared -fPIC -O2 -Wall -Wextra -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libdmsh_spv.so -Wl,-z,max-page-size=16384 -o $S/lib/libdmsh_spv.so $HERE/../../dm/gfx/tools/dmsh_spv.c
   $BIN/llvm-strip --strip-debug $S/lib/libdmsh_spv.so
   if grep -qaF "$HOME" $S/lib/libdmsh_spv.so; then echo "[RED] $S/lib/libdmsh_spv.so names this machine's home folder"; exit 1; fi
+  # libueaes.so (dm/gfx/tools/ue_aes.c): native C99 AES-256 ECB + UE pak key search accelerator for uepak.py (loaded optionally via ctypes, releases GIL)
+  $=CC -shared -fPIC -O2 -Wall -Wextra -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libueaes.so -Wl,-z,max-page-size=16384 -o $S/lib/libueaes.so $HERE/../../dm/gfx/tools/ue_aes.c
+  $BIN/llvm-strip --strip-debug $S/lib/libueaes.so
+  if grep -qaF "$HOME" $S/lib/libueaes.so; then echo "[RED] $S/lib/libueaes.so names this machine's home folder"; exit 1; fi
 fi
 if [[ $WHAT == all || $WHAT == tools ]]; then
   [ -d $S/lib ] || { echo "[RED] $S has no lib/: run build.sh $W python first"; exit 1; }

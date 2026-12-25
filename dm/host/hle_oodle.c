@@ -12,6 +12,7 @@
 // (0 = failed) and the decoded bytes.
 #include "hle.h"
 #include <pthread.h>
+#include <time.h>
 #include <unistd.h>
 
 // OodleLZ_Decompress is found in main by the name its profiler scope passes: the one function whose code takes the address of the NUL-terminated string "OodleLZ_Decompress" (adrp + add),
@@ -262,7 +263,14 @@ static void *oodle_batch_worker(void *arg) {
     return NULL;
 }
 
+static double mono_now_s(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
 static int run_oodle_file_job(const char *job_path) {
+    double t0 = mono_now_s();
     FILE *in = fopen(job_path, "rb");
     if (!in) { LOG("[RED] DM_OODLE_SERVE batch: cannot open %s", job_path); return 0; }
     uint8_t hdr8[8];
@@ -291,7 +299,7 @@ static int run_oodle_file_job(const char *job_path) {
     int nthreads = 1;
     if (g_dec.oodle) {
         const char *et = getenv("DM_OODLE_THREADS");
-        nthreads = et && atoi(et) > 0 ? atoi(et) : 2;
+        nthreads = et && atoi(et) > 0 ? atoi(et) : 3;
         if (nthreads > 4) nthreads = 4;
         if ((uint32_t)nthreads > n) nthreads = n ? (int)n : 1;
     }
@@ -396,8 +404,8 @@ static int run_oodle_file_job(const char *job_path) {
     free(in_data);
     int wok = (fflush(out) == 0 && fclose(out) == 0 && !bad && rename(tmp_path, out_path) == 0);
     if (!wok) remove(tmp_path);
-    LOG("DM_OODLE_SERVE batch: %u records decoded with %s (%d threads, %u failed, %.1f MB out)",
-        n - bad, g_dec.name, nthreads, bad, raw_total / 1048576.0);
+    LOG("DM_OODLE_SERVE batch: %u records decoded with %s (%d threads, %u failed, %.1f MB out, %.1f s)",
+        n - bad, g_dec.name, nthreads, bad, raw_total / 1048576.0, mono_now_s() - t0);
     return wok;
 }
 
