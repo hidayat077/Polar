@@ -2014,6 +2014,15 @@ def promote_locals(m):
             if not n or i + n > nw: return False
             append(w[i:i + n]); i += n
         m.ins = new_ins
+        types = {}
+        entry = None
+        for x in new_ins:
+            op = x[0] & 0xffff
+            if op == OP_FUNCTION: break
+            if 19 <= op <= 39: types[x[1]] = x
+            elif op == OP_ENTRY_POINT: entry = x
+        m.types = types
+        m.entry = entry
         nrem = out_rem.value
         if nrem <= rem_cap:
             names, vars_ = m.names, m.vars
