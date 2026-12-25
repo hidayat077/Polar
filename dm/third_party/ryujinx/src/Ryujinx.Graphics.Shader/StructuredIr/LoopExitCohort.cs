@@ -89,8 +89,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
         private static bool IsSubgroupInst(Instruction inst)
         {
             return inst is Instruction.Ballot or Instruction.Shuffle or Instruction.ShuffleDown or Instruction.ShuffleUp or Instruction.ShuffleXor or
-                Instruction.VoteAll or Instruction.VoteAllEqual or Instruction.VoteAny or Instruction.SubgroupBarrier or
-                Instruction.QuadBroadcast or Instruction.QuadSwap;
+                Instruction.VoteAll or Instruction.VoteAllEqual or Instruction.VoteAny or Instruction.SubgroupBarrier;
         }
 
         private static void CollectLoops(AstBlock block, List<AstBlock> loops)
