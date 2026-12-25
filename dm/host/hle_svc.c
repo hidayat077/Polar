@@ -748,9 +748,160 @@ static void ue_region(uint64_t *r, int param) {
     LOG("[mem] Unreal's engine region: %.2f GB asked, %.2f GB of address space, what the alias region has room for", r[param] / 1073741824.0, cap / 1073741824.0);
     r[param] = r[1] = cap;
 }
+// ---- Snowdrop's three-pool page allocator ----
+#ifndef DM_GAME_SNOWDROP_LARGE
+#define DM_GAME_SNOWDROP_LARGE (2048ull << 20)
+#define DM_GAME_SNOWDROP_512K  (512ull << 20)
+#define DM_GAME_SNOWDROP_64K   (1280ull << 20)
+#endif
+#define SNOWDROP_POOL_ORIG  UINT64_C(0x100000000)   // 4 GB per range
+#define SNOWDROP_TOTAL_ORIG UINT64_C(0x300000000)   // 12 GB combined
+static _Atomic uint64_t g_snowdrop_large_pages = SNOWDROP_POOL_ORIG >> 16;   // 65,536 pages (4 GB)
+static void snowdrop_pools(uint64_t *r, int param) {
+    unsigned xs = (unsigned)param & 31u, xb = ((unsigned)param >> 5) & 31u;
+    size_t field = (size_t)((unsigned)param >> 10) << 3;
+    if (xs < 19 || xs > 28 || xb < 19 || xb > 28) die("OBS_SNOWDROP_POOLS bad registers xs=%u xb=%u", xs, xb);
+    const char *keep = getenv("DM_KEEP_ALIAS_CUTS");
+    int force_compact = keep && *keep && strcmp(keep, "0") != 0;
+    uint64_t room = alias_room();
+    if (!force_compact && room >= SNOWDROP_TOTAL_ORIG) {
+        r[0] = r[xb] = SNOWDROP_TOTAL_ORIG;
+        atomic_store(&g_snowdrop_large_pages, SNOWDROP_POOL_ORIG >> 16);
+        LOG("[mem] Snowdrop three-pool allocator: keeping native 12.00 GB (4 + 4 + 4 GB; %.2f GB alias room)", room / 1073741824.0);
+        return;
+    }
+    uint64_t *sizes = (uint64_t *)(uintptr_t)(r[xs] + field);
+    if (sizes[0] != SNOWDROP_POOL_ORIG || sizes[1] != SNOWDROP_POOL_ORIG || sizes[2] != SNOWDROP_POOL_ORIG) {
+        LOG("[RED] [mem] Snowdrop three-pool allocator fields at +%#zx do not hold 4 GB (%#llx %#llx %#llx); keeping native 12.00 GB",
+            field, (unsigned long long)sizes[0], (unsigned long long)sizes[1], (unsigned long long)sizes[2]);
+        r[0] = r[xb] = SNOWDROP_TOTAL_ORIG;
+        atomic_store(&g_snowdrop_large_pages, SNOWDROP_POOL_ORIG >> 16);
+        return;
+    }
+    uint64_t large = DM_GAME_SNOWDROP_LARGE, p512 = DM_GAME_SNOWDROP_512K, p64 = DM_GAME_SNOWDROP_64K;
+    uint64_t total = large + p512 + p64;
+    sizes[0] = p64; sizes[1] = p512; sizes[2] = large;
+    r[0] = r[xb] = total;
+    atomic_store(&g_snowdrop_large_pages, large >> 16);
+    LOG("[mem] Snowdrop three-pool allocator: %.2f GB (large %llu MB, 512 KB %llu MB, 64 KB %llu MB; %.2f GB alias room%s)",
+        total / 1073741824.0, (unsigned long long)(large >> 20), (unsigned long long)(p512 >> 20), (unsigned long long)(p64 >> 20),
+        room / 1073741824.0, force_compact ? ", DM_KEEP_ALIAS_CUTS" : "");
+}
+static void snowdrop_pages(uint64_t *r, int param) {
+    (void)param;
+    r[5] = atomic_load(&g_snowdrop_large_pages);
+}
+// ---- Monolith's 60 GB allocator ----
+#define MONOLITH_REGION_ORIG UINT64_C(0xf00000000)   // 60 GB
+#define MONOLITH_FIRST_ARENA UINT64_C(0x100020000)   // 4 GB + 128 KB
+static _Atomic int g_monolith_calls;
+static _Atomic uint64_t g_monolith_reserved;
+static void monolith_region(uint64_t *r, int param) {
+    int total = param > 0 ? param : 1;
+    int idx = atomic_fetch_add(&g_monolith_calls, 1);
+    int remaining = total > idx ? total - idx : 1;
+    uint64_t room = alias_room();
+    if (idx > 0) {
+        pthread_mutex_lock(&g_rgn_lock);
+        int nrgn = g_nrgn;
+        pthread_mutex_unlock(&g_rgn_lock);
+        if (nrgn == 0) {
+            uint64_t prev = atomic_load(&g_monolith_reserved);
+            room = room > prev ? (room - prev) & ~0x1ffffffull : 0;
+        }
+    }
+    if (room >= MONOLITH_REGION_ORIG * (uint64_t)remaining) {
+        r[0] = MONOLITH_REGION_ORIG;
+        atomic_fetch_add(&g_monolith_reserved, MONOLITH_REGION_ORIG);
+        LOG("[mem] Monolith allocator region: keeping native 60.00 GB (container %d/%d, %.2f GB alias room)",
+            idx + 1, total, room / 1073741824.0);
+        return;
+    }
+    uint64_t cap = (room / (uint64_t)remaining) & ~0x1ffffffull;
+    if (cap > MONOLITH_REGION_ORIG) cap = MONOLITH_REGION_ORIG;
+    if (cap <= MONOLITH_FIRST_ARENA + (256ULL << 20))
+        LOG("[RED] [mem] Monolith allocator region: %.2f GB alias room (%d container%s -> %.2f GB each) leaves too little room beyond the 4.00 GB first arena (requires a larger DM_ALIAS_SIZE)",
+            room / 1073741824.0, total, total == 1 ? "" : "s", cap / 1073741824.0);
+    else if (DM_GAME_MEM_MAP_LIMIT && cap <= app_pool())
+        LOG("[RED] [mem] Monolith allocator region: %.2f GB does not exceed the %.2f GB application pool (the startup physical-memory probe needs more alias room)",
+            cap / 1073741824.0, app_pool() / 1073741824.0);
+    if (!cap) {
+        r[0] = MONOLITH_REGION_ORIG;
+        return;
+    }
+    r[0] = cap;
+    atomic_fetch_add(&g_monolith_reserved, cap);
+    LOG("[mem] Monolith allocator region: 60.00 GB asked -> %.2f GB of address space (container %d/%d, %.2f GB alias room)",
+        cap / 1073741824.0, idx + 1, total, room / 1073741824.0);
+}
+// ---- Switch 2 RE Engine virtual allocator (32 GB) and GPU pool budget cap (16 GB) ----
+#define RE_ENGINE_VA_ORIG      UINT64_C(0x800000000)   // 32 GB
+#define RE_ENGINE_GPU_ORIG     UINT64_C(0x400000000)   // 16 GB
+#define RE_ENGINE_VA_COMPACT   UINT64_C(0x50000000)    // 1.25 GB
+#define RE_ENGINE_GPU_COMPACT  UINT64_C(0xb0000000)    // 2.75 GB
+#define RE_ENGINE_COMPACT_ROOM UINT64_C(0x108000000)   // 4.125 GB
+static _Atomic uint64_t g_re_va_size;
+static _Atomic uint64_t g_re_gpu_cap;
+static void re_engine_region(uint64_t *r, int param) {
+    unsigned reg = (unsigned)param & 31u;
+    int is_gpu = ((unsigned)param >> 5) & 1;
+    if (reg > 28 || reg == 18) die("OBS_RE_ENGINE_REGION bad register x%u", reg);
+    uint64_t va = atomic_load_explicit(&g_re_va_size, memory_order_acquire);
+    uint64_t gpu = atomic_load_explicit(&g_re_gpu_cap, memory_order_acquire);
+    if (!va) {
+        const char *keep = getenv("DM_KEEP_ALIAS_CUTS");
+        int force_compact = keep && *keep && strcmp(keep, "0") != 0;
+        uint64_t room = alias_room();
+        uint64_t pool_bound = app_pool();
+        if (!pool_bound || pool_bound > RE_ENGINE_GPU_ORIG) pool_bound = RE_ENGINE_GPU_ORIG;
+        if (!force_compact && room >= RE_ENGINE_VA_ORIG + pool_bound) {
+            va = RE_ENGINE_VA_ORIG;
+            gpu = RE_ENGINE_GPU_ORIG;
+        } else if (force_compact || room <= RE_ENGINE_COMPACT_ROOM) {
+            va = RE_ENGINE_VA_COMPACT;
+            gpu = RE_ENGINE_GPU_COMPACT;
+        } else {
+            uint64_t gpu_share = ((room * 7) / 15) & ~UINT64_C(0x3fffff);
+            if (gpu_share < RE_ENGINE_GPU_COMPACT) gpu_share = RE_ENGINE_GPU_COMPACT;
+            if (gpu_share >= pool_bound) {
+                gpu = RE_ENGINE_GPU_ORIG;
+                gpu_share = pool_bound;
+            } else {
+                gpu = gpu_share;
+            }
+            va = room > gpu_share ? ((room - gpu_share) & ~UINT64_C(0x1ffffff)) : RE_ENGINE_VA_COMPACT;
+            if (va < RE_ENGINE_VA_COMPACT) va = RE_ENGINE_VA_COMPACT;
+            if (va > RE_ENGINE_VA_ORIG) va = RE_ENGINE_VA_ORIG;
+        }
+        uint64_t expect = 0;
+        pthread_mutex_lock(&g_rgn_lock);
+        if (!atomic_load_explicit(&g_re_va_size, memory_order_relaxed)) {
+            atomic_store_explicit(&g_re_gpu_cap, gpu, memory_order_relaxed);
+            atomic_store_explicit(&g_re_va_size, va, memory_order_release);
+            expect = 1;
+        } else {
+            va = atomic_load_explicit(&g_re_va_size, memory_order_acquire);
+            gpu = atomic_load_explicit(&g_re_gpu_cap, memory_order_relaxed);
+        }
+        pthread_mutex_unlock(&g_rgn_lock);
+        if (expect) {
+            if (va == RE_ENGINE_VA_ORIG && gpu == RE_ENGINE_GPU_ORIG)
+                LOG("[mem] RE Engine Switch 2 allocator: keeping native 32.00 GB VA and 16.00 GB GPU cap (%.2f GB alias room)",
+                    room / 1073741824.0);
+            else
+                LOG("[mem] RE Engine Switch 2 allocator: %.2f GB VA and %.2f GB GPU cap (%.2f GB alias room%s)",
+                    va / 1073741824.0, gpu / 1073741824.0, room / 1073741824.0,
+                    force_compact ? ", DM_KEEP_ALIAS_CUTS" : "");
+        }
+    }
+    r[reg] = is_gpu ? gpu : va;
+}
 __attribute__((constructor)) static void regions_attach(void) {
     gate_obs_set(OBS_REGION_ASK, region_ask); gate_obs_set(OBS_REGION_GOT, region_got); gate_obs_set(OBS_REGION_FREE, region_free);
     gate_obs_set(OBS_STDALLOC_INIT, stdalloc_init); gate_obs_set(OBS_UE_REGION, ue_region);
+    gate_obs_set(OBS_SNOWDROP_POOLS, snowdrop_pools); gate_obs_set(OBS_SNOWDROP_PAGES, snowdrop_pages);
+    gate_obs_set(OBS_MONOLITH_REGION, monolith_region);
+    gate_obs_set(OBS_RE_ENGINE_REGION, re_engine_region);
 }
 // Pages set in a bitmap's bits [lo, hi), a word at a time: a 62 GB region is 16 million pages, counted under g_map_lock, which every MapPhysicalMemory takes
 static uint64_t bits_set(_Atomic uint64_t *b, uint64_t lo, uint64_t hi) {

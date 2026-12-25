@@ -295,16 +295,24 @@ if UB_CUT:
 elif ub_why.startswith('[RED] '): print(f'[RED] {NAME}: {ub_why[6:]}: its whole reservation stays')
 
 # ---- Snowdrop's three-pool page allocator (main: dm/tools/snowdrop_pools.py finds its constructor by its structure, without a build ID) ----
-# Its 12 GB of address ranges become the sizes the profile decides on (snowdrop_pools, measured against the game's regions)
+# Observation gates OBS_SNOWDROP_POOLS and OBS_SNOWDROP_PAGES go on its 12 GB load and large-page limit (below): the host keeps the native 12 GB when alias_room() holds it,
+# and shrinks to the profile's snowdrop_pools (default 2048 512 1280 MB) otherwise
 import snowdrop_pools
-sd_sites, sd_why = snowdrop_pools.find(bytes(IMG), TEXT_END) if NAME == 'main' else (None, '')
-if sd_sites is not None:
-    sd_sizes, sd_from = snowdrop_pools.profile_sizes()
-    for off, ob, nb, why in snowdrop_pools.cuts(IMG, sd_sites, sd_sizes):
-        cuts.append((off, ob, nb, why))
-        IMG[off:off + 4] = bytes.fromhex(nb)
-    print(f'{NAME}: {sd_why}: large {sd_sizes[0]} MB, 512 KB pages {sd_sizes[1]} MB, 64 KB pages {sd_sizes[2]} MB ({sd_from})')
-elif sd_why.startswith('[RED] '): print(f'[RED] {NAME}: {sd_why[6:]}: its 12 GB reservation stays and fails on an iPhone')
+SD_SITES, sd_why = snowdrop_pools.find(bytes(IMG), TEXT_END) if NAME == 'main' else (None, '')
+if SD_SITES is not None: print(f'{NAME}: {sd_why}')
+elif sd_why.startswith('[RED] '): print(f'[RED] {NAME}: {sd_why[6:]}: its 12 GB reservation stays and fails on small alias')
+
+# ---- Monolith's 60 GB allocator wrapper (main: dm/tools/monolith_region.py finds its 4-instruction wrapper by its structure, without a build ID) ----
+import monolith_region
+MONOLITH_REGION, MONOLITH_REGION_COUNT, monolith_region_why = monolith_region.find(bytes(IMG), TEXT_END) if NAME == 'main' else (None, 0, '')
+if MONOLITH_REGION is not None: print(f'{NAME}: {monolith_region_why}')
+elif monolith_region_why.startswith('[RED] '): print(f'[RED] {NAME}: {monolith_region_why[6:]}: its 60 GB reservation stays and fails on small alias')
+
+# ---- Switch 2 RE Engine virtual allocator (32 GB) and GPU pool budget clamps (16 GB) (main: dm/tools/re_engine_region.py) ----
+import re_engine_region
+RE_ENGINE_SITES, re_engine_why = re_engine_region.find(bytes(IMG), TEXT_END) if NAME == 'main' else (None, '')
+if RE_ENGINE_SITES is not None: print(f'{NAME}: {re_engine_why}')
+elif re_engine_why.startswith('[RED] '): print(f'[RED] {NAME}: {re_engine_why[6:]}: its 32 GB / 16 GB reservations stay and fail on small alias')
 
 # ---- Unreal's engine address region (main: dm/tools/ue_region.py finds the store of its size right before nninitStartup reserves it, without a build ID) ----
 # Observation gate OBS_UE_REGION goes on that store (below), the size register in the gate number's upper bits: the host gives the region what the alias region has room for there
@@ -694,20 +702,22 @@ def site_gate(ins, kind, arg):
     emit(BX(here(), ins.address + 4))
     return start
 
-def site_obs(off, oid, word):
-    """Observation gate: original entry instruction → enter the host gate (arg = observation number) → restore x29/x30 → execute the original instruction → jump back to off+4.
+def site_obs(off, oid, word, replay=None):
+    """Observation gate: original entry instruction → enter the host gate (arg = observation number) → restore x29/x30 → execute the original instruction (or replay()) → jump back to off+4.
         The first half of the gate block is word-for-word isomorphic with site_gate; dm_gate saves x0–x28 and the flags in its frame and restores them, so a register keeps its value unless the callback writes it
         (OBS_STDALLOC_INIT's x2, OBS_UE_REGION's size). Any instruction that can be relocated takes one"""
     ins = dis(word, off)
-    assert ins.mnemonic not in ('adr', 'adrp', 'b', 'bl', 'br', 'blr', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz') and not ins.mnemonic.startswith('b.') \
-        and not (ins.mnemonic.startswith('ldr') and '[' not in ins.op_str) and not has18(ins), f'observation gate original instruction cannot be relocated {off:#x} {ins.mnemonic} {ins.op_str}'
+    if replay is None:
+        assert ins.mnemonic not in ('adr', 'adrp', 'b', 'bl', 'br', 'blr', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz') and not ins.mnemonic.startswith('b.') \
+            and not (ins.mnemonic.startswith('ldr') and '[' not in ins.op_str) and not has18(ins), f'observation gate original instruction cannot be relocated {off:#x} {ins.mnemonic} {ins.op_str}'
     start = here()
     emit(STP_PRE(29, 30, 31, -16))
     emit_gate_call()
     emit(BLR(30))
     ret = here()
     emit(LDP_POST(29, 30, 31, 16))
-    emit(word)
+    if replay is None: emit(word)
+    else: replay()
     emit(BX(here(), off + 4))
     gates.append((ret, 'obs', oid, off))
     return start
@@ -1569,6 +1579,7 @@ for off, oid, ow, why in obs:
 # frames; at the one store of the region's address through out (copied from x1 in its prologue: str xA, [xB]) the address, A passed in the gate number's upper bits;
 # VammManager::FreeAddressRegion(this, address): at its entry. A build where one of them is not found that way gets none of them (logged); the host then has no region table
 OBS_UE_MALLOC, OBS_REGION_ASK, OBS_REGION_GOT, OBS_REGION_FREE, OBS_STDALLOC_INIT, OBS_UE_REGION = 21, 22, 23, 24, 25, 26   # dm/host/dm.h
+OBS_SNOWDROP_POOLS, OBS_SNOWDROP_PAGES, OBS_MONOLITH_REGION, OBS_RE_ENGINE_REGION = 47, 48, 49, 50   # dm/host/dm.h
 def region_gates():
     from nso_syms import defined
     sym = defined(IMG)
@@ -1619,7 +1630,35 @@ if SEAD_RATE is not None:
     assert SEAD_RATE not in kinds and not any(lo <= SEAD_RATE < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'frame-rate controller gate conflicts with a rewrite site {SEAD_RATE:#x}'
     region_obs.append((SEAD_RATE, OBS_SEAD_RATE | sead_param(SEAD_REGS) << 8, f'{struct.unpack_from("<I", IMG, SEAD_RATE)[0]:08x}',
                        f'sead\'s frame-rate controller: 60 / interval (w{SEAD_REGS[0]} / w{SEAD_REGS[1]}, the controller in x{SEAD_REGS[2]}); the host makes it the measured rate (hle_fpslock.c sead_rate)'))
-for off, oid, ow, why in region_obs: use_area(off); put_branch(off, site_obs(off, oid, int(ow, 16))); stat('obs')
+# Snowdrop's three-pool allocator (above): two gates replace mov x0,#12 GB and mov w5,#0x10000 without replaying them
+if SD_SITES is not None:
+    sd_param = SD_SITES['xs'] | SD_SITES['xb'] << 5 | (SD_SITES['field'] >> 3) << 10
+    for key, oid, why in (
+        ('total', OBS_SNOWDROP_POOLS | sd_param << 8, f'Snowdrop three-pool allocator: x{SD_SITES["xs"]}+{SD_SITES["field"]:#x}, end x{SD_SITES["xb"]}, size x0 (hle_svc.c)'),
+        ('pages', OBS_SNOWDROP_PAGES, 'Snowdrop three-pool allocator: large-allocator max 64 KB page count in w5 (hle_svc.c)'),
+    ):
+        off = SD_SITES[key]
+        assert off not in kinds and not any(lo <= off < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'Snowdrop pool gate conflicts with a rewrite site {off:#x}'
+        region_obs.append((off, oid, f'{struct.unpack_from("<I", IMG, off)[0]:08x}', why))
+# Monolith's 60 GB allocator wrapper (above): gate replaces mov x0,#0xf00000000 without replaying it
+if MONOLITH_REGION is not None:
+    why = f'Monolith 60 GB allocator wrapper: size x0 ({MONOLITH_REGION_COUNT} container{"s" if MONOLITH_REGION_COUNT != 1 else ""}, hle_svc.c)'
+    assert MONOLITH_REGION not in kinds and not any(lo <= MONOLITH_REGION < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'Monolith allocator gate conflicts with a rewrite site {MONOLITH_REGION:#x}'
+    region_obs.append((MONOLITH_REGION, OBS_MONOLITH_REGION | MONOLITH_REGION_COUNT << 8, f'{struct.unpack_from("<I", IMG, MONOLITH_REGION)[0]:08x}', why))
+# Switch 2 RE Engine virtual allocator (32 GB) and GPU pool budget clamps (16 GB) (above): gates replace all three mov loads without replaying them
+if RE_ENGINE_SITES is not None:
+    for key, is_gpu, label in (
+        ('va', 0, 'RE Engine Switch 2 virtual allocator size (32 GiB)'),
+        ('qmi_pre', 1, 'RE Engine Switch 2 startup GPU budget cap (16 GiB)'),
+        ('qmi_ret', 1, 'RE Engine Switch 2 GPU pool sizer cap (16 GiB)'),
+    ):
+        off, reg = RE_ENGINE_SITES[key]
+        why = f'{label}: x{reg} (hle_svc.c)'
+        assert off not in kinds and not any(lo <= off < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'RE Engine allocator gate conflicts with a rewrite site {off:#x}'
+        region_obs.append((off, OBS_RE_ENGINE_REGION | ((reg | (is_gpu << 5)) << 8), f'{struct.unpack_from("<I", IMG, off)[0]:08x}', why))
+for off, oid, ow, why in region_obs:
+    replay = (lambda: None) if (oid & 0xff) in (OBS_SNOWDROP_POOLS, OBS_SNOWDROP_PAGES, OBS_MONOLITH_REGION, OBS_RE_ENGINE_REGION) else None
+    use_area(off); put_branch(off, site_obs(off, oid, int(ow, 16), replay)); stat('obs')
 obs += region_obs
 
 # ---- Frame step in whole vsyncs (the mains whose patch file has FRAME_STEP: The Legend of Zelda: Tears of the Kingdom 1.4.3, Breath of the Wild 1.9.0, Hyrule Warriors: Age of Calamity 1.3.0,
@@ -2060,7 +2099,7 @@ else:
     open(P('patched.bin'), 'wb').write(IMG + bytearray(PATCH_OFF - len(IMG)) + patch)
 import hashlib
 with open(os.path.join(outdir, 'build_src.sha256'), 'w', encoding='utf-8', newline='\n') as f:   # the same for every module: the rewriter and every patch file, by path from dm/tools
-    for src_ in (os.path.abspath(__file__), nso.__file__, nso_code.__file__, nso_asm.__file__, ue_cvar.__file__, ue_malloc.__file__, fps_target.__file__, monolith_fps.__file__, ue_fixed_rate.__file__, unity_fps.__file__, unity_bucket.__file__, ue_region.__file__, ue_ring.__file__, snowdrop_pools.__file__, os.path.join(os.path.dirname(ue_malloc.__file__), 'loader_census.py'), *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__))).replace(os.sep, "/")}\n')
+    for src_ in (os.path.abspath(__file__), nso.__file__, nso_code.__file__, nso_asm.__file__, ue_cvar.__file__, ue_malloc.__file__, fps_target.__file__, monolith_fps.__file__, ue_fixed_rate.__file__, unity_fps.__file__, unity_bucket.__file__, ue_region.__file__, ue_ring.__file__, snowdrop_pools.__file__, monolith_region.__file__, re_engine_region.__file__, os.path.join(os.path.dirname(ue_malloc.__file__), 'loader_census.py'), *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__))).replace(os.sep, "/")}\n')
 with open(P('fixups.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     f.write(f'# PATCH_OFF\t{PATCH_OFF:#x}\n# KEY_PAGE_OFF\t{KEY_PAGE_OFF:#x}\n# KEY_PAGE_SIZE\t0x4000\n# TEXT_END\t{TEXT_END:#x}\n# RO_OFF\t{RO_OFF:#x}\n# DATA_OFF\t{DATA_OFF:#x}\n')
     if FAR: f.write(f'# IMAGE_SIZE\t{IMAGE_SIZE:#x}\n# FILE_IMAGE_LEN\t{FILE_IMAGE_LEN:#x}\n')   # patch area before the base (negative PATCH_OFF): whole image size, length of the image part of the file

@@ -156,7 +156,11 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_OL2_WIDE = 44,                                               // Outlast 2 (main 1.0.0): the view aspect division and the constrained camera's horizontal scale division (registers in the parameter bits 0-4; android/ol2_wide.c)
        OBS_MEW_WIDE = 45,                                               // Mewgenics (main 1.1.21220): the logical aspect divisions in the render-size fit (registers in the parameter bits 0-4; android/mew_wide.c)
        OBS_MOUSE_WIDE = 46,                                             // MOUSE P.I. For Hire (main 1.2.2): the camera projection builder's aspect division (register in the parameter bits 0-4; android/mouse_wide.c)
-       OBS_MAX = 47 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_SNOWDROP_POOLS = 47,                                         // Snowdrop three-pool allocator's 12 GB reservation load (dm/tools/snowdrop_pools.py, hle_svc.c): param packs xs | xb<<5 | (field>>3)<<10
+       OBS_SNOWDROP_PAGES = 48,                                         // Snowdrop large allocator's 64 KB page limit (w5) right before init (dm/tools/snowdrop_pools.py, hle_svc.c)
+       OBS_MONOLITH_REGION = 49,                                        // Monolith 60 GB allocator wrapper's size load (x0) (dm/tools/monolith_region.py, hle_svc.c): param = static call-site count
+       OBS_RE_ENGINE_REGION = 50,                                       // Switch 2 RE Engine 32 GB VA and 16 GB GPU pool cap loads (dm/tools/re_engine_region.py, hle_svc.c): param = reg | (is_gpu_cap << 5)
+       OBS_MAX = 51 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));

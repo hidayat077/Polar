@@ -224,6 +224,15 @@ def _profile_data(g):
     if mml not in ('on', 'off'): sys.exit(f'{g.id}: mem_map_limit must be on or off: {mml}')
     m39 = g.get('mem_39bit', 'off')   # the game keeps tags at bit 39 and above of its pointers: guest block stays below 2^39 (hle_svc.c)
     if m39 not in ('on', 'off'): sys.exit(f'{g.id}: mem_39bit must be on or off: {m39}')
+    sp = g.words('snowdrop_pools', '')   # Snowdrop's large, 512 KB and 64 KB page ranges in MB when the alias region cannot hold 12 GB (hle_svc.c snowdrop_pools; under 4 GB in all)
+    if sp:
+        try:
+            sp_mb = tuple(int(x, 0) for x in sp)
+            if len(sp_mb) != 3 or min(sp_mb) <= 0 or sum(sp_mb) >= 4096: raise ValueError
+        except ValueError:
+            sys.exit(f'{g.id}: snowdrop_pools takes the large, 512 KB and 64 KB ranges in MB, under 4 GB in all: {" ".join(sp)}')
+    else:
+        sp_mb = (2048, 512, 1280)
     gts = g.get('gpu_timestamps', 'submission')   # counter timestamps (nvn_mtl.m rep_ticks): submission = one time per submission, segment = the GPU start / end of the segment holding the report
     if gts not in ('submission', 'segment'): sys.exit(f'{g.id}: gpu_timestamps must be submission or segment: {gts}')
     rsub = ' '.join(g.get('romfs_substitute', '').split())   # damaged RomFS files (a .zs that is not a zstd stream) served as another image file (hle_fs.c img_serve; DM_ROMFS_SUBST overrides): <path>=<substitute path> ...
@@ -443,6 +452,9 @@ def _profile_data(g):
          f'#define DM_GAME_MEM_MAP_LIMIT {int(mml == "on")}',
          f'#define DM_GAME_MEM_39BIT {int(m39 == "on")}',
          f'#define DM_GAME_STDALLOC_CAP {int(g.get("stdalloc_cap", "0"), 0):#x}ull',   # StandardAllocator's address space with virtual address memory (hle_svc.c); 0 = what the alias region has room for
+         f'#define DM_GAME_SNOWDROP_LARGE {sp_mb[0] << 20:#x}ull',   # Snowdrop three-pool compact layout in bytes when alias_room() < 12 GB (hle_svc.c snowdrop_pools)
+         f'#define DM_GAME_SNOWDROP_512K {sp_mb[1] << 20:#x}ull',
+         f'#define DM_GAME_SNOWDROP_64K {sp_mb[2] << 20:#x}ull',
          f'#define DM_GAME_DISPLAY_VERSIONS {vers}',
          f'#define DM_GAME_PRESENT_DISPLAY {int(pi == "display")}',
          f'#define DM_GAME_CORE_PREEMPT {int(cp == "on")}',
@@ -501,7 +513,7 @@ def _profile_data(g):
         'pi': pi, 'ft': ft, 'fl': fl, 'fh': fh, 'utp': utp, 'ufc': ufc, 'ps': ps, 'p4': p4,
         'et': et, 'cp': cp, 'qm': qm, 'qe1': qe1, 'qe2': qe2, 'aba': aba, 'sf': sf, 'aw': aw, 'pl': pl, 'sko': sko, 'skl': skl,
         'rcd': rcd, 'tfu': tfu, 'tdu': tdu, 'tds': tds, 'tsf': tsf, 'rss': rss, 'oqs': oqs,
-        'evw': evw, 'arn': arn, 'av1': av1, 'lpp': lpp, 'lpg': lpg, 'lic': lic, 'lap': lap, 'vcr': vcr, 'mml': mml, 'm39': m39,
+        'evw': evw, 'arn': arn, 'av1': av1, 'lpp': lpp, 'lpg': lpg, 'lic': lic, 'lap': lap, 'vcr': vcr, 'mml': mml, 'm39': m39, 'sp_mb': sp_mb,
         'gts': gts, 'rsub': rsub, 'dbr': dbr, 'om': om, 'langs': langs, 'pm': pm,
         'wfn': wfn, 'shp': shp, 'sol': sol, 'skf': skf, 'vegetation': vegetation, 'mpc': mpc,
         'fst': fst, 'fhd': fhd, 'drs': drs, 'rcf': rcf, 'rq': rq, 'rtp': rtp, 'rlv': rlv,
@@ -543,7 +555,7 @@ def bundle(games, out_dir):
         '    uint64_t mem_reserve, mem_alias, mem_stack, app_pool, mem_used, sys_resource;',
         '    const char *args, *env, *fastboot_env, *devtools;',
         '    int mem_map_limit, mem_39bit;',
-        '    uint64_t stdalloc_cap;',
+        '    uint64_t stdalloc_cap, snowdrop_large, snowdrop_512k, snowdrop_64k;',
         '    const dm_display_ver_t *display_versions; int ndisplay_versions;',
         '    int present_display, core_preempt, qos_map, qos_e1, qos_e2, alloc_big_align, fps_target, fps_hold, fps_limit;',
         '    int ue_texture_pool;',
@@ -594,6 +606,9 @@ def bundle(games, out_dir):
         '#define DM_GAME_MEM_MAP_LIMIT (g_dm_profile->mem_map_limit)',
         '#define DM_GAME_MEM_39BIT (g_dm_profile->mem_39bit)',
         '#define DM_GAME_STDALLOC_CAP (g_dm_profile->stdalloc_cap)',
+        '#define DM_GAME_SNOWDROP_LARGE (g_dm_profile->snowdrop_large)',
+        '#define DM_GAME_SNOWDROP_512K (g_dm_profile->snowdrop_512k)',
+        '#define DM_GAME_SNOWDROP_64K (g_dm_profile->snowdrop_64k)',
         '#define DM_GAME_PRESENT_DISPLAY (g_dm_profile->present_display)',
         '#define DM_GAME_CORE_PREEMPT (g_dm_profile->core_preempt)',
         '#define DM_GAME_QOS_MAP (g_dm_profile->qos_map)',
@@ -706,7 +721,7 @@ def bundle(games, out_dir):
             f'        {g.int("mem_reserve"):#x}ull, {g.int("mem_alias"):#x}ull, {g.int("mem_stack"):#x}ull, {g.int("app_pool"):#x}ull,',
             f'        {int(g.get("mem_used", "0x4000000"), 0):#x}ull, {int(g.get("sys_resource", "0x2000000"), 0):#x}ull,',
             f'        {q(g.get("game_args", ""))}, {q(g.get("game_env", ""))}, {q(g.get("fastboot_env", ""))}, {q(g.get("devtools", ""))},',
-            f'        {int(d["mml"] == "on")}, {int(d["m39"] == "on")}, {int(g.get("stdalloc_cap", "0"), 0):#x}ull,',
+            f'        {int(d["mml"] == "on")}, {int(d["m39"] == "on")}, {int(g.get("stdalloc_cap", "0"), 0):#x}ull, {d["sp_mb"][0] << 20:#x}ull, {d["sp_mb"][1] << 20:#x}ull, {d["sp_mb"][2] << 20:#x}ull,',
             f'        vers_{gid}, {len(d["vers_list"])},',
             f'        {int(d["pi"] == "display")}, {int(d["cp"] == "on")}, {int(d["qm"] == "on")}, {d["qe1"]}, {d["qe2"]}, {int(d["aba"] == "on")}, {int(d["ft"])}, {int(d["fh"] == "on")}, {int(d["fl"])},',
             f'        {int(d["utp"])}, {q(d["ufc"])},',
