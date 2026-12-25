@@ -556,6 +556,7 @@ int vka_tex_id_class(int id);                       // the numeric class of text
 int vka_tex_id_class_rec(int id);                   // the same, memoized for the recording thread (by the ID's registration version)
 VkSampler vka_samp_id_rec(int id);
 VkSampler vka_samp_id(int id);                      // sampler ID id; VK_NULL_HANDLE = not registered
+void vka_samp_id_desc(int id, char *b, size_t n);   // sampler ID id described for diagnostics (including slot 0)
 VkSampler vka_samp_default(void);                   // the sampler an unbound sampler slot reads with (nearest, clamp to edge)
 uint32_t vka_tex_fb_loop_take(void);                // attachment aspects sampled at an attached level of the open pass since the last call, then cleared
 void vka_tex_fb_loop_or(uint32_t mask);             // restore cached feedback loop aspects for a memoized stage write

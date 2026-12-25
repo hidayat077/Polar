@@ -5443,10 +5443,12 @@ void vka_tex_id_desc(int id, char *b, size_t n) {
     treg_ent e = *ep; smap_ent *m = map_get(e.t.serial); vka_img *im = m ? m->im : NULL;
     pthread_mutex_unlock(&g_tmu);
     const view_t *v = e.has_v ? &e.v : NULL;
-    snprintf(b, n, "serial %llu target %d format %#x %ux%ux%u levels %u flags %#x%s; view target %d layers %u+%u format %#x; image %s %ux%ux%u layers %u usage %#x",
+    snprintf(b, n, "serial %llu target %d format %#x %ux%ux%u levels %u flags %#x%s; view target %d layers %u+%u format %#x; image %s %ux%ux%u layers %u usage %#x; swz %d(%d,%d,%d,%d) vswz %d(%d,%d,%d,%d)",
              (unsigned long long)e.t.serial, e.t.d.target, e.t.d.format, e.t.d.width, e.t.d.height, e.t.d.depth, e.t.d.levels, e.t.d.flags, e.img ? " (image slot)" : "",
              v && v->set_target ? v->target : -1, v && v->set_layers ? v->min_layer : 0, v && v->set_layers ? v->nlayers : 0, v && v->set_format ? v->format : 0,
-             im ? "made" : m ? "refused" : "not made", im ? im->w : 0, im ? im->h : 0, im ? im->depth : 0, im ? im->layers : 0, im ? im->usage : 0);
+             im ? "made" : m ? "refused" : "not made", im ? im->w : 0, im ? im->h : 0, im ? im->depth : 0, im ? im->layers : 0, im ? im->usage : 0,
+             e.t.set_swz, e.t.swz & 7, e.t.swz >> 3 & 7, e.t.swz >> 6 & 7, e.t.swz >> 9 & 7,
+             v ? (int)v->set_swizzle : 0, v ? (int)v->swz[0] : 0, v ? (int)v->swz[1] : 0, v ? (int)v->swz[2] : 0, v ? (int)v->swz[3] : 0);
 }
 // DM_VK_TEX_PEEK (vka_draw.c): a texture ID and what it stands for, with the guest storage and the image, to tell which textures share an image
 void vka_tex_id_peek(int id, char *b, size_t n) {
@@ -5549,6 +5551,22 @@ VkSampler vka_samp_id(int id) {
     }
     pthread_mutex_unlock(&g_tmu);
     return s;
+}
+void vka_samp_id_desc(int id, char *b, size_t n) {
+    pthread_mutex_lock(&g_tmu);
+    int ns = g_nsreg, nreg = 0;
+    if (g_sver) for (int k = 0; k < ns && k < 4096 * 4; k++) if (atomic_load_explicit(&g_sver[k], memory_order_relaxed)) nreg++;
+    if (id < 0 || id >= ns || id >= 4096 * 4) {
+        snprintf(b, n, "id=%d out_of_range nsreg=%d nreg=%d", id, ns, nreg);
+        pthread_mutex_unlock(&g_tmu);
+        return;
+    }
+    uint32_t ver = g_sver ? atomic_load_explicit(&g_sver[id], memory_order_relaxed) : 0;
+    samp_par p = g_sreg[id];
+    pthread_mutex_unlock(&g_tmu);
+    snprintf(b, n, "id=%d ver=%u nsreg=%d nreg=%d mag=%u min=%u wrap=%u,%u,%u lod=%g..%g bias=%g aniso=%g cmp=%u/%u red=%u",
+             id, ver, ns, nreg, (unsigned)p.magf, (unsigned)p.minf, (unsigned)p.ws, (unsigned)p.wt, (unsigned)p.wr,
+             p.lod_min, p.lod_max, p.lod_bias, p.aniso, (unsigned)p.cmp_mode, (unsigned)p.cmp_func, (unsigned)p.reduction);
 }
 VkSampler vka_samp_default(void) {
     static VkSampler s;

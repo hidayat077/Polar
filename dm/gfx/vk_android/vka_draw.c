@@ -4954,7 +4954,17 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             static _Atomic int nd; if (tstats ? vka_texstats_desc_new(tstats, (int)g_res[i].binding, g_res[i].tid) : atomic_fetch_add(&nd, 1) < 32) { char why[320]; vka_tex_id_desc(g_res[i].tid, why, sizeof why); vka_img *im = ims[m - 1];
                 if (getenv("DM_VK_NANSCAN_DUMP") && im && im->d.format >= 0x79 && im->d.format <= 0x94) vka_tex_id_dump(g_res[i].tid);
                 vka_tex_id_check(g_res[i].tid);
-                VLOG("%s: fragment %016llx input binding %u dim %#x texture ID %d sampler %d: %s; image inited %d gpu_owned %d track %d", tstats ? "tex stats" : "NaN scan", (unsigned long long)sh[1]->key, g_res[i].binding, g_res[i].dim, g_res[i].tid, g_res[i].sid, why, im ? im->inited : -1, im ? im->gpu_owned : -1, im ? im->track : -1); } }
+                VLOG("%s: fragment %016llx input binding %u dim %#x texture ID %d sampler %d: %s; image inited %d gpu_owned %d track %d", tstats ? "tex stats" : "NaN scan", (unsigned long long)sh[1]->key, g_res[i].binding, g_res[i].dim, g_res[i].tid, g_res[i].sid, why, im ? im->inited : -1, im ? im->gpu_owned : -1, im ? im->track : -1);
+                if (tstats) {
+                    char swhy[220]; vka_samp_id_desc(g_res[i].sid, swhy, sizeof swhy);
+                    float u5[4] = {0}; uint64_t u5a = d->b.ubo[1][5].addr, u5sz = d->b.ubo[1][5].size;
+                    int u5ok = u5a && (!u5sz || u5sz >= sizeof u5) && rd_cb(NULL, u5a, u5, sizeof u5);
+                    VLOG("tex stats extra: fragment %016llx binding %u tid %d sid %d raw_tex0=%#llx raw_samp0=%#llx raw_septex0=%#llx bases=%d/%d ubo5=%#llx(sz %llu ok=%d) fp_c8=%g,%g,%g,%g samp={%s}",
+                         (unsigned long long)sh[1]->key, g_res[i].binding, g_res[i].tid, g_res[i].sid,
+                         (unsigned long long)d->b.tex[1][0], (unsigned long long)d->b.samp[1][0], (unsigned long long)d->b.tex[1][DMSH_SEPTEX_SLOT0],
+                         d->b.tex_base, d->b.samp_base, (unsigned long long)u5a, (unsigned long long)u5sz, u5ok,
+                         u5[0], u5[1], u5[2], u5[3], swhy);
+                } } }
         if (tstats) m = texstats_table(&d->b, sh[1]->key, g_res, n, ims, bs, ts, m, 64);   // DM_VK_TEX_STATS_TABLE: the record table's bindless textures too
         int on = R.on; vka_rp_end(); (void)on;
         vka_nan_inputs(g_cb, ims, bs, ts, m, tstats);
