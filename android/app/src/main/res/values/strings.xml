@@ -347,6 +347,7 @@
     <string name="game_mouse_perf_balanced">Balanced</string>
     <string name="game_mouse_perf_performance">Performance</string>
     <string name="game_mouse_perf_explain">Tunes URP resolution scale, shadows, and heavy post-processing to lower GPU load and heat (UI stays sharp). Balanced: 72% 3D scale, 1024 shadows, volumetric lighting off. Performance: 60% 3D scale, 512 shadows, 1 cascade, volumetric lighting and ambient occlusion off. Takes effect on next start.</string>
+    <string name="game_truxton_perf_explain">Tunes URP resolution scale, shadows, and MSAA to lower GPU load and heat (UI stays sharp). Balanced: 75% 3D scale (540p in handheld 720p), 1024 shadows, 2 cascades. Performance: 60% 3D scale (432p in handheld 720p), 512 shadows, 1 cascade, soft shadows and MSAA off. Takes effect on next start.</string>
     <string name="game_dlc">DLC</string>
     <string name="game_dlc_none">None</string>
     <string name="game_dlc_empty">No DLC found yet.</string>

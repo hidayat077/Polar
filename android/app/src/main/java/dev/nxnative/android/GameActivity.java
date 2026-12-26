@@ -709,6 +709,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             int mousePerf = Prefs.mousePerf(this, id);
             if (mousePerf > 0) env.add("DM_MOUSE_PERF=" + mousePerf);
         }
+        if ("0400E5502720C000".equalsIgnoreCase(id)) {   // Game settings › Performance preset (DM_TRUXTON_PERF=1|2): TRUXTON EXTREME URP preset (hle_fpslock.c)
+            int truxtonPerf = Prefs.truxtonPerf(this, id);
+            if (truxtonPerf > 0) env.add("DM_TRUXTON_PERF=" + truxtonPerf);
+        }
         String padMap = Prefs.padMap(this, id);   // Button mapping (Game settings, Settings): wins over the label swap's A/B for the buttons it names
         if (!padMap.isEmpty()) env.add("DM_PAD_MAP=" + padMap);
         env.add("DM_MOTION_SENS=" + Prefs.motionFactor(this, id));   // Game settings › Controls › Motion sensitivity (the phone's gyro, 50 % unless the player chose; env.txt lines come later and win)

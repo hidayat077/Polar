@@ -421,14 +421,35 @@ static void unity_vsync_restore(const char *src) {
     if (cur != uq.orig) { uint32_t *p = (uint32_t *)(uintptr_t)uq.at; dm_guest_write_prepare(p, sizeof *p); __atomic_store_n(p, uq.orig, __ATOMIC_RELAXED); LOG("main: Unity QualitySettings.vSyncCount back to the game's %u (%s)", uq.orig, src); }
     uq.at = 0; uq.nlog = 0;
 }
-// MOUSE P.I. For Hire v458752 (1.2.2, bf453c0d862d3629012d027e04c0957c, Unity 6000.3.13f1 URP):
-// Game settings > Performance preset (DM_MOUSE_PERF: 0 = off, 1 = Balanced, 2 = Performance).
-// Reads the active UniversalRenderPipelineAsset via QualitySettings ([main+0xd41da78]) -> current level +0x100 (renderPipeline instanceID)
-// -> Object::ms_IDToPointer ([main+0xd41cc10]) -> [native+0x18] (Il2CppObject*). Field offsets verified from Il2CppMetadataRegistration->fieldOffsets.
-static uint64_t mouse_id_to_managed(uint8_t *mbase, int32_t id) {
+// Unity 6000.3 URP performance preset (Game settings > Performance preset):
+// - MOUSE P.I. For Hire v458752 (1.2.2, bf453c0d862d3629012d027e04c0957c, Unity 6000.3.13f1): DM_MOUSE_PERF (0 off, 1 Balanced, 2 Performance).
+// - TRUXTON EXTREME v0 (1.0.3, a67c631ad8aba80f8d8b0f643f975c71, Unity 6000.3.7f1): DM_TRUXTON_PERF (0 off, 1 Balanced, 2 Performance).
+// Reads the active UniversalRenderPipelineAsset via QualitySettings -> current level +qs_rp (renderPipeline instanceID)
+// (falling back to GraphicsSettings.defaultRenderPipeline) -> Object::ms_IDToPointer -> [native+0x18] (GCHandle slot -> Il2CppObject*).
+// All offsets verified from each build's icalls and Il2CppMetadataRegistration->fieldOffsets.
+typedef struct {
+    const char *build_id, *env_name, *tag;
+    uint32_t qs_ptr, gs_ptr, id_tbl_ptr;
+    uint32_t qs_level_size, qs_arr, qs_idx, qs_lod, qs_rp, gs_rp;
+    uint32_t urp_rlist, urp_msaa, urp_rscale, urp_main_sh, urp_add_sh, urp_casc, urp_soft;
+    float bal_rs, perf_rs;
+} urp_perf_cfg_t;
+static const urp_perf_cfg_t k_urp_perf[] = {
+    { "bf453c0d862d3629012d027e04c0957c", "DM_MOUSE_PERF", "MOUSE",
+      0xd41da78, 0xd41da50, 0xd41fc10,
+      0x108, 0x20, 0x64, 0xa4, 0x100, 0xa4,
+      0x48, 0, 0x68, 0xa0, 0xb0, 0xc8, 0xf0,
+      0.72f, 0.60f },
+    { "a67c631ad8aba80f8d8b0f643f975c71", "DM_TRUXTON_PERF", "TRUXTON",
+      0xe1bae08, 0xe1bade0, 0xe1bd328,
+      0x108, 0x20, 0x64, 0xa4, 0x100, 0xa4,
+      0x40, 0x5c, 0x60, 0x98, 0xa8, 0xc0, 0xe8,
+      0.75f, 0.60f },
+};
+static uint64_t unity6_id_to_managed(uint8_t *mbase, uint32_t id_tbl_off, int32_t id) {
     if (!id) return 0;
     uint64_t tbl = 0, entries = 0; uint32_t mask = 0;
-    if (!rd((uint64_t)(uintptr_t)(mbase + 0xd41fc10), &tbl, sizeof tbl) || !tbl) return 0;
+    if (!rd((uint64_t)(uintptr_t)(mbase + id_tbl_off), &tbl, sizeof tbl) || !tbl) return 0;
     if (!rd(tbl, &entries, sizeof entries) || !entries || !rd(tbl + 8, &mask, sizeof mask) || !mask) return 0;
     uint32_t h = (uint32_t)id * 0x9e3779b1u, tag = h & ~3u, slot = h & mask, step = 8u;
     for (int i = 0; i < 64; i++) {
@@ -437,16 +458,16 @@ static uint64_t mouse_id_to_managed(uint8_t *mbase, int32_t id) {
         if (!rd(ent, &etag, sizeof etag)) return 0;
         if (etag == 0xffffffffu) return 0;
         if (etag == tag && rd(ent + 8, &eid, sizeof eid) && eid == id) {
-            uint64_t nat = 0, slot = 0, raw = 0;
+            uint64_t nat = 0, gslot = 0, raw = 0;
             if (!rd(ent + 16, &nat, sizeof nat) || !nat) return 0;
-            // Unity 6000.3 IL2CPP (main+0xdaace0, il2cpp_gchandle_get_target main+0xa41c20, reveal main+0xa415b0):
+            // Unity 6000.3 IL2CPP (il2cpp_gchandle_get_target / reveal):
             // [nat+24] is a GCHandle slot. If bit 0 is clear, *[slot] is Il2CppObject*; if bit 0 is set,
             // bucket type at [(slot & ~0x1fff)+32] <= 1 (weak) stores Boehm-disguised ~ptr at *(slot & ~7).
-            if (!rd(nat + 24, &slot, sizeof slot) || !slot) return 0;
-            if (!rd(slot & ~7ull, &raw, sizeof raw) || !raw) return 0;
-            if (slot & 1ull) {
+            if (!rd(nat + 24, &gslot, sizeof gslot) || !gslot) return 0;
+            if (!rd(gslot & ~7ull, &raw, sizeof raw) || !raw) return 0;
+            if (gslot & 1ull) {
                 uint8_t htype = 0xff;
-                if (!rd((slot & ~0x1fffull) + 32, &htype, 1) || htype > 3) return 0;
+                if (!rd((gslot & ~0x1fffull) + 32, &htype, 1) || htype > 3) return 0;
                 if (htype <= 1) return ~raw;
             }
             return raw;
@@ -456,7 +477,7 @@ static uint64_t mouse_id_to_managed(uint8_t *mbase, int32_t id) {
     }
     return 0;
 }
-static int mouse_feat_name_match(uint64_t feat, int mode, char *nbuf, size_t nsz) {
+static int urp_feat_name_match(uint64_t feat, int mode, char *nbuf, size_t nsz) {
     uint64_t klass = 0, namep = 0;
     nbuf[0] = 0;
     if (!rd(feat, &klass, sizeof klass) || !klass) return 0;
@@ -468,82 +489,96 @@ static int mouse_feat_name_match(uint64_t feat, int mode, char *nbuf, size_t nsz
     if (mode >= 2 && strstr(nbuf, "AmbientOcclusion")) return 1;
     return 0;
 }
-static void mouse_perf_tick(void) {
-    static int mode = -1, logged, feat_logged;
-    if (mode < 0) { const char *e = getenv("DM_MOUSE_PERF"); mode = e ? atoi(e) : 0; if (mode < 0) mode = 0; if (mode > 2) mode = 2; }
-    if (!mode || !uq.base) return;
-    static int checked, is_mouse;
+static void urp_perf_tick(void) {
+    static int checked, idx = -1, mode = -1, logged, feat_logged, miss_log;
     if (!checked) {
         checked = 1;
-        for (int i = 0; i < g_nmod; i++)
-            if (!strcmp(g_mod[i].name, "main") && !strcmp(g_mod[i].build_id, "bf453c0d862d3629012d027e04c0957c")) { is_mouse = 1; break; }
+        for (int i = 0; i < g_nmod && idx < 0; i++) {
+            if (strcmp(g_mod[i].name, "main")) continue;
+            for (int k = 0; k < (int)(sizeof k_urp_perf / sizeof *k_urp_perf); k++)
+                if (!strcmp(g_mod[i].build_id, k_urp_perf[k].build_id)) { idx = k; break; }
+        }
     }
-    if (!is_mouse) return;
+    if (idx < 0 || !uq.base) return;
+    const urp_perf_cfg_t *c = &k_urp_perf[idx];
+    if (mode < 0) { const char *e = getenv(c->env_name); mode = e ? atoi(e) : 0; if (mode < 0) mode = 0; if (mode > 2) mode = 2; }
+    if (!mode) return;
     uint64_t qs = 0, arr = 0; int32_t lvl = 0;
-    if (!rd((uint64_t)(uintptr_t)(uq.base + 0xd41da78), &qs, sizeof qs) || !qs) return;
-    if (!rd(qs + 0x64, &lvl, sizeof lvl) || lvl < 0 || lvl > 64 || !rd(qs + 0x20, &arr, sizeof arr) || !arr) return;
-    uint64_t qlev = arr + (uint64_t)lvl * 0x108ull;
+    if (!rd((uint64_t)(uintptr_t)(uq.base + c->qs_ptr), &qs, sizeof qs) || !qs) return;
+    if (!rd(qs + c->qs_idx, &lvl, sizeof lvl) || lvl < 0 || lvl > 64 || !rd(qs + c->qs_arr, &arr, sizeof arr) || !arr) return;
+    uint64_t qlev = arr + (uint64_t)lvl * c->qs_level_size;
     if (mode >= 2) {
         float lod = 0, want_lod = 0.70f;
-        if (rd(qlev + 0xa4, &lod, sizeof lod) && lod > want_lod && lod <= 4.0f) {
-            float *p = (float *)(uintptr_t)(qlev + 0xa4);
+        if (rd(qlev + c->qs_lod, &lod, sizeof lod) && lod > want_lod && lod <= 4.0f) {
+            float *p = (float *)(uintptr_t)(qlev + c->qs_lod);
             dm_guest_write_prepare(p, sizeof *p); *p = want_lod;
-            if (!logged) LOG("main: MOUSE perf=%d: QualitySettings.lodBias %.2f → %.2f", mode, lod, want_lod);
+            if (!logged) LOG("main: %s perf=%d: QualitySettings.lodBias %.2f → %.2f", c->tag, mode, lod, want_lod);
         }
     }
     int32_t rp_id = 0;
-    rd(qlev + 0x100, &rp_id, sizeof rp_id);
+    rd(qlev + c->qs_rp, &rp_id, sizeof rp_id);
     if (!rp_id) {
-        // When QualitySettings.renderPipeline is null, Unity falls back to GraphicsSettings.defaultRenderPipeline ([main+0xd41da50]+0xa4).
         uint64_t gs = 0;
-        if (rd((uint64_t)(uintptr_t)(uq.base + 0xd41da50), &gs, sizeof gs) && gs)
-            rd(gs + 0xa4, &rp_id, sizeof rp_id);
+        if (rd((uint64_t)(uintptr_t)(uq.base + c->gs_ptr), &gs, sizeof gs) && gs)
+            rd(gs + c->gs_rp, &rp_id, sizeof rp_id);
     }
     if (!rp_id) return;
-    uint64_t urp = mouse_id_to_managed(uq.base, rp_id);
+    uint64_t urp = unity6_id_to_managed(uq.base, c->id_tbl_ptr, rp_id);
     if (!urp) {
-        static int miss_log;
-        if (!miss_log++) LOG("main: MOUSE perf=%d: renderPipeline id %d not resolved yet", mode, rp_id);
+        if (!miss_log++) LOG("main: %s perf=%d: renderPipeline id %d not resolved yet", c->tag, mode, rp_id);
         return;
     }
     if (!logged) {
-        float rs0 = 0; int32_t sh0 = 0, c0 = 0; uint64_t rl0 = 0;
-        rd(urp + 0x68, &rs0, sizeof rs0); rd(urp + 0xa0, &sh0, sizeof sh0); rd(urp + 0xc8, &c0, sizeof c0); rd(urp + 0x48, &rl0, sizeof rl0);
-        LOG("main: MOUSE perf=%d: URP asset id=%d obj=%#llx (renderScale=%.3f, mainShadow=%d, cascades=%d, rlist=%#llx)",
-            mode, rp_id, (unsigned long long)urp, rs0, sh0, c0, (unsigned long long)rl0);
+        float rs0 = 0; int32_t sh0 = 0, c0 = 0, m0 = 0; uint64_t rl0 = 0;
+        rd(urp + c->urp_rscale, &rs0, sizeof rs0); rd(urp + c->urp_main_sh, &sh0, sizeof sh0); rd(urp + c->urp_casc, &c0, sizeof c0); rd(urp + c->urp_rlist, &rl0, sizeof rl0);
+        if (c->urp_msaa) rd(urp + c->urp_msaa, &m0, sizeof m0);
+        if (c->urp_msaa)
+            LOG("main: %s perf=%d: URP asset id=%d obj=%#llx (renderScale=%.3f, msaa=%d, mainShadow=%d, cascades=%d, rlist=%#llx)",
+                c->tag, mode, rp_id, (unsigned long long)urp, rs0, m0, sh0, c0, (unsigned long long)rl0);
+        else
+            LOG("main: %s perf=%d: URP asset id=%d obj=%#llx (renderScale=%.3f, mainShadow=%d, cascades=%d, rlist=%#llx)",
+                c->tag, mode, rp_id, (unsigned long long)urp, rs0, sh0, c0, (unsigned long long)rl0);
     }
-    float rs = 0, want_rs = mode >= 2 ? 0.60f : 0.72f;
-    if (rd(urp + 0x68, &rs, sizeof rs) && rs >= 0.1f && rs <= 2.0f && rs > want_rs + 0.001f) {
-        float *p = (float *)(uintptr_t)(urp + 0x68);
+    float rs = 0, want_rs = mode >= 2 ? c->perf_rs : c->bal_rs;
+    if (rd(urp + c->urp_rscale, &rs, sizeof rs) && rs >= 0.1f && rs <= 2.0f && rs > want_rs + 0.001f) {
+        float *p = (float *)(uintptr_t)(urp + c->urp_rscale);
         dm_guest_write_prepare(p, sizeof *p); *p = want_rs;
-        if (logged < 4) LOG("main: MOUSE perf=%d: URP renderScale %.3f → %.3f", mode, rs, want_rs);
+        if (logged < 4) LOG("main: %s perf=%d: URP renderScale %.3f → %.3f", c->tag, mode, rs, want_rs);
+    }
+    if (mode >= 2 && c->urp_msaa) {
+        int32_t msaa = 0;
+        if (rd(urp + c->urp_msaa, &msaa, sizeof msaa) && (msaa == 2 || msaa == 4 || msaa == 8)) {
+            int32_t *p = (int32_t *)(uintptr_t)(urp + c->urp_msaa);
+            dm_guest_write_prepare(p, sizeof *p); *p = 1;
+            if (logged < 4) LOG("main: %s perf=%d: URP msaa %d → 1", c->tag, mode, msaa);
+        }
     }
     int32_t want_sh = mode >= 2 ? 512 : 1024, sh = 0;
-    if (rd(urp + 0xa0, &sh, sizeof sh) && sh > want_sh && sh <= 8192 && (sh & (sh - 1)) == 0) {
-        int32_t *p = (int32_t *)(uintptr_t)(urp + 0xa0);
+    if (rd(urp + c->urp_main_sh, &sh, sizeof sh) && sh > want_sh && sh <= 8192 && (sh & (sh - 1)) == 0) {
+        int32_t *p = (int32_t *)(uintptr_t)(urp + c->urp_main_sh);
         dm_guest_write_prepare(p, sizeof *p); *p = want_sh;
-        if (logged < 4) LOG("main: MOUSE perf=%d: URP mainLightShadowmapResolution %d → %d", mode, sh, want_sh);
+        if (logged < 4) LOG("main: %s perf=%d: URP mainLightShadowmapResolution %d → %d", c->tag, mode, sh, want_sh);
     }
-    if (rd(urp + 0xb0, &sh, sizeof sh) && sh > want_sh && sh <= 8192 && (sh & (sh - 1)) == 0) {
-        int32_t *p = (int32_t *)(uintptr_t)(urp + 0xb0);
+    if (rd(urp + c->urp_add_sh, &sh, sizeof sh) && sh > want_sh && sh <= 8192 && (sh & (sh - 1)) == 0) {
+        int32_t *p = (int32_t *)(uintptr_t)(urp + c->urp_add_sh);
         dm_guest_write_prepare(p, sizeof *p); *p = want_sh;
     }
     int32_t want_casc = mode >= 2 ? 1 : 2, casc = 0;
-    if (rd(urp + 0xc8, &casc, sizeof casc) && casc > want_casc && casc <= 4) {
-        int32_t *p = (int32_t *)(uintptr_t)(urp + 0xc8);
+    if (rd(urp + c->urp_casc, &casc, sizeof casc) && casc > want_casc && casc <= 4) {
+        int32_t *p = (int32_t *)(uintptr_t)(urp + c->urp_casc);
         dm_guest_write_prepare(p, sizeof *p); *p = want_casc;
-        if (logged < 4) LOG("main: MOUSE perf=%d: URP shadowCascadeCount %d → %d", mode, casc, want_casc);
+        if (logged < 4) LOG("main: %s perf=%d: URP shadowCascadeCount %d → %d", c->tag, mode, casc, want_casc);
     }
     if (mode >= 2) {
         uint8_t soft = 0;
-        if (rd(urp + 0xf0, &soft, 1) && soft == 1) {
-            uint8_t *p = (uint8_t *)(uintptr_t)(urp + 0xf0);
+        if (rd(urp + c->urp_soft, &soft, 1) && soft == 1) {
+            uint8_t *p = (uint8_t *)(uintptr_t)(urp + c->urp_soft);
             dm_guest_write_prepare(p, 1); *p = 0;
-            if (logged < 4) LOG("main: MOUSE perf=%d: URP softShadows 1 → 0", mode);
+            if (logged < 4) LOG("main: %s perf=%d: URP softShadows 1 → 0", c->tag, mode);
         }
     }
     uint64_t rlist = 0, rlen = 0;
-    if (rd(urp + 0x48, &rlist, sizeof rlist) && rlist && rd(rlist + 0x18, &rlen, sizeof rlen) && rlen > 0 && rlen <= 16) {
+    if (rd(urp + c->urp_rlist, &rlist, sizeof rlist) && rlist && rd(rlist + 0x18, &rlen, sizeof rlen) && rlen > 0 && rlen <= 16) {
         for (uint64_t ri = 0; ri < rlen; ri++) {
             uint64_t rdata = 0, flist = 0, fitems = 0; int32_t fsize = 0;
             if (!rd(rlist + 0x20 + ri * 8, &rdata, sizeof rdata) || !rdata) continue;
@@ -552,12 +587,12 @@ static void mouse_perf_tick(void) {
             for (int32_t fi = 0; fi < fsize; fi++) {
                 uint64_t feat = 0; uint8_t act = 0; char fname[64];
                 if (!rd(fitems + 0x20 + (uint64_t)fi * 8, &feat, sizeof feat) || !feat) continue;
-                int hit = mouse_feat_name_match(feat, mode, fname, sizeof fname);
-                if (!feat_logged && fname[0]) LOG("main: MOUSE URP feature[%llu][%d]: %s (active=%u%s)", (unsigned long long)ri, fi, fname, rd(feat + 0x18, &act, 1) ? act : 255u, hit ? " -> disable" : "");
+                int hit = urp_feat_name_match(feat, mode, fname, sizeof fname);
+                if (!feat_logged && fname[0]) LOG("main: %s URP feature[%llu][%d]: %s (active=%u%s)", c->tag, (unsigned long long)ri, fi, fname, rd(feat + 0x18, &act, 1) ? act : 255u, hit ? " -> disable" : "");
                 if (hit && rd(feat + 0x18, &act, 1) && act == 1) {
                     uint8_t *p = (uint8_t *)(uintptr_t)(feat + 0x18);
                     dm_guest_write_prepare(p, 1); *p = 0;
-                    if (logged < 8) LOG("main: MOUSE perf=%d: disabled URP feature '%s'", mode, fname);
+                    if (logged < 8) LOG("main: %s perf=%d: disabled URP feature '%s'", c->tag, mode, fname);
                 }
             }
         }
@@ -1032,7 +1067,7 @@ void dm_fps_lock_tick(void) {
         if (!nrow && !nier && !fb.n && !uq.base) { state = -1; return; }
         state = 0;
     }
-    mouse_perf_tick();
+    urp_perf_tick();
     int g = dm_fps_target_gen();
     if (g != gen) {   // the start, or a cap set while the game runs
         int first = gen < 0, t = dm_fps_target(); gen = g; src = g_target_src;

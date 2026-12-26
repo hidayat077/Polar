@@ -52,6 +52,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `engine` | Frostbite's frame regulator at a fixed pointer | frame rate | blocked: one Frostbite game here | judgement | 1 | [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md) | engine code other Frostbite games ship (the simulation's own rate is already set by name) |
 | `build` → `engine` | Next Level Games' frame limiter target at a fixed address | frame rate | blocked: one game on that engine here | judgement | 1 | [Luigi's Mansion 3](../../dm/games/0100DCA0064A6000/README.md) | the studio's engine, which its other games ship |
 | `build` → `engine` | RE Engine's frame limit at a fixed pointer | frame rate | blocked: one RE Engine game here | judgement | 1 | [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md) | engine code other RE Engine games ship |
+| `build` → `engine` | TRUXTON EXTREME URP performance preset (DM_TRUXTON_PERF) in main 1.0.3 | rendering | blocked: hardcoded offsets per Unity 6000.3 minor build | checked: disassembled get_vSyncCount, get_lodBias, get_INTERNAL_renderPipeline_Injected, get_INTERNAL_defaultRenderPipeline_Injected, FindObjectFromInstanceID_Injected, il2cpp_gchandle_get_target and read Il2CppMetadataRegistration->fieldOffsets for UniversalRenderPipelineAsset/ScriptableRendererData/ScriptableRendererFeature in 1.0.3 main a67c631ad8aba80f8d8b0f643f975c71 (Unity 6000.3.7f1). On-device check pending | 1 | [TRUXTON EXTREME](../../dm/games/0400E5502720C000/README.md) | Unity 6000.3.7f1 QualitySettings, GraphicsSettings, ms_IDToPointer and UniversalRenderPipelineAsset field offsets used by DM_TRUXTON_PERF (hle_fpslock.c); an icall/metadata locator could generalize it across Unity 6 URP titles |
 | `build` → `engine` | Unity's constant-buffer table locked on the shared device | race | blocked: the stubs have no function-matched form yet, and no other Unity 2018.4 main on the drive shares these functions (Ori and the Blind Forest 1.0.2: no fingerprint match) | checked: probes of both threads inserting the same key and of the table API's callers by thread; Blind Forest main compared with nso_fnmap | 1 | [Ori and the Will of the Wisps](../../dm/games/01008DD013200000/README.md) | Unity 2018.4's threaded GfxDevice: the main thread registers layouts on the real device while the render thread uses the same table; any Unity 2018.4 build with this code has the race |
 | `build` → `game` | 60 fps frame step and render scale (ksys::VFR) | frame rate | blocked: frame-step stubs have no function-matched form yet | judgement | 1 | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | the game's own frame code; the frame-step state page is general |
 | `build` → `game` | 60 fps frame step on 1.3.0 (the same stub at its known addresses) | frame rate | blocked: 1.3.0's main is on neither drive to fingerprint (v458752 is the update on them) | judgement | 1 | [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md) | the stub above, placed at 1.3.0's addresses: the matched rule would serve it once its functions are fingerprinted |
@@ -168,6 +169,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [The Legend of Zelda: Link's Awakening](#the-legend-of-zelda-links-awakening) | 1 | 0 | 0 | 0 | 1 | `build` → `game` ×2 |
 | [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 1 | 18 | 4 | 0 | 4 | `build` → `game` ×12 |
 | [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 9 | 0 | 0 | `game` |
+| [TRUXTON EXTREME](#truxton-extreme) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [Unravel Two](#unravel-two) | 3 | 5 | 3 | 0 | 1 | `build` → `game` ×4 |
 | [Xenoblade Chronicles 3](#xenoblade-chronicles-3) | 6 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Xenoblade Chronicles X: Definitive Edition](#xenoblade-chronicles-x-definitive-edition) | 6 | 0 | 1 | 1 | 0 | `game` ×2 |
@@ -680,8 +682,8 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 302 at `+0x1a62ca8`: camera aspect division (fdiv s1,s1,s10, twice the camera aspect over the info field; perspective arm of the projection builder); dividend s1 scaled so the aspect becomes the picture shape
   - host [mouse_wide.c:20](../../dm/host/android/mouse_wide.c#L20): build check
   - host [hle_fpslock.c:101](../../dm/host/hle_fpslock.c#L101): engine frame limit set to fps_target: Unity targetFrameRate
-  - host [hle_fpslock.c:479](../../dm/host/hle_fpslock.c#L479): build check
-  - host [hle_fpslock.c:637](../../dm/host/hle_fpslock.c#L637): build check
+  - host [hle_fpslock.c:438](../../dm/host/hle_fpslock.c#L438): k_urp_perf
+  - host [hle_fpslock.c:672](../../dm/host/hle_fpslock.c#L672): build check
 
 ### NARUTO SHIPPUDEN™: Ultimate Ninja® STORM 3 Full Burst
 
@@ -1094,6 +1096,15 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`game`**, frame rate, at goal, checked: 1.4.3 main: one function of each fingerprint; the rule rewrites it byte-identical to its former build entry (2026-11-09): 60 fps frame step and render scale. The game's own timing object, found by its six functions' fingerprints on any build that keeps them; no engine sibling shares the code (BotW, SMO, MK8D, ACNH, Splatoon 2 / 3, Kirby, Mario Party, Ocarina, Smash, Metroid Dread, Origami King: no exact match, 2026-11-09)
 
 - **function-matched frame step** (`main` of builds without FRAME_STEP): 60 fps frame step and render scale: a function of 0x298 bytes, `+0x18` in it; game step reader 1, a function of 0x358 bytes, `+0x34`, `+0x4c` in it; game step reader 2, a function of 0x81c bytes, `+0x4c`, `+0x58` in it; menu fade, a function of 0x3bc bytes, `+0x130` in it; swapchain argument, a function of 0x8bc bytes, `+0x1a4` in it; view render size, a function of 0x1f8 bytes, `+0x9c`, `+0x15c` in it
+
+### TRUXTON EXTREME
+
+[TRUXTON EXTREME](../../dm/games/0400E5502720C000/README.md), `0400E5502720C000`.
+
+- **`build` → `engine`**, rendering, blocked: hardcoded offsets per Unity 6000.3 minor build, checked: disassembled get_vSyncCount, get_lodBias, get_INTERNAL_renderPipeline_Injected, get_INTERNAL_defaultRenderPipeline_Injected, FindObjectFromInstanceID_Injected, il2cpp_gchandle_get_target and read Il2CppMetadataRegistration->fieldOffsets for UniversalRenderPipelineAsset/ScriptableRendererData/ScriptableRendererFeature in 1.0.3 main a67c631ad8aba80f8d8b0f643f975c71 (Unity 6000.3.7f1). On-device check pending: TRUXTON EXTREME URP performance preset (DM_TRUXTON_PERF) in main 1.0.3. Unity 6000.3.7f1 QualitySettings, GraphicsSettings, ms_IDToPointer and UniversalRenderPipelineAsset field offsets used by DM_TRUXTON_PERF (hle_fpslock.c); an icall/metadata locator could generalize it across Unity 6 URP titles
+
+- **1.0.3 `main`** `a67c631a…`
+  - host [hle_fpslock.c:443](../../dm/host/hle_fpslock.c#L443): k_urp_perf
 
 ### Unravel Two
 
