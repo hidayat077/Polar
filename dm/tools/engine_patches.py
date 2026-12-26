@@ -2991,9 +2991,17 @@ def _locate_snowdrop_unused_slot_pool(module):
             return starts[i]
         return None
 
-    for idx_abs, w_cnt in enumerate(ws):
-        if w_cnt not in (0x52a00801, 0x320a03e1):  # mov w1, #0x400000 (movz or orr bitmask)
-            continue
+    cand_idxs = []
+    img_b = module.image
+    limit_b = min(module.text_end, len(img_b))
+    for pat in (b'\x01\x08\xa0\x52', b'\xe1\x03\x0a\x32'):  # mov w1, #0x400000 (movz or orr bitmask)
+        q = img_b.find(pat, 0, limit_b)
+        while q >= 0:
+            if (q & 3) == 0:
+                cand_idxs.append(q // 4)
+            q = img_b.find(pat, q + 1, limit_b)
+    for idx_abs in sorted(cand_idxs):
+        w_cnt = ws[idx_abs]
         fn_start = fn_of(idx_abs * 4)
         if fn_start is None:
             continue
@@ -3229,12 +3237,16 @@ def _locate_redengine_histogram_clear_barrier_404(module):
     s_off = img.find(needle, text_end)
     if s_off < 0 or img.find(needle, s_off + 1) >= 0:
         raise MatchError('expected unique nvnCommandBufferBarrier string')
-    import re
+    lo = s_off & 0xfff
+    add_pat = struct.pack('<I', 0x91000021 | (lo << 10))  # add x1, x1, #lo
     refs = []
-    for m in re.finditer(rb'[\x90\xb0\xd0\xf0]', img[3:module.text_end:4]):
-        i = m.start()
-        if i + 1 < len(ws) and (ws[i] & 0x9f00001f) == 0x90000001 and adrp_add_target(img, i * 4) == s_off:
-            refs.append(i)
+    pos = img.find(add_pat, 4, module.text_end)
+    while pos >= 0:
+        if (pos & 3) == 0:
+            i = (pos - 4) // 4
+            if (ws[i] & 0x9f00001f) == 0x90000001 and adrp_add_target(img, i * 4) == s_off:
+                refs.append(i)
+        pos = img.find(add_pat, pos + 1, module.text_end)
     if len(refs) != 1:
         raise MatchError(f'expected 1 nvnCommandBufferBarrier string reference, found {len(refs)}')
 
@@ -4383,12 +4395,26 @@ def _locate_unity_renderer_cleanup(module):
     pos = module.image.find(_unity_srp_recursive_str)
     if pos == -1 or module.image.find(_unity_srp_recursive_str, pos + 1) != -1:
         raise MatchError('Unity SRP recursive-rendering diagnostic string not found uniquely')
-    rc_hits = []
-    for s, e in module.functions.items():
-        for a in range(s, e - 4, 4):
-            if adrp_add_target(module.image, a) == pos:
-                rc_hits.append(s)
-                break
+    img = module.image
+    lo = pos & 0xfff
+    pats = (bytes([(lo >> 6) & 0x3f, 0x91]), b'\x40\x91') if lo == 0 else (bytes([(lo >> 6) & 0x3f, 0x91]),)
+    fn_starts = sorted(module.functions)
+    rc_hits_set = set()
+    limit = min(module.text_end, len(img))
+    for pat in pats:
+        q = img.find(pat, 6, limit)
+        while q >= 0:
+            add_pc = q - 2
+            if (add_pc & 3) == 0 and add_pc >= 4:
+                a = add_pc - 4
+                if adrp_add_target(img, a) == pos:
+                    idx = bisect.bisect_right(fn_starts, a) - 1
+                    if idx >= 0:
+                        s = fn_starts[idx]
+                        if s <= a and add_pc < module.functions[s]:
+                            rc_hits_set.add(s)
+            q = img.find(pat, q + 1, limit)
+    rc_hits = sorted(rc_hits_set)
     if len(rc_hits) != 1:
         raise MatchError(f'expected 1 Unity SRP render_cameras function, found {len(rc_hits)}')
     render_cameras = rc_hits[0]

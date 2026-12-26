@@ -207,6 +207,15 @@ if VARIANT:   # a game variant's cuts on top of the build's own (VARIANT_CUTS); 
         have = {c[0] for c in cuts}
         assert not have & {c[0] for c in vc}, f"variant {VARIANT} cuts overlap the build's own CUTS at {sorted(have & {c[0] for c in vc})}"
         cuts += vc; print(f'{NAME}: variant {VARIANT}: {len(vc)} cuts added')
+_NSO_IMG = False
+def _shared_nso_img(buf=None):
+    global _NSO_IMG
+    if _NSO_IMG is False:
+        import nso_match
+        try: _NSO_IMG = nso_match.Image(bytes(IMG) if buf is None else buf, TEXT_END)
+        except nso_match.MatchError: _NSO_IMG = None
+    return _NSO_IMG
+
 if BUILD_ID not in PATCHES['CUTS']:
     from nso_match import resolve
     profile = os.path.basename(os.environ.get('DM_GAME', '').rstrip('/'))
@@ -223,8 +232,9 @@ if BUILD_ID not in PATCHES['CUTS']:
             if bid: own.add(bid)
             if bid and bid != BUILD_ID and PATCHES['CUTS'].get(bid): known.append((bid, c[2], len(PATCHES['CUTS'][bid])))
     outcomes, sdk_outcomes = [], []
-    cuts += resolve(IMG, TEXT_END, PATCHES['MATCH_CUTS'].get(profile, {}).get(NAME, []), outcomes=outcomes)
-    cuts += resolve(IMG, TEXT_END, PATCHES['SDK_MATCH_CUTS'].get(NAME, []), outcomes=sdk_outcomes, red=False)
+    _m_pre = _shared_nso_img()
+    cuts += resolve(_m_pre or IMG, TEXT_END, PATCHES['MATCH_CUTS'].get(profile, {}).get(NAME, []), outcomes=outcomes)
+    cuts += resolve(_m_pre or IMG, TEXT_END, PATCHES['SDK_MATCH_CUTS'].get(NAME, []), outcomes=sdk_outcomes, red=False)
     if BUILD_ID not in own and (known or outcomes or sdk_outcomes):   # a build the game was brought up on lost nothing
         os.makedirs(outdir, exist_ok=True)
         with open(os.path.join(outdir, NAME + '.match.tsv'), 'w', encoding='utf-8', newline='\n') as f:
@@ -236,7 +246,7 @@ if BUILD_ID not in PATCHES['CUTS']:
 FS_MATCH = None
 if NAME == 'main' and BUILD_ID not in PATCHES['FRAME_STEP']:
     from nso_match import locate_stub
-    FS_MATCH = locate_stub(IMG, TEXT_END, PATCHES['MATCH_FRAME_STEP'].get(os.path.basename(os.environ.get('DM_GAME', '').rstrip('/')), {}).get(NAME, []))
+    FS_MATCH = locate_stub(_shared_nso_img() or IMG, TEXT_END, PATCHES['MATCH_FRAME_STEP'].get(os.path.basename(os.environ.get('DM_GAME', '').rstrip('/')), {}).get(NAME, []))
 # Ordinary matched stubs do not declare a frame step. Keep their FPS dependency
 # separate: finding the engine interval alone does not prove every consumer scales.
 STUB_RULES = PATCHES['MATCH_STUBS'].get(os.path.basename(os.environ.get('DM_GAME', '').rstrip('/')), {}).get(NAME, [])
@@ -245,12 +255,12 @@ NATIVE_FPS_BLOCKED = any(r.get('fps_required', False) for r in STUB_RULES)
 STUB_MATCH = None
 if STUB_RULES and BUILD_ID not in PATCHES['STUBS']:
     from nso_match import locate_stub
-    STUB_MATCH = locate_stub(IMG, TEXT_END, [{k: v for k, v in r.items() if k != 'fps_required'} for r in STUB_RULES])
+    STUB_MATCH = locate_stub(_shared_nso_img() or IMG, TEXT_END, [{k: v for k, v in r.items() if k != 'fps_required'} for r in STUB_RULES])
 SHARED_STUB_RULES = PATCHES['SDK_MATCH_STUBS'].get(NAME, [])
 SHARED_STUB_MATCHES = []
 if SHARED_STUB_RULES:
     from nso_match import locate_stubs
-    SHARED_STUB_MATCHES = locate_stubs(IMG, TEXT_END, SHARED_STUB_RULES, red=False)
+    SHARED_STUB_MATCHES = locate_stubs(_shared_nso_img() or IMG, TEXT_END, SHARED_STUB_RULES, red=False)
 # The frame step state page is the page after the key page. An appended patch area starts on the first 64 KB boundary after the key page, which is that page itself when the key
 # page ends on such a boundary (Hades II's v0 main): a main that gets the state page then starts its patch area 64 KB later. Nothing has been written to the patch area yet, and
 # every other module keeps its layout
@@ -261,20 +271,13 @@ for off, ob, nb, why in cuts:
     check_exefs_conflict(off, len(ob), f'rewriter cut ({why})')
     assert len(ob) == len(nb) and IMG[off:off + len(ob)] == ob, f'cut original bytes mismatch {off:#x}: {bytes(IMG[off:off + len(ob)]).hex()}'
     IMG[off:off + len(nb)] = nb
+if cuts: _NSO_IMG = False
 # Key page indices are fixed; the key page content is written by the loader as "actual key number × 8".
 KEYS = {'K18': 508, 'KTLS': 509, 'KTLR': 510, 'KGATE': 511}
 KEY_INDEX = {k: i for i, k in enumerate(('K18', 'KTLS', 'KTLR', 'KGATE'))}
 
 # Reuse one immutable snapshot across load-phase scanners instead of copying IMG (~100 MB+) 19 times.
 IMG_BYTES = bytes(IMG)
-_NSO_IMG = False
-def _shared_nso_img():
-    global _NSO_IMG
-    if _NSO_IMG is False:
-        import nso_match
-        try: _NSO_IMG = nso_match.Image(IMG_BYTES, TEXT_END)
-        except nso_match.MatchError: _NSO_IMG = None
-    return _NSO_IMG
 
 # ---- Unreal console variables in main (dm/tools/ue_cvar.py finds them by their registered names, without a build ID) ----
 # The fixups table names each one's TAutoConsoleVariable (UE_CVAR:<name>); the host writes those the profile decides on (hle_fpslock.c, hle_uecvar.c)
