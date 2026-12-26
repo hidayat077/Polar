@@ -187,8 +187,10 @@ def disk_free_gb(path='/System/Volumes/Data'):
     st = os.statvfs(path); return st.f_bavail * st.f_frsize / 1e9
 
 
-def clean_metal_cache():   # Metal's idle build folders, which every host run adds to the internal disk (scripts/clean_metal_cache.py)
-    m = load_module('clean_metal_cache', REPO / 'scripts/clean_metal_cache.py')
+def clean_metal_cache():   # Metal's idle build folders, which every host run adds to the internal disk (optional macOS helper)
+    p = REPO / 'scripts/clean_metal_cache.py'
+    if not p.is_file(): return
+    m = load_module('clean_metal_cache', p)
     try: n, size, _, _ = m.clean(say=say)
     except OSError as e: say(f'[RED] Metal build folders not cleaned: {e}'); return
     if n: say(f'Metal build folders: {n} idle ones removed, {size / 1e9:.1f} GB')
