@@ -29,11 +29,16 @@ public final class TouchLayoutSpecJvmTest {
         }
         check(!exScr.canAddExtra(), "extras capped at MAX_EXTRAS");
 
-        // Built-in presets use wildcard screen layout and resolve cleanly for any screen key
-        TouchLayoutSpec.Profile compact = TouchLayoutSpec.findPreset("preset:compact");
-        check(compact != null && compact.scale == 0.9f, "compact preset scale");
-        TouchLayoutSpec.ScreenLayout compactScr = compact.screenFor("22x10", false);
-        check(compactScr.hidden[8] && compactScr.hidden[14] && !compactScr.hidden[9], "compact hides L3/R3 only");
+        // No built-in presets are shipped; wildcard screen layout resolves cleanly for any screen key
+        check(TouchLayoutSpec.builtInPresets().isEmpty(), "no built-in presets");
+        check(TouchLayoutSpec.findPreset("preset:compact") == null, "removed compact preset");
+        TouchLayoutSpec.Profile wild = new TouchLayoutSpec.Profile("tpl:wild", "Wild");
+        TouchLayoutSpec.ScreenLayout wildLayout = new TouchLayoutSpec.ScreenLayout();
+        wildLayout.hidden[8] = true;   // L3
+        wildLayout.hidden[14] = true;  // R3
+        wild.screens.put(TouchLayoutSpec.SCREEN_WILDCARD, wildLayout);
+        TouchLayoutSpec.ScreenLayout wildScr = wild.screenFor("22x10", false);
+        check(wildScr.hidden[8] && wildScr.hidden[14] && !wildScr.hidden[9], "wildcard hides L3/R3 only");
 
         // JSON round-trip including escaping, hidden flags, picture placement, and extra combos
         TouchLayoutSpec.Profile p = new TouchLayoutSpec.Profile("tpl:test", "Action \"Pro\" \\ v1\n2");

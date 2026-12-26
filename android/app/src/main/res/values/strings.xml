@@ -1503,6 +1503,7 @@
     <string name="settings_games_list_switch1">Switch 1</string>
     <string name="settings_games_list_tap_copy">Tap a game to copy its title ID</string>
     <string name="settings_games_list_copied">Copied %1$s</string>
+    <string name="touch_templates_empty">No templates yet. Create one or save a game\'s layout as a template.</string>
     <plurals name="settings_games_list_count">
         <item quantity="one">%1$d game</item>
         <item quantity="other">%1$d games</item>
