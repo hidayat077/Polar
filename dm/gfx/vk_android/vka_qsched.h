@@ -115,6 +115,10 @@ static inline uint64_t qs_park_min(const qs *sc) {   // the lowest fence a park 
     return m;
 }
 static inline int qs_parked(const qs *sc) { for (int i = 0; i < sc->nq; i++) if (sc->q[i].head) return 1; return 0; }
+static inline int qs_queue_parked(const qs *sc, uint64_t serial) {
+    for (int i = 0; i < sc->nq; i++) if (sc->q[i].serial == serial && sc->q[i].head) return 1;
+    return 0;
+}
 
 // ---------- Events ----------
 // Every word a replayed signal is in flight for is kept until its fence completes. Before 2026-11-10 the table held 256 words and a signal past that was not recorded: a

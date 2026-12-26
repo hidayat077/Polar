@@ -1216,6 +1216,23 @@ int main(void) {
         g_shp_place = 1;
     }
 
+    // SetPatchSize records OP_PATCH_SIZE with the requested control point count
+    {
+        uint8_t pmem[4096] __attribute__((aligned(4096)));
+        NVNmemoryPoolBuilder pb2; NVNmemoryPool pp;
+        P(nvnMemoryPoolBuilderSetDevice)(&pb2, &dev); P(nvnMemoryPoolBuilderSetDefaults)(&pb2);
+        P(nvnMemoryPoolBuilderSetStorage)(&pb2, pmem, sizeof pmem); P(nvnMemoryPoolInitialize)(&pp, &pb2);
+        NVNcommandBuffer pc; P(nvnCommandBufferInitialize)(&pc, &dev);
+        P(nvnCommandBufferAddCommandMemory)(&pc, &pp, 0, sizeof pmem);
+        P(nvnCommandBufferBeginRecording)(&pc);
+        P(nvnCommandBufferSetPatchSize)(&pc, 4);
+        NVNcommandHandle ph = P(nvnCommandBufferEndRecording)(&pc);
+        const op_hdr *oh = (const op_hdr *)(uintptr_t)ph;
+        const p_patch_size *ps = (const p_patch_size *)(oh + 1);
+        EXPECT("SetPatchSize records OP_PATCH_SIZE with size 4", 1, oh->op == OP_PATCH_SIZE && ps->size == 4);
+        P(nvnCommandBufferFinalize)(&pc); P(nvnMemoryPoolFinalize)(&pp);
+    }
+
     printf("== %d checks, %d failed ==\n", g_n, g_fail);
     return g_fail != 0;
 }

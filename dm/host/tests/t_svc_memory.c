@@ -571,27 +571,31 @@ static void alias_api(void) {
     assert(g_heap_cap == g_reserve - (size_t)(g_heap - g_as));
     assert(g_reserve == (size_t)(RESERVE - DM_GAME_MEM_ALIAS) + g_alias_cap);
 }
-// Expanded alias regression (no game, no SVCs): a fresh process with one expansion knob, mem_init, check dm_guest_alias_range + the invariant heap.
-//   --alias-probe dm-alias-size   DM_ALIAS_SIZE=0x40000000 explicit
-//   --alias-probe auto            app_pool() scaled up (DM_APP_POOL_MB) past DM_GAME_APP_POOL -> auto-expand
+// Expanded alias regression (no game): a fresh process with one expansion knob, mem_init, check dm_guest_alias_range + the heap cap.
+//   --alias-probe dm-alias-size   DM_ALIAS_SIZE=0x40000000 explicit (pool == profile: heap cap invariant under alias size alone)
+//   --alias-probe auto            app_pool() scaled up (DM_APP_POOL_MB) past DM_GAME_APP_POOL -> auto-expand alias and grow the heap by the pool delta
 //   --alias-probe android-floor   the Android default floor (alias_android_floor): the value asserted here, applied only under __ANDROID__ (else the profile's alias stands)
 static void alias_probe(const char *mode) {
-    size_t base_heap = (size_t)(RESERVE - DM_GAME_MEM_ALIAS - DM_GAME_MEM_STACK - 0x10000000);   // g_heap_cap invariant
+    size_t base_heap = (size_t)(RESERVE - DM_GAME_MEM_ALIAS - DM_GAME_MEM_STACK - 0x10000000);   // g_heap_cap at the profile pool
     size_t want;
+    size_t expected_extra_heap = 0;   // pool delta rounded up to ALIAS_ALIGN, when pool > DM_GAME_APP_POOL
+    uint64_t probe_pool = (uint64_t)DM_GAME_APP_POOL;
     if (!strcmp(mode, "dm-alias-size")) { setenv("DM_ALIAS_SIZE", "0x40000000", 1); want = 0x40000000; }
     else if (!strcmp(mode, "android-floor")) {
-        assert(alias_android_floor() == 0x1000000000ull);   // the Switch's 64 GiB: this fixture's block beside the alias is small, so the 39-bit guard leaves it whole
+        assert(alias_android_floor(0) == 0x1000000000ull);   // the Switch's 64 GiB: this fixture's block beside the alias is small, so the 39-bit guard leaves it whole
 #ifdef __ANDROID__
-        want = alias_android_floor();
+        want = alias_android_floor(0);   // no DM_APP_POOL_MB in this mode: expected_extra_heap stays 0
 #else
         want = (size_t)DM_GAME_MEM_ALIAS;
 #endif
     }
     else {   // auto: pool 8x the profile's -> target = base + 2*delta, clamped to >= 8 GiB, 2 MiB-aligned, <= 16 GiB, never < base
         char mb[32]; snprintf(mb, sizeof mb, "%llu", (unsigned long long)((DM_GAME_APP_POOL >> 20) * 8)); setenv("DM_APP_POOL_MB", mb, 1);
-        uint64_t base = (uint64_t)DM_GAME_MEM_ALIAS, pool = (uint64_t)DM_GAME_APP_POOL * 8;
-        uint64_t target = base + 2 * (pool - DM_GAME_APP_POOL); if (target < 0x200000000ull) target = 0x200000000ull; target = (target + 0x1fffff) & ~0x1fffffull; if (target > 0x400000000ull) target = 0x400000000ull;
+        uint64_t base = (uint64_t)DM_GAME_MEM_ALIAS; probe_pool = (uint64_t)DM_GAME_APP_POOL * 8;
+        uint64_t target = base + 2 * (probe_pool - DM_GAME_APP_POOL); if (target < 0x200000000ull) target = 0x200000000ull; target = (target + 0x1fffff) & ~0x1fffffull; if (target > 0x400000000ull) target = 0x400000000ull;
         want = (size_t)(target > base ? target : base);
+        uint64_t delta = probe_pool - (uint64_t)DM_GAME_APP_POOL;
+        expected_extra_heap = (size_t)((delta + (ALIAS_ALIGN - 1)) & ~(ALIAS_ALIGN - 1));
     }
     mem_init();
     uint64_t b = 0; size_t cap = 0; dm_guest_alias_range(&b, &cap);
@@ -599,18 +603,37 @@ static void alias_probe(const char *mode) {
     assert(g_alias_cap == want);   // expanded alias
     assert(g_alias_cap >= (size_t)DM_GAME_MEM_ALIAS && !(g_alias_cap % 0x200000));   // never shrinks; 2 MiB aligned (host page size divides it)
     assert(g_stack == g_alias + g_alias_cap && g_heap == g_stack + (size_t)DM_GAME_MEM_STACK);
-    assert(g_heap_cap == base_heap);   // invariant under alias size
-    assert(g_reserve == (size_t)(RESERVE - DM_GAME_MEM_ALIAS) + g_alias_cap);
+    assert(g_heap_cap == base_heap + expected_extra_heap);   // invariant under alias size alone; grows by the pool delta when pool > DM_GAME_APP_POOL
+    assert(g_reserve == (size_t)(RESERVE - DM_GAME_MEM_ALIAS) + expected_extra_heap + g_alias_cap);
     assert(info(I_AliasSize) == g_alias_cap && info(I_AliasAddr) == b);
-    printf("alias probe %s: cap %#zx reserve %#zx heap_cap %#zx\n", mode, cap, g_reserve, g_heap_cap);
+    if (expected_extra_heap) {   // SetHeapSize past the old static cap but within pool - used: succeeds instead of 0xD001 (ResultOutOfMemory)
+        size_t req = base_heap + 0x200000;
+        assert(req > base_heap && req <= g_heap_cap);
+        assert((uint64_t)req <= probe_pool - base_used_bytes());
+        assert(!resize(req));   // svc 0x1 SetHeapSize
+        assert(g_heap_cur == req);
+        assert(!resize(0));
+    }
+    printf("alias probe %s: cap %#zx reserve %#zx heap_cap %#zx extra_heap %#zx\n", mode, cap, g_reserve, g_heap_cap, expected_extra_heap);
     free(g_alias_bits); free(g_alias_exposed); assert(!munmap(g_as, g_reserve));
 }
-// Android host-RAM scaling (hle_svc.c app_pool_scaled): raise a too-small pool toward a safe share of RAM,
-// never lower the profile's pool -- a Switch 2 (Ounce) profile's 9 GB pool on a 7.3 GB phone reports 9 GB.
+// Android host-RAM scaling (hle_svc.c app_pool_scaled): raise a too-small pool toward a safe share of RAM, capped at
+// the Switch 1 hardware pool, never lower the profile's pool -- a Switch 2 (Ounce) profile's 9 GB pool on a 7.3 GB
+// phone reports 9 GB, and a standard Switch 1 profile (0xCD500000) is not inflated on a 12-24 GB phone.
 static void app_pool_scaling(void) {
     const uint64_t total73 = (UINT64_C(73) << 30) / 10;   // the 7.3 GiB phone of the Mewgenics log (ceiling ~5.48 GiB)
+    const uint64_t total147 = (UINT64_C(147) << 30) / 10;   // the 14.7 GiB phone of the No Man's Sky log (MemTotal*3/8 ~5.51 GiB uncapped)
+    const uint64_t total16 = UINT64_C(16) << 30;
+    const uint64_t total24 = UINT64_C(24) << 30;
+    assert(APP_POOL_SCALE_MAX == UINT64_C(0xCD400000));   // Switch 1's 0xCD500000 aligned down to APP_POOL_MIN (2 MiB)
+    assert(app_pool_scaled(UINT64_C(0xCD500000), total147) == UINT64_C(0xCD500000));   // Switch 1 profile: not inflated to 5.51 GiB
+    assert(app_pool_scaled(UINT64_C(0xCD500000), total16) == UINT64_C(0xCD500000));    // 6 GiB uncapped
+    assert(app_pool_scaled(UINT64_C(0xCD500000), total24) == UINT64_C(0xCD500000));    // 9 GiB uncapped
+    assert(app_pool_scaled(UINT64_C(0x40000000), total147) == APP_POOL_SCALE_MAX);   // 1 GiB profile: raised, capped (not 5.51 GiB)
+    assert(app_pool_scaled(UINT64_C(0x40000000), total16) == APP_POOL_SCALE_MAX);    // not 6 GiB
+    assert(app_pool_scaled(UINT64_C(0x40000000), total24) == APP_POOL_SCALE_MAX);    // capped on 24 GiB too
     assert(app_pool_scaled(UINT64_C(0x240000000), total73) == UINT64_C(0x240000000));
-    assert(app_pool_scaled(UINT64_C(0x40000000), UINT64_C(8) << 30) == (UINT64_C(3) << 30));   // raised to MemTotal*3/8
+    assert(app_pool_scaled(UINT64_C(0x40000000), UINT64_C(8) << 30) == (UINT64_C(3) << 30));   // raised to MemTotal*3/8 (below the cap)
     assert(app_pool_scaled(UINT64_C(0x40000000), total73) == ((total73 * 3 / 8) & ~UINT64_C(0x1fffff)));
     assert(app_pool_scaled(UINT64_C(0x240000000), 0) == UINT64_C(0x240000000));                 // unknown RAM: unchanged
     assert(app_pool_scaled(UINT64_C(0x240000000), UINT64_C(1) << 30) == UINT64_C(0x240000000)); // no ceiling room: still not lowered

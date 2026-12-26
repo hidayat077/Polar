@@ -1,4 +1,4 @@
-# Xenoblade Chronicles 2 2.1.0 (SDK 3.5.0, Monolith engine, NVN).
+# Xenoblade Chronicles 2 3.0.1 (SDK 3.5.0, Monolith engine, NVN).
 # See README.md for the measured bring-up status.
 
 # ---- Identity ----
@@ -12,9 +12,9 @@ app_category	public.app-category.role-playing-games
 pad_layout	full
 
 # ---- Versions ----
-build	v983040	2.1.0	main=f77f1559371c0ec6d50e78774ac59d95	subsdk0=2201bb705408ef610e9aac23195011d1	sdk=867b345248124ef3d70e3202e221e978
-package	v983040
-shader_versions	v983040
+build	v1114112	3.0.1	main=4f5c96e2d97f45ac288bc67613ebef0a	subsdk0=2201bb705408ef610e9aac23195011d1	sdk=867b345248124ef3d70e3202e221e978
+package	v1114112
+shader_versions	v1114112
 
 # ---- Files ----
 # every module main imports from
@@ -31,6 +31,19 @@ app_pool	0xCD500000
 # The NPDM declares no system resource; virtual address memory is disabled.
 sys_resource	0x0
 
+# ---- Host pacing ----
+# Audio thread 0x1029 (main+0x89e640 / AudioRenderSystem::Update) holds guest mutex 0x506d81eb50 across hle_audren.c's pacing pthread_cond_timedwait, blocking 0x1001 'main thread' (main+0x89c8ec / main+0x56e990) and stalling the presenter for 90-145 ms per frame (14.5-16.6 fps). The 5 ms non-blocking rate limit keeps sound clean and restores 27-29.5 fps (audio.md).
+audren_noblock	on
+
 # ---- Shader split ----
 shader_groups	/stream/=stream
 shader_note	Xenoblade Chronicles 2 shaders
+
+# ---- Runtime defaults (measured on Snapdragon 870 / Adreno 650, 8 GB, Turnip v27.0.0-R3) ----
+# Pools >= 256 MiB are placed by 64 MiB parts (default granule; 16/32 MiB caused 29-117 ms segment joins here).
+# Batch 1 verified visually clean with RP_BAR_NARROW=2 (full barriers 95 -> 29/frame), RT_WB=0, AFF_MID_FIRST=0.
+# Batch 2 Test A verified visually clean with DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64 (re-uploads -44%, VMA splits -40%).
+# Batch 3 Run 2 verified visually clean with DM_VK_TEX_LAZY_IDLE=1 (re-uploads -92% vs Run 1, track 0.16-0.22 ms/f, GPU max 40.9 -> 26.4-30.2 ms).
+# POOL_FB/SAFE_FDIV/SAFE_RSQT/UBWC and DM_VK_TEX_UNCHANGED_MAX_KB=128 remain at their safe defaults.
+low_ram_place_part_mb	256
+game_env	DM_VK_RP_BAR_NARROW=2 DM_VK_RT_WB=0 DM_VK_AFF_MID_FIRST=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64 DM_VK_TEX_LAZY_IDLE=1

@@ -412,22 +412,53 @@ MESH_PRIM = collections.defaultdict(set, {p: s for p, s in MESH_PRIM.items() if 
 for _p in [p for p in MESH_PRIM if VS_OF.get(p)]:
     print(f'[RED] pixel shader {_p} is drawn with mesh programs (per-primitive inputs {sorted(MESH_PRIM[_p])}) and with vertex shaders {sorted(VS_OF[_p])[:3]}: its inputs are left per vertex', flush=True)
     del MESH_PRIM[_p]
-KIND_TEX_DYN, KIND_SAMP_DYN, KIND_IMG_POOL = 'tex_dyn', 'samp_dyn', 'img_pool'   # Vulkan-only kinds (dmsh_abi_vk.h): Ryujinx's fallback arrays of 32 buffer textures / samplers (profile key tex_dyn_slots), and the pool-length storage image array for bindless atomics
+KIND_TEX_DYN, KIND_SAMP_DYN, KIND_IMG_POOL, KIND_SAMP_ID_UBO = 'tex_dyn', 'samp_dyn', 'img_pool', 'samp_id_ubo'   # Vulkan-only kinds (dmsh_abi_vk.h): fallback arrays (tex_dyn_slots), pool-length storage images, and type-2 raw sampler IDs in UBOs
 KIND = {abi.KIND_CBUF: 'CBUF', abi.KIND_C1: 'C1', abi.KIND_DRVCB: 'DRVCB', abi.KIND_SUPPORT: 'SUPPORT', abi.KIND_SBUF: 'SBUF', abi.KIND_SBUF_UBO: 'SBUF_UBO', abi.KIND_UBO_PTR: 'UBO_PTR',
         abi.KIND_TEX: 'TEX', abi.KIND_TBUF: 'TBUF', abi.KIND_IMG: 'IMG', abi.KIND_SAMP: 'SAMP', abi.KIND_SAMP_TEX: 'SAMP_TEX', abi.KIND_SAMP_ID: 'SAMP_ID', abi.KIND_TEX_UBO: 'TEX_UBO',
         abi.KIND_SAMP_UBO: 'SAMP_UBO', abi.KIND_TEX_C2A: 'TEX_C2A', abi.KIND_SAMP_C2A: 'SAMP_C2A', abi.KIND_TEX_POOL: 'TEX_POOL', abi.KIND_SAMP_POOL: 'SAMP_POOL',
         abi.KIND_GMEM_MAP: 'GMEM_MAP', abi.KIND_GMEM_LOG: 'GMEM_LOG', abi.KIND_SHARED_SPILL: 'SHARED_SPILL', abi.KIND_IMG_UBO: 'IMG_UBO', abi.KIND_UNKNOWN: 'UNKNOWN',
-        KIND_TEX_DYN: 'TEX_DYN', KIND_SAMP_DYN: 'SAMP_DYN', KIND_IMG_POOL: 'IMG_POOL'}
+        KIND_TEX_DYN: 'TEX_DYN', KIND_SAMP_DYN: 'SAMP_DYN', KIND_IMG_POOL: 'IMG_POOL', KIND_SAMP_ID_UBO: 'SAMP_ID_UBO'}
 KIND_NUM = {k: VK['KIND_' + v] for k, v in KIND.items()}
 SLOT_KINDS = {abi.KIND_CBUF, abi.KIND_SAMP, abi.KIND_SAMP_TEX, abi.KIND_TEX, abi.KIND_IMG, abi.KIND_TBUF, abi.KIND_SBUF, abi.KIND_UBO_PTR, abi.KIND_SBUF_UBO, abi.KIND_TEX_UBO, abi.KIND_SAMP_UBO, abi.KIND_SAMP_ID,
-              abi.KIND_IMG_UBO}
+              abi.KIND_IMG_UBO, KIND_SAMP_ID_UBO}
 POOL_SUFFIX = '_cb0_40000000'   # a handle traced to no slot indexes the pools by its IDs (Program.cs QueryTextureArrayLengthFromPool; dmsh_build.py pool_arrays)
+
+
+def sep_sampler_id_ubo(name):
+    """A type-2 handle (SeparateSamplerId) whose raw unshifted 12-bit sampler ID sits in a game uniform buffer c[3..16]
+    (The Witcher 3: texture in c[2], raw sampler ID in c[10] = slot 7 or compute c[7] = slot 4). → (uniform slot, byte offset) or None"""
+    m = re.match(r'[a-z]+_t\w*?_cb(\d+)_([0-9A-F]+)', name)
+    if not m: return None
+    slots, h = int(m.group(1)), int(m.group(2), 16)
+    sb = (slots >> 16) - 1 if slots >> 16 else (slots & 0xffff)
+    if not (h >> 28 == 2 and 3 <= sb <= 16): return None
+    return sb - 3, ((h >> 14) & 0x3fff) * 4
+
+
+def sep_sampler_id_tex(name):
+    """Texture slot of a type-2 handle (SeparateSamplerId) from o0 only: dmsh_build.py's decode_tex()
+    only excludes o1 for ty == 3, so any c[sb] sampler word offset o1*4 in 0x20..0x167 (e.g. 0x28 -> reg 1)
+    was stolen as a combined c[2] slot instead of o0's separate-texture slot."""
+    m = re.match(r'[a-z]+_t\w*?_cb(\d+)_([0-9A-F]+)', name)
+    if not m: return None
+    slots, h = int(m.group(1)), int(m.group(2), 16)
+    tb = slots & 0xffff
+    o0, ty = h & 0x3fff, h >> 28
+    if ty != 2 or tb != 2: return None
+    b = o0 * 4
+    if abi.C2_TEX <= b < abi.C2_SEPTEX and (b - abi.C2_TEX) % abi.C2_ROW == 0:
+        return (b - abi.C2_TEX) // abi.C2_ROW
+    if abi.C2_SEPTEX <= b < abi.C2_SAMP and (b - abi.C2_SEPTEX) % abi.C2_ROW == 0:
+        return abi.SEPTEX_SLOT0 + (b - abi.C2_SEPTEX) // abi.C2_ROW
+    return None
 
 
 def sampler_half(name):
     """The sampler of a texture name, as dmsh_build.py reflect gives the MSL <name>Smplr member: (kind, reg, off)"""
     ut = NS['decode_ubo_tex'](name)
     if ut: return (abi.KIND_SAMP_ID, ut[1][1], 0) if ut[1][0] == 'id' else (abi.KIND_SAMP_UBO, ut[1][0], ut[1][1])
+    sid_ubo = sep_sampler_id_ubo(name)
+    if sid_ubo: return KIND_SAMP_ID_UBO, sid_ubo[0], sid_ubo[1]
     d = NS['decode_tex'](name)
     if not d: return abi.KIND_UNKNOWN, None, 0
     t, s, ty = d
@@ -492,6 +523,8 @@ def classify(stage, r, res, m):
     elif texlike and desc != spv.VK_UNIFORM_TEXEL and ubo_tex_c2_sampler(nm):   # texture in a game uniform buffer, sampler in c2 (its sampler half: sampler_half, KIND_SAMP)
         (treg, toff), s = ubo_tex_c2_sampler(nm)
         e.update(kind=abi.KIND_SAMP, reg=s) if desc == spv.VK_SAMPLER else e.update(kind=abi.KIND_TEX_UBO, reg=treg, off=toff)
+    elif texlike and desc == spv.VK_SAMPLER and (sid_ubo := sep_sampler_id_ubo(nm)):
+        e.update(kind=KIND_SAMP_ID_UBO, reg=sid_ubo[0], off=sid_ubo[1])
     elif texlike:
         d = NS['decode_tex'](nm)
         if not d: e['kind'] = abi.KIND_UNKNOWN
@@ -499,8 +532,10 @@ def classify(stage, r, res, m):
             t, s, ty = d
             e.update(kind=abi.KIND_SAMP_ID, reg=NS['const_sampler'](nm)) if ty == 3 else e.update(kind=abi.KIND_SAMP, reg=s) if ty else e.update(kind=abi.KIND_SAMP_TEX, reg=t)
         else:
+            t, s, ty = d
             img = re.match(r'[a-z]+_i', nm)
-            e.update(kind=abi.KIND_IMG if img else abi.KIND_TBUF if desc == spv.VK_UNIFORM_TEXEL else abi.KIND_TEX, reg=d[0])
+            if ty == 2 and not img: t = sep_sampler_id_tex(nm)
+            e.update(kind=abi.KIND_IMG if img else abi.KIND_TBUF if desc == spv.VK_UNIFORM_TEXEL else abi.KIND_TEX, reg=t)
             if e['kind'] == abi.KIND_TEX and e['reg'] in res.get('fetch1d', ()): e['flags'] |= VK['BF_FETCH1D']
     else: e['kind'] = abi.KIND_UNKNOWN
     if desc == spv.VK_COMBINED and e['kind'] in (abi.KIND_TEX, abi.KIND_TEX_UBO):
@@ -539,9 +574,46 @@ def dim_byte(d):
     return v
 
 
+IMG_KINDS = (abi.KIND_IMG, abi.KIND_IMG_UBO, KIND_IMG_POOL)
+
+
+def _img_usage(m):
+    """Single O(N) pass over m.ins -> (atomic_vids, write_vids) matching m_atomic / m_writes semantics."""
+    chain_of = {}
+    texel_ptrs = []
+    load_of = {}
+    written_loads = set()
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op in (spv.OP_ACCESS_CHAIN, spv.OP_IN_BOUNDS_ACCESS_CHAIN):
+            chain_of[x[2]] = x[3]
+        elif op == spv.OP_IMAGE_TEXEL_POINTER:
+            texel_ptrs.append(x[3])
+        elif op == spv.OP_LOAD:
+            load_of[x[2]] = x[3]
+        elif op == 99:  # OpImageWrite
+            written_loads.add(x[1])
+    atomic = set()
+    for ptr in texel_ptrs:
+        atomic.add(ptr)
+        base = chain_of.get(ptr)
+        if base is not None:
+            atomic.add(base)
+    writes = set(atomic)
+    for lid in written_loads:
+        ptr = load_of.get(lid)
+        if ptr is not None:
+            writes.add(ptr)
+            base = chain_of.get(ptr)
+            if base is not None:
+                writes.add(base)
+    return atomic, writes
+
+
 def place(stage, binds, m):
     """Set and binding of each record in the Vulkan ABI, written into the module"""
     base = BIND_RANGE[stage] * VK['STAGE_BINDINGS']; n = 0
+    atomic, writes = _img_usage(m) if any(e['kind'] in IMG_KINDS for e in binds) else ((), ())
     for e in sorted(binds, key=lambda e: e['tbind']):
         if e['kind'] in (abi.KIND_TEX_POOL, abi.KIND_SAMP_POOL, KIND_IMG_POOL):
             e['set'] = VK['SET_POOL']
@@ -553,19 +625,10 @@ def place(stage, binds, m):
             e['set'], e['binding'] = VK['SET_DRAW'], base + n; n += 1
         m.set_binding(e['id'], e['set'], e['binding'])
         if e['kind'] in SLOT_KINDS and e.get('reg') is None: e['flags'] |= VK['BF_NOSLOT']
-        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO, KIND_IMG_POOL) and m_atomic(m, e['id']): e['flags'] |= VK['BF_ATOMIC']
-        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO, KIND_IMG_POOL) and m_writes(m, e['id']): e['flags'] |= VK['BF_RW']
-
-
-def m_atomic(m, vid):   # an image texel pointer on this image: its atomics
-    return any(x[0] & 0xffff == spv.OP_IMAGE_TEXEL_POINTER and x[3] == vid for x in m.ins) or \
-        any(x[0] & 0xffff == spv.OP_IMAGE_TEXEL_POINTER and x[3] in {y[2] for y in m.ins if y[0] & 0xffff in (spv.OP_ACCESS_CHAIN, spv.OP_IN_BOUNDS_ACCESS_CHAIN) and y[3] == vid} for x in m.ins)
-
-
-def m_writes(m, vid):   # an OpImageWrite (99) of an image loaded from this variable, or an atomic on it
-    chains = {x[2] for x in m.ins if x[0] & 0xffff in (spv.OP_ACCESS_CHAIN, spv.OP_IN_BOUNDS_ACCESS_CHAIN) and x[3] == vid}   # an array element: loaded through its access chain, never from the variable itself
-    loads = {x[2] for x in m.ins if x[0] & 0xffff == spv.OP_LOAD and (x[3] == vid or x[3] in chains)}
-    return any(x[0] & 0xffff == 99 and x[1] in loads for x in m.ins) or m_atomic(m, vid)
+        if e['kind'] in IMG_KINDS:
+            vid = e['id']
+            if vid in atomic: e['flags'] |= VK['BF_ATOMIC']
+            if vid in writes: e['flags'] |= VK['BF_RW']
 
 
 CAP_FLAGS = {'Float64': None, 'GeometryShaderPassthroughNV': 'F_NV_PASSTHROUGH', 'ShaderViewportMaskNV': 'F_NV_VIEWPORT', 'FragmentShaderPixelInterlockEXT': 'F_INTERLOCK',
@@ -627,26 +690,65 @@ def translate(jobs_list, w, tag):
 PS_INPUTS = {}   # pixel shader key → the input locations it reads (for its vertex shaders' padding)
 
 
-def finish(key, w, job, c1):
+GL_TESS_PRIM = {0x0004: 'triangles', 0x0007: 'quads', 0x8E7A: 'isolines'}
+GL_TESS_SPACING = {0x0202: 'equal', 0x8E7B: 'fractional_odd', 0x8E7C: 'fractional_even'}
+GL_TESS_ORDER = {0x0900: True, 0x0901: False}   # True = GL_CW, False = GL_CCW
+
+
+def tess_mode_of(stage, rec):
+    """Generic NVN1 GLSLC domain-shader tessellation mode from control +0x738..+0x744.
+    Returns {'prim': str, 'spacing': str, 'cw': bool, 'point': bool} or None."""
+    if stage != 'ds': return None
+    ci = rec.find(bytes.fromhex('34127698'))
+    if ci < 0 or dmsh_ampere.is_nvn2(rec[ci:]): return None
+    ctl = rec[ci:]
+    if len(ctl) < 0x748: return None
+    prim_v, spac_v, pt_v, ord_v = struct.unpack_from('<4I', ctl, 0x738)
+    if prim_v == 0 and spac_v == 0 and ord_v == 0: return None
+    prim = GL_TESS_PRIM.get(prim_v)
+    spacing = GL_TESS_SPACING.get(spac_v)
+    cw = GL_TESS_ORDER.get(ord_v)
+    if prim is None or spacing is None or cw is None:
+        print(f'[RED] unknown GLSLC tess mode: prim={prim_v:#x} spacing={spac_v:#x} point={pt_v:#x} order={ord_v:#x}', flush=True)
+        return None
+    return {'prim': prim, 'spacing': spacing, 'cw': cw, 'point': pt_v != 0}
+
+
+def finish(key, w, job, c1, tess_mode=None):
     stage = job['stage']; sp = os.path.join(w, key + '.spv')
     res = json.load(open(os.path.join(w, key + '.res.json')))
-    m = spv.Module(open(sp, 'rb').read())
+    raw = open(sp, 'rb').read()
     if stage == 'vs':   # inputs used only as integer bits: translated again with uint inputs (dmsh_build.py int_inputs), as the vertex input format's class must match
-        extra = {l: t for l, t in spv.integer_only_inputs(m).items() if l not in job['attr']}
+        ii = spv.integer_only_inputs_bytes(raw)
+        if ii is None: ii = spv.integer_only_inputs(spv.Module(raw))
+        extra = {l: t for l, t in ii.items() if l not in job['attr']}
         if extra:
             job = dict(job, attr={**job['attr'], **extra})
             rx = translate([job], w, 'int_' + key)
             if rx.returncode or not os.path.exists(sp): return 'translation failed', ('integer-input retranslation: ' + rx.stderr.strip())[:160], None
-            res = json.load(open(os.path.join(w, key + '.res.json'))); m = spv.Module(open(sp, 'rb').read())
-    vcull = stage == 'gs' and spv.private_viewport_mask(m)   # before strip_unused_caps: the capability goes with the output
-    if stage == 'gs': spv.private_viewport_index(m)   # the ViewportIndex output, which no capability permits in a geometry shader (vk_android_spv.private_viewport_index)
-    dropped = spv.strip_unused_caps(m)
-    added = spv.formatless_storage_caps(m)
-    n_precise = spv.precise_minmax(m)
-    spv.safe_inversesqrt(m)
-    spv.txq_extra_components(m)   # a size query's component past the image's dimensions (vk_android_spv.py txq_extra_components)
-    hmma = stage == 'cs' and spv.hmma_lds(m)   # the HMMA helper's calls lowered at their sites, gathers shared (vk_android_spv.py hmma_lds)
-    if not hmma: spv.promote_locals(m)   # simplify GlobalToStorage helpers (binary search, CAS, branchless inPool) and promote single-store locals
+            res = json.load(open(os.path.join(w, key + '.res.json'))); raw = open(sp, 'rb').read()
+    pre = spv.prepass_bytes(raw, do_promote=True) if stage != 'gs' else None
+    if pre is not None:
+        raw2, dropped, n_precise, needs = pre
+        m = spv.Module(raw2)
+        m._needs = needs
+        vcull = False
+        added = spv.formatless_storage_caps(m)
+        hmma = stage == 'cs' and spv.hmma_lds(m)   # the HMMA helper's calls lowered at their sites, gathers shared (vk_android_spv.py hmma_lds)
+        if not hmma and not (needs & spv.SPV_NEED_PROMOTED_IN_C):
+            if needs & (spv.SPV_NEED_LOWER_IMG_OFF | spv.SPV_NEED_SIMPLIFY_HELPER | spv.SPV_NEED_PROMOTE):
+                spv.promote_locals(m)
+    else:
+        m = spv.Module(raw)
+        vcull = stage == 'gs' and spv.private_viewport_mask(m)   # before strip_unused_caps: the capability goes with the output
+        if stage == 'gs': spv.private_viewport_index(m)   # the ViewportIndex output, which no capability permits in a geometry shader (vk_android_spv.private_viewport_index)
+        dropped = spv.strip_unused_caps(m)
+        added = spv.formatless_storage_caps(m)
+        n_precise = spv.precise_minmax(m)
+        spv.safe_inversesqrt(m)
+        spv.txq_extra_components(m)   # a size query's component past the image's dimensions (vk_android_spv.py txq_extra_components)
+        hmma = stage == 'cs' and spv.hmma_lds(m)   # the HMMA helper's calls lowered at their sites, gathers shared (vk_android_spv.py hmma_lds)
+        if not hmma: spv.promote_locals(m)   # simplify GlobalToStorage helpers (binary search, CAS, branchless inPool) and promote single-store locals
     # the render-scale helpers' calls (the scales are always 1.0) replaced by their input (vk_android_spv.py scale_identity). After promote_locals: before it a helper
     # returns a load of the Function variable its parameter was stored to, not the parameter, and the pass matched none (Pokopia's af8f64d9f5542ef2: 0 calls replaced, 5,224 after)
     spv.scale_identity(m)
@@ -671,6 +773,8 @@ def finish(key, w, job, c1):
     if stage == 'ms':   # the translator adds the constant itself (job gl_depth_spec: a mesh program may not read its outputs back)
         gl = any(d.get(spv.DEC_SPEC_ID) == [VK['SPEC_GL_DEPTH']] for d in m.decos.values())
     alpha = stage == 'ps' and spv.alpha_test(m, VK['SPEC_ALPHA_FUNC'])
+    if stage == 'ds' and tess_mode:
+        spv.tess_mode(m, tess_mode['prim'], tess_mode['spacing'], tess_mode['cw'], tess_mode['point'])
     mods = [(VK['MOD_BASE'], m.data())]
     uint_mask, iout = 0, None
     if stage == 'ps':   # the variants of the same module (dmsh_abi_vk.h DMSH_VK_MOD_*)
@@ -700,7 +804,7 @@ def finish(key, w, job, c1):
             if not sp: e['kind'] = abi.KIND_UNKNOWN; continue   # (the replay then refuses the shader)
             e['bytes'] = sp['bytes']; shared = sp['workgroup']
     refl = {'key': key, 'stage': stage, 'source': f'{name}#{k}', 'pc_paired': pc_of[key], 'c1': c1.hex(), 'local': job.get('local') or [1, 1, 1], 'shared': shared,
-            'notes': res['notes'], 'vs_pad': pad, 'mesh': res.get('mesh'), 'ps_prim': prim, 'caps_dropped': dropped, 'caps_added': added, 'precise': n_precise, 'hmma_lds': hmma, 'drv_reads': drv_reads(binds, m), 'tf': job.get('tf'), **fa,
+            'notes': res['notes'], 'vs_pad': pad, 'mesh': res.get('mesh'), 'ps_prim': prim, 'caps_dropped': dropped, 'caps_added': added, 'precise': n_precise, 'hmma_lds': hmma, 'drv_reads': drv_reads(binds, m), 'tf': job.get('tf'), **({'tess_mode': tess_mode} if tess_mode else {}), **fa,
             'bindings': [{kk: v for kk, v in e.items() if kk not in ('id', 'tbind', 'index')} for e in binds]}
     loose = os.environ.get('DMSH_VK_LOOSE') == '1'
     return 'ok', '', (refl, [(variant, len(data), *pack_module(data), data if loose else None) for variant, data in mods])   # compressed here, in parallel
@@ -729,7 +833,14 @@ def ps_variants(key, m):
 def key_int(k): return int(k, 16)
 
 
-ZSTD_LEVEL = 19   # SPIR-V of this translator compresses about 5:1 at 19 (3.5:1 at 3); a trained dictionary gained 1-7 % more and is not used
+def _zstd_level():
+    v = os.environ.get('DMSH_VK_ZSTD_LEVEL')
+    if not v: return 19
+    try: return max(1, min(19, int(v)))
+    except ValueError: return 19
+
+
+ZSTD_LEVEL = _zstd_level()   # SPIR-V of this translator compresses about 5:1 at 19 (3.5:1 at 3); on-device builds pass DMSH_VK_ZSTD_LEVEL=3 for speed and lower heat
 
 
 def pack_module(data):
@@ -997,9 +1108,9 @@ def close_packs():
     packs.clear()
 
 
-def fin(key, bd, job, c1, xerr):
+def fin(key, bd, job, c1, xerr, tess_mode=None):
     if key in xerr or not os.path.exists(os.path.join(bd, key + '.spv')): return key, 'translation failed', xerr.get(key, 'no spv'), None
-    try: return (key,) + finish(key, bd, job, c1)
+    try: return (key,) + finish(key, bd, job, c1, tess_mode)
     except (ValueError, KeyError, IndexError, StopIteration) as e: return key, 'reflection failed', f'{type(e).__name__}: {e}'[:160], None
 
 
@@ -1008,10 +1119,12 @@ def stopped(): return False   # (a worker's says whether the parent wants it to 
 
 def run_batch(batch, count=True):
     """Translate a batch of shaders in one translator call, finish each (fin) and write its result file (count: they are in the progress's total)"""
-    bd = tempfile.mkdtemp(prefix='b_', dir=w); jobs, c1s = {}, {}
+    bd = tempfile.mkdtemp(prefix='b_', dir=w); jobs, c1s, tmodes = {}, {}, {}
     for key in batch:
         name, k = loc[key]
-        jobs[key], c1s[key] = NS['job_for'](key, name, _rec(name, k), bd)
+        rec = _rec(name, k)
+        jobs[key], c1s[key] = NS['job_for'](key, name, rec, bd)
+        tmodes[key] = tess_mode_of(STAGE_OF[key], rec)
         jobs[key].update(ANSWERS)
         if STAGE_OF[key] == 'ms': jobs[key]['gl_depth_spec'] = VK['SPEC_GL_DEPTH']
     r = translate([jobs[k] for k in batch], bd, batch[0])
@@ -1025,7 +1138,7 @@ def run_batch(batch, count=True):
     tmps = []
     for key in batch:
         if stopped(): break   # a worker told to stop (Pool.close): the shaders left have no result, a rerun translates them
-        res = fin(key, bd, jobs[key], c1s[key], xerr)
+        res = fin(key, bd, jobs[key], c1s[key], xerr, tmodes[key])
         if res[1] == 'translation failed' and key not in xerr: continue   # neither a module nor the translator's reason: not a result (a rerun translates it again)
         tmps.append((write_result(key, *res[1:], PS_INPUTS.get(key) if STAGE_OF[key] != 'vs' else None, sync=False), key))
     sync_results(tmps)
@@ -1287,6 +1400,8 @@ class Pool:
     (a Pause: KeyboardInterrupt in this thread) and closes the interpreters. A worker's error ends the build as a thread's did"""
     def __init__(self, n, t):
         self.n, self.t, self.interps, self.threads, self.closed, self.stop = n, t, [], [], False, None
+        self.workers_file = os.environ.get('DMSH_VK_WORKERS_FILE') or ''
+        self._limit, self._limit_at = n, 0.0
         try:
             from concurrent import interpreters as ci
             self.gate, self.jobs, self.results, self.stop = (ci.create_queue() for _ in range(4))
@@ -1325,8 +1440,21 @@ class Pool:
                 except QueueEmpty: raise RuntimeError('every shader worker ended') from None
             time.sleep(0.01)
 
+    def active_limit(self):
+        """Current worker cap from DMSH_VK_WORKERS_FILE (re-read at most once a second), clamped to [1, self.n]. Unset keeps all workers active."""
+        if not self.workers_file: return self.n
+        now = time.monotonic()
+        if now - self._limit_at >= 1.0:
+            self._limit_at = now
+            try:
+                with open(self.workers_file, 'r', encoding='ascii') as f: v = int(f.read().strip())
+                self._limit = max(1, min(self.n, v))
+            except (OSError, ValueError):
+                pass
+        return self._limit
+
     def run(self, batches, count):
-        """Each batch translated by a worker; at most two batches a worker thread are queued, so a stop leaves the others unsent"""
+        """Each batch translated by a worker; in-flight batches are capped by active_limit() * t (or 2 * n * t when no DMSH_VK_WORKERS_FILE is set)."""
         sent = done = 0
         def send():
             nonlocal sent
@@ -1336,7 +1464,12 @@ class Pool:
                 where[k] = [name, i, offs[i], offs[i + 1] - offs[i]]
             ps_in = {p: sorted(PS_INPUTS[p]) for k in b for p in PAIRS.get(k, ()) if p in PS_INPUTS} if STAGE_OF[b[0]] == 'vs' else None
             self.jobs.put(json.dumps([sent, b, where, ps_in])); sent += 1
-        while sent < min(len(batches), 2 * self.n * self.t): send()
+        def cap():
+            return self.active_limit() * self.t if self.workers_file else 2 * self.n * self.t
+        def fill():
+            while sent < len(batches) and (sent - done) < cap(): send()
+            if sent < len(batches) and sent == done: send()
+        fill()
         while done < len(batches):
             kind, i, text = self.next()
             if kind == 'err': raise RuntimeError(f'shader worker, the batch from {batches[i][0]}: {text}')
@@ -1344,7 +1477,7 @@ class Pool:
             if kind != 'ok': raise RuntimeError(f'shader worker: {kind} for the batch from {batches[i][0]}')   # ('stopped': only after close)
             done += 1
             if count: progress('translate', len(batches[i]))
-            if sent < len(batches): send()
+            fill()
 
     def close(self):
         """Stop the workers (each ends after the shader in hand; a rerun translates what has no result) and close their interpreters"""

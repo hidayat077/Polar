@@ -39,6 +39,26 @@ int main(void) {
     assert(guest_set_buffer_crop(win, &r) == 0);  // reset after cropping
     r = guest_buffer_crop((int[]){480,270,960,540}, 1280, 720);
     assert(guest_set_buffer_crop(win, &r) == 0);  // outside this swapchain
+    // Anamorphic vi::SetLayerCrop DRS inside a 1920x1080 guest swapchain on a 2400x1080 Android window:
+    // the source rect stays cropped, while the destination rect keeps the guest swapchain's display aspect (16:9).
+    guest_crop_rect drs_1088 = guest_buffer_crop((int[]){0,0,1088,720}, 1920, 1080);
+    assert(drs_1088.left == 0 && drs_1088.top == 0 && drs_1088.right == 1088 && drs_1088.bottom == 720);
+    guest_crop_rect drs_928 = guest_buffer_crop((int[]){0,0,928,688}, 1920, 1080);
+    assert(drs_928.left == 0 && drs_928.top == 0 && drs_928.right == 928 && drs_928.bottom == 688);
+    guest_crop_rect hh_1280 = guest_buffer_crop((int[]){0,0,1280,720}, 1920, 1080);
+    assert(hh_1280.left == 0 && hh_1280.top == 0 && hh_1280.right == 1280 && hh_1280.bottom == 720);
+    guest_fit_rect fit169 = guest_present_fit(1920, 1080, 2400, 1080);
+    assert(fit169.x == 240 && fit169.y == 0 && fit169.w == 1920 && fit169.h == 1080);  // 1088x720 / 928x688 / 1280x720 / full 1920x1080 all stay 16:9
+    guest_fit_rect fit720 = guest_present_fit(1280, 720, 2400, 1080);
+    assert(fit720.x == 240 && fit720.y == 0 && fit720.w == 1920 && fit720.h == 1080);
+    guest_fit_rect fit_wide = guest_present_fit(2400, 1080, 2400, 1080);
+    assert(fit_wide.x == 0 && fit_wide.y == 0 && fit_wide.w == 2400 && fit_wide.h == 1080);  // widened 20:9 guest swapchain fills 20:9 window
+    guest_fit_rect fit_21_9 = guest_present_fit(2520, 1080, 2400, 1080);
+    assert(fit_21_9.x == 0 && fit_21_9.y == 26 && fit_21_9.w == 2400 && fit_21_9.h == 1028);  // 21:9 guest swapchain letterboxed in 20:9 window
+    guest_fit_rect fit_4_3 = guest_present_fit(1920, 1080, 1200, 900);
+    assert(fit_4_3.x == 0 && fit_4_3.y == 112 && fit_4_3.w == 1200 && fit_4_3.h == 675);
+    guest_fit_rect fit_zero = guest_present_fit(1920, 1080, 0, 0);
+    assert(fit_zero.x == 0 && fit_zero.y == 0 && fit_zero.w == 1920 && fit_zero.h == 1080);
     window.version = 8;
     assert(guest_set_buffer_crop(win, &r) < 0);  // no call through a truncated producer
     assert(guest_title_selected("010090C022978001", "010090C022978001"));
@@ -341,6 +361,16 @@ int main(void) {
         self.assertLess(sm.index('vka_spv_fix_matrix_layout'), sm.index('vka_spv_nonuniform_ubo_arrays'))
         self.assertLess(sm.index('vka_spv_nonuniform_ubo_arrays'), sm.index('vka_spv_dual_src'))
         self.assertIn('free(p_stride); free(p_matrix); free(p_nonuniform);', sm)
+
+    def test_present_aspect_fit_wiring(self):
+        # copy_submit uses the guest swapchain extent (not the cropped src_rect) for destination aspect-fit.
+        root = Path(__file__).resolve().parents[3]
+        src = (root / 'dm/gfx/vk_android/vka_guest.c').read_text()
+        cs = src[src.index('static VkResult copy_submit('):]
+        cs = cs[:cs.index('\n}\n')]
+        self.assertIn('guest_present_fit(aw, ah, rw, rh)', cs)
+        self.assertIn('uint32_t gw = s->ci.imageExtent.width, gh = s->ci.imageExtent.height;', cs)
+        self.assertIn('uint32_t aw = gw ? gw : sw, ah = gh ? gh : sh;', cs)
 
 
 if __name__ == '__main__':

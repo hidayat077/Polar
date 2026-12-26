@@ -675,6 +675,9 @@ def build_vk_command(ctx: GameContext, threads: int, require_all: bool = True) -
     env['WORK'] = str(swork)
     env['DMSH_VK_REQUIRE_ALL'] = '1' if require_all else '0'
     env.setdefault('DMSH_VK_BATCH', '256')
+    if 'DMSH_SPV_LIB' not in env:
+        import pack_android
+        env.update(pack_android.accel_env(ctx.work_dir / 'tools', 'DMSH_SPV_LIB'))
     ctx.lib_dir.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, str(VK_BUILD_WIN), '--target', 'vulkan', str(ctx.pkg_dir), str(ctx.lib_dir)]
     return cmd, env
@@ -749,6 +752,7 @@ def build_pack_command(
     keep_code: bool = False,
     ooz_path: str | Path | None = None,
     lz5_path: str | Path | None = None,
+    require_all: bool = True,
 ) -> tuple[list[str], dict[str, str]]:
     """Build command for scripts/pack_android.py (handles first-time split, code rewrite, shader build, pack.tsv)."""
     if not ctx.game_source:
@@ -756,6 +760,7 @@ def build_pack_command(
     polar_env.apply()
     env = os.environ.copy()
     env.setdefault('DMSH_VK_BATCH', '256')
+    env['DMSH_VK_REQUIRE_ALL'] = '1' if require_all else '0'
     if ooz_path:
         env['DM_OODLE_OOZ'] = str(ooz_path)
     else:

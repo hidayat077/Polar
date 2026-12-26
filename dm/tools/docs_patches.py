@@ -14,7 +14,7 @@ import game   # noqa: E402
 
 OUT = REPO / 'docs' / 'agents' / 'game-patches.md'
 SDK = REPO / 'dm/tools/sdk_patches.py'
-HOST = ['dm/host', 'dm/gfx', 'dm/ios']   # tracked files only: dm/host/gen and other build output are git-ignored
+HOST = ['dm/host', 'dm/gfx']   # tracked files only: dm/host/gen and other build output are git-ignored
 HOST_EXT = ('.c', '.m', '.mm', '.h', '.inc', '.swift')
 # What a build-keyed host table does (the table's name in the source; a row of another table is listed under its own name)
 TABLES = {'k_locks': 'engine frame limit set to fps_target', 'k_ue': "Unreal's allocator on a host malloc zone", 'k_nier_dr': 'frame interval and dynamic-resolution floor'}
@@ -115,6 +115,13 @@ HOST_BINDING = [
     ('', '', 'bf453c0d862d3629012d027e04c0957c', {'what': 'MOUSE P.I. For Hire camera aspect callback in main 1.2.2', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
      'why': "Unity's per-camera projection builder (main+0x1a62c00, called per camera from main+0x1a182d8) computes tan(fov*pi/360) and divides the reciprocal tan by the camera aspect (twice the aspect formed in s1 at main+0x1a62c9c, divided by the info field at +0x1c4 at main+0x1a62ca8) into the horizontal scale at output+0x5c; the gate scales that dividend on a frame aspect, so fov and the other derived values keep their shipped form (Hor+)",
      'blocked': 'one build on hand; the division could be found by function fingerprint (the pi/360 tan arm whose result is divided by twice the passed aspect)'}),
+    ('k_urp_perf', '', 'bf453c0d862d3629012d027e04c0957c', {'what': 'MOUSE P.I. For Hire URP performance preset (DM_MOUSE_PERF) in main 1.2.2', 'now': 'build', 'goal': 'engine', 'purpose': 'rendering',
+     'why': 'Unity 6000.3.13f1 QualitySettings, GraphicsSettings, ms_IDToPointer and UniversalRenderPipelineAsset field offsets used by DM_MOUSE_PERF (hle_fpslock.c); an icall/metadata locator could generalize it across Unity 6 URP titles',
+     'blocked': 'hardcoded offsets per Unity 6000.3 minor build'}),
+    ('k_urp_perf', '', 'a67c631ad8aba80f8d8b0f643f975c71', {'what': 'TRUXTON EXTREME URP performance preset (DM_TRUXTON_PERF) in main 1.0.3', 'now': 'build', 'goal': 'engine', 'purpose': 'rendering',
+     'checked': 'disassembled get_vSyncCount, get_lodBias, get_INTERNAL_renderPipeline_Injected, get_INTERNAL_defaultRenderPipeline_Injected, FindObjectFromInstanceID_Injected, il2cpp_gchandle_get_target and read Il2CppMetadataRegistration->fieldOffsets for UniversalRenderPipelineAsset/ScriptableRendererData/ScriptableRendererFeature in 1.0.3 main a67c631ad8aba80f8d8b0f643f975c71 (Unity 6000.3.7f1). On-device check pending',
+     'why': 'Unity 6000.3.7f1 QualitySettings, GraphicsSettings, ms_IDToPointer and UniversalRenderPipelineAsset field offsets used by DM_TRUXTON_PERF (hle_fpslock.c); an icall/metadata locator could generalize it across Unity 6 URP titles',
+     'blocked': 'hardcoded offsets per Unity 6000.3 minor build'}),
     ('k_locks', 'Unity', '', {'what': "Unity's Application.targetFrameRate at a fixed address", 'now': 'build', 'goal': 'engine', 'purpose': 'frame rate',
      'why': 'an IL2CPP player registers the setter by its icall name, so the field can be found in any Unity game; whether to raise it stays the profile\'s'}),
     ('k_locks', 'RE Engine', '', {'what': "RE Engine's frame limit at a fixed pointer", 'now': 'build', 'goal': 'engine', 'purpose': 'frame rate',
@@ -181,6 +188,8 @@ SWITCH_BINDING = [
      'why': "a workaround while the game's upscaler is too slow on Adreno with Turnip at 1080p: the faster upscaler makes it unneeded"}),
     ('mem_map_limit', '', {'what': 'MapPhysicalMemory limited to the application pool', 'now': 'game', 'goal': 'host', 'purpose': 'memory',
      'why': "Horizon's limit, on for every game; `off` only for a profile whose pool is too small (Switch 1 games, not supported)"}),
+    ('mem_39bit', '', {'what': "guest block kept below 2^39", 'now': 'game', 'goal': 'game', 'purpose': 'address space',
+     'why': "the game tags pointer bits 39 and above (`pointer & 0x7fffffffff`); affected profiles verify the guest block stays below 2^39"}),
     ('alloc_big_align', '', {'what': "StandardAllocator blocks of 64 KB and more aligned to 64 KB", 'now': 'game', 'goal': 'host', 'purpose': 'memory',
      'why': "the cause is a memory pool's GPU address, big-page aligned on hardware and the CPU address here: pool GPU addresses aligned as hardware does, or this alignment for every game"}),
     ('av1_decoder', '', {'what': 'frame-parallel dav1d for AV1 movies', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
@@ -507,12 +516,13 @@ def page():
         sdk_lines.append(f'- **sdk** {short(bid)} ({link(SDK, lineno(sdk_text, repr(bid)))}): ' + (', '.join(shipped) if shipped else 'no profile registers this build: see the comment above it'))
         for off, ob, nb, why in cuts: sdk_lines.append(f'  - cut `+{off:#x}`: {why}')
     rule_lines, comment = [], ''
+    sdk_kinds = {'node': 'node area 1 GB → 62 MB', 'align': 'regions of 4 MB and more aligned to 2 MB, as SDK 20', 'vamm': sdk.old_vamm, 'place': 'the lowest hole that fits, with no guard between regions'}
     block = sdk_text[sdk_text.find("MATCH_CUTS = {'sdk'"):]
     for line in block.split('\n')[1:]:
         s = line.strip()
         if s.startswith('#'): comment = (comment + ' ' if comment else '') + s.lstrip('# ')
-        elif s.startswith(('node(', 'align(')):
-            rule_lines.append(f'- {"node area 1 GB → 62 MB" if s.startswith("node(") else "regions of 4 MB and more aligned to 2 MB, as SDK 20"}: {comment}'); comment = ''
+        elif kind := sdk_kinds.get(s.partition('(')[0]):
+            rule_lines.append(f'- {kind}: {comment}'); comment = ''
         elif s.startswith(']}'): break
     n_rules = sum(len(v) for v in getattr(sdk, 'MATCH_CUTS', {}).values())
     assert len(rule_lines) == n_rules, f'sdk_patches.py MATCH_CUTS: {len(rule_lines)} commented rules of {n_rules}'

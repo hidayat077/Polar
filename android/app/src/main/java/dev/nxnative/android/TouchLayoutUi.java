@@ -364,23 +364,15 @@ final class TouchLayoutUi {
 
     private static void manageTemplatesDialog(Context ctx, Runnable done) {
         List<TouchLayoutSpec.Profile> tpls = TouchProfiles.listTemplates(ctx);
-        List<TouchLayoutSpec.Profile> presets = TouchLayoutSpec.builtInPresets();
-        List<TouchLayoutSpec.Profile> all = new ArrayList<>();
         List<String> names = new ArrayList<>();
-        for (TouchLayoutSpec.Profile t : tpls) {
-            all.add(t);
-            names.add("Template: " + t.name);
-        }
-        for (TouchLayoutSpec.Profile p : presets) {
-            all.add(p);
-            names.add("Preset (built-in): " + p.name);
-        }
-        new AlertDialog.Builder(ctx)
+        for (TouchLayoutSpec.Profile t : tpls) names.add("Template: " + t.name);
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx)
                 .setTitle("Manage templates")
-                .setItems(names.toArray(new CharSequence[0]), (d, which) -> templateActionsDialog(ctx, all.get(which), done))
                 .setPositiveButton("New template", (d, w) -> promptSaveAsTemplate(ctx, TouchProfiles.loadDefault(ctx), null, done))
-                .setNegativeButton("Close", null)
-                .show();
+                .setNegativeButton("Close", null);
+        if (tpls.isEmpty()) b.setMessage(Tx.s(R.string.touch_templates_empty));
+        else b.setItems(names.toArray(new CharSequence[0]), (d, which) -> templateActionsDialog(ctx, tpls.get(which), done));
+        b.show();
     }
 
     private static void templateActionsDialog(Context ctx, TouchLayoutSpec.Profile p, Runnable done) {

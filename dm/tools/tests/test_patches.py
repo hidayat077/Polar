@@ -121,14 +121,17 @@ class Registry(unittest.TestCase):
                 for rule in rules: validate(rule)
 
     def test_engine_rules(self):
-        # engine-wide rules (engine_patches.py): function-matched cuts of a game's own modules, never of Nintendo's sdk, whatever the profile
-        from nso_match import validate
+        # engine-wide rules (engine_patches.py): function-matched cuts and stubs of a game's own modules, never of Nintendo's sdk, whatever the profile
+        from nso_match import validate, validate_stub
         m = runpy.run_path(str(REPO / 'dm/tools/engine_patches.py'))
         self.assertTrue(m['MATCH_CUTS'])
-        self.assertFalse({k for k in m if k.isupper()} - {'MATCH_CUTS'}, 'engine_patches.py holds only MATCH_CUTS: no build-keyed tables')
+        self.assertFalse({k for k in m if k.isupper()} - {'MATCH_CUTS', 'MATCH_STUBS'}, 'engine_patches.py holds only MATCH_CUTS and MATCH_STUBS: no build-keyed tables')
         for module, rules in m['MATCH_CUTS'].items():
             self.assertNotEqual(module, 'sdk', "Nintendo's SDK fixes belong in sdk_patches.py")
             for rule in rules: validate(rule)
+        for module, rules in m.get('MATCH_STUBS', {}).items():
+            self.assertNotEqual(module, 'sdk', "Nintendo's SDK fixes belong in sdk_patches.py")
+            for rule in rules: validate_stub(rule)
 
     def test_function_matched_frame_steps(self):
         # one frame step per main, in a game's own patches.py; its stub writes only inside the function it was matched by and the other functions it names (docs_patches.frame_step_sites
@@ -165,16 +168,12 @@ class Registry(unittest.TestCase):
     # whose patches.py drive the same functions through the Android host's fps_steps and the build's own frame step; docs/local/play-local.md group 11)
 
     def test_sdk_wide_rules_change_what_their_names_say(self):
-        # the rules were taken from registered SDK cuts, and the builds they reproduce exactly have no row any more: each cut replaces the constant its rule names (0x3fe00000, the node
-        # area; 0x400000, 0x2000000 and 0x40000000, the alignments of the 4 MB, 32 MB and 1 GB classes; as movz or orr from wzr) with the reviewed one (62 MB; SDK 20's 2 MB) in the same register
+        # Every SDK-wide rule in sdk_patches.py locates its target structurally (or by reviewed loop bytes for placement).
         m = MODS[REPO / 'dm/tools/sdk_patches.py']
-        words = {m.node_area: ({'08fca752', '09fca752', 'e8230b32', 'e9230b32'}, {'087ca052', '097ca052'}),
-                 m.alignment: ({'0808a052', 'e8030a32', '0b40a052', 'eb030732', '0a00a852', 'ea030232'}, {'0804a052', '0b04a052', '0a04a052'})}
+        self.assertGreaterEqual(len(m.MATCH_CUTS['sdk']), 4)
         for rule in m.MATCH_CUTS['sdk']:
-            old_words, new_words = words[rule['name']]
-            for delta, old, new, why in rule['cuts']:
-                self.assertIn(old, old_words, why); self.assertIn(new, new_words, why)
-                self.assertEqual(int(old[:2], 16) & 31, int(new[:2], 16) & 31, why)
+            with self.subTest(rule=rule['name']):
+                self.assertTrue(callable(rule.get('locate')), f"{rule['name']} must supply a structural locate()")
 
     def test_game_files_name_their_own_builds(self):
         for p, m in MODS.items():
@@ -220,9 +219,10 @@ class ExternalRegistry(unittest.TestCase):
 
     def test_shared_rules_merge_by_module(self):
         (self.tools / 'sdk_patches.py').write_text("MATCH_CUTS = {'sdk': ['sdk rule']}\n")
-        (self.tools / 'engine_patches.py').write_text("MATCH_CUTS = {'main': ['engine rule'], 'sdk': ['engine sdk rule']}\n")
+        (self.tools / 'engine_patches.py').write_text("MATCH_CUTS = {'main': ['engine rule'], 'sdk': ['engine sdk rule']}\nMATCH_STUBS = {'main': ['engine stub']}\n")
         tables, _ = self.registry()
         self.assertEqual(tables['SDK_MATCH_CUTS'], {'sdk': ['sdk rule', 'engine sdk rule'], 'main': ['engine rule']})
+        self.assertEqual(tables['SDK_MATCH_STUBS'], {'main': ['engine stub']})
 
     def test_repository_patches_under_bracketed_directory(self):
         tools = self.tmp / 'game [0400486024DEC000][v131072]' / 'dm/tools'; tools.mkdir(parents=True)

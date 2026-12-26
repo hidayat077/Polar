@@ -1840,6 +1840,234 @@ static const uint32_t SPV_POOL_REFUSAL[215] = {
         free(p);
     }
 
+    // ---- vka_spv_tess_clamp ----
+    {
+        // Minimal standalone TCS (OutputVertices 1, no GLSL.std.450 import) matching Witcher 3 hs_c0/hs_c1 scalar OpAccessChain store pattern:
+        // 4 stores to TessLevelOuter[0..3] and 2 stores to TessLevelInner[0..1], including a 0.0 discard value.
+        uint32_t ts[256]; size_t tn = 0;
+        ts[tn++] = 0x07230203u; ts[tn++] = 0x00010300u; ts[tn++] = 0u; ts[tn++] = 29u; ts[tn++] = 0u;
+        ts[tn++] = (2u << 16) | 17u; ts[tn++] = 1u;                                              // Shader
+        ts[tn++] = (2u << 16) | 17u; ts[tn++] = 3u;                                              // Tessellation
+        ts[tn++] = (3u << 16) | 14u; ts[tn++] = 0u; ts[tn++] = 1u;                               // Logical GLSL450
+        ts[tn++] = (7u << 16) | 15u; ts[tn++] = 1u; ts[tn++] = 1u; ts[tn++] = 0x6e69616du; ts[tn++] = 0u; ts[tn++] = 2u; ts[tn++] = 3u;
+        ts[tn++] = (4u << 16) | 16u; ts[tn++] = 1u; ts[tn++] = 26u; ts[tn++] = 1u;               // OutputVertices 1
+        ts[tn++] = (3u << 16) | 71u; ts[tn++] = 2u; ts[tn++] = 15u;                              // Patch
+        ts[tn++] = (4u << 16) | 71u; ts[tn++] = 2u; ts[tn++] = 11u; ts[tn++] = 11u;              // BuiltIn TessLevelOuter
+        ts[tn++] = (3u << 16) | 71u; ts[tn++] = 3u; ts[tn++] = 15u;                              // Patch
+        ts[tn++] = (4u << 16) | 71u; ts[tn++] = 3u; ts[tn++] = 11u; ts[tn++] = 12u;              // BuiltIn TessLevelInner
+        ts[tn++] = (2u << 16) | 19u; ts[tn++] = 4u;                                              // void
+        ts[tn++] = (3u << 16) | 33u; ts[tn++] = 5u; ts[tn++] = 4u;                               // OpTypeFunction void()
+        ts[tn++] = (3u << 16) | 22u; ts[tn++] = 6u; ts[tn++] = 32u;                              // f32
+        ts[tn++] = (4u << 16) | 21u; ts[tn++] = 7u; ts[tn++] = 32u; ts[tn++] = 1u;               // i32
+        ts[tn++] = (4u << 16) | 21u; ts[tn++] = 8u; ts[tn++] = 32u; ts[tn++] = 0u;               // u32
+        ts[tn++] = (4u << 16) | 43u; ts[tn++] = 8u; ts[tn++] = 9u; ts[tn++] = 4u;                // u32 4
+        ts[tn++] = (4u << 16) | 43u; ts[tn++] = 8u; ts[tn++] = 10u; ts[tn++] = 2u;               // u32 2
+        ts[tn++] = (4u << 16) | 28u; ts[tn++] = 11u; ts[tn++] = 6u; ts[tn++] = 9u;               // f32[4]
+        ts[tn++] = (4u << 16) | 28u; ts[tn++] = 12u; ts[tn++] = 6u; ts[tn++] = 10u;              // f32[2]
+        ts[tn++] = (4u << 16) | 32u; ts[tn++] = 13u; ts[tn++] = 3u; ts[tn++] = 11u;              // ptr Output f32[4]
+        ts[tn++] = (4u << 16) | 32u; ts[tn++] = 14u; ts[tn++] = 3u; ts[tn++] = 12u;              // ptr Output f32[2]
+        ts[tn++] = (4u << 16) | 32u; ts[tn++] = 15u; ts[tn++] = 3u; ts[tn++] = 6u;               // ptr Output f32
+        ts[tn++] = (4u << 16) | 59u; ts[tn++] = 13u; ts[tn++] = 2u; ts[tn++] = 3u;               // outer
+        ts[tn++] = (4u << 16) | 59u; ts[tn++] = 14u; ts[tn++] = 3u; ts[tn++] = 3u;               // inner
+        ts[tn++] = (4u << 16) | 43u; ts[tn++] = 7u; ts[tn++] = 16u; ts[tn++] = 0u;               // int 0
+        ts[tn++] = (4u << 16) | 43u; ts[tn++] = 7u; ts[tn++] = 17u; ts[tn++] = 1u;               // int 1
+        ts[tn++] = (4u << 16) | 43u; ts[tn++] = 7u; ts[tn++] = 18u; ts[tn++] = 2u;               // int 2
+        ts[tn++] = (4u << 16) | 43u; ts[tn++] = 7u; ts[tn++] = 19u; ts[tn++] = 3u;               // int 3
+        ts[tn++] = (4u << 16) | 43u; ts[tn++] = 6u; ts[tn++] = 20u; ts[tn++] = 0x41800000u;      // float 16.0
+        ts[tn++] = (4u << 16) | 43u; ts[tn++] = 6u; ts[tn++] = 21u; ts[tn++] = 0x00000000u;      // float 0.0
+        ts[tn++] = (5u << 16) | 54u; ts[tn++] = 4u; ts[tn++] = 1u; ts[tn++] = 0u; ts[tn++] = 5u; // OpFunction
+        ts[tn++] = (2u << 16) | 248u; ts[tn++] = 22u;                                            // OpLabel
+        ts[tn++] = (5u << 16) | 65u; ts[tn++] = 15u; ts[tn++] = 23u; ts[tn++] = 2u; ts[tn++] = 16u;
+        ts[tn++] = (3u << 16) | 62u; ts[tn++] = 23u; ts[tn++] = 20u;                             // outer[0] = 16
+        ts[tn++] = (5u << 16) | 65u; ts[tn++] = 15u; ts[tn++] = 24u; ts[tn++] = 2u; ts[tn++] = 17u;
+        ts[tn++] = (3u << 16) | 62u; ts[tn++] = 24u; ts[tn++] = 20u;                             // outer[1] = 16
+        ts[tn++] = (5u << 16) | 65u; ts[tn++] = 15u; ts[tn++] = 25u; ts[tn++] = 2u; ts[tn++] = 18u;
+        ts[tn++] = (3u << 16) | 62u; ts[tn++] = 25u; ts[tn++] = 21u;                             // outer[2] = 0
+        ts[tn++] = (5u << 16) | 65u; ts[tn++] = 15u; ts[tn++] = 26u; ts[tn++] = 2u; ts[tn++] = 19u;
+        ts[tn++] = (3u << 16) | 62u; ts[tn++] = 26u; ts[tn++] = 20u;                             // outer[3] = 16
+        ts[tn++] = (5u << 16) | 65u; ts[tn++] = 15u; ts[tn++] = 27u; ts[tn++] = 3u; ts[tn++] = 16u;
+        ts[tn++] = (3u << 16) | 62u; ts[tn++] = 27u; ts[tn++] = 20u;                             // inner[0] = 16
+        ts[tn++] = (5u << 16) | 65u; ts[tn++] = 15u; ts[tn++] = 28u; ts[tn++] = 3u; ts[tn++] = 17u;
+        ts[tn++] = (3u << 16) | 62u; ts[tn++] = 28u; ts[tn++] = 20u;                             // inner[1] = 16
+        ts[tn++] = (1u << 16) | 253u;                                                            // OpReturn
+        ts[tn++] = (1u << 16) | 56u;                                                             // OpFunctionEnd
+
+        if (val) CHECK(validate(ts, tn, "tcs scalar baseline"), "tcs scalar baseline valid");
+
+        // Disabled (max=0, scale=1) -> NULL, changed=0, empty err
+        size_t on = 99; int ch = 7; char e[256] = "x";
+        uint32_t *p = vka_spv_tess_clamp(ts, tn, 0.0f, 1.0f, &on, &ch, e, sizeof e);
+        CHECK(!p && ch == 0 && on == 0 && e[0] == 0, "tess_clamp disabled no-op (%d %zu %s)", ch, on, e);
+
+        // Non-TCS (Vertex) module -> NULL, changed=0, empty err
+        uint32_t vs_mod[256]; memcpy(vs_mod, ts, tn * 4);
+        vs_mod[13] = 0u;   // ExecutionModel Vertex
+        ch = 7; on = 99; e[0] = 'x';
+        p = vka_spv_tess_clamp(vs_mod, tn, 6.0f, 0.5f, &on, &ch, e, sizeof e);
+        CHECK(!p && ch == 0 && on == 0 && e[0] == 0, "tess_clamp non-TCS no-op (%d %zu %s)", ch, on, e);
+
+        // max only (8.0) -> 6 stores rewritten, 6 OpFOrdGreaterThan, 6 OpSelect, 6 NMin, 0 NMax, valid
+        ch = 0; on = 0; e[0] = 0;
+        p = vka_spv_tess_clamp(ts, tn, 8.0f, 1.0f, &on, &ch, e, sizeof e);
+        CHECK(p && ch == 6, "tess_clamp max=8 (%p ch=%d err=%s)", (void *)p, ch, e);
+        if (p) {
+            CHECK(count_op(p, on, 186) == 6 && count_op(p, on, 169) == 6 && count_op(p, on, 12) == 6 && count_op(p, on, 133) == 0,
+                  "tess_clamp max=8 structure (gt=%d sel=%d ext=%d mul=%d)",
+                  count_op(p, on, 186), count_op(p, on, 169), count_op(p, on, 12), count_op(p, on, 133));
+            CHECK(count_op(p, on, 11) == 1, "tess_clamp inserted GLSL.std.450 import");
+            if (val) CHECK(validate(p, on, "tcs scalar max=8"), "tcs scalar max=8 valid");
+            free(p);
+        }
+
+        // max=1.0 / max=0.25->1.0 / max=1.0+scale=0.5 all take the clamp_one fast-path:
+        // OpSelect(OpFOrdGreaterThan(v, 0.0), 1.0, 0.0) with NO OpExtInst, NO OpFMul, NO GLSL.std.450 import inserted
+        {
+            static const struct { float mx, sc; const char *tag; } cases[] = {
+                {1.0f, 1.0f, "tcs scalar max=1"},
+                {0.25f, 1.0f, "tcs scalar max=0.25->1.0"},
+                {1.0f, 0.5f, "tcs scalar max=1 scale=0.5"},
+            };
+            for (size_t ci = 0; ci < sizeof cases / sizeof *cases; ci++) {
+                ch = 0; on = 0; e[0] = 0;
+                p = vka_spv_tess_clamp(ts, tn, cases[ci].mx, cases[ci].sc, &on, &ch, e, sizeof e);
+                CHECK(p && ch == 6, "%s (%p ch=%d err=%s)", cases[ci].tag, (void *)p, ch, e);
+                if (p) {
+                    int found_one = 0;
+                    uint32_t one_id = 0;
+                    for (size_t i = 5; i < on;) {
+                        uint32_t op = p[i] & 0xffffu, ln = p[i] >> 16;
+                        if (op == 43 && ln == 4 && p[i + 1] == 6u && p[i + 3] == 0x3f800000u) { found_one = 1; one_id = p[i + 2]; }
+                        i += ln;
+                    }
+                    int sel_ok = 0;
+                    for (size_t i = 5; i < on;) {
+                        uint32_t op = p[i] & 0xffffu, ln = p[i] >> 16;
+                        if (op == 169 && ln == 6 && p[i + 4] == one_id && p[i + 5] == 21u) sel_ok++;
+                        i += ln;
+                    }
+                    CHECK(found_one && sel_ok == 6, "%s select arms (one=%d sel_ok=%d)", cases[ci].tag, found_one, sel_ok);
+                    CHECK(count_op(p, on, 186) == 6 && count_op(p, on, 169) == 6 &&
+                          count_op(p, on, 12) == 0 && count_op(p, on, 133) == 0 && count_op(p, on, 11) == 0,
+                          "%s fast-path structure (gt=%d sel=%d ext=%d mul=%d imp=%d)",
+                          cases[ci].tag, count_op(p, on, 186), count_op(p, on, 169),
+                          count_op(p, on, 12), count_op(p, on, 133), count_op(p, on, 11));
+                    if (val) CHECK(validate(p, on, cases[ci].tag), "%s valid", cases[ci].tag);
+                    free(p);
+                }
+            }
+        }
+
+        // scale only (0.5) -> 6 FMul, 6 NMax, 6 gt, 6 sel
+        ch = 0; on = 0; e[0] = 0;
+        p = vka_spv_tess_clamp(ts, tn, 0.0f, 0.5f, &on, &ch, e, sizeof e);
+        CHECK(p && ch == 6, "tess_clamp scale=0.5 (%p ch=%d err=%s)", (void *)p, ch, e);
+        if (p) {
+            CHECK(count_op(p, on, 186) == 6 && count_op(p, on, 169) == 6 && count_op(p, on, 12) == 6 && count_op(p, on, 133) == 6,
+                  "tess_clamp scale=0.5 structure (gt=%d sel=%d ext=%d mul=%d)",
+                  count_op(p, on, 186), count_op(p, on, 169), count_op(p, on, 12), count_op(p, on, 133));
+            if (val) CHECK(validate(p, on, "tcs scalar scale=0.5"), "tcs scalar scale=0.5 valid");
+            free(p);
+        }
+
+        // max + scale (6.0, 0.5) -> 6 FMul, 12 ExtInst (6 NMax + 6 NMin), 6 gt, 6 sel
+        ch = 0; on = 0; e[0] = 0;
+        p = vka_spv_tess_clamp(ts, tn, 6.0f, 0.5f, &on, &ch, e, sizeof e);
+        CHECK(p && ch == 6, "tess_clamp max=6 scale=0.5 (%p ch=%d err=%s)", (void *)p, ch, e);
+        if (p) {
+            CHECK(count_op(p, on, 186) == 6 && count_op(p, on, 169) == 6 && count_op(p, on, 12) == 12 && count_op(p, on, 133) == 6,
+                  "tess_clamp max+scale structure (gt=%d sel=%d ext=%d mul=%d)",
+                  count_op(p, on, 186), count_op(p, on, 169), count_op(p, on, 12), count_op(p, on, 133));
+            if (val) CHECK(validate(p, on, "tcs scalar max=6 scale=0.5"), "tcs scalar max=6 scale=0.5 valid");
+            free(p);
+        }
+
+        // Struct-member OpMemberDecorate BuiltIn 11|12 + whole-array OpStore (float[4] and float[2])
+        uint32_t tb[256]; size_t bn = 0;
+        tb[bn++] = 0x07230203u; tb[bn++] = 0x00010300u; tb[bn++] = 0u; tb[bn++] = 26u; tb[bn++] = 0u;
+        tb[bn++] = (2u << 16) | 17u; tb[bn++] = 1u;                                              // Shader
+        tb[bn++] = (2u << 16) | 17u; tb[bn++] = 3u;                                              // Tessellation
+        tb[bn++] = (6u << 16) | 11u; tb[bn++] = 2u;                                              // OpExtInstImport %2 "GLSL.std.450"
+        memcpy(tb + bn, "GLSL.std.450\0\0\0", 16); bn += 4;
+        tb[bn++] = (3u << 16) | 14u; tb[bn++] = 0u; tb[bn++] = 1u;                               // Logical GLSL450
+        tb[bn++] = (6u << 16) | 15u; tb[bn++] = 1u; tb[bn++] = 1u; tb[bn++] = 0x6e69616du; tb[bn++] = 0u; tb[bn++] = 3u;
+        tb[bn++] = (4u << 16) | 16u; tb[bn++] = 1u; tb[bn++] = 26u; tb[bn++] = 4u;               // OutputVertices 4
+        tb[bn++] = (3u << 16) | 71u; tb[bn++] = 4u; tb[bn++] = 2u;                               // Block
+        tb[bn++] = (4u << 16) | 72u; tb[bn++] = 4u; tb[bn++] = 0u; tb[bn++] = 15u;               // member 0 Patch
+        tb[bn++] = (5u << 16) | 72u; tb[bn++] = 4u; tb[bn++] = 0u; tb[bn++] = 11u; tb[bn++] = 11u; // member 0 TessLevelOuter
+        tb[bn++] = (4u << 16) | 72u; tb[bn++] = 4u; tb[bn++] = 1u; tb[bn++] = 15u;               // member 1 Patch
+        tb[bn++] = (5u << 16) | 72u; tb[bn++] = 4u; tb[bn++] = 1u; tb[bn++] = 11u; tb[bn++] = 12u; // member 1 TessLevelInner
+        tb[bn++] = (2u << 16) | 19u; tb[bn++] = 5u;                                              // void
+        tb[bn++] = (3u << 16) | 33u; tb[bn++] = 6u; tb[bn++] = 5u;                               // fn void()
+        tb[bn++] = (3u << 16) | 22u; tb[bn++] = 7u; tb[bn++] = 32u;                              // f32
+        tb[bn++] = (4u << 16) | 21u; tb[bn++] = 8u; tb[bn++] = 32u; tb[bn++] = 1u;               // i32
+        tb[bn++] = (4u << 16) | 21u; tb[bn++] = 9u; tb[bn++] = 32u; tb[bn++] = 0u;               // u32
+        tb[bn++] = (4u << 16) | 43u; tb[bn++] = 9u; tb[bn++] = 10u; tb[bn++] = 4u;               // u32 4
+        tb[bn++] = (4u << 16) | 43u; tb[bn++] = 9u; tb[bn++] = 11u; tb[bn++] = 2u;               // u32 2
+        tb[bn++] = (4u << 16) | 28u; tb[bn++] = 12u; tb[bn++] = 7u; tb[bn++] = 10u;              // f32[4]
+        tb[bn++] = (4u << 16) | 28u; tb[bn++] = 13u; tb[bn++] = 7u; tb[bn++] = 11u;              // f32[2]
+        tb[bn++] = (4u << 16) | 30u; tb[bn++] = 4u; tb[bn++] = 12u; tb[bn++] = 13u;              // struct { f32[4], f32[2] }
+        tb[bn++] = (4u << 16) | 32u; tb[bn++] = 14u; tb[bn++] = 3u; tb[bn++] = 4u;               // ptr Output struct
+        tb[bn++] = (4u << 16) | 32u; tb[bn++] = 15u; tb[bn++] = 3u; tb[bn++] = 12u;              // ptr Output f32[4]
+        tb[bn++] = (4u << 16) | 32u; tb[bn++] = 16u; tb[bn++] = 3u; tb[bn++] = 13u;              // ptr Output f32[2]
+        tb[bn++] = (4u << 16) | 59u; tb[bn++] = 14u; tb[bn++] = 3u; tb[bn++] = 3u;               // Output block var
+        tb[bn++] = (4u << 16) | 43u; tb[bn++] = 8u; tb[bn++] = 17u; tb[bn++] = 0u;               // int 0
+        tb[bn++] = (4u << 16) | 43u; tb[bn++] = 8u; tb[bn++] = 18u; tb[bn++] = 1u;               // int 1
+        tb[bn++] = (4u << 16) | 43u; tb[bn++] = 7u; tb[bn++] = 19u; tb[bn++] = 0x41400000u;      // float 12.0
+        tb[bn++] = (4u << 16) | 43u; tb[bn++] = 7u; tb[bn++] = 20u; tb[bn++] = 0u;               // float 0.0
+        tb[bn++] = (7u << 16) | 44u; tb[bn++] = 12u; tb[bn++] = 21u; tb[bn++] = 19u; tb[bn++] = 20u; tb[bn++] = 19u; tb[bn++] = 19u; // arr4
+        tb[bn++] = (5u << 16) | 44u; tb[bn++] = 13u; tb[bn++] = 22u; tb[bn++] = 19u; tb[bn++] = 19u;                                   // arr2
+        tb[bn++] = (5u << 16) | 54u; tb[bn++] = 5u; tb[bn++] = 1u; tb[bn++] = 0u; tb[bn++] = 6u;
+        tb[bn++] = (2u << 16) | 248u; tb[bn++] = 23u;
+        tb[bn++] = (5u << 16) | 65u; tb[bn++] = 15u; tb[bn++] = 24u; tb[bn++] = 3u; tb[bn++] = 17u;
+        tb[bn++] = (3u << 16) | 62u; tb[bn++] = 24u; tb[bn++] = 21u;                             // block.outer = arr4
+        tb[bn++] = (5u << 16) | 65u; tb[bn++] = 16u; tb[bn++] = 25u; tb[bn++] = 3u; tb[bn++] = 18u;
+        tb[bn++] = (3u << 16) | 62u; tb[bn++] = 25u; tb[bn++] = 22u;                             // block.inner = arr2
+        tb[bn++] = (1u << 16) | 253u;
+        tb[bn++] = (1u << 16) | 56u;
+
+        if (val) CHECK(validate(tb, bn, "tcs struct baseline"), "tcs struct baseline valid");
+        ch = 0; on = 0; e[0] = 0;
+        p = vka_spv_tess_clamp(tb, bn, 6.0f, 0.5f, &on, &ch, e, sizeof e);
+        CHECK(p && ch == 2, "tess_clamp struct whole-array (%p ch=%d err=%s)", (void *)p, ch, e);
+        if (p) {
+            CHECK(count_op(p, on, 81) == 6 && count_op(p, on, 80) == 2 &&
+                  count_op(p, on, 186) == 6 && count_op(p, on, 169) == 6 &&
+                  count_op(p, on, 133) == 6 && count_op(p, on, 12) == 12 &&
+                  count_op(p, on, 11) == 1,
+                  "tess_clamp struct structure (ex=%d cc=%d gt=%d sel=%d mul=%d ext=%d imp=%d)",
+                  count_op(p, on, 81), count_op(p, on, 80), count_op(p, on, 186),
+                  count_op(p, on, 169), count_op(p, on, 133), count_op(p, on, 12), count_op(p, on, 11));
+            if (val) CHECK(validate(p, on, "tcs struct max=6 scale=0.5"), "tcs struct max=6 scale=0.5 valid");
+            free(p);
+        }
+        // Whole-array struct clamp_one fast-path (max=1.0, scale=0.5)
+        ch = 0; on = 0; e[0] = 0;
+        p = vka_spv_tess_clamp(tb, bn, 1.0f, 0.5f, &on, &ch, e, sizeof e);
+        CHECK(p && ch == 2, "tess_clamp struct fast-path (%p ch=%d err=%s)", (void *)p, ch, e);
+        if (p) {
+            CHECK(count_op(p, on, 81) == 6 && count_op(p, on, 80) == 2 &&
+                  count_op(p, on, 186) == 6 && count_op(p, on, 169) == 6 &&
+                  count_op(p, on, 133) == 0 && count_op(p, on, 12) == 0,
+                  "tess_clamp struct fast-path structure (ex=%d cc=%d gt=%d sel=%d mul=%d ext=%d)",
+                  count_op(p, on, 81), count_op(p, on, 80), count_op(p, on, 186),
+                  count_op(p, on, 169), count_op(p, on, 133), count_op(p, on, 12));
+            if (val) CHECK(validate(p, on, "tcs struct max=1 scale=0.5"), "tcs struct max=1 scale=0.5 valid");
+            free(p);
+        }
+
+        // Malformed inputs
+        ch = 7; on = 99; e[0] = 0;
+        p = vka_spv_tess_clamp(NULL, tn, 6.0f, 1.0f, &on, &ch, e, sizeof e);
+        CHECK(!p && ch == 0 && e[0] != 0, "tess_clamp null module refused (%s)", e);
+        ch = 7; on = 99; e[0] = 0;
+        p = vka_spv_tess_clamp(ts, 4, 6.0f, 1.0f, &on, &ch, e, sizeof e);
+        CHECK(!p && ch == 0 && e[0] != 0, "tess_clamp short header refused (%s)", e);
+        memcpy(vs_mod, ts, tn * 4); vs_mod[0] = 0;
+        ch = 7; on = 99; e[0] = 0;
+        p = vka_spv_tess_clamp(vs_mod, tn, 6.0f, 1.0f, &on, &ch, e, sizeof e);
+        CHECK(!p && ch == 0 && e[0] != 0, "tess_clamp bad magic refused (%s)", e);
+    }
+
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");
     return g_fail != 0;
 }

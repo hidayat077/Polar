@@ -17,7 +17,7 @@ It runs Switch and Switch 2 games on Android phones from your own console dumps.
 ## Setup
 
 1. Install the Android APK (package name `dev.polar.android`) and grant **All files access**.
-2. Prepare a game pack on PC/Mac (`scripts/polar.bat` or `scripts/polar.command`) or directly on the phone via **Add game** → **Prepare**.
+2. Prepare a game pack on Linux/Windows (`scripts/polar.sh` or `scripts/polar.bat`) or directly on the phone via **Add game** → **Prepare**.
 3. Launch the game from the app.
 
 ## Licence and credits

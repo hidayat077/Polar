@@ -45,6 +45,20 @@ class TfCapture(unittest.TestCase):
             r = subprocess.run(['spirv-val', '--target-env', 'vulkan1.1', out], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_valid_many_words(self):
+        # XC2 93bd473e5c84dd82: 9 x vec4 outputs = 36 words (stride 144). Constants >= 13 added
+        # inside the return-rewrite loop were inserted into m.ins and dropped when m.ins = out.
+        with tempfile.TemporaryDirectory() as d:
+            src, out = os.path.join(d, 'a.spvasm'), os.path.join(d, 'a.spv')
+            open(src, 'w').write(VS)
+            subprocess.run(['spirv-as', '--target-env', 'vulkan1.1', src, '-o', out], check=True)
+            m = spv.Module(open(out, 'rb').read())
+            tf = [{'stride': 144, 'outputs': [[i, 4] for i in range(9)]}, [], [], []]
+            self.assertTrue(spv.tf_capture(m, tf))
+            open(out, 'wb').write(m.data())
+            r = subprocess.run(['spirv-val', '--target-env', 'vulkan1.3', out], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_no_stream(self):
         with tempfile.TemporaryDirectory() as d:
             src, out = os.path.join(d, 'a.spvasm'), os.path.join(d, 'a.spv')

@@ -2,13 +2,14 @@ package dev.nxnative.android;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 /**
- * Pure model, built-in presets, visibility helpers and JSON codec for per-game and template on-screen controller layouts.
+ * Pure model, visibility helpers and JSON codec for per-game and template on-screen controller layouts.
  * Zero Android dependencies so TouchLayoutSpecJvmTest runs directly under plain javac / java.
  */
 final class TouchLayoutSpec {
@@ -300,37 +301,8 @@ final class TouchLayoutSpec {
     static boolean isCustom(String ref) { return "custom".equals(ref) || (ref != null && ref.startsWith(PREFIX_GAME)); }
     static String normTitle(String titleId) { return titleId == null ? "" : titleId.trim().toUpperCase(Locale.ROOT); }
 
-    /** Built-in presets using wildcard screen layout so they work on any aspect ratio / foldable screen. */
-    static List<Profile> builtInPresets() {
-        List<Profile> out = new ArrayList<>();
-
-        Profile compact = new Profile(PREFIX_PRESET + "compact", "Compact (no L3/R3)");
-        compact.scale = 0.9f;
-        ScreenLayout cl = new ScreenLayout();
-        cl.hidden[8] = true;   // L3
-        cl.hidden[14] = true;  // R3
-        compact.screens.put(SCREEN_WILDCARD, cl);
-        out.add(compact);
-
-        Profile action = new Profile(PREFIX_PRESET + "action", "Action (large triggers)");
-        action.scale = 1.05f;
-        ScreenLayout al = new ScreenLayout();
-        al.sc[1] = 1.25f; al.sc[2] = 1.25f; al.sc[3] = 1.25f; al.sc[4] = 1.25f;   // L, ZL, ZR, R
-        al.sc[9] = 1.15f; al.sc[10] = 1.15f; al.sc[11] = 1.15f; al.sc[12] = 1.15f; // A, B, X, Y
-        action.screens.put(SCREEN_WILDCARD, al);
-        out.add(action);
-
-        Profile rpg = new Profile(PREFIX_PRESET + "rpg", "RPG (no R stick / clicks)");
-        rpg.opacity = 0.55f;
-        ScreenLayout rl = new ScreenLayout();
-        rl.hidden[8] = true;   // L3
-        rl.hidden[13] = true;  // R stick
-        rl.hidden[14] = true;  // R3
-        rpg.screens.put(SCREEN_WILDCARD, rl);
-        out.add(rpg);
-
-        return out;
-    }
+    /** No built-in presets: players create and manage their own templates. */
+    static List<Profile> builtInPresets() { return Collections.emptyList(); }
 
     static Profile findPreset(String id) {
         if (id == null) return null;

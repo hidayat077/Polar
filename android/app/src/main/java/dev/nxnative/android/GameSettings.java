@@ -36,9 +36,8 @@ final class GameSettings {
 
     static final String INFO = "info", SETTINGS = "settings", MISC = "misc";
 
-    /** The tab, the section the rail shows on a wide window, and whether Advanced is open on a narrow one: kept while the app runs, so the page built again after a choice keeps its place */
+    /** The tab and whether Advanced is open on a narrow window: kept while the app runs, so the page built again after a choice keeps its place */
     private static String tab = INFO;
-    private static String shown = "picture";
     private static boolean advancedOpen;
     private static boolean custom;   // the player picked Custom while nothing was changed yet (else the choice follows the changed count)
     private static String customFor;
@@ -388,8 +387,13 @@ final class GameSettings {
                 picture.add(prepared(new Ui.Setting(a, "🎬", Tx.s(R.string.game_3d_scene), v -> scene(a, g, again)), sceneValue(a, g, SceneRes.presets(prof))).chevron(a));
         }
         if (prof != null && prof.renderCfg()) renderRows(a, g, prof, picture, again);   // Resolution, Upscaling quality, Graphics quality instead of Resolution (a render_cfg row)
-        picture.add(new Ui.Setting(a, "🔎", "Render scale (Handheld/Docked)", v -> renderScale(a, g, again))
-                .value(dflt(Prefs.ownRenderScale(a, id), Prefs.RENDER_SCALE_SHORT[Prefs.renderScale(a, id)])).chevron(a));
+        if (!simple && Profile.hasRenderScale(g.packDir != null ? new File(g.packDir) : null))
+            picture.add(new Ui.Setting(a, "🔎", "Render scale (Handheld/Docked)", v -> renderScale(a, g, again))
+                    .value(dflt(Prefs.ownRenderScale(a, id), Prefs.RENDER_SCALE_SHORT[Prefs.renderScale(a, id)])).chevron(a));
+        picture.add(new Ui.Setting(a, "🖥️", Tx.s(R.string.settings_docked_mode), v -> ownChoice(a, g, Tx.s(R.string.settings_docked_mode), new String[] {Tx.s(R.string.game_on), Tx.s(R.string.game_off)},
+                Prefs.ownDockedMode(a, id) ? (Prefs.dockedMode(a, id) ? 0 : 1) : -1,
+                Prefs.dockedMode(a) ? Tx.s(R.string.game_on) : Tx.s(R.string.game_off), w -> Prefs.dockedMode(a, id, w < 0 ? null : w == 0), again))
+                .value(ownLabel(Prefs.ownDockedMode(a, id), Prefs.dockedMode(a, id) ? Tx.s(R.string.game_on) : Tx.s(R.string.game_off))).chevron(a));
         if (simple) {   // the Upscaler stays as stored (GameActivity reads the preference); only testers change it for a game with Resolution presets
         } else if (Prefs.dlssGame(id)) {   // a game on the DLSS stand-in (game.tsv dlss_standin): its Upscaler is the stand-in (GSR2's sliders under GSR 2, the sharpness under FSR 1)
             int dm = GameUpscaler.dlssMode(a, id);
@@ -437,6 +441,8 @@ final class GameSettings {
             speed.add(new Ui.Setting(a, "🚀", Tx.s(R.string.game_ue_perf), v -> uePerf(a, g, again)).value(uePerfLabel(Prefs.uePerf(a, id))).chevron(a));
         if ("040094B02455C000".equalsIgnoreCase(id))
             speed.add(new Ui.Setting(a, "🚀", Tx.s(R.string.game_mouse_perf), v -> mousePerf(a, g, again)).value(mousePerfLabel(Prefs.mousePerf(a, id))).chevron(a));
+        if ("0400E5502720C000".equalsIgnoreCase(id))
+            speed.add(new Ui.Setting(a, "🚀", Tx.s(R.string.game_mouse_perf), v -> truxtonPerf(a, g, again)).value(mousePerfLabel(Prefs.truxtonPerf(a, id))).chevron(a));
         speed.add(track(recRows, Recommend.DRIVER, new Ui.Setting(a, "🎮", Tx.s(R.string.common_gpu_driver), v -> driver(a, g, again)).value(driverShort(a, id)).chevron(a)));
 
         // ---- Game options: the profile's own switches ----
@@ -655,15 +661,6 @@ final class GameSettings {
         ImageView shade = new ImageView(a);
         shade.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x55000000, 0xDD000000}));
         hero.addView(shade, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        int artSide = Ui.dp(a, compact ? 56 : 96);
-        ImageView art = new ImageView(a);
-        art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        art.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), Ui.dp(a, 14)); }
-        });
-        art.setClipToOutline(true);
-        art.setVisibility(View.GONE);
-        hero.addView(art, new android.widget.FrameLayout.LayoutParams(artSide, artSide, Gravity.CENTER));
         android.widget.FrameLayout.LayoutParams backLp = new android.widget.FrameLayout.LayoutParams(Ui.dp(a, 44), Ui.dp(a, 44), Gravity.TOP | Gravity.START);
         backLp.setMargins(Ui.dp(a, 10), Ui.dp(a, 10), 0, 0);
         hero.addView(Ui.back(a, v -> close.run()), backLp);
@@ -706,7 +703,6 @@ final class GameSettings {
                 hasLandscape[0] = true;
                 banner.setImageBitmap(bmp);
                 banner.setAlpha(1.0f);
-                art.setVisibility(View.GONE);
             });
         }
         GameMeta.loadControl(new File(g.gameDir), Edition.control(a, g), m -> {
@@ -716,8 +712,6 @@ final class GameSettings {
                 if (!ownCover && !hasLandscape[0]) {
                     banner.setImageBitmap(m.icon);
                     banner.setAlpha(0.28f);
-                    art.setImageBitmap(m.icon);
-                    art.setVisibility(View.VISIBLE);
                 }
             }
             String l = m.line();
@@ -836,7 +830,7 @@ final class GameSettings {
     }
 
     private static void radio(MainActivity a, String title, String[] labels, int checked, java.util.function.IntConsumer picked) {
-        new AlertDialog.Builder(a).setTitle(title).setSingleChoiceItems(labels, checked, (x, w) -> { x.dismiss(); picked.accept(w); }).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+        new PadFocus.Builder(a).setTitle(title).setSingleChoiceItems(labels, checked, (x, w) -> { x.dismiss(); picked.accept(w); }).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
     }
 
     static String windowLabel(MainActivity a, String id) {
@@ -952,6 +946,30 @@ final class GameSettings {
         rg.check(cur + 1);
         rg.setOnCheckedChangeListener((x, w) -> {
             Prefs.mousePerf(a, g.titleId, w - 1);
+            d[0].dismiss();
+            done.run();
+        });
+        Ui.add(box, rg, 8);
+        d[0] = Ui.sheet(a, Tx.s(R.string.game_title_for, Tx.s(R.string.game_mouse_perf), g.name), box).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+    }
+
+    private static void truxtonPerf(MainActivity a, Game g, Runnable done) {
+        String[] labels = {Tx.s(R.string.game_mouse_perf_off), Tx.s(R.string.game_mouse_perf_balanced), Tx.s(R.string.game_mouse_perf_performance)};
+        int cur = Prefs.truxtonPerf(a, g.titleId);
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        AlertDialog[] d = new AlertDialog[1];
+        box.addView(Ui.small(a, Tx.s(R.string.game_truxton_perf_explain)));
+        android.widget.RadioGroup rg = new android.widget.RadioGroup(a);
+        for (int k = 0; k < labels.length; k++) {
+            android.widget.RadioButton rb = new android.widget.RadioButton(a);
+            rb.setText(labels[k]);
+            rb.setId(k + 1);
+            rg.addView(rb);
+        }
+        rg.check(cur + 1);
+        rg.setOnCheckedChangeListener((x, w) -> {
+            Prefs.truxtonPerf(a, g.titleId, w - 1);
             d[0].dismiss();
             done.run();
         });

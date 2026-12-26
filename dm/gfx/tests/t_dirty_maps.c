@@ -57,7 +57,7 @@ static result play(int budget) {   // 0 unbounded, 1 budget, 2 late
             long shed = vkmb_shed(maps(), MODEL_MAX, VKMB_BUDGET_PCT, VKMB_TARGET_PCT);
             int pieces = (int)(g_ncut + 1), idx; long covered = 0;
             if (shed > 0 && vkmb_pick(&pieces, NULL, 1, shed, &idx, 1, &covered)) {   // compaction: the tracker held (its pages released and stamped), the map made again in one piece
-                nvn_dirty_hold(g_pool, POOL); memset(g_cut, 0, g_np); g_ncut = 0; nvn_dirty_unhold(); r.compactions++;
+                int htok = nvn_dirty_hold(g_pool, POOL); memset(g_cut, 0, g_np); g_ncut = 0; nvn_dirty_unhold(htok); r.compactions++;
             }
         }
         if (maps() > r.peak) r.peak = maps();

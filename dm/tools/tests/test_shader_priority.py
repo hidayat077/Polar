@@ -101,13 +101,13 @@ class Order(unittest.TestCase):
 
 
 class RealProfile(unittest.TestCase):
-    @unittest.skipUnless((P.GAMES / '0400A3A01EE4C000/shader_map.tsv').exists(), 'no Pokopia profile')
+    @unittest.skipUnless((P.GAMES / '04003F40232DE000/shader_map.tsv').exists(), 'no Hyrule Warriors: Age of Imprisonment profile')
     def test_real_profile_is_stable(self):
-        a = P.rank('0400A3A01EE4C000', sibling=False)
-        b = P.rank('0400A3A01EE4C000', sibling=False)
+        a = P.rank('04003F40232DE000', sibling=False)
+        b = P.rank('04003F40232DE000', sibling=False)
         self.assertEqual(a[:2000], b[:2000])
-        seen = P.read_seen(P.GAMES / '0400A3A01EE4C000/shader_seen.tsv')
-        self.assertGreater(P.coverage(a, seen)[5000][1], 0.4)
+        seen = P.read_seen(P.GAMES / '04003F40232DE000/shader_seen.tsv')
+        self.assertGreater(P.coverage(a, seen)[5000][1], 0.05)   # 8.1 % measured: a selected set of 15,452 over a 101,863-key map
 
 
 if __name__ == '__main__':

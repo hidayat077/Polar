@@ -140,12 +140,31 @@ class BuildWorker(QtCore.QThread):
         mode: str = p['mode']
         threads: int = p['threads']
         try:
+            if mode in ('ondevice_audit', 'ondevice_smoke'):
+                sim_mode = 'audit' if mode == 'ondevice_audit' else 'smoke'
+                shaders_dir = ctx.work_dir / 'android-shaders'
+                if not shaders_dir.is_dir():
+                    raise RuntimeError(f'android-shaders folder not found: {shaders_dir}')
+                sim_script = REPO / 'scripts' / 'test_ondevice_shaders.py'
+                cmd = [sys.executable, str(sim_script), '--mode', sim_mode, '--game', ctx.title_id, str(shaders_dir)]
+                env = os.environ.copy()
+                label = 'Audit On-Device' if sim_mode == 'audit' else 'Smoke (AOT)'
+                self.stage_changed.emit(f'Running {label}...')
+                rc = self._run_subprocess(cmd, env, label)
+                if self._stop:
+                    self.finished_ok.emit(False, f'{label} cancelled.')
+                elif rc != 0:
+                    self.finished_ok.emit(False, f'{label} failed (exit code {rc}). Check the log above.')
+                else:
+                    self.finished_ok.emit(True, f'{label} passed!')
+                return
+
             if mode == 'full':
                 self.stage_changed.emit('Running full build (Normal Mode)...')
                 if p['use_pack_android'] and ctx.game_source:
                     ooz_path = self._resolve_ooz(ctx)
                     lz5_path = self._resolve_lz5(ctx)
-                    cmd, env = sfr.build_pack_command(ctx, threads, keep_code=p['keep_code'], ooz_path=ooz_path, lz5_path=lz5_path)
+                    cmd, env = sfr.build_pack_command(ctx, threads, keep_code=p['keep_code'], ooz_path=ooz_path, lz5_path=lz5_path, require_all=p['require_all'])
                     rc = self._run_subprocess(cmd, env, 'Pack & Build')
                 else:
                     if not ctx.pkg_exists:
@@ -170,7 +189,7 @@ class BuildWorker(QtCore.QThread):
                 self.stage_changed.emit('pkg/ missing: splitting dump & rewriting code first...')
                 ooz_path = self._resolve_ooz(ctx)
                 lz5_path = self._resolve_lz5(ctx)
-                cmd_sp, env_sp = sfr.build_pack_command(ctx, threads, ooz_path=ooz_path, lz5_path=lz5_path)
+                cmd_sp, env_sp = sfr.build_pack_command(ctx, threads, ooz_path=ooz_path, lz5_path=lz5_path, require_all=p['require_all'])
                 cmd_sp.append('--no-shaders')
                 rc = self._run_subprocess(cmd_sp, env_sp, 'Split & Code')
                 if rc != 0:
@@ -222,7 +241,7 @@ class BuildWorker(QtCore.QThread):
             if p['sync_pack']:
                 self.stage_changed.emit('Copying to android-pack and updating pack.tsv...')
                 if ctx.game_source and (ctx.pack_dir / 'main.android.key').is_file():
-                    pk_cmd, pk_env = sfr.build_pack_command(ctx, threads, keep_code=True)
+                    pk_cmd, pk_env = sfr.build_pack_command(ctx, threads, keep_code=True, require_all=p['require_all'])
                     pk_rc = self._run_subprocess(pk_cmd, pk_env, 'Update Pack')
                     if pk_rc != 0:
                         self.finished_ok.emit(False, f'Pack update failed (exit code {pk_rc}).')
@@ -488,10 +507,18 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
         self.btn_open = QtWidgets.QPushButton('Open Pack')
         self.btn_open.setEnabled(False)
         self.btn_open.clicked.connect(self.open_pack)
+        self.btn_audit = QtWidgets.QPushButton('Audit On-Device')
+        self.btn_audit.setToolTip('Fast (<1s) check of android-shaders/ against DMSH_VK_REQUIRE_ALL=1, vk_delta.tsv, pkg/*.bin headers, and shader_map.tsv parity.')
+        self.btn_audit.clicked.connect(lambda: self.start_ondevice_check('ondevice_audit'))
+        self.btn_smoke = QtWidgets.QPushButton('Smoke (AOT)')
+        self.btn_smoke.setToolTip('Run a smart-sampled shader subset through cached host NativeAOT libdmsh_xlate.so + libSPIRV-Tools-shared.so + sub-interpreters.')
+        self.btn_smoke.clicked.connect(lambda: self.start_ondevice_check('ondevice_smoke'))
         self.btn_help = QtWidgets.QPushButton('? Guide')
         self.btn_help.clicked.connect(lambda: self.tabs.setCurrentIndex(1))
         ctrl_row.addWidget(self.btn_start)
         ctrl_row.addWidget(self.btn_stop)
+        ctrl_row.addWidget(self.btn_audit)
+        ctrl_row.addWidget(self.btn_smoke)
         ctrl_row.addWidget(self.btn_open)
         ctrl_row.addWidget(self.btn_help)
         bot_lay.addWidget(ctrl_card)
@@ -934,6 +961,35 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
         self.log_box.clear()
         self.pbar.setValue(0)
         self.btn_start.setEnabled(False)
+        self.btn_audit.setEnabled(False)
+        self.btn_smoke.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+
+        self.worker = BuildWorker(params)
+        self.worker.log_line.connect(self.append_log)
+        self.worker.stage_changed.connect(self.stage_lbl.setText)
+        self.worker.progress_changed.connect(self._on_progress)
+        self.worker.finished_ok.connect(self._on_finished)
+        self.worker.start()
+
+    def start_ondevice_check(self, mode: str):
+        if not self.ctx:
+            QtWidgets.QMessageBox.warning(self, 'Info', 'Please select a game or work folder first.')
+            return
+        if self.ctx.profile_error:
+            QtWidgets.QMessageBox.critical(self, 'Error', self.ctx.profile_error)
+            return
+        params: dict = {
+            'ctx': self.ctx,
+            'mode': mode,
+            'threads': self.spin_j.value(),
+        }
+        self.log_box.clear()
+        self.pbar.setRange(0, 0)
+        self.pbar.setFormat('Running check...')
+        self.btn_start.setEnabled(False)
+        self.btn_audit.setEnabled(False)
+        self.btn_smoke.setEnabled(False)
         self.btn_stop.setEnabled(True)
 
         self.worker = BuildWorker(params)
@@ -949,7 +1005,12 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
         self.pbar.setFormat(note)
 
     def _on_finished(self, ok: bool, msg: str):
+        self.pbar.setRange(0, 100)
+        self.pbar.setValue(100 if ok else 0)
+        self.pbar.setFormat(msg)
         self.btn_start.setEnabled(True)
+        self.btn_audit.setEnabled(True)
+        self.btn_smoke.setEnabled(True)
         self.btn_stop.setEnabled(False)
         self.stage_lbl.setText(msg)
         if self.ctx:
@@ -1032,7 +1093,9 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
         <ul>
           <li><b>Threads (J)</b>: Number of parallel translator jobs. Use <code>2–4</code> on 2–4 core CPUs, or <code>8–12</code> on high-core-count CPUs.</li>
           <li><b>Copy to android-pack &amp; update pack.tsv</b>: Keep checked so the built <code>dmsh_vk.lib</code> and <code>inputs.tsv</code> are copied to <code>android-pack/shaders/v-.../</code> and <code>pack.tsv</code> points to the new library.</li>
-          <li><b>DMSH_VK_REQUIRE_ALL=1</b>: Keep checked so the build stops if any shader fails translation or <code>spirv-val</code> validation.</li>
+          <li><b>DMSH_VK_REQUIRE_ALL=1</b>: Keep checked so the build stops if any shader fails translation or <code>spirv-val</code> validation (forwarded to <code>pack_android.py</code> too; optional shaders from <code>shader_optional.tsv</code> are still handled automatically).</li>
+          <li><b>Audit On-Device</b>: Runs <code>scripts/test_ondevice_shaders.py --mode audit</code> (<code>&lt;1s</code>) on <code>android-shaders/</code> to verify <code>DMSH_VK_REQUIRE_ALL=1</code> vs <code>vk_delta.tsv</code>, <code>pkg/*.bin</code> headers, and <code>shader_map.tsv</code> parity.</li>
+          <li><b>Smoke (AOT)</b>: Runs <code>scripts/test_ondevice_shaders.py --mode smoke</code> using the cached host NativeAOT <code>libdmsh_xlate.so</code>, <code>libSPIRV-Tools-shared.so</code>, and Python sub-interpreters on a smart-sampled shader subset.</li>
           <li><b>Start Build</b> / <b>Stop</b> / <b>Open Pack</b>: Start the job, cancel a running build cleanly, or open the output <code>android-pack/</code> folder.</li>
         </ul>
         """

@@ -22,7 +22,7 @@
 // with an 8 GB reservation, builds from developer accounts that cannot sign that entitlement (free accounts) would exit at this step.
 #define RESERVE DM_GAME_MEM_RESERVE   // SMBW: the heap needs only 1.47 GB, so the block stays at 5 GB (the total proven on a real device; a single 6 GB block can be reserved, but Metal etc. still need address space)
 static uint8_t *g_as;              // ASLR region base = the whole block
-static size_t g_reserve;           // its size: RESERVE, or more with a DM_ALIAS_SIZE alias region (or the Android default floor, mem_init_once)
+static size_t g_reserve;           // its size: RESERVE, or more with a DM_ALIAS_SIZE alias region (or the Android default floor / extra heap for an expanded pool, mem_init_once)
 static uint8_t *g_heap; static _Atomic size_t g_heap_cur; static size_t g_heap_cap;
 // The address range lies entirely within the currently opened (readable and writable) part of the guest heap: such reads need no kernel trap to check, memcpy directly (used where guest memory is read every tick, such as diag.c tk_rd)
 int dm_guest_heap_readable(uint64_t a, size_t n) { uint64_t b = (uint64_t)(uintptr_t)g_heap; size_t cur = g_heap_cur; return g_heap && a >= b && n <= cur && a - b <= cur - n; }
@@ -56,7 +56,8 @@ static void *alias_windows_thread(void *arg);
 static void *regions_thread(void *arg);
 uint64_t app_pool(void);   // defined below; called in mem_init_once before g_as (see there for init-order safety)
 // Dynamic alias sizing (mem_init_once): when app_pool() exceeds the profile's static DM_GAME_APP_POOL, the alias region is grown so the extra
-// pool does not starve address-region allocation. Only ever grows `alias`; never shrinks below DM_GAME_MEM_ALIAS.
+// pool does not starve address-region allocation, and the heap region is grown by the pool delta (mem_init_once) so a SetHeapSize of
+// pool - used fits it. Only ever grows `alias`; never shrinks below DM_GAME_MEM_ALIAS.
 #define ALIAS_EXPAND_MIN UINT64_C(0x200000000)   // 8 GiB: floor for an auto-expanded alias region
 #define ALIAS_EXPAND_MAX UINT64_C(0x400000000)   // 16 GiB: safe upper bound
 #define ALIAS_ALIGN UINT64_C(0x200000)           // 2 MiB: matches GUEST_ALIGN (plat_android.c); a multiple of 4 KiB and 16 KiB host pages
@@ -78,14 +79,17 @@ static size_t alias_auto_expand(uint64_t base_alias, uint64_t pool) {
     return (size_t)target;
 }
 // The alias region Android reserves when DM_ALIAS_SIZE is not set: at least the profile's, raised to the Switch's 64 GiB where the 39-bit guard below leaves
-// room for the whole block beside it (the rest of the profile's block: front pad, stacks, heap cap). Clamped to that room and never below the profile's alias;
-// the reserve itself may still fail on a narrow-VA kernel, and mem_init_once then falls back to the pre-floor alias. Only VA is reserved here (bitmap cost at
-// 64 GiB: a few MiB, mem_init_once below); commits stay bounded by app_pool. Defined on every platform so the sizing is unit-tested (t_svc_memory.c alias probe);
-// applied only under __ANDROID__ (an iPhone has no room for a 64 GiB block beside Metal, a Mac host keeps the profile's alias for its measuring runs).
-static __attribute__((unused)) size_t alias_android_floor(void) {   // unused off Android (the caller below is __ANDROID__-only; t_svc_memory.c's probe calls it there)
+// room for the whole block beside it (the rest of the profile's block: front pad, stacks, heap cap including any extra heap for an expanded pool). Clamped to that
+// room and never below the profile's alias; the reserve itself may still fail on a narrow-VA kernel, and mem_init_once then falls back to the
+// pre-floor alias. Only VA is reserved here (bitmap cost at 64 GiB: a few MiB, mem_init_once below); commits stay bounded by app_pool.
+// Defined on every platform so the sizing is unit-tested (t_svc_memory.c alias probe); applied only under __ANDROID__ (an iPhone has no room for a
+// 64 GiB block beside Metal, a Mac host keeps the profile's alias for its measuring runs).
+static __attribute__((unused)) size_t alias_android_floor(size_t extra_heap) {   // unused off Android (the caller below is __ANDROID__-only; t_svc_memory.c's probe calls it there)
     uint64_t rest = (uint64_t)RESERVE, maxb = ANDROID_GUEST_VA_END - ANDROID_GUEST_VA_MARGIN - 1, want = ALIAS_FLOOR_ANDROID;   // one byte under the guard: mem_init_once dies at >= END - MARGIN, so rest + want must stay strictly below it (the align-down below only shrinks want)
     if (DM_GAME_MEM_ALIAS > RESERVE) return (size_t)DM_GAME_MEM_ALIAS;
     rest -= (uint64_t)DM_GAME_MEM_ALIAS;
+    if ((uint64_t)extra_heap > UINT64_MAX - rest) rest = UINT64_MAX;   // the expanded heap is part of rest beside the alias; saturate instead of overflowing
+    else rest += (uint64_t)extra_heap;
     if (rest >= maxb) return (size_t)DM_GAME_MEM_ALIAS;
     if (want > maxb - rest) want = maxb - rest;
     want &= ~(ALIAS_ALIGN - 1);
@@ -110,7 +114,25 @@ static void mem_init_once(void) {
         DM_GAME_MEM_STACK > RESERVE - 0x10000000 - DM_GAME_MEM_ALIAS ||
         ((RESERVE | DM_GAME_MEM_ALIAS | DM_GAME_MEM_STACK) & (pg - 1)))
         die("guest address-space profile has invalid native boundaries");
-    // DM_ALIAS_SIZE=<bytes>: an alias region of that size instead of the profile's, the heap and stacks as they are; the block grows with it. A Switch-sized one (64 GB) holds what
+    // Effective pool and the heap expansion it needs, computed before any alias choice so DM_ALIAS_SIZE and DM_APP_POOL_MB combine: a pool
+    // above the profile's (Android host-RAM scaling or DM_APP_POOL_MB) grows the heap region by the pool delta rounded up to ALIAS_ALIGN,
+    // and the guest block below grows with it; at or below the profile pool extra_heap stays 0 and the heap cap is the profile remainder.
+    // A title that calls SetHeapSize(pool - used) then fits the heap region instead of failing 0xD001 against a frozen cap.
+    // app_pool() is safe to call here, before g_as is reserved: it reads only the profile constant, the environment, and a cached atomic
+    // host-RAM total; it does not touch g_as / g_alias / g_stack / g_heap, takes no lock, and does not call mem_init() (no recursion into
+    // this pthread_once). Its result is cached, so SetHeapSize / MapPhysicalMemory / GetInfo later see the same pool this layout was sized from.
+    uint64_t pool = app_pool();
+    size_t base_heap = (size_t)(RESERVE - DM_GAME_MEM_ALIAS - DM_GAME_MEM_STACK - 0x10000000);
+    size_t extra_heap = 0;
+    if (pool > (uint64_t)DM_GAME_APP_POOL) {
+        uint64_t delta = pool - (uint64_t)DM_GAME_APP_POOL;
+        if (delta > UINT64_MAX - (ALIAS_ALIGN - 1)) die("app pool %#llx too large to expand the heap region", (unsigned long long)pool);
+        uint64_t rounded = (delta + (ALIAS_ALIGN - 1)) & ~(ALIAS_ALIGN - 1);   // 2 MiB: a multiple of 4 KiB and 16 KiB host pages
+        if (rounded > (uint64_t)SIZE_MAX - base_heap) die("app pool %#llx too large to expand the heap region", (unsigned long long)pool);
+        extra_heap = (size_t)rounded;
+        LOG("[mem] heap region expanded %.2f GB -> %.2f GB (app pool %.2f GB)", base_heap / 1073741824.0, (base_heap + extra_heap) / 1073741824.0, pool / 1073741824.0);
+    }
+    // DM_ALIAS_SIZE=<bytes>: an alias region of that size instead of the profile's, the stacks and (without a larger pool) the heap as they are; the block grows with it. A Switch-sized one (64 GB) holds what
     // a game reserves unchanged, for measuring its address regions on the Mac (the NSP script's heap check); an iPhone has no room for more than the profile's. On Android the
     // 64 GiB size is the default floor when the switch is not set (below), so the switch only overrides it there
     size_t alias = (size_t)DM_GAME_MEM_ALIAS; const char *as = getenv("DM_ALIAS_SIZE");
@@ -121,24 +143,23 @@ static void mem_init_once(void) {
     } else {
         // Dynamic app-pool scaling (app_pool above: Android host-RAM scaling / DM_APP_POOL_MB): a pool larger than the profile's static app_pool
         // needs proportionally more alias virtual-address space, or SDK address regions overflow it (StandardAllocator / Unreal region reservations fail, nninitStartup aborts).
-        // app_pool() is safe to call here, before g_as is reserved: it reads only the profile constant, the environment, and a cached atomic host-RAM total;
-        // it does not touch g_as / g_alias / g_stack / g_heap, takes no lock, and does not call mem_init() (no recursion into this pthread_once). Its result is cached,
-        // so SetHeapSize / MapPhysicalMemory / GetInfo later see the same pool this alias was sized from.
-        size_t pool = app_pool();
-        if (pool > DM_GAME_APP_POOL) alias = alias_auto_expand((uint64_t)alias, (uint64_t)pool);
+        if (pool > (uint64_t)DM_GAME_APP_POOL) alias = alias_auto_expand((uint64_t)alias, pool);
         alias_fallback = alias;
 #if defined(__ANDROID__)
         // Android default when DM_ALIAS_SIZE is not set: the Switch's 64 GiB alias region as a floor, so a title that reserves tens of GB of address space
         // unchanged through nn::os::AllocateAddressRegion (which the host does not shrink, its layout may be fixed) fits without the user setting the switch.
         // An explicit DM_ALIAS_SIZE wins over the floor in either direction (the branch above); commits stay bounded by app_pool, whichever alias is reserved.
-        { size_t floor_alias = alias_android_floor();
+        // extra_heap counts in the floor's rest, so the floor shrinks by it and the block stays under the 39-bit guard below.
+        { size_t floor_alias = alias_android_floor(extra_heap);
           if (floor_alias > alias) { LOG("[mem] alias region expanded %.2f GB -> %.2f GB (Android default floor)", alias / 1073741824.0, floor_alias / 1073741824.0); alias = floor_alias; } }
 #endif
     }
-    // reserve grows by exactly the extra alias; the heap below is unaffected (g_heap_cap stays invariant), explicit overflow check
-    if (alias > SIZE_MAX - (size_t)(RESERVE - DM_GAME_MEM_ALIAS)) die("guest address-space block overflow (%#zx alias)", alias);
-    for (;;) {   // a floor block the kernel cannot reserve (a narrow-VA kernel, fragmented space) falls back to the pre-floor alias instead of dying
-        g_reserve = (size_t)(RESERVE - DM_GAME_MEM_ALIAS) + alias;
+    // reserve grows by exactly the extra alias plus any extra heap, explicit overflow checks before adding
+    size_t base_rest = (size_t)(RESERVE - DM_GAME_MEM_ALIAS);
+    if (extra_heap > SIZE_MAX - base_rest) die("guest address-space block overflow (%#zx extra heap)", extra_heap);
+    if (alias > SIZE_MAX - base_rest - extra_heap) die("guest address-space block overflow (%#zx alias)", alias);
+    for (;;) {   // a floor block the kernel cannot reserve (a narrow-VA kernel, fragmented space) falls back to the pre-floor alias instead of dying (extra_heap stays: the heap expansion is the pool's, not the floor's)
+        g_reserve = base_rest + extra_heap + alias;
 #if defined(__ANDROID__)
         // Android reserves the block at a fixed address inside the 39-bit user space (plat_android.c GUEST_VA_END = 1 << 39, 256 GiB start);
         // keep the whole block comfortably below that so placed Vulkan memory and the guest heap still fit
@@ -160,12 +181,15 @@ static void mem_init_once(void) {
     g_alias = g_as + 0x10000000; g_alias_cap = alias;
     g_stack = g_alias + g_alias_cap; g_stack_cap = DM_GAME_MEM_STACK;
     g_heap  = g_stack + g_stack_cap;
-    // g_heap_cap is invariant under the alias size: g_reserve grew by exactly `alias - DM_GAME_MEM_ALIAS` and g_heap moved up the same; verify no underflow
+    // g_heap_cap is base_heap + extra_heap: alias growth alone leaves it invariant (g_reserve grew by exactly `alias - DM_GAME_MEM_ALIAS`
+    // and g_heap moved up the same), and extra_heap was added to g_reserve without moving g_heap, so it lands in the heap cap; verify no underflow
     if ((size_t)(g_heap - g_as) > g_reserve) die("guest heap partition underflow (%#zx > %#zx)", (size_t)(g_heap - g_as), g_reserve);
     g_heap_cap  = g_reserve - (size_t)(g_heap - g_as);
     if (!(g_alias_bits = calloc((g_alias_cap >> 18) + 1, sizeof *g_alias_bits))) die("alias region page bitmap calloc");
     if (!(g_alias_exposed = calloc(g_alias_cap / pg / 64 + 1, sizeof *g_alias_exposed))) die("alias exposure bitmap calloc");
     LOG("guest AS %p +%#llx  heap %p alias %p stack %p", g_as, (unsigned long long)g_reserve, g_heap, g_alias, g_stack);
+    if (DM_GAME_MEM_39BIT && (uint64_t)(uintptr_t)(g_as + g_reserve) > (UINT64_C(1) << 39))
+        LOG("[RED] [mem] mem_39bit: guest block %p+%#llx crosses 2^39; pointers tagged above bit 38 may be truncated", g_as, (unsigned long long)g_reserve);
     dm_gfx_guest_region(g_heap, g_heap_cap, "heap"); dm_gfx_guest_region(g_alias, g_alias_cap, "alias");
     const char *aw = getenv("DM_ALIAS_WINDOWS");
     if (aw && atoi(aw) > 0) { pthread_t th; if (!pthread_create(&th, NULL, alias_windows_thread, (void *)(uintptr_t)atoi(aw))) pthread_detach(th); }
@@ -190,21 +214,26 @@ static void mem_init(void) {
 //   * Android host-RAM scaling (DM_APP_POOL_MB unset): a pool too small for an 8 GB device is raised, because the game's
 //     Unity/SDK sizing reads this total and then writes to what it expects mapped; a SIGSEGV results when a map is refused
 //     past a too-small cap. Raise the profile's pool toward a host-RAM share, never above a safe share of RAM so Android's
-//     lmkd, the GPU driver, the host process and the system keep headroom. The cap is never lowered below the profile's
-//     value here (lowering on low-RAM devices stays the separate reported-total `low_ram_app_pool_mb`, and mem_map_limit
-//     keeps physical use at or under the cap regardless). Nothing changes on a non-Android host or when total RAM is unknown.
+//     lmkd, the GPU driver, the host process and the system keep headroom, and never above the Switch 1 hardware pool
+//     (APP_POOL_SCALE_MAX below) for the raised value. The cap is never lowered below the profile's value here (lowering
+//     on low-RAM devices stays the separate reported-total `low_ram_app_pool_mb`, and mem_map_limit keeps physical use at
+//     or under the cap regardless). Nothing changes on a non-Android host or when total RAM is unknown.
 //   * Result is 2 MB-aligned (Horizon granularity), at least 2 MB. `mem_reserve` (address space) and `mem_map_limit` bound it further.
 // Read once (the environment and /proc/meminfo do not change); cached.
 #define APP_POOL_MIN UINT64_C(0x200000)   // 2 MB
+#define APP_POOL_SCALE_MAX UINT64_C(0xCD400000)   // Switch 1's 0xCD500000 hardware pool aligned down to APP_POOL_MIN (3284 MiB): host-RAM scaling never raises a pool past Switch 1 hardware; a larger profile pool (Switch 2) or DM_APP_POOL_MB is untouched
 // explicit cap override, in bytes; 0 = not set
 static uint64_t env_app_pool_mb(void) { const char *e = getenv("DM_APP_POOL_MB"); long long mb = (e && *e) ? atoll(e) : 0; return mb > 0 ? (uint64_t)mb << 20 : 0; }
 
 // Android host-RAM scaling of the pool (app_pool): raise a too-small profile pool toward a safe share of RAM --
-// target = MemTotal*3/8, never above the ceiling MemTotal - max(MemTotal/4, 1 GiB) -- but never lower the
-// profile's pool: the reported total is the hardware's (a Switch 2 profile's 9 GB pool on a 7.3 GB phone
-// still reports 9 GB, and nninitStartup sizes its heap from that total; lowering it here shrank Mewgenics'
-// heap to the clamped pool minus used minus 2 GB and its allocator ran out). Lowering stays with
-// DM_APP_POOL_MB and the separate reported-total low_ram_app_pool_mb. 0 total (unknown RAM) leaves eff as is.
+// target = MemTotal*3/8, never above the ceiling MemTotal - max(MemTotal/4, 1 GiB) and never above
+// APP_POOL_SCALE_MAX (the Switch 1 hardware pool: scaling was only to lift overly small provisional pools toward a
+// Switch 1-sized pool, and on a 12-24 GB phone MemTotal*3/8 would otherwise inflate a standard Switch 1 profile to
+// 4.5-9 GiB, past its heap region) -- but never lower the profile's pool: the reported total is the hardware's (a
+// Switch 2 profile's 9 GB pool on a 7.3 GB phone still reports 9 GB, and nninitStartup sizes its heap from that
+// total; lowering it here shrank Mewgenics' heap to the clamped pool minus used minus 2 GB and its allocator ran
+// out). Lowering stays with DM_APP_POOL_MB and the separate reported-total low_ram_app_pool_mb. 0 total (unknown
+// RAM) leaves eff as is.
 static __attribute__((unused)) uint64_t app_pool_scaled(uint64_t eff, uint64_t total) {
     if (!total) return eff;
     uint64_t reserve = total / 4; if (reserve < (UINT64_C(1) << 30)) reserve = UINT64_C(1) << 30;
@@ -212,6 +241,7 @@ static __attribute__((unused)) uint64_t app_pool_scaled(uint64_t eff, uint64_t t
     uint64_t target = total * 3 / 8;       // ~3 GB on an 8 GB device, leaving ~5 GB; scales with RAM
     target -= target % APP_POOL_MIN;
     uint64_t scaled = target < ceiling ? target : ceiling;   // the ceiling bounds only the raised value
+    if (scaled > APP_POOL_SCALE_MAX) scaled = APP_POOL_SCALE_MAX;   // cap the raised value at Switch 1 hardware (eff above it stays: never lowered)
     return scaled > eff ? scaled : eff;
 }
 
@@ -718,9 +748,160 @@ static void ue_region(uint64_t *r, int param) {
     LOG("[mem] Unreal's engine region: %.2f GB asked, %.2f GB of address space, what the alias region has room for", r[param] / 1073741824.0, cap / 1073741824.0);
     r[param] = r[1] = cap;
 }
+// ---- Snowdrop's three-pool page allocator ----
+#ifndef DM_GAME_SNOWDROP_LARGE
+#define DM_GAME_SNOWDROP_LARGE (2048ull << 20)
+#define DM_GAME_SNOWDROP_512K  (512ull << 20)
+#define DM_GAME_SNOWDROP_64K   (1280ull << 20)
+#endif
+#define SNOWDROP_POOL_ORIG  UINT64_C(0x100000000)   // 4 GB per range
+#define SNOWDROP_TOTAL_ORIG UINT64_C(0x300000000)   // 12 GB combined
+static _Atomic uint64_t g_snowdrop_large_pages = SNOWDROP_POOL_ORIG >> 16;   // 65,536 pages (4 GB)
+static void snowdrop_pools(uint64_t *r, int param) {
+    unsigned xs = (unsigned)param & 31u, xb = ((unsigned)param >> 5) & 31u;
+    size_t field = (size_t)((unsigned)param >> 10) << 3;
+    if (xs < 19 || xs > 28 || xb < 19 || xb > 28) die("OBS_SNOWDROP_POOLS bad registers xs=%u xb=%u", xs, xb);
+    const char *keep = getenv("DM_KEEP_ALIAS_CUTS");
+    int force_compact = keep && *keep && strcmp(keep, "0") != 0;
+    uint64_t room = alias_room();
+    if (!force_compact && room >= SNOWDROP_TOTAL_ORIG) {
+        r[0] = r[xb] = SNOWDROP_TOTAL_ORIG;
+        atomic_store(&g_snowdrop_large_pages, SNOWDROP_POOL_ORIG >> 16);
+        LOG("[mem] Snowdrop three-pool allocator: keeping native 12.00 GB (4 + 4 + 4 GB; %.2f GB alias room)", room / 1073741824.0);
+        return;
+    }
+    uint64_t *sizes = (uint64_t *)(uintptr_t)(r[xs] + field);
+    if (sizes[0] != SNOWDROP_POOL_ORIG || sizes[1] != SNOWDROP_POOL_ORIG || sizes[2] != SNOWDROP_POOL_ORIG) {
+        LOG("[RED] [mem] Snowdrop three-pool allocator fields at +%#zx do not hold 4 GB (%#llx %#llx %#llx); keeping native 12.00 GB",
+            field, (unsigned long long)sizes[0], (unsigned long long)sizes[1], (unsigned long long)sizes[2]);
+        r[0] = r[xb] = SNOWDROP_TOTAL_ORIG;
+        atomic_store(&g_snowdrop_large_pages, SNOWDROP_POOL_ORIG >> 16);
+        return;
+    }
+    uint64_t large = DM_GAME_SNOWDROP_LARGE, p512 = DM_GAME_SNOWDROP_512K, p64 = DM_GAME_SNOWDROP_64K;
+    uint64_t total = large + p512 + p64;
+    sizes[0] = p64; sizes[1] = p512; sizes[2] = large;
+    r[0] = r[xb] = total;
+    atomic_store(&g_snowdrop_large_pages, large >> 16);
+    LOG("[mem] Snowdrop three-pool allocator: %.2f GB (large %llu MB, 512 KB %llu MB, 64 KB %llu MB; %.2f GB alias room%s)",
+        total / 1073741824.0, (unsigned long long)(large >> 20), (unsigned long long)(p512 >> 20), (unsigned long long)(p64 >> 20),
+        room / 1073741824.0, force_compact ? ", DM_KEEP_ALIAS_CUTS" : "");
+}
+static void snowdrop_pages(uint64_t *r, int param) {
+    (void)param;
+    r[5] = atomic_load(&g_snowdrop_large_pages);
+}
+// ---- Monolith's 60 GB allocator ----
+#define MONOLITH_REGION_ORIG UINT64_C(0xf00000000)   // 60 GB
+#define MONOLITH_FIRST_ARENA UINT64_C(0x100020000)   // 4 GB + 128 KB
+static _Atomic int g_monolith_calls;
+static _Atomic uint64_t g_monolith_reserved;
+static void monolith_region(uint64_t *r, int param) {
+    int total = param > 0 ? param : 1;
+    int idx = atomic_fetch_add(&g_monolith_calls, 1);
+    int remaining = total > idx ? total - idx : 1;
+    uint64_t room = alias_room();
+    if (idx > 0) {
+        pthread_mutex_lock(&g_rgn_lock);
+        int nrgn = g_nrgn;
+        pthread_mutex_unlock(&g_rgn_lock);
+        if (nrgn == 0) {
+            uint64_t prev = atomic_load(&g_monolith_reserved);
+            room = room > prev ? (room - prev) & ~0x1ffffffull : 0;
+        }
+    }
+    if (room >= MONOLITH_REGION_ORIG * (uint64_t)remaining) {
+        r[0] = MONOLITH_REGION_ORIG;
+        atomic_fetch_add(&g_monolith_reserved, MONOLITH_REGION_ORIG);
+        LOG("[mem] Monolith allocator region: keeping native 60.00 GB (container %d/%d, %.2f GB alias room)",
+            idx + 1, total, room / 1073741824.0);
+        return;
+    }
+    uint64_t cap = (room / (uint64_t)remaining) & ~0x1ffffffull;
+    if (cap > MONOLITH_REGION_ORIG) cap = MONOLITH_REGION_ORIG;
+    if (cap <= MONOLITH_FIRST_ARENA + (256ULL << 20))
+        LOG("[RED] [mem] Monolith allocator region: %.2f GB alias room (%d container%s -> %.2f GB each) leaves too little room beyond the 4.00 GB first arena (requires a larger DM_ALIAS_SIZE)",
+            room / 1073741824.0, total, total == 1 ? "" : "s", cap / 1073741824.0);
+    else if (DM_GAME_MEM_MAP_LIMIT && cap <= app_pool())
+        LOG("[RED] [mem] Monolith allocator region: %.2f GB does not exceed the %.2f GB application pool (the startup physical-memory probe needs more alias room)",
+            cap / 1073741824.0, app_pool() / 1073741824.0);
+    if (!cap) {
+        r[0] = MONOLITH_REGION_ORIG;
+        return;
+    }
+    r[0] = cap;
+    atomic_fetch_add(&g_monolith_reserved, cap);
+    LOG("[mem] Monolith allocator region: 60.00 GB asked -> %.2f GB of address space (container %d/%d, %.2f GB alias room)",
+        cap / 1073741824.0, idx + 1, total, room / 1073741824.0);
+}
+// ---- Switch 2 RE Engine virtual allocator (32 GB) and GPU pool budget cap (16 GB) ----
+#define RE_ENGINE_VA_ORIG      UINT64_C(0x800000000)   // 32 GB
+#define RE_ENGINE_GPU_ORIG     UINT64_C(0x400000000)   // 16 GB
+#define RE_ENGINE_VA_COMPACT   UINT64_C(0x50000000)    // 1.25 GB
+#define RE_ENGINE_GPU_COMPACT  UINT64_C(0xb0000000)    // 2.75 GB
+#define RE_ENGINE_COMPACT_ROOM UINT64_C(0x108000000)   // 4.125 GB
+static _Atomic uint64_t g_re_va_size;
+static _Atomic uint64_t g_re_gpu_cap;
+static void re_engine_region(uint64_t *r, int param) {
+    unsigned reg = (unsigned)param & 31u;
+    int is_gpu = ((unsigned)param >> 5) & 1;
+    if (reg > 28 || reg == 18) die("OBS_RE_ENGINE_REGION bad register x%u", reg);
+    uint64_t va = atomic_load_explicit(&g_re_va_size, memory_order_acquire);
+    uint64_t gpu = atomic_load_explicit(&g_re_gpu_cap, memory_order_acquire);
+    if (!va) {
+        const char *keep = getenv("DM_KEEP_ALIAS_CUTS");
+        int force_compact = keep && *keep && strcmp(keep, "0") != 0;
+        uint64_t room = alias_room();
+        uint64_t pool_bound = app_pool();
+        if (!pool_bound || pool_bound > RE_ENGINE_GPU_ORIG) pool_bound = RE_ENGINE_GPU_ORIG;
+        if (!force_compact && room >= RE_ENGINE_VA_ORIG + pool_bound) {
+            va = RE_ENGINE_VA_ORIG;
+            gpu = RE_ENGINE_GPU_ORIG;
+        } else if (force_compact || room <= RE_ENGINE_COMPACT_ROOM) {
+            va = RE_ENGINE_VA_COMPACT;
+            gpu = RE_ENGINE_GPU_COMPACT;
+        } else {
+            uint64_t gpu_share = ((room * 7) / 15) & ~UINT64_C(0x3fffff);
+            if (gpu_share < RE_ENGINE_GPU_COMPACT) gpu_share = RE_ENGINE_GPU_COMPACT;
+            if (gpu_share >= pool_bound) {
+                gpu = RE_ENGINE_GPU_ORIG;
+                gpu_share = pool_bound;
+            } else {
+                gpu = gpu_share;
+            }
+            va = room > gpu_share ? ((room - gpu_share) & ~UINT64_C(0x1ffffff)) : RE_ENGINE_VA_COMPACT;
+            if (va < RE_ENGINE_VA_COMPACT) va = RE_ENGINE_VA_COMPACT;
+            if (va > RE_ENGINE_VA_ORIG) va = RE_ENGINE_VA_ORIG;
+        }
+        uint64_t expect = 0;
+        pthread_mutex_lock(&g_rgn_lock);
+        if (!atomic_load_explicit(&g_re_va_size, memory_order_relaxed)) {
+            atomic_store_explicit(&g_re_gpu_cap, gpu, memory_order_relaxed);
+            atomic_store_explicit(&g_re_va_size, va, memory_order_release);
+            expect = 1;
+        } else {
+            va = atomic_load_explicit(&g_re_va_size, memory_order_acquire);
+            gpu = atomic_load_explicit(&g_re_gpu_cap, memory_order_relaxed);
+        }
+        pthread_mutex_unlock(&g_rgn_lock);
+        if (expect) {
+            if (va == RE_ENGINE_VA_ORIG && gpu == RE_ENGINE_GPU_ORIG)
+                LOG("[mem] RE Engine Switch 2 allocator: keeping native 32.00 GB VA and 16.00 GB GPU cap (%.2f GB alias room)",
+                    room / 1073741824.0);
+            else
+                LOG("[mem] RE Engine Switch 2 allocator: %.2f GB VA and %.2f GB GPU cap (%.2f GB alias room%s)",
+                    va / 1073741824.0, gpu / 1073741824.0, room / 1073741824.0,
+                    force_compact ? ", DM_KEEP_ALIAS_CUTS" : "");
+        }
+    }
+    r[reg] = is_gpu ? gpu : va;
+}
 __attribute__((constructor)) static void regions_attach(void) {
     gate_obs_set(OBS_REGION_ASK, region_ask); gate_obs_set(OBS_REGION_GOT, region_got); gate_obs_set(OBS_REGION_FREE, region_free);
     gate_obs_set(OBS_STDALLOC_INIT, stdalloc_init); gate_obs_set(OBS_UE_REGION, ue_region);
+    gate_obs_set(OBS_SNOWDROP_POOLS, snowdrop_pools); gate_obs_set(OBS_SNOWDROP_PAGES, snowdrop_pages);
+    gate_obs_set(OBS_MONOLITH_REGION, monolith_region);
+    gate_obs_set(OBS_RE_ENGINE_REGION, re_engine_region);
 }
 // Pages set in a bitmap's bits [lo, hi), a word at a time: a 62 GB region is 16 million pages, counted under g_map_lock, which every MapPhysicalMemory takes
 static uint64_t bits_set(_Atomic uint64_t *b, uint64_t lo, uint64_t hi) {
@@ -1015,7 +1196,7 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         if (regs[0] & 0x80000000ull) return 0;   // notification only, can continue
         _exit(42);
     }
-    case 0x1E: guest_clock_read_wait(); regs[0] = 0; regs[1] = guest_ticks(); return 0;   // GetSystemTick
+    case 0x1E: guest_clock_read_wait(); dm_clock_poll(orig_addr, regs); regs[0] = 0; regs[1] = guest_ticks(); return 0;   // GetSystemTick
     case 0x27: {  // OutputDebugString(str, len)
         if (g_flag.dbg) fprintf(stderr, "[guest] %.*s\n", (int)regs[1], (char *)regs[0]);
         regs[0] = 0; return 0;

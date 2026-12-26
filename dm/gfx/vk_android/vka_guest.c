@@ -1728,7 +1728,8 @@ static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImage
 }
 // Copy the guest's image i into real image j and submit it on q after the guest's waits (and the host's own acquire, own_acq); under present_mu.
 // src_rect is the VI crop in guest pixels (empty = the whole guest image). The real image is window-sized IDENTITY, the proxy upright:
-// the source rect is aspect-fit and centred in it (black bars), instead of the compositor stretching a guest-sized buffer to the window.
+// the source rect is scaled to the guest swapchain's display aspect ratio and aspect-fit centred in it (black bars), instead of the
+// compositor stretching a guest-sized buffer or fitting the cropped pixel ratio under anamorphic DRS.
 static VkResult copy_submit(GSwap *s, VkQueue q, uint32_t i, uint32_t j, const VkPresentInfoKHR *info, VkSemaphore own_acq, const guest_crop_rect *src_rect) {
     if (!s->pool) {
         // The copy goes on a queue whose family runs transfer commands: the present's if it does, else one the game took of a graphics family
@@ -1760,15 +1761,16 @@ static VkResult copy_submit(GSwap *s, VkQueue q, uint32_t i, uint32_t j, const V
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     px_vkBeginCommandBuffer(cb, &bi);
     barrier(cb, s->proxy[i], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    {   // aspect-fit the source rect into the window-sized real image, centred; black outside it
-        uint32_t sw = s->ci.imageExtent.width, sh = s->ci.imageExtent.height;
+    {   // Fit the guest swapchain's display shape into the window-sized real image, centred; black outside it.
+        // src_rect (VI SetLayerCrop) only selects the source sub-rectangle; on Horizon VI it is scaled to the layer's display aspect.
+        uint32_t gw = s->ci.imageExtent.width, gh = s->ci.imageExtent.height;
+        uint32_t sw = gw, sh = gh;
         int32_t sx = 0, sy = 0;
         if (src_rect && src_rect->right > src_rect->left && src_rect->bottom > src_rect->top) { sx = src_rect->left; sy = src_rect->top; sw = (uint32_t)(src_rect->right - sx); sh = (uint32_t)(src_rect->bottom - sy); }
-        uint32_t rw = s->rext.width ? s->rext.width : sw, rh = s->rext.height ? s->rext.height : sh;
-        uint32_t dw, dh;   // the fitted size: scale by min(rw/sw, rh/sh), integer-only
-        if ((uint64_t)rw * sh <= (uint64_t)rh * sw) { dw = rw; dh = (uint32_t)((uint64_t)sh * rw / sw); } else { dh = rh; dw = (uint32_t)((uint64_t)sw * rh / sh); }
-        if (!dw) dw = 1; if (!dh) dh = 1;
-        uint32_t dx = (rw - dw) / 2, dy = (rh - dh) / 2;
+        uint32_t aw = gw ? gw : sw, ah = gh ? gh : sh;
+        uint32_t rw = s->rext.width ? s->rext.width : aw, rh = s->rext.height ? s->rext.height : ah;
+        guest_fit_rect dst = guest_present_fit(aw, ah, rw, rh);
+        uint32_t dx = dst.x, dy = dst.y, dw = dst.w, dh = dst.h;
         if (dx != s->last_dx || dy != s->last_dy || dw != s->last_dw || dh != s->last_dh) {
             memset(s->cleared, 0, sizeof s->cleared); s->last_dx = dx; s->last_dy = dy; s->last_dw = dw; s->last_dh = dh;
         }

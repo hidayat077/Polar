@@ -11,6 +11,8 @@
 // Job file: "DMOJ", u32 count, then per record u32 compressed length, u32 raw length and the compressed bytes. Output: "DMOR", u32 count, then per record u32 decoded length
 // (0 = failed) and the decoded bytes.
 #include "hle.h"
+#include <pthread.h>
+#include <time.h>
 #include <unistd.h>
 
 // OodleLZ_Decompress is found in main by the name its profiler scope passes: the one function whose code takes the address of the NUL-terminated string "OodleLZ_Decompress" (adrp + add),
@@ -180,6 +182,233 @@ static int read_all(int fd, void *p, size_t n) {
 static void write_all(int fd, const void *p, size_t n) {
     for (const uint8_t *q = p; n; ) { ssize_t k = write(fd, q, n); if (k <= 0) die("DM_OODLE_SERVE: answer write failed"); q += k; n -= (size_t)k; }
 }
+static uint64_t read_u32_le(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
+void guest_thread_init(void);   // thread.c: sets K18, KTLS, KTLR (required before running any rewritten guest code on a new pthread)
+void guest_gate_stack(int own_stack);   // thread.c: sets KGATE and its SVC gate stack
+void crash_thread_init(void);   // crash.c: per-thread signal alternate stack
+
+typedef struct {
+    const uint8_t *in_data;
+    const uint64_t *in_off;
+    const uint32_t *cl;
+    const uint32_t *rl;
+    uint8_t **out_buf;
+    uint32_t *out_len;
+    uint32_t n;
+    uint32_t next;
+    uint32_t bad;
+    uint32_t wave_gen;
+    int done_cnt;
+    int active_nt;
+    int stop;
+    pthread_mutex_t mu;
+    pthread_cond_t cv_work;
+    pthread_cond_t cv_done;
+} oodle_batch_t;
+
+static void *oodle_batch_worker(void *arg) {
+    oodle_batch_t *b = (oodle_batch_t *)arg;
+    // Rewritten guest code reads/writes K18/KTLS/KTLR/KGATE via TLS_SLOT_APP (Android) or pthread keys (Apple).
+    // Without this init, a fresh pthread faults immediately on the first rewritten x18 access (e.g. OT0 main+0x4f9d588).
+    crash_thread_init();
+    guest_thread_init();
+    guest_gate_stack(0);
+    size_t scratch_n = 16u << 20;
+    uint8_t *scratch = malloc(scratch_n);
+    uint32_t seen = 0;
+    for (;;) {
+        pthread_mutex_lock(&b->mu);
+        while (!b->stop && b->wave_gen == seen)
+            pthread_cond_wait(&b->cv_work, &b->mu);
+        if (b->stop) { pthread_mutex_unlock(&b->mu); break; }
+        seen = b->wave_gen;
+        if (!scratch) {
+            b->bad++;
+            if (++b->done_cnt == b->active_nt) pthread_cond_signal(&b->cv_done);
+            pthread_mutex_unlock(&b->mu);
+            continue;
+        }
+        for (;;) {
+            uint32_t i = b->next;
+            if (i >= b->n) break;
+            b->next = i + 1;
+            const uint8_t *src = b->in_data + b->in_off[i];
+            uint32_t cl = b->cl[i], rl = b->rl[i];
+            pthread_mutex_unlock(&b->mu);
+            uint8_t *r = malloc(rl ? rl : 1);
+            if (!r) {
+                pthread_mutex_lock(&b->mu);
+                b->bad++;
+                continue;
+            }
+            int64_t got = dec_run(src, (int64_t)cl, r, (int64_t)rl, scratch, (int64_t)scratch_n);
+            uint32_t ol = got == (int64_t)rl ? rl : 0;
+            if (!ol) {
+                pthread_mutex_lock(&b->mu);
+                if (b->bad++ < 8) LOG("[RED] DM_OODLE_SERVE batch: record %u (%u → %u bytes) failed (decoder returned %lld)", i, cl, rl, (long long)got);
+                pthread_mutex_unlock(&b->mu);
+                free(r);
+                b->out_buf[i] = NULL;
+            } else {
+                b->out_buf[i] = r;
+            }
+            b->out_len[i] = ol;
+            pthread_mutex_lock(&b->mu);
+        }
+        if (++b->done_cnt == b->active_nt) pthread_cond_signal(&b->cv_done);
+        pthread_mutex_unlock(&b->mu);
+    }
+    free(scratch);
+    return NULL;
+}
+
+static double mono_now_s(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static int run_oodle_file_job(const char *job_path) {
+    double t0 = mono_now_s();
+    FILE *in = fopen(job_path, "rb");
+    if (!in) { LOG("[RED] DM_OODLE_SERVE batch: cannot open %s", job_path); return 0; }
+    uint8_t hdr8[8];
+    if (fread(hdr8, 1, 8, in) != 8 || read_u32_le(hdr8) != 0x4a4f4d44u) {
+        LOG("[RED] DM_OODLE_SERVE batch: %s is not a DMOJ job file", job_path);
+        fclose(in); return 0;
+    }
+    uint32_t n = (uint32_t)read_u32_le(hdr8 + 4);
+    fseek(in, 0, SEEK_END);
+    long fsz = ftell(in);
+    if (fsz < 8) { fclose(in); return 0; }
+    size_t body_sz = (size_t)fsz - 8;
+    fseek(in, 8, SEEK_SET);
+    uint8_t *in_data = body_sz ? malloc(body_sz) : malloc(1);
+    if (!in_data || (body_sz && fread(in_data, 1, body_sz, in) != body_sz)) {
+        free(in_data); fclose(in); return 0;
+    }
+    fclose(in);
+
+    char tmp_path[1200], out_path[1200];
+    snprintf(out_path, sizeof out_path, "%s.out", job_path);
+    snprintf(tmp_path, sizeof tmp_path, "%s.out.partial", job_path);
+    FILE *out = fopen(tmp_path, "wb");
+    if (!out) { free(in_data); LOG("[RED] DM_OODLE_SERVE batch: cannot write %s", tmp_path); return 0; }
+
+    int nthreads = 1;
+    if (g_dec.oodle) {
+        const char *et = getenv("DM_OODLE_THREADS");
+        nthreads = et && atoi(et) > 0 ? atoi(et) : 3;
+        if (nthreads > 4) nthreads = 4;
+        if ((uint32_t)nthreads > n) nthreads = n ? (int)n : 1;
+    }
+
+    uint32_t ohdr[2] = {0x524f4d44u, n};
+    fwrite(ohdr, 4, 2, out);
+    uint32_t bad = 0; uint64_t raw_total = 0;
+
+    if (nthreads <= 1 || n < 4) {
+        size_t scratch_n = 16u << 20; uint8_t *scratch = malloc(scratch_n);
+        uint8_t *raw = NULL; size_t raw_cap = 0; size_t off = 0;
+        if (!scratch) { free(in_data); fclose(out); return 0; }
+        for (uint32_t i = 0; i < n; i++) {
+            if (off + 8 > body_sz) { bad++; break; }
+            uint32_t cl = (uint32_t)read_u32_le(in_data + off);
+            uint32_t rl = (uint32_t)read_u32_le(in_data + off + 4);
+            off += 8;
+            if (off + cl > body_sz) { bad++; break; }
+            if (rl > raw_cap) { free(raw); raw_cap = rl ? rl : 1; raw = malloc(raw_cap); if (!raw) { bad++; break; } }
+            int64_t got = dec_run(in_data + off, (int64_t)cl, raw, (int64_t)rl, scratch, (int64_t)scratch_n);
+            off += cl;
+            uint32_t ol = got == (int64_t)rl ? rl : 0;
+            if (!ol && bad++ < 8) LOG("[RED] DM_OODLE_SERVE batch: record %u (%u → %u bytes) failed (decoder returned %lld)", i, cl, rl, (long long)got);
+            fwrite(&ol, 4, 1, out); if (ol) fwrite(raw, 1, ol, out);
+            raw_total += ol;
+        }
+        free(raw); free(scratch);
+    } else {
+        uint64_t *in_off = malloc((size_t)n * sizeof(uint64_t));
+        uint32_t *cls = malloc((size_t)n * sizeof(uint32_t));
+        uint32_t *rls = malloc((size_t)n * sizeof(uint32_t));
+        uint8_t **out_buf = calloc(n, sizeof(uint8_t *));
+        uint32_t *out_len = calloc(n, sizeof(uint32_t));
+        if (!in_off || !cls || !rls || !out_buf || !out_len) {
+            free(in_off); free(cls); free(rls); free(out_buf); free(out_len); free(in_data); fclose(out); return 0;
+        }
+        size_t off = 0; int parse_ok = 1;
+        for (uint32_t i = 0; i < n; i++) {
+            if (off + 8 > body_sz) { parse_ok = 0; break; }
+            uint32_t cl = (uint32_t)read_u32_le(in_data + off);
+            uint32_t rl = (uint32_t)read_u32_le(in_data + off + 4);
+            off += 8;
+            if (off + cl > body_sz) { parse_ok = 0; break; }
+            cls[i] = cl; rls[i] = rl; in_off[i] = off;
+            off += cl;
+        }
+        if (!parse_ok) {
+            bad = 1;
+        } else {
+            /* Decode in bounded waves with persistent workers so guest_gate_stack(0) is allocated once per worker
+               and peak output RAM stays small on 8 GB phones (<= ~64 MiB live per wave). */
+            uint32_t wave = 256;
+            oodle_batch_t b = {
+                in_data, in_off, cls, rls, out_buf, out_len,
+                0, 0, 0, 0, 0, 0, 0,
+                PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER
+            };
+            pthread_t ths[4];
+            int nt = 0;
+            for (int t = 0; t < nthreads; t++) {
+                if (pthread_create(&ths[nt], NULL, oodle_batch_worker, &b) == 0) nt++;
+            }
+            if (nt == 0) {
+                LOG("[RED] DM_OODLE_SERVE batch: pthread_create failed for all %d workers", nthreads);
+                bad = 1;
+            } else {
+                b.active_nt = nt;
+                for (uint32_t s = 0; s < n; s += wave) {
+                    uint32_t e = s + wave < n ? s + wave : n;
+                    uint32_t wn = e - s;
+                    pthread_mutex_lock(&b.mu);
+                    b.in_off = in_off + s; b.cl = cls + s; b.rl = rls + s;
+                    b.out_buf = out_buf + s; b.out_len = out_len + s;
+                    b.n = wn; b.next = 0; b.done_cnt = 0;
+                    b.wave_gen++;
+                    pthread_cond_broadcast(&b.cv_work);
+                    while (b.done_cnt < b.active_nt)
+                        pthread_cond_wait(&b.cv_done, &b.mu);
+                    pthread_mutex_unlock(&b.mu);
+                    for (uint32_t i = 0; i < wn; i++) {
+                        uint32_t ol = out_len[s + i];
+                        fwrite(&ol, 4, 1, out);
+                        if (ol && out_buf[s + i]) { fwrite(out_buf[s + i], 1, ol, out); raw_total += ol; }
+                        free(out_buf[s + i]); out_buf[s + i] = NULL;
+                    }
+                }
+                pthread_mutex_lock(&b.mu);
+                b.stop = 1;
+                pthread_cond_broadcast(&b.cv_work);
+                pthread_mutex_unlock(&b.mu);
+                for (int t = 0; t < nt; t++) pthread_join(ths[t], NULL);
+                bad = b.bad;
+                nthreads = nt;
+            }
+            pthread_cond_destroy(&b.cv_done);
+            pthread_cond_destroy(&b.cv_work);
+            pthread_mutex_destroy(&b.mu);
+        }
+        free(in_off); free(cls); free(rls); free(out_buf); free(out_len);
+    }
+
+    free(in_data);
+    int wok = (fflush(out) == 0 && fclose(out) == 0 && !bad && rename(tmp_path, out_path) == 0);
+    if (!wok) remove(tmp_path);
+    LOG("DM_OODLE_SERVE batch: %u records decoded with %s (%d threads, %u failed, %.1f MB out, %.1f s)",
+        n - bad, g_dec.name, nthreads, bad, raw_total / 1048576.0, mono_now_s() - t0);
+    return wok;
+}
+
 // Called twice: before the SDK starts (late = 0) and after nninitStartup and the module constructors, where the job runs (late = 1). Oodle is served at the first: it takes its work memory from the
 // host. LZ5 at the second: LZ5_decompress_safe takes 512 KB of work memory from the game's malloc on every call, a StandardAllocator that nninitStartup sets up (DRAGON QUEST XI S main+0x4530440),
 // and returns -1 before that
@@ -190,12 +419,21 @@ void dm_oodle_serve_maybe(int late) {
     const char *sfd = getenv("DM_OODLE_SERVE_FD");
     int in_fd = sfd ? atoi(sfd) : 0, out_fd = sfd ? atoi(sfd) : 1;
     enum { SLACK = 0x10000 };
+    static const uint64_t FILE_JOB_MAGIC = 0x4a4f4d444a4f4d44ull;   // "DMOJDMOJ": direct oodle.job -> oodle.job.out batch decode (no per-shader socket round-trips)
     size_t scratch_n = 16u << 20; uint8_t *scratch = malloc(scratch_n), *comp = NULL, *raw = NULL; size_t comp_cap = 0, raw_cap = 0; uint64_t n = 0, bad = 0;   // the decoder's work memory, as for a job
     if (!scratch) die("DM_OODLE_SERVE: decoder memory");
     LOG("DM_OODLE_SERVE: %s at main+%#llx, requests on fd %d", g_dec.name, (unsigned long long)g_dec.off, in_fd);
     for (;;) {
         uint64_t hdr[2];
         if (!read_all(in_fd, hdr, sizeof hdr)) break;
+        if (hdr[0] == FILE_JOB_MAGIC && hdr[1] > 0 && hdr[1] < 1024) {
+            char jpath[1024];
+            if (!read_all(in_fd, jpath, (size_t)hdr[1])) die("DM_OODLE_SERVE: job path cut short");
+            jpath[hdr[1]] = 0;
+            uint64_t ok = (uint64_t)(run_oodle_file_job(jpath) ? 1 : 0);
+            write_all(out_fd, &ok, sizeof ok);
+            continue;
+        }
         if (hdr[0] > (1ull << 32) || hdr[1] > (1ull << 32)) die("DM_OODLE_SERVE: request too large (%#llx → %#llx)", (unsigned long long)hdr[0], (unsigned long long)hdr[1]);
         if (hdr[0] > comp_cap) { free(comp); comp_cap = hdr[0]; if (!(comp = malloc(comp_cap))) die("DM_OODLE_SERVE: input buffer"); }
         if (hdr[1] + SLACK > raw_cap) { free(raw); raw_cap = hdr[1] + SLACK; if (!(raw = malloc(raw_cap))) die("DM_OODLE_SERVE: output buffer"); }

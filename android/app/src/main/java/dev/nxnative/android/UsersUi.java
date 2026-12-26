@@ -171,7 +171,7 @@ final class UsersUi {
     }
 
     private static void players(MainActivity a, LinearLayout content, List<Users.User> l) {
-        content.addView(Ui.header(a, Ui.back(a, v -> a.page(false)), Tx.s(R.string.common_users), null));
+        content.addView(Ui.header(a, Ui.back(a, v -> a.closeUsers()), Tx.s(R.string.common_users), null));
         LinearLayout card = Ui.add(content, Ui.card(a), 10);
         String def = Users.defaultUid(a);
         GridLayout grid = new GridLayout(a);

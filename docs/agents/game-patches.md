@@ -46,13 +46,14 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | task ring push and pop barriers | race | gap | judgement | 1 | [Batman: Arkham Knight](../../dm/games/0100ACD0163D0000/README.md) | a data race in the game's own task ring |
 | `build` → `game` | UE3's GMalloc setup skipped, the host allocator in (hle_uemalloc.c) | address space | gap | judgement | 1 | [Batman: Arkham Knight](../../dm/games/0100ACD0163D0000/README.md) | UE3 inlines the allocator's constructor into the GMalloc setup and has its own vtable layout (25 slots, 32-bit sizes), so the Unreal 4/5 discovery does not apply |
 | `build` → `game` | unused 272-byte slot pool: 4,194,304 → 65,536 slots | address space | gap | judgement | 1 | [Mario + Rabbids® Sparks of Hope](../../dm/games/0100317013770000/README.md) | Sparks of Hope's own init (Kingdom Battle has none) |
-| `build` → `sdk` | VammManager node area and alignment, SDK 4.4.0 (9de92bad) | address space | blocked: one game ships it | judgement | 2 | [sdk_patches.py](../../dm/tools/sdk_patches.py) | an older implementation no rule covers (its large regions aligned to 32 MB, not the rules' 2 MB); a rule once a second game ships it |
 | `build` → `game` | Game Freak's frame time of present interval 2 at a fixed address (Pokémon Sword and Shield) | frame rate | blocked: one version of each game on hand | checked: Sword main a3b75bcd3311385a and Shield main a16802625e7826bf (1.3.2): the same offset in both | 2 | [Pokémon Shield](../../dm/games/01008DB008C2C000/README.md); [Pokémon Sword](../../dm/games/0100ABF008968000/README.md) | the game's own table of frame times by present interval (16666667, 33333334, 50000000 ... ns as 64-bit words), which a search for those values could find in any build |
 | `build` → `host` | resource heap size +16 KB (ExpHeap create size, main+0x130514) | memory | blocked: the native NVN2 sizes of a recorded indexed draw are not established (nxnative #1580) | judgement | 1 | [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) | the shortfall comes from the host's NVN2 command-memory accounting (nxnative #1580); a correct host representation would make the cut unnecessary for every build |
+| `build` → `engine` | 3D render scale override at ScalableBufferManager::ResizeBuffers (DM_RENDER_SCALE) | rendering | blocked: one build on hand; the icall wrapper name is engine code and could be located by string xref | checked: disassembled in 1.0.2 main fde81dd4a0bef165765435c535342489: ScalableBufferManager::ResizeBuffers wrapper at main+0x3345360 and its 10 callers including the [0.80, 1.00] dynamic-res scaler at main+0x1b8a494..0x1b8a4ec. On-device check pending | 1 | [Silver Pines](../../dm/games/0100D5B026844000/README.md) | Unity 6000.3 ScalableBufferManager::ResizeBuffers icall wrapper; the game clamps its dynamic resolution to [0.80, 1.00] |
 | `build` → `engine` | Criterion's 60 fps mode, frame ticks and game step at fixed addresses | frame rate | blocked: one game on that engine here | judgement | 1 | [Need For Speed™ Hot Pursuit Remastered](../../dm/games/010029B0118E8000/README.md) | the studio's engine, which its other games ship |
 | `build` → `engine` | Frostbite's frame regulator at a fixed pointer | frame rate | blocked: one Frostbite game here | judgement | 1 | [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md) | engine code other Frostbite games ship (the simulation's own rate is already set by name) |
 | `build` → `engine` | Next Level Games' frame limiter target at a fixed address | frame rate | blocked: one game on that engine here | judgement | 1 | [Luigi's Mansion 3](../../dm/games/0100DCA0064A6000/README.md) | the studio's engine, which its other games ship |
 | `build` → `engine` | RE Engine's frame limit at a fixed pointer | frame rate | blocked: one RE Engine game here | judgement | 1 | [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md) | engine code other RE Engine games ship |
+| `build` → `engine` | TRUXTON EXTREME URP performance preset (DM_TRUXTON_PERF) in main 1.0.3 | rendering | blocked: hardcoded offsets per Unity 6000.3 minor build | checked: disassembled get_vSyncCount, get_lodBias, get_INTERNAL_renderPipeline_Injected, get_INTERNAL_defaultRenderPipeline_Injected, FindObjectFromInstanceID_Injected, il2cpp_gchandle_get_target and read Il2CppMetadataRegistration->fieldOffsets for UniversalRenderPipelineAsset/ScriptableRendererData/ScriptableRendererFeature in 1.0.3 main a67c631ad8aba80f8d8b0f643f975c71 (Unity 6000.3.7f1). On-device check pending | 1 | [TRUXTON EXTREME](../../dm/games/0400E5502720C000/README.md) | Unity 6000.3.7f1 QualitySettings, GraphicsSettings, ms_IDToPointer and UniversalRenderPipelineAsset field offsets used by DM_TRUXTON_PERF (hle_fpslock.c); an icall/metadata locator could generalize it across Unity 6 URP titles |
 | `build` → `engine` | Unity's constant-buffer table locked on the shared device | race | blocked: the stubs have no function-matched form yet, and no other Unity 2018.4 main on the drive shares these functions (Ori and the Blind Forest 1.0.2: no fingerprint match) | checked: probes of both threads inserting the same key and of the table API's callers by thread; Blind Forest main compared with nso_fnmap | 1 | [Ori and the Will of the Wisps](../../dm/games/01008DD013200000/README.md) | Unity 2018.4's threaded GfxDevice: the main thread registers layouts on the real device while the render thread uses the same table; any Unity 2018.4 build with this code has the race |
 | `build` → `game` | 60 fps frame step and render scale (ksys::VFR) | frame rate | blocked: frame-step stubs have no function-matched form yet | judgement | 1 | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | the game's own frame code; the frame-step state page is general |
 | `build` → `game` | 60 fps frame step on 1.3.0 (the same stub at its known addresses) | frame rate | blocked: 1.3.0's main is on neither drive to fingerprint (v458752 is the update on them) | judgement | 1 | [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md) | the stub above, placed at 1.3.0's addresses: the matched rule would serve it once its functions are fingerprinted |
@@ -88,8 +89,6 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | offline recv packet construction: skip the online-subsystem calls on a null argument | runtime | blocked: one build on hand; the constructors lie in a stretch of text with no unwind entries (no FDE covers main+0x7efc48..0x21d0f2c), so no function fingerprint can locate them in another build | checked: v524288 main 2167621035d65f3ef051134f64a9fec5 disassembled 2026-12-12: both constructors, the singleton getter (main+0xc0e960, virtual at +0x58), the pair store (main+0xc0dc24) and the three call sites with their insertions; device runs of 2026-12-11 23:58 and 2026-12-12 00:04 fault at main+0xc337f0, the 00:27 run with the inner guard faults at the next site, main+0xc0df94, the 00:46 run with the three site guards faults at the first registration (main+0x802e38 from main+0xc0e368, container at +0x188), the 05:51 run with the registration guards faults at the tail's lobby fetch (main+0xc0e898, EOS_Platform_GetLobbyInterface on the null platform), and the 05:58 runs with the dummy handle pass the whole constructor chain to the friends blocked-list check (main+0xc37614, cut in the host since by the nn::friends hooks); the 06:02 run reached gameplay (107 s, frame 3740, stopped by the user) | 1 | [Guilty Gear Strive](../../dm/games/0100AB401F136000/README.md) | the recv packet thread constructors call virtuals on the online-subsystem object their getter returned (and the outer constructor on the pair it stores); with EOS refused that object is null (the platform was never created) and each call faults on its first load; the platform create returns a dummy opaque handle so the wrapper builds its objects, and the guards skip the calls that still see null |
 | `build` → `game` | Outlast 2 view aspect callback in main 1.0.0 | rendering | blocked: one build on hand; the divisions could be found by function fingerprint (CalcSceneView's rect aspect fdiv feeding the two tanf projection arms) | judgement | 1 | [Outlast 2](../../dm/games/0100DE70085E8000/README.md) | ULocalPlayer::CalcSceneView (main+0x760b1c) builds the projection matrix each frame: the default arm divides the view rect width/height at main+0x761100 (sx = (1.6/aspect)/tan, sy = 1.6/tan), the constrained arm (PlayerCamera flag at camera+0x26c bit 1) scales x by 1.0/tan at main+0x7611b4 and y by the custom aspect at camera+0x274; the gates adjust only the aspect divisor and the sx dividend on a frame ratio, so fov and the clip planes keep their shipped form (Hor+) |
 | `build` → `game` | Persona 5 Royal's present interval at the end of a fixed pointer chain | frame rate | blocked: one build on hand, and the function that builds the chain is not located yet | checked: main d4b150b29a931cd3 (1.0.2): the chain is that of a community cheat for this build, its first pointer lies in bss; the code that makes the chain was not found | 1 | [Persona 5 Royal](../../dm/games/01005CA01580E000/README.md) | the game's own display object behind a global of main, at offsets of this build |
-| `build` → `game` | Pokopia camera aspect hooks in main v2.0.1 | rendering | blocked: future game builds require exact offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | camera layout/offsets are specific to this exact game build |
-| `build` → `game` | Pokopia native 4:3 UI and camera variant (VARIANT_CUTS['43'] and OBS 30|3..5 in main v2.0.1) | rendering | blocked: one build on hand; future updates require offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (kg175 disassembly & rewriter validation) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | hook offsets (0x9131a8, 0x1f853dc, 0x1f71dc0, 0x1f72270, 0x1f84fac/b4) and ScreenLayout pane offsets belong to this exact build |
 | `build` → `game` | scene size: the scenes drawn below the smallest size the graphics scales give (Game settings > Resolution, Phone 540p) | rendering | blocked: one build on hand; the join could be found by function fingerprint (the 4/5 and 2/3 multiplies after GetCurrentGraphicsScale) | judgement | 1 | [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md) | the size function is the game's own code at a fixed address of this build; no Horizon query gives a smaller size |
 | `build` → `game` | shadow range: the dynamic shadow's last cascade split capped (Game settings > Advanced > Shadow range, DM_OOT_SHADOW_RANGE) | frame rate | blocked: one build on hand; the cascade fit is plain agl code and could be found by function fingerprint | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | a per-game rule because no general one can do it: the host sees the depth passes' draws, not the slices the game fits its cascades to; the split array is agl's, the gate a fixed address of this build |
 | `build` → `game` | Super Mario Galaxy 2 Android audio watchdog skip in main 1.4.0 | runtime | blocked: one build on hand; future updates require offset and original-word verification | judgement | 1 | [Super Mario Galaxy 2](../../dm/games/0100FD8022DAA000/README.md) | JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x53d730/+0x53d734 are validated before patching b.pl to unconditional b (inverted polarity vs SMG1) |
@@ -150,7 +149,6 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Paper Mario: The Thousand-Year Door](#paper-mario-the-thousand-year-door) | 1 | 0 | 1 | 0 | 0 | `build` → `game` |
 | [Persona 5 Royal](#persona-5-royal) | 0 | 0 | 0 | 0 | 1 | `build` → `game` |
 | [Persona 5 Strikers](#persona-5-strikers) | 0 | 0 | 0 | 1 | 0 | `game` |
-| [Pokemon Pokopia](#pokemon-pokopia) | 0 | 8 | 0 | 0 | 1 | `build` → `game` ×2 |
 | [Pokémon Brilliant Diamond](#pokémon-brilliant-diamond) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [Pokémon Legends: Arceus](#pokémon-legends-arceus) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Pokémon Shield](#pokémon-shield) | 4 | 0 | 0 | 0 | 1 | `build` → `game` ×2 |
@@ -158,6 +156,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Pokémon Sword](#pokémon-sword) | 0 | 0 | 0 | 0 | 1 | `build` → `game` |
 | [Pokémon: Let's Go, Eevee!](#pokémon-lets-go-eevee) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Pokémon: Let's Go, Pikachu!](#pokémon-lets-go-pikachu) | 0 | 0 | 0 | 1 | 0 | `game` |
+| [Silver Pines](#silver-pines) | 0 | 0 | 1 | 0 | 0 | `build` → `engine` |
 | [South Park: The Stick of Truth](#south-park-the-stick-of-truth) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Super Mario 3D All-Stars: Super Mario Sunshine](#super-mario-3d-all-stars-super-mario-sunshine) | 2 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](#super-mario-bros-wonder---nintendo-switch-2-edition) | 1 | 0 | 0 | 0 | 0 | `build` → `host` |
@@ -172,6 +171,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [The Legend of Zelda: Link's Awakening](#the-legend-of-zelda-links-awakening) | 1 | 0 | 0 | 0 | 1 | `build` → `game` ×2 |
 | [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 1 | 18 | 4 | 0 | 4 | `build` → `game` ×12 |
 | [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 9 | 0 | 0 | `game` |
+| [TRUXTON EXTREME](#truxton-extreme) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [Unravel Two](#unravel-two) | 3 | 5 | 3 | 0 | 1 | `build` → `game` ×4 |
 | [Xenoblade Chronicles 3](#xenoblade-chronicles-3) | 6 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Xenoblade Chronicles X: Definitive Edition](#xenoblade-chronicles-x-definitive-edition) | 6 | 0 | 1 | 1 | 0 | `game` ×2 |
@@ -646,7 +646,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 34861 at `+0x7b2e4c`: constructor logical width store (str x8,[x19,#0xbd0], 1280.0 double beside the 720.0 height at +0xbd8); width widened to the picture shape
   - gate 43053 at `+0xa422c4`: render-scale store (str x8,[x19,#0xc18]); the 0.75 perf default restored to 1.0 so the viewport fills the widened window
   - host [mew_wide.c:40](../../dm/host/android/mew_wide.c#L40): build check
-  - host [loader.c:1113](../../dm/host/loader.c#L1113): build check
+  - host [loader.c:1125](../../dm/host/loader.c#L1125): build check
 
 ### Minecraft Dungeons II
 
@@ -684,8 +684,8 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 302 at `+0x1a62ca8`: camera aspect division (fdiv s1,s1,s10, twice the camera aspect over the info field; perspective arm of the projection builder); dividend s1 scaled so the aspect becomes the picture shape
   - host [mouse_wide.c:20](../../dm/host/android/mouse_wide.c#L20): build check
   - host [hle_fpslock.c:101](../../dm/host/hle_fpslock.c#L101): engine frame limit set to fps_target: Unity targetFrameRate
-  - host [hle_fpslock.c:424](../../dm/host/hle_fpslock.c#L424): build check
-  - host [hle_fpslock.c:538](../../dm/host/hle_fpslock.c#L538): build check
+  - host [hle_fpslock.c:438](../../dm/host/hle_fpslock.c#L438): k_urp_perf
+  - host [hle_fpslock.c:672](../../dm/host/hle_fpslock.c#L672): build check
 
 ### NARUTO SHIPPUDEN™: Ultimate Ninja® STORM 3 Full Burst
 
@@ -846,24 +846,6 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **function-matched** (`main` of builds without CUTS): 60 Hz gameplay timing and presentation: 7 functions, 24 cuts
 
-### Pokemon Pokopia
-
-[Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md), `0400A3A01EE4C000`, [patches.py](../../dm/games/0400A3A01EE4C000/patches.py).
-
-- **`build` → `game`**, rendering, blocked: future game builds require exact offset and original-word validation, checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11): Pokopia camera aspect hooks in main v2.0.1. Camera layout/offsets are specific to this exact game build
-- **`build` → `game`**, rendering, blocked: one build on hand; future updates require offset and original-word validation, checked: main 76a489f3bd3642fa5e18bd83d32c98ba (kg175 disassembly & rewriter validation): Pokopia native 4:3 UI and camera variant (VARIANT_CUTS['43'] and OBS 30|3..5 in main v2.0.1). Hook offsets (0x9131a8, 0x1f853dc, 0x1f71dc0, 0x1f72270, 0x1f84fac/b4) and ScreenLayout pane offsets belong to this exact build
-
-- **v655360 `main`** `76a489f3…` ([patches.py:23](../../dm/games/0400A3A01EE4C000/patches.py#L23))
-  - gate 28 at `+0x8cc128`: scene camera enters render view; x20 camera
-  - gate 29 at `+0x1f12130`: projection builder entry; x0 camera
-  - gate 30 at `+0x1f12354`: perspective projection exit; x19 camera
-  - gate 286 at `+0x1f1230c`: orthographic projection exit (the UI 2D cameras); x19 camera
-  - gate 542 at `+0x17b9804`: 2D batch constants just stored (text in screen pixels); x8 the four words
-  - gate 798 at `+0x1f72270`: ScreenLayout pane transform update, global matrix final, children next; x19 pane, x20 what changed
-  - gate 1054 at `+0x1f84fac`: ScreenLayout pre-bake before bl 0x1f85000; x0 scaleobj, x1 pane
-  - gate 1310 at `+0x1f84fb4`: ScreenLayout post-bake after bl 0x1f85000; x19 scaleobj
-  - host [pkp_aspect.c:42](../../dm/host/android/pkp_aspect.c#L42): build check
-
 ### Pokémon Brilliant Diamond
 
 [Pokémon Brilliant Diamond](../../dm/games/0100000011D90000/README.md), `0100000011D90000`.
@@ -929,6 +911,16 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **function-matched** (`main` of builds without CUTS): one-tick render and simulation periods: 2 functions, 2 cuts
 
+### Silver Pines
+
+[Silver Pines](../../dm/games/0100D5B026844000/README.md), `0100D5B026844000`, [patches.py](../../dm/games/0100D5B026844000/patches.py).
+
+- **`build` → `engine`**, rendering, blocked: one build on hand; the icall wrapper name is engine code and could be located by string xref, checked: disassembled in 1.0.2 main fde81dd4a0bef165765435c535342489: ScalableBufferManager::ResizeBuffers wrapper at main+0x3345360 and its 10 callers including the [0.80, 1.00] dynamic-res scaler at main+0x1b8a494..0x1b8a4ec. On-device check pending: 3D render scale override at ScalableBufferManager::ResizeBuffers (DM_RENDER_SCALE). Unity 6000.3 ScalableBufferManager::ResizeBuffers icall wrapper; the game clamps its dynamic resolution to [0.80, 1.00]
+
+- **1.0.2 `main`** `fde81dd4…` ([patches.py:31](../../dm/games/0100D5B026844000/patches.py#L31))
+  - frame step `+0x3345360`: ScalableBufferManager::ResizeBuffers: 3D scale = host DM_RENDER_SCALE (1.0 = game dynamic resolution)
+  - render scale stub (the launcher offers DM_RENDER_SCALE)
+
 ### South Park: The Stick of Truth
 
 [South Park: The Stick of Truth](../../dm/games/010095300B6A4000/README.md), `010095300B6A4000`, [patches.py](../../dm/games/010095300B6A4000/patches.py).
@@ -963,7 +955,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy Android audio watchdog NOP in main 1.3.1. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x37570/+0x37574 are validated before patching b.mi to nop
 
 - **1.3.1 `main`** `9d08cadc…`
-  - host [loader.c:1148](../../dm/host/loader.c#L1148): build check
+  - host [loader.c:1160](../../dm/host/loader.c#L1160): build check
 
 ### Super Mario Galaxy 2
 
@@ -972,7 +964,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy 2 Android audio watchdog skip in main 1.4.0. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x53d730/+0x53d734 are validated before patching b.pl to unconditional b (inverted polarity vs SMG1)
 
 - **1.4.0 `main`** `4c4513d9…`
-  - host [loader.c:1153](../../dm/host/loader.c#L1153): build check
+  - host [loader.c:1165](../../dm/host/loader.c#L1165): build check
 
 ### Super Smash Bros. Ultimate
 
@@ -1117,6 +1109,15 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **function-matched frame step** (`main` of builds without FRAME_STEP): 60 fps frame step and render scale: a function of 0x298 bytes, `+0x18` in it; game step reader 1, a function of 0x358 bytes, `+0x34`, `+0x4c` in it; game step reader 2, a function of 0x81c bytes, `+0x4c`, `+0x58` in it; menu fade, a function of 0x3bc bytes, `+0x130` in it; swapchain argument, a function of 0x8bc bytes, `+0x1a4` in it; view render size, a function of 0x1f8 bytes, `+0x9c`, `+0x15c` in it
 
+### TRUXTON EXTREME
+
+[TRUXTON EXTREME](../../dm/games/0400E5502720C000/README.md), `0400E5502720C000`.
+
+- **`build` → `engine`**, rendering, blocked: hardcoded offsets per Unity 6000.3 minor build, checked: disassembled get_vSyncCount, get_lodBias, get_INTERNAL_renderPipeline_Injected, get_INTERNAL_defaultRenderPipeline_Injected, FindObjectFromInstanceID_Injected, il2cpp_gchandle_get_target and read Il2CppMetadataRegistration->fieldOffsets for UniversalRenderPipelineAsset/ScriptableRendererData/ScriptableRendererFeature in 1.0.3 main a67c631ad8aba80f8d8b0f643f975c71 (Unity 6000.3.7f1). On-device check pending: TRUXTON EXTREME URP performance preset (DM_TRUXTON_PERF) in main 1.0.3. Unity 6000.3.7f1 QualitySettings, GraphicsSettings, ms_IDToPointer and UniversalRenderPipelineAsset field offsets used by DM_TRUXTON_PERF (hle_fpslock.c); an icall/metadata locator could generalize it across Unity 6 URP titles
+
+- **1.0.3 `main`** `a67c631a…`
+  - host [hle_fpslock.c:443](../../dm/host/hle_fpslock.c#L443): k_urp_perf
+
 ### Unravel Two
 
 [Unravel Two](../../dm/games/0100E5D00CC0C000/README.md), `0100E5D00CC0C000`, [patches.py](../../dm/games/0100E5D00CC0C000/patches.py).
@@ -1194,33 +1195,27 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 Cuts of Nintendo SDK `sdk` builds ([sdk_patches.py](../../dm/tools/sdk_patches.py)), applied to every game that ships the build. They fit the SDK's address-space layout into an iPhone's guest block. The games listed are those whose profile registers the build.
 
-- **`sdk`**, address space, at goal, checked: 20 registered builds rewritten byte-identical with the rules alone, 2026-10-29 and 2026-10-30; the 2 MB alignment on every sdk build on the drive, 2026-10-30: node area 1 GB → 62 MB and regions of 4 MB and more aligned to 2 MB, as SDK 20: the SDK-wide rules. One rule per reviewed implementation; every sdk build without CUTS gets them
-- **`build` → `sdk`**, address space, blocked: one game ships it, judgement: VammManager node area and alignment, SDK 4.4.0 (9de92bad). An older implementation no rule covers (its large regions aligned to 32 MB, not the rules' 2 MB); a rule once a second game ships it
+- **`sdk`**, address space, at goal, checked: 20 registered builds rewritten byte-identical with the rules alone, 2026-10-29 and 2026-10-30; structural locators verified byte-identical across all 23 unique sdk build IDs on drive (node area 23/23, 2 MB alignment 3/3 pre-SDK-20), 2026-12-14: node area 1 GB → 62 MB and regions of 4 MB and more aligned to 2 MB, as SDK 20: the SDK-wide rules. Structural locators cover modern Switch 1 and Switch 2 SDK implementations and fail closed on SDK 20+ alignment; every sdk build without CUTS gets them
+- **`sdk`**, address space, at goal, checked: New Pokémon Snap 2.0.1's sdk (SDK 10.8.2): loop and +0xb4 exit reviewed in disassembly, 5 GiB play past the first course without the crash; also verified matching 3/21 64-bit sdk builds on drive (5fd4f531, 3ae34e68, ad3fdfbd) and failing closed on SDK 4 and SDK 16–22, 2026-12-15: AllocateAddressRegion: the lowest hole that fits, with no guard between regions. The SDK places address regions for a 64 GB alias region; a 5 GiB one fragments into holes too small for a large request unless regions are packed from the bottom without guards (alias_only restores the original bytes at 64 GB on Mac)
+- **`sdk`**, address space, at goal, checked: structural locator verified byte-identical on South Park 1.05 (SDK 3.5.1) and Kingdom Battle 1.9 (SDK 4.4.0), also matching SDK 3.5.0 / 3.5.1 / 4.5.0 builds (5/5) and failing closed with 0 overlaps across 32 other SDK 1.3–22 builds on drive, 2026-12-17: Older VammManager: 64 MB node area and 32 MB large-region alignment. Older SDK 3–4 VammManager implementations reserve a full 1 GB node area and need 64 MB node area + 32 MB large-region alignment to fit the iPhone alias region after Snowdrop metadata
 
 - **sdk** `9f834fc4…` ([sdk_patches.py:7](../../dm/tools/sdk_patches.py#L7)): Outlast 2 1.0.0, Outlast: Bundle of Terror 1.0.1
   - cut `+0x81d14`: SDK alignment assert trap → ret (workaround, open)
-- **sdk** `9de92bad…` ([sdk_patches.py:15](../../dm/tools/sdk_patches.py#L15)): Axiom Verge 1.0.3, Mario + Rabbids Kingdom Battle 1.9.589692
-  - cut `+0x93dfc`: VammManager node area limit: 1 GB to 64 MB
-  - cut `+0x93e8c`: VammManager occupied node area: 1 GB to 64 MB
-  - cut `+0x93fe0`: AllocateAddressRegion: align regions of 1 GB and more to 32 MB
 
 ### SDK-wide function-matched rules
 
 Applied to the `sdk` of any build without CUTS, found by function fingerprint ([function-matched cuts](../reference/rewriter.md#function-matched-cuts-for-unregistered-builds)):
 
-- node area 1 GB → 62 MB: SDK 7.3.2 (DRAGON QUEST XI S), 8.2.1 (Super Smash Bros. Ultimate), 8.3.1 (Paper Mario: The Origami King)
-- node area 1 GB → 62 MB: SDK 10.4.1 (Advance Wars 1+2), 10.4.8 (Pikmin 4)
-- node area 1 GB → 62 MB: SDK 11.4.3 (Pokémon Brilliant Diamond), 12.3.2 (OCTOPATH TRAVELER II), 12.3.9 (Xenoblade Chronicles 3), 13.3.5 (Mario + Rabbids Sparks of Hope), 14.3.0 (Batman: Arkham Knight)
-- node area 1 GB → 62 MB: SDK 15.3.2 (Paper Mario: The Thousand-Year Door), 16.2.0 (Sea of Stars), 16.2.4 (Brain Memory Training Academy), 17.5.3 (Ace Attorney Investigations Collection), 18.3.2 (Absolum), 18.3.5 (Super Mario Galaxy)
-- node area 1 GB → 62 MB: SDK 19.3.11 (Pokémon Legends: Z-A), 19.3.13 (Octopath Traveler 0), 20.5.19 (BALL x PIT), 20.5.22 (Tears of the Kingdom)
-- node area 1 GB → 62 MB: SDK 22.2.0 (EA SPORTS FC 27, Well Dweller): the SDK 19 / 20 constructor, instruction for instruction up to its cold path, which gives each failing result its own abort (32 bytes more)
-- node area 1 GB → 62 MB: SDK 22.2.0 built for the Switch 2 (Fire Emblem Fortune's Weave): the constructor at sdk+0x16ba30 with return address signing and its own frame. The host's StandardAllocator cap counts on the 62 MB (alias_room): with 1 GB the capped region did not fit the alias region
-- node area 1 GB → 62 MB: SDK 19.3.3 (Mario Kart World), 20.5.15 (Yoshi and the Mysterious Book, Hyrule Warriors: Age of Imprisonment), 20.5.19 (Donkey Kong Bananza), and 19.3.7 (Kirby and the Forgotten Land - Nintendo Switch 2 Edition, sdk 5e81e793...) built for the Switch 2: the constructor at sdk+0x14df00 on 20.5.15 (sdk+0x14a9c0 on 19.3.7), with return address signing. Unreal's engine region takes what the alias region has room for, counting on the 62 MB (alias_room): with 1 GB nninitStartup's AllocateAddressRegion fails and it exits. Kirby's nninitStartup asks StandardAllocator::Initialize(nullptr, 20 GB) (returning to main+0x86cf10), which aborted in nn::diag (sdk+0x13c5d8) without the cut: the region did not fit after the 1 GB node area
-- node area 1 GB → 62 MB: SDK 21.4.1 (Sonic Frontiers Definitive Edition), 21.4.2 (Orbitals), 21.4.3 (Resident Evil 4), 21.4.4 (Splatoon Raiders) built for the Switch 2: the constructor at sdk+0x16db70 in all four, with return address signing: the 20.5 build's instructions in another order, with 32 more bytes on its cold path (an abort code per failing result). Unreal's engine region counts on the 62 MB (alias_room), as Yoshi and the Mysterious Book's. Region placement aligns to 64 KB or 2 MB only (sdk+0x16dd14), as SDK 20
-- regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 7.3.2 (DRAGON QUEST XI S), 8.2.1 (Super Smash Bros. Ultimate), 8.3.1 (Paper Mario: The Origami King), 10.4.1 (Advance Wars 1+2), 10.4.8 (Pikmin 4)
-- regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 11.4.0 (Pokémon Legends: Arceus, Kirby and the Forgotten Land): the next rule's size classes with 8 more bytes of body; the 4 GB StandardAllocator region of Arceus's nninitStartup (the host's cap) fits after the 62 MB node area only with it
-- regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 12.3.2 (OCTOPATH TRAVELER II), 12.3.9 (Xenoblade Chronicles 3), 13.3.5 (Mario + Rabbids Sparks of Hope), 14.3.0 (Batman: Arkham Knight), 15.3.2 (Paper Mario: The Thousand-Year Door)
-- regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 16.2.0 (Sea of Stars), 18.3.2 (Absolum), 18.3.5 (Super Mario Galaxy)
+- Older VammManager: 64 MB node area and 32 MB large-region alignment: SDK 3–4 (South Park SDK 3.5.1, Kingdom Battle SDK 4.4.0, and equivalent 0x40000000 VammManager builds): constructor (1 GB → 64 MB node area) paired structurally with AllocateAddressRegion (1 GB → 32 MB alignment)
+- node area 1 GB → 62 MB: SDK 5–22 (Switch 1 & Switch 2, incl. PACBTI/return-address-signing builds): AddressRegionManager constructor locating both 0x3fe00000 constants structurally
+- regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 5–18 (pre-SDK-20): VammManager::AllocateAddressRegion large size classes (4 MB, 32 MB, 1 GB) located structurally from lsr thresholds and csel chain; skips SDK 20+ (64 KB / 2 MB only)
+- the lowest hole that fits, with no guard between regions: SDK 7–11 (New Pokémon Snap SDK 10.8.2 and builds with the same loop): AllocateAddressRegion's hole search takes the lowest hole that fits with no 4 KB guard between regions; loop and +0xb4 exit verified byte for byte, marked alias_only so 64 GB Mac restores the original instructions
+
+## Host rows of builds no profile registers
+
+Dead code unless such a build is run; a candidate for removal, or for a build row in its profile.
+
+- `76a489f3…`: [pkp_aspect.c:42](../../dm/host/android/pkp_aspect.c#L42): build check (a build no profile registers)
 
 ## Translator rules keyed by a shader's code
 

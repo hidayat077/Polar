@@ -1,0 +1,6 @@
+# Troublemaker (01001040220E8000): profile complete (game.tsv + shader tables), surveyed from the game's own .nup read in place; first phone run 2026-12-24 runs smoothly at 30 fps with Turnip — bring-up rows (how far it gets, system driver, memory) still open (see README.md Status).
+# A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
+status	bring-up
+
+# No rows for the phone's needs yet: the 2026-12-24 phone run is recorded in README.md, but no library measurement from it is recorded here.
+# After a Prepare, run dm/tools/library_caps.py on its library folder and add the feature rows; the memory rows come from a measured run (the note).

@@ -1,11 +1,16 @@
 package dev.nxnative.android;
 
+import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
@@ -14,17 +19,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
-import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
 /**
- * Game settings' cheat rows for a game whose profile has cheat files (Prefs.cheatsGame): the Cheats switch (Experimental, off by default) and Cheat files, a sheet
- * that lists the game's own file (from the pack; not removable) and the imported ones (Remove each), with Import cheat file…, Export cheats… and Import cheats… (one
- * .zip of the imported files and the cheat switches). The files and the checks are Cheats.java's; this class is the pickers and the dialogs. Nothing here reads or
- * writes a save folder: only &lt;files&gt;/cheats/&lt;title ID&gt;/.
+ * Game settings' Cheats row for a game whose profile has cheat files (Prefs.cheatsGame): one compact row in Game options that opens a clean sheet with the
+ * Cheats switch, the game's built-in file, any imported .txt files (with one-tap Remove), Add cheat file (.txt), and Export / Restore backup (.zip).
+ * The files and checks live in Cheats.java. Only &lt;files&gt;/cheats/&lt;title ID&gt;/ is written.
  */
 final class CheatsUi {
     private CheatsUi() {}
@@ -44,50 +47,104 @@ final class CheatsUi {
         return Cheats.builds16(p == null ? "" : p.builds);
     }
 
-    /** The rows, into Game settings' Game options */
-    static void rows(MainActivity a, Game g, java.util.function.Consumer<Ui.Setting> add, Runnable again) {
-        String id = g.titleId;
-        Ui.Setting sw = new Ui.Setting(a, "🧪", a.getString(R.string.cheats_title), null).toggle(a, Prefs.cheats(a, id), (b, on) -> Prefs.cheats(a, id, on));
-        sw.badge(Tx.s(R.string.game_experimental)).says(a.getString(R.string.cheats_on), a.getString(R.string.cheats_off));
-        add.accept(sw);
-        int n = Cheats.importedFiles(folder(a, id)).size();
-        add.accept(new Ui.Setting(a, "📄", a.getString(R.string.cheats_files_title), v -> sheet(a, g, again))
-                .value(n == 0 ? Tx.s(R.string.game_the_game_s_own) : Tx.n(R.plurals.game_own_and_imported, n, n)).note(a.getString(R.string.cheats_files_note)).chevron(a).sub());
+    /** Short status label for Game settings' Cheats row */
+    static String summary(Context c, Game g) {
+        boolean on = Prefs.cheats(c, g.titleId);
+        int n = Cheats.importedFiles(folder(c, g.titleId)).size();
+        if (n == 0) return Tx.s(on ? R.string.game_on : R.string.game_off);
+        return Tx.s(on ? R.string.cheats_on_added : R.string.cheats_off_added, n);
     }
 
-    /** The Cheat files sheet: one line per file, a tap on an imported one offers Remove; then the three actions */
+    /** One clean row into Game settings' Game options */
+    static void rows(MainActivity a, Game g, java.util.function.Consumer<Ui.Setting> add, Runnable again) {
+        add.accept(new Ui.Setting(a, "🧪", a.getString(R.string.cheats_title), v -> sheet(a, g, again))
+                .value(summary(a, g)).chevron(a));
+    }
+
+    /** The Cheats sheet: enable switch, file list with direct Remove, and Add / Backup actions */
     static void sheet(MainActivity a, Game g, Runnable again) {
-        File folder = folder(a, g.titleId);
+        String id = g.titleId;
+        File folder = folder(a, id);
         Set<String> builds = builds(g);
         String build = builds.isEmpty() ? null : builds.iterator().next();
         File shipped = g.packDir != null ? Cheats.packFile(new File(g.packDir), build) : null;
         List<File> imported = Cheats.importedFiles(folder);
-        List<String> items = new ArrayList<>();
-        items.add(shipped != null ? a.getString(R.string.cheats_shipped, shipped.getName()) : a.getString(R.string.cheats_shipped_missing));
-        for (File f : imported) items.add(f.getName() + "  ·  " + a.getString(R.string.cheats_remove));
-        items.add(a.getString(R.string.cheats_import_file));
-        items.add(a.getString(R.string.cheats_export));
-        items.add(a.getString(R.string.cheats_import_zip));
-        new PadFocus.Builder(a).setTitle(a.getString(R.string.cheats_files_title) + " · " + g.name).setItems(items.toArray(new String[0]), (d, w) -> {
-            if (w == 0) return;   // the game's own file: nothing to do
-            if (w <= imported.size()) {
-                File f = imported.get(w - 1);
-                new PadFocus.Builder(a).setTitle(a.getString(R.string.cheats_remove) + " " + f.getName() + "?")
-                        .setMessage(Tx.s(R.string.game_its_cheats_leave_the_in))
-                        .setPositiveButton(a.getString(R.string.cheats_remove), (x, y) -> { Cheats.remove(folder, f.getName()); again.run(); })
-                        .setNegativeButton(Tx.s(R.string.common_cancel), null).show();
-                return;
+
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        AlertDialog[] dialog = new AlertDialog[1];
+
+        LinearLayout toggleCard = Ui.add(box, Ui.listCard(a), 4);
+        Ui.Setting sw = new Ui.Setting(a, "🧪", a.getString(R.string.cheats_title), null)
+                .toggle(a, Prefs.cheats(a, id), (b, on) -> { Prefs.cheats(a, id, on); again.run(); })
+                .says(a.getString(R.string.cheats_on), a.getString(R.string.cheats_off));
+        toggleCard.addView(sw.view);
+
+        Ui.add(box, Ui.section(a, a.getString(R.string.cheats_files_title)), 14);
+        if (shipped == null && imported.isEmpty()) {
+            Ui.add(box, Ui.small(a, a.getString(R.string.cheats_empty)), 6);
+        } else {
+            LinearLayout filesCard = Ui.add(box, Ui.listCard(a), 6);
+            if (shipped != null) {
+                filesCard.addView(new Ui.Setting(a, "📄", shipped.getName(), null)
+                        .value(a.getString(R.string.cheats_shipped)).view);
             }
-            int k = w - imported.size();
+            for (File f : imported) {
+                LinearLayout row = Ui.row(a);
+                row.setPadding(Ui.dp(a, 14), Ui.dp(a, 10), Ui.dp(a, 10), Ui.dp(a, 10));
+                row.setMinimumHeight(Ui.dp(a, 52));
+                TextView name = Ui.text(a, f.getName(), 14, R.color.bn_text, 600);
+                name.setMaxLines(2);
+                row.addView(name, Ui.weight());
+                LinearLayout.LayoutParams blp = Ui.wrap();
+                blp.setMarginStart(Ui.dp(a, 8));
+                android.widget.Button rm = Ui.button(a, a.getString(R.string.cheats_remove), Ui.Kind.DANGER, v -> {
+                    if (dialog[0] != null) dialog[0].dismiss();
+                    Ui.confirmDanger(a, a.getString(R.string.cheats_remove) + " " + f.getName() + "?",
+                            Tx.s(R.string.game_its_cheats_leave_the_in),
+                            a.getString(R.string.cheats_remove),
+                            () -> { Cheats.remove(folder, f.getName()); again.run(); sheet(a, g, again); });
+                });
+                rm.setMinimumHeight(Ui.dp(a, 38));
+                rm.setMinHeight(Ui.dp(a, 38));
+                rm.setTextSize(13);
+                rm.setPadding(Ui.dp(a, 12), 0, Ui.dp(a, 12), 0);
+                row.addView(rm, blp);
+                filesCard.addView(row, Ui.fill());
+            }
+        }
+
+        Ui.add(box, Ui.button(a, a.getString(R.string.cheats_import_file), Ui.Kind.PRIMARY, v -> {
+            if (dialog[0] != null) dialog[0].dismiss();
             pendingFor = g;
-            if (k == 1) a.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_FILE);
-            else if (k == 2) a.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
-                    .putExtra(Intent.EXTRA_TITLE, Cheats.zipName(g.titleId, new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()))), CREATE_ZIP);
-            else a.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_ZIP);
-        }).setNegativeButton(Tx.s(R.string.common_close), null).show();
+            a.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_FILE);
+        }), 14, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout backup = Ui.add(box, Ui.row(a), 8);
+        backup.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams leftLp = Ui.weight();
+        leftLp.setMarginEnd(Ui.dp(a, 4));
+        backup.addView(Ui.button(a, a.getString(R.string.cheats_export), Ui.Kind.TONAL, v -> {
+            if (dialog[0] != null) dialog[0].dismiss();
+            pendingFor = g;
+            a.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                    .putExtra(Intent.EXTRA_TITLE, Cheats.zipName(id, new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()))), CREATE_ZIP);
+        }), leftLp);
+        LinearLayout.LayoutParams rightLp = Ui.weight();
+        rightLp.setMarginStart(Ui.dp(a, 4));
+        backup.addView(Ui.button(a, a.getString(R.string.cheats_import_zip), Ui.Kind.TONAL, v -> {
+            if (dialog[0] != null) dialog[0].dismiss();
+            pendingFor = g;
+            a.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_ZIP);
+        }), rightLp);
+
+        Ui.add(box, Ui.small(a, a.getString(R.string.cheats_save_note)), 10);
+
+        dialog[0] = Ui.sheet(a, a.getString(R.string.cheats_title) + " · " + g.name, box)
+                .setNegativeButton(Tx.s(R.string.common_close), null).show();
     }
 
-    /** MainActivity.onActivityResult: the documents of Import cheat file…, Export cheats… and Import cheats… */
+    /** MainActivity.onActivityResult: the documents of Add cheat file, Export backup and Restore backup */
     static boolean documentResult(MainActivity a, int request, Uri doc) {
         if (request != PICK_FILE && request != PICK_ZIP && request != CREATE_ZIP) return false;
         Game g = pendingFor;
@@ -99,6 +156,7 @@ final class CheatsUi {
         try {
             if (request == PICK_FILE) {
                 File kept = Cheats.importFile(folder, read(cr, doc), name(cr, doc), builds);
+                if (!Prefs.cheats(a, g.titleId)) Prefs.cheats(a, g.titleId, true);
                 Toast.makeText(a, a.getString(R.string.cheats_imported, kept.getName()), Toast.LENGTH_LONG).show();
             } else if (request == PICK_ZIP) {
                 Cheats.ZipContent c;

@@ -137,3 +137,11 @@ uint32_t *vka_spv_fix_matrix_layout(const uint32_t *w, size_t nw, int row_major,
 // adding ShaderNonUniform + UniformBufferArrayNonUniformIndexing and, before SPIR-V 1.5, SPV_EXT_descriptor_indexing. A malloc'd copy
 // (*out_nw words; *marked newly decorated ids), NULL with err empty when the module has no such access or nothing to change, NULL with the reason in err.
 uint32_t *vka_spv_nonuniform_ubo_arrays(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *marked, char *err, size_t errn);
+// Cap and/or scale positive BuiltIn TessLevelOuter (11) / TessLevelInner (12) stores in a TessellationControl module (DM_VK_TESS_MAX /
+// DM_VK_TESS_SCALE), strictly preserving <= 0.0 patch-culling discards and NaN via OpFOrdGreaterThan(v, 0.0) + OpSelect. When
+// max_level == 1.0f (after clamping (0, 1) to 1.0f), emits the fast-path OpSelect(v > 0.0, 1.0, 0.0) without GLSL.std.450 or scale
+// math so drivers can DCE dead tess-level computations. Handles both standalone Output variables and interface-block struct members,
+// scalar OpAccessChain/OpInBoundsAccessChain stores and whole-array float[1..4] stores. A malloc'd copy (*out_nw words; *changed
+// rewritten OpStore count), NULL with err empty when disabled, not TCS, or nothing to rewrite; NULL with err on malformed input / OOM.
+uint32_t *vka_spv_tess_clamp(const uint32_t *w, size_t nw, float max_level, float scale,
+                             size_t *out_nw, int *changed, char *err, size_t errn);

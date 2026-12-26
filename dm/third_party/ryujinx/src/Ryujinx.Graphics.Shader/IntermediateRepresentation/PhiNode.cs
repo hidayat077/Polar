@@ -31,10 +31,14 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
 
         private readonly List<PhiSource> _sources;
 
+        public BasicBlock Block { get; }
+
         public int SourcesCount => _sources.Count;
 
-        public PhiNode(Operand dest)
+        public PhiNode(BasicBlock block, Operand dest)
         {
+            Block = block;
+
             _blocks = [];
 
             _sources = [];

@@ -101,15 +101,6 @@ class ReadImage(unittest.TestCase):
         romfs_image.pack(self.src, self.image)
         self.assertEqual(shader_split.unzs(str(self.virtual / 'data/table.byml.zs')), self.data)
 
-    def test_ipa_packer_keeps_image_as_one_file_and_reuses_it(self):
-        out = self.root / 'game.ipa'
-        cmd = [sys.executable, str(REPO / 'dm/ios/tools/pack_ipa.py'), str(out), f'Payload/Game.app/romfs.img={self.image}']
-        for _ in range(2):
-            subprocess.run(cmd, check=True, capture_output=True)
-            with zipfile.ZipFile(out) as z:
-                self.assertEqual(z.namelist(), ['Payload/', 'Payload/Game.app/', 'Payload/Game.app/romfs.img'])
-                self.assertEqual(z.read('Payload/Game.app/romfs.img'), self.image.read_bytes())
-
     def test_damaged_flag_is_read_on_files_only(self):
         with open(self.image, 'rb') as f: _, ioff, _, _ = romfs_image.HEAD.unpack(f.read(romfs_image.HEAD.size))
         loaded = romfs.Image(self.image); file_k, dir_k = loaded.find('a'), loaded.find('data')

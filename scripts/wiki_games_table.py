@@ -23,7 +23,6 @@ PAGES = {
     "040074A01BF12000": "Game-Donkey-Kong-Bananza",
     "04007EF01F8AE000": "Game-Fire-Emblem-Fortunes-Weave",
     "0400C3F00006E000": "Game-Mario-Kart-World",
-    "0400A3A01EE4C000": "Game-Pokemon-Pokopia",
     "0400486024DEC000": "Game-Zelda-Ocarina-of-Time",
     "0400D4201C6EA000": "Game-Mario-Tennis-Fever",
     "040015100B514001": "Game-Super-Mario-Bros-Wonder-Switch-2-Edition",

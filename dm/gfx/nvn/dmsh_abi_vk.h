@@ -89,6 +89,7 @@
                                          // slot k (combined, else separate slot DMSH_SEPTEX_SLOT0 + k). The shader's own c2 words are then slot indices (vka_walk sets VKA_POOL_DYN, vka_drv_fill reads it)
 #define DMSH_VK_KIND_SAMP_DYN 25         // samp_dyn: the same array of 32 samplers (<stage>_s_cb0_40000000, SAMPLER): element k = the separate sampler in slot k, else the sampler of the combined handle in texture slot k
 #define DMSH_VK_KIND_IMG_POOL 26         // img_pool: set 1 (the pool set's image table, binding 2 for a storage image, DMSH_VK_POOL_TEXEL_BINDING for a buffer image): a pool-length storage image array indexed by texture ID, for image atomics whose handle the shader loads from memory (BindlessElimination); flags ATOMIC, RW
+#define DMSH_VK_KIND_SAMP_ID_UBO 27      // samp_id_ubo: raw unshifted 12-bit sampler ID in uniform slot reg (or sreg) at byte off (or soff) (handle type 2, SeparateSamplerId)
 #define DMSH_VK_KIND_UNKNOWN 255         // ?: not placed; the replay refuses the shader
 
 // Binding record flags

@@ -27,9 +27,15 @@ final class Prefs {
     /** Home's layout (HomeLayout): 0 the sideways row of tiles (default), 1 a grid with the names, 2 a list */
     static int homeLayout(Context c) { return of(c).getInt("home_layout", 1); }   // the card grid is the default
     static void homeLayout(Context c, int v) { of(c).edit().putInt("home_layout", v).commit(); }
-    /** Docked mode for every game: the host's DM_OPMODE (1 docked, 0 handheld); on by default, as most profiles start docked */
+    /** Docked mode: the host's DM_OPMODE (1 docked, 0 handheld); global default on, overridable per game */
     static boolean dockedMode(Context c) { return of(c).getBoolean("docked_mode", true); }
     static void dockedMode(Context c, boolean on) { of(c).edit().putBoolean("docked_mode", on).commit(); }
+    static boolean dockedMode(Context c, String titleId) { return of(c).getBoolean(gameKey("docked_mode", titleId), dockedMode(c)); }
+    static boolean ownDockedMode(Context c, String titleId) { return of(c).contains(gameKey("docked_mode", titleId)); }
+    /** null: back to the default (follows Settings, or the game's graphics_scale resolution choice) */
+    static void dockedMode(Context c, String titleId, Boolean on) {
+        if (on == null) of(c).edit().remove(gameKey("docked_mode", titleId)).commit(); else of(c).edit().putBoolean(gameKey("docked_mode", titleId), on).commit();
+    }
 
     /** The in-game clean picture: stats, log, build tag, on-screen controls and the panel arrow hidden together. One saved flag, so hiding survives a
      *  restart as a whole; the overlay and log settings themselves are not changed, and showing everything returns to them. */
@@ -225,7 +231,7 @@ final class Prefs {
     /** The recommended frame rate cap as the launcher stores it (Recommend.cap), null for none */
     static Integer recCap(Context c, String titleId) { return Recommend.cap(rec(c, titleId, Recommend.FPS_CAP), limited(titleId)); }
     /** Game settings › Reset to defaults: every choice of the game's own back to the main screen's default (Extra environment's lines stay) */
-    static final String[] GAME_SETTINGS = {"window", "render_pct", "gfx_quality", "fps_cap", "gpu_driver", "gpu_ts", "pause_return", "ndsr_choice2", "ndsr_sharp", "drs2", "ram_saver", "tex_soft", "decouple", "hold60", "full_vegetation", "gsr2_clarity", "dlss_sharp", "dlss_mode", "scene_res", "res_preset", "aspect", "cheats", "screen_scale"};
+    static final String[] GAME_SETTINGS = {"window", "render_pct", "gfx_quality", "docked_mode", "fps_cap", "gpu_driver", "gpu_ts", "pause_return", "ndsr_choice2", "ndsr_sharp", "drs2", "ram_saver", "tex_soft", "decouple", "hold60", "full_vegetation", "gsr2_clarity", "dlss_sharp", "dlss_mode", "scene_res", "res_preset", "aspect", "cheats", "screen_scale"};
     static void resetGame(Context c, String titleId) {
         SharedPreferences.Editor e = of(c).edit();
         for (String k : GAME_SETTINGS) e.remove(gameKey(k, titleId));
@@ -569,6 +575,9 @@ final class Prefs {
     /** MOUSE P.I. For Hire (040094B02455C000) URP performance preset (DM_MOUSE_PERF): 0 = Default (off), 1 = Balanced, 2 = Performance */
     static int mousePerf(Context c, String titleId) { int v = of(c).getInt(gameKey("mouse_perf", titleId), 0); return v < 0 ? 0 : Math.min(v, 2); }
     static void mousePerf(Context c, String titleId, int mode) { of(c).edit().putInt(gameKey("mouse_perf", titleId), mode < 0 ? 0 : Math.min(mode, 2)).commit(); }
+    /** TRUXTON EXTREME (0400E5502720C000) URP performance preset (DM_TRUXTON_PERF): 0 = Default (off), 1 = Balanced, 2 = Performance */
+    static int truxtonPerf(Context c, String titleId) { int v = of(c).getInt(gameKey("truxton_perf", titleId), 0); return v < 0 ? 0 : Math.min(v, 2); }
+    static void truxtonPerf(Context c, String titleId, int mode) { of(c).edit().putInt(gameKey("truxton_perf", titleId), mode < 0 ? 0 : Math.min(mode, 2)).commit(); }
     /** Game settings › Classic render passes (DM_VK_CLASSIC_RP): VkRenderPasses with imageless framebuffers instead of dynamic rendering. Off by default (a GPU loss on Adreno 830 with Turnip, open) */
     static boolean classicPasses(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_classic_rp", titleId), false); }
     static void classicPasses(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_classic_rp", titleId), on).commit(); }

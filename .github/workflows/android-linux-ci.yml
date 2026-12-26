@@ -1,0 +1,197 @@
+# Linux CI for Android-focused checks and unit tests (no macOS / Xcode runner needed).
+# Runs on ubuntu-24.04 alongside the legacy upstream workflows; known pre-existing backlog
+# items run in advisory mode (continue-on-error: true) so regressions on green tests fail fast.
+name: android-linux-ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, android, experimental/fixes]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-linux-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    name: Linux checks (docs, Android Python tests, Android C unit tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: JDK 21 (for JVM-backed Android Python tests)
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV" && echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+      - name: Install clang
+        run: command -v clang >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq clang)
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Install Python tool dependencies
+        run: python -m pip install lz4 "capstone>=5,<6" fonttools
+
+      - name: Core Python checks (docs, patches, Android VK ABI, SPIR-V)
+        run: |
+          python -m unittest -v \
+            dm/tools/tests/test_docs.py \
+            dm/tools/tests/test_patches.py \
+            dm/tools/tests/test_vk_android_abi.py \
+            dm/tools/tests/test_dmsh_spv.py
+
+      - name: Android Python tests (passing baseline)
+        run: |
+          tests=(
+            dm/tools/tests/test_android_adbcontrol.py
+            dm/tools/tests/test_android_api31.py
+            dm/tools/tests/test_android_audiofocus.py
+            dm/tools/tests/test_android_binder_compat.py
+            dm/tools/tests/test_android_cheats.py
+            dm/tools/tests/test_android_copyplan.py
+            dm/tools/tests/test_android_cpucores.py
+            dm/tools/tests/test_android_cropmath.py
+            dm/tools/tests/test_android_dlc.py
+            dm/tools/tests/test_android_exitnotice.py
+            dm/tools/tests/test_android_fixfinder.py
+            dm/tools/tests/test_android_frontend.py
+            dm/tools/tests/test_android_gamefonts.py
+            dm/tools/tests/test_android_gamelanguage.py
+            dm/tools/tests/test_android_games.py
+            dm/tools/tests/test_android_guest_vk.py
+            dm/tools/tests/test_android_img_ubo.py
+            dm/tools/tests/test_android_languages.py
+            dm/tools/tests/test_android_layer.py
+            dm/tools/tests/test_android_linkplay.py
+            dm/tools/tests/test_android_memtext.py
+            dm/tools/tests/test_android_mods.py
+            dm/tools/tests/test_android_netplay.py
+            dm/tools/tests/test_android_oodle.py
+            dm/tools/tests/test_android_outputs.py
+            dm/tools/tests/test_android_packcheck.py
+            dm/tools/tests/test_android_packpolicy.py
+            dm/tools/tests/test_android_packrunner.py
+            dm/tools/tests/test_android_padmap.py
+            dm/tools/tests/test_android_padorder.py
+            dm/tools/tests/test_android_padpanel.py
+            dm/tools/tests/test_android_panel.py
+            dm/tools/tests/test_android_prepare_sheet.py
+            dm/tools/tests/test_android_rewritekey.py
+            dm/tools/tests/test_android_saves.py
+            dm/tools/tests/test_android_screenfit.py
+            dm/tools/tests/test_android_shader_results.py
+            dm/tools/tests/test_android_shader_state.py
+            dm/tools/tests/test_android_signer.py
+            dm/tools/tests/test_android_skipnotice.py
+            dm/tools/tests/test_android_storage.py
+            dm/tools/tests/test_android_touch_layout.py
+            dm/tools/tests/test_android_users.py
+          )
+          failed=0
+          for t in "${tests[@]}"; do
+            echo "::group::$t"
+            python -m unittest "$t" || { echo "::error::$t failed"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit $failed
+
+      - name: CPU texture layout and deswizzle test (t_tex)
+        run: |
+          make -C dm/gfx/tex/tests t_tex
+          dm/gfx/tex/tests/t_tex
+
+      - name: Android C unit tests (dm/host/tests, Linux ASan/UBSan baseline)
+        run: |
+          cd dm/host/tests
+          tests=(
+            t_android_aff t_android_av t_android_desc_stamp t_android_dirty_filter
+            t_android_driverpath t_android_eds t_android_famshare t_android_fmtlist
+            t_android_fpenv t_android_gbar t_android_gmem t_android_gpl_cache
+            t_android_gw_opt t_android_hangparts t_android_hot t_android_imgmem
+            t_android_input t_android_layerreq t_android_livemap t_android_lowram
+            t_android_mapbudget t_android_memu t_android_ovl t_android_pace
+            t_android_pckeep t_android_pkp_ui43 t_android_place t_android_placefail
+            t_android_poolslot t_android_prepass t_android_psogate t_android_pwbusy
+            t_android_pwlist t_android_qsched t_android_regcache t_android_rpopt
+            t_android_rsslog t_android_skipwarn t_android_smap t_android_soft
+            t_android_spvpatch t_android_sub_coalesce t_android_t2tpath
+            t_android_tbuf_budget t_android_tbuf_hash t_android_tex_lazy
+            t_android_texcontent t_android_texlimit t_android_texown t_android_tlsig
+            t_android_tstick t_android_unplace_q t_android_wbfollow t_android_zshare
+            t_lse_unaligned t_nvn_dirty_hold t_nvn_dirty_ring t_nvn_dirty_sgen
+          )
+          targets=("${tests[@]/#/build/}")
+          make -j"$(nproc)" "${targets[@]}"
+          failed=0
+          for t in "${tests[@]}"; do
+            echo "::group::$t"
+            if [ "$t" = t_android_texown ]; then
+              # Matches macOS ASan default (LSan is off by default on Darwin; existing leak in nvn_hm_grow fixture)
+              ASAN_OPTIONS=detect_leaks=0 "./build/$t" || { echo "::error::$t failed"; failed=1; }
+            elif [ "$t" = t_android_layerreq ]; then
+              TMPDIR="$PWD/build" "./build/$t" || { echo "::error::$t failed"; failed=1; }
+            else
+              "./build/$t" || { echo "::error::$t failed"; failed=1; }
+            fi
+            echo "::endgroup::"
+          done
+          exit $failed
+
+      - name: Advisory — UI strings check (known pre-existing backlog)
+        continue-on-error: true
+        run: python dm/tools/ui_strings.py --check
+
+      - name: Advisory — env_switches.tsv check (known pre-existing backlog)
+        continue-on-error: true
+        run: python dm/tools/env_switches.py --check
+
+      - name: Advisory — C unit tests with known pre-existing drift (t_android_shlib, t_android_auto)
+        continue-on-error: true
+        run: |
+          cd dm/host/tests
+          make -j"$(nproc)" build/t_android_shlib build/t_android_auto
+          rc=0
+          ./build/t_android_shlib || rc=1
+          ./build/t_android_auto || rc=1
+          exit $rc
+
+      - name: Advisory — Android Python tests with known pre-existing failures
+        # Note: test_android_shader_delta.py is omitted here because it timed out (>60s) on Linux; track separately.
+        continue-on-error: true
+        run: |
+          tests=(
+            dm/tools/tests/test_android_advanced.py
+            dm/tools/tests/test_android_driverzip.py
+            dm/tools/tests/test_android_dumpmeta.py
+            dm/tools/tests/test_android_game_settings.py
+            dm/tools/tests/test_android_gamelist.py
+            dm/tools/tests/test_android_gameorder.py
+            dm/tools/tests/test_android_logdigest.py
+            dm/tools/tests/test_android_packfind.py
+            dm/tools/tests/test_android_packzip.py
+            dm/tools/tests/test_android_prepare_code_only.py
+            dm/tools/tests/test_android_preparetext.py
+            dm/tools/tests/test_android_profile_options.py
+            dm/tools/tests/test_android_readiness.py
+            dm/tools/tests/test_android_recommend.py
+            dm/tools/tests/test_android_res_presets.py
+            dm/tools/tests/test_android_saf.py
+            dm/tools/tests/test_android_samplequeue.py
+            dm/tools/tests/test_android_scene_res.py
+            dm/tools/tests/test_android_settings_slim.py
+            dm/tools/tests/test_android_update.py
+          )
+          rc=0
+          for t in "${tests[@]}"; do
+            echo "::group::$t"
+            python -m unittest "$t" || rc=1
+            echo "::endgroup::"
+          done
+          exit $rc

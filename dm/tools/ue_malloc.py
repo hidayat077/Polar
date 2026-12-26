@@ -70,21 +70,20 @@ def find(img, text_end, ro_off, data_off):
     if slot not in LAYOUTS: return None, None, None, f'[RED] FMallocBinned3 vtable at {vt:#x}: the name getter is slot {slot}, a slot layout the host does not know'
     dtors = {value(vt), value(vt + 8)}
     # Direct calls and jumps in the text: bl (top bits 100101) and b (000101), by target
+    import bisect
     bl, b = {}, {}
-    for m in re.finditer(rb'[\x94-\x97\x14-\x17]', img[:text_end]):
-        a = m.start() - 3
-        if a % 4: continue
+    for m in re.finditer(rb'[\x94-\x97\x14-\x17]', img[3:text_end:4]):
+        a = m.start() * 4
         w = word(a); t = a + (((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) * 4
         (bl if w >> 26 == 0x25 else b).setdefault(t, []).append(a)
+    starts = sorted(set(bl) | set(b) | dtors)
     # Stores of the vtable's address: add xD, xN, #lo (after an adrp xN of its page), then str xD, [xM]
     lo = vt & 0xFFF
-    pat = re.compile(rb'(?=(?s:..)' + re.escape(bytes([lo >> 6])) + rb'\x91)')   # a lookahead: an unaligned match must not hide an aligned one
     ctors = set()
-    for m in pat.finditer(img[:text_end]):
-        a = m.start()
-        if a % 4: continue
+    for m in re.finditer(b'\x91', img[3:text_end:4]):
+        a = m.start() * 4
         w = word(a)
-        if (w >> 10) & 0xFFF != lo: continue
+        if (w & 0xFF800000) != 0x91000000 or (w >> 10) & 0xFFF != lo: continue
         n, d = (w >> 5) & 31, w & 31
         if not any(is_adrp(word(p), n) and adrp_page(word(p), p) == vt & ~0xFFF for p in range(max(0, a - 32), a, 4)): continue
         stored = False
@@ -93,7 +92,8 @@ def find(img, text_end, ro_off, data_off):
             if (wq & 0xFFFFFC1F) == 0xF9000000 | d: stored = True; break   # str xD, [xM]
             if wq in (RET, 0xD65F0BFF, 0xD65F0FFF): break
         if not stored: continue
-        start = max((t for t in list(bl) + list(b) + list(dtors) if t <= a), default=None)
+        si = bisect.bisect_right(starts, a) - 1
+        start = starts[si] if si >= 0 else None
         if start is None or any(word(q) == RET for q in range(start, a, 4)): return None, None, None, f'[RED] FMallocBinned3 vtable at {vt:#x}: no function start for its store at {a:#x}'
         if start not in dtors: ctors.add(start)
     if len(ctors) != 1: return None, None, None, f'[RED] FMallocBinned3 vtable at {vt:#x}: {len(ctors)} constructors (' + ', '.join(f'{x:#x}' for x in sorted(ctors)) + ')'

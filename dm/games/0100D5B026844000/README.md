@@ -1,6 +1,6 @@
 # Silver Pines (`0100D5B026844000`)
 
-The base game, 1.0.0 (v0). Unity 6000.3.15f1 IL2CPP with the Universal Render Pipeline, FMOD, SDK 21.4.7, NVN. Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`. Plays on the Mac at its own 30 fps. No IPA has been built; iOS is untested.
+The base game (1.0.0 as `v0`, and the 1.0.2 dump as `v131072`: see [Android registration](#android-registration-the-102-dump)). Unity 6000.3.15f1 IL2CPP with the Universal Render Pipeline, FMOD, SDK 21.4.7, NVN. Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`. Plays on the Mac at its own 30 fps. No IPA has been built; iOS is untested.
 
 ## What it needs
 
@@ -51,8 +51,14 @@ Build with `scripts/build_ipa_from_nsp.py <dump folder> --platform mac`; its fin
 - [Integer entry points for integer colour outputs](../../../docs/reference/shaders.md#integer-entry-points-for-integer-colour-outputs): `main0_m` for URP's rendering-layers mask, in 9,720 pixel shaders.
 - [VP8 uses the same libvpx worker and output paths](../../../docs/reference/movies.md#vp8-uses-the-same-libvpx-worker-and-output-paths): the logo and the title background.
 
+## Android registration (the 1.0.2 dump)
+
+- The second dump is one base package whose container version is `v131072` (2.0.0 encoded) — not its display version: the base package's meta block holds the display version as TLV `0x0004` = `1.0.2` (the format gives that TLV authority over the packed numeric version), beside the title name and publisher `Team17 Digital Ltd`. No bundleVersion string was found in its `Data/globalgamemanagers` (Unity 6000.3.15f1 only) to corroborate it from inside the game. Its `main` is a new build (`fde81dd4…`) over the same `sdk` and `subsdk0` builds, and its RomFS grew to 2,395 files (the bundles now under `Data/StreamingAssets/aa/Switch/`), so the shader tables were re-split from this `.nup` read in place: 66,246 stage shaders (32,750 vertex, 32,754 pixel, 741 compute, one geometry), 32,750 variation pairs, no `[RED]` line — replacing the 1.0.0 tables above (only 869 shader keys carry over; the patch repacked the bundles). `game.tsv` keeps both build rows and now names `v131072` as its package and shader version.
+- The profile is registered for Android (`readiness.tsv` is `bring-up`, and the title is in the APK builds' game lists). No Android shader library has been built for either version and no run on a phone is recorded yet: the Mac measurements above (memory layout, `depth_mode zero`) are carried over from 1.0.0 — the new `main` keeps the same survey memory values, but its heap behaviour and depth call are to be re-confirmed at Android bring-up.
+
 ## Open
 
+- Android bring-up is still open (no run on a phone, no Android library built), and with it re-confirming the 1.0.0 Mac measurements (memory layout, `depth_mode zero`) on the 1.0.2 `main`.
 - `nvnTextureViewCompare` is unimplemented (`[RED]`, 60 to 75 calls in a short run); no visible effect has been found yet.
 - A long play session on this host with audio. No `smoke.tsv` route yet.
 - No prewarm list (`pso_manifest.tsv` is empty). A Mac app carries every pair's base in its archive; a run without one (`--platform mac`) builds them at its start.

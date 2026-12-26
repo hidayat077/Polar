@@ -25,11 +25,19 @@ def find(img, text_end, ro_off, data_off):
     word = lambda a: struct.unpack_from('<I', img, a)[0]
     s = img.find(b'\0' + NAME + b'\0', ro_off, data_off) + 1
     if s <= 0: return None, 'no ALLOC_BUCKET'
+    lo = s & 0xFFF
+    page = s & ~0xFFF
+    pat = bytes([(lo >> 6) & 0x3F, 0x91])   # add xD, xN, #lo (sh=0): byte 2 = lo>>6, byte 3 = 0x91
     refs = []
-    for j in range(0, text_end, 4):
-        a = add_imm(word(j))
-        if not a or a[2] != (s & 0xFFF): continue
-        if any(is_adrp(word(i)) and word(i) & 31 == a[1] and adrp_page(word(i), i) == s & ~0xFFF for i in range(max(0, j - 20), j, 4)): refs.append((j, a[0]))
+    pos = img.find(pat, 2, text_end)
+    while pos >= 0:
+        j = pos - 2
+        if (j & 3) == 0:
+            a = add_imm(word(j))
+            if a and a[2] == lo:
+                if any(is_adrp(word(i)) and word(i) & 31 == a[1] and adrp_page(word(i), i) == page for i in range(max(0, j - 20), j, 4)):
+                    refs.append((j, a[0]))
+        pos = img.find(pat, pos + 1, text_end)
     if len(refs) != 1: return None, f'[RED] ALLOC_BUCKET: {len(refs)} references, not one'
     j, d = refs[0]
     if d != 1: return None, f'[RED] ALLOC_BUCKET at {j:#x}: the name is not loaded into x1'

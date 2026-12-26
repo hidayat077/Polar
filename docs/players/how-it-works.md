@@ -19,7 +19,7 @@ SPIR-V ahead of time.
 - `dm/gfx/tools` translates the shaders to SPIR-V ahead of time, with Ryujinx's shader translator.
 - `dm/gfx/vk_android` replays the game's NVN command buffers on Vulkan.
 - `dm/host` and `android/host` implement the system services the game calls; `android/app` is the launcher.
-- `scripts/polar.bat` (Windows) and `scripts/polar.command` (Mac) set up the tools and open the packer's
+- `scripts/polar.sh` (Linux) and `scripts/polar.bat` (Windows) set up the tools and open the packer's
   window, `scripts/pack_gui.py`, which runs `scripts/pack_android.py`.
 
 Polar is an Android port of [nxnative](https://github.com/seedds/nxnative) by seedds, which does the same on

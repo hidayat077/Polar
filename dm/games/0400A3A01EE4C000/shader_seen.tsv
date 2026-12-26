@@ -2,6 +2,7 @@
 # A partial build of these alone: docs/development.md, Building selected Mac shaders. Rows: key<TAB>stage.
 # Added later: four Pokédex avatar shaders (vertex 36b7f49db42c771b, b639e7c91c3eacfe; pixel a09599043ae63349, a3305c931b85d38a) that play reaches after the playtest's runs; a player's phone logged them as not in the library (GitHub issue #35).
 # Added later: 13 shaders (vertex 948ec7720ee97a68, 40077aca1c28938e, 62c1df0a19987dd8, 83316f31c59d9c6b, 9b4ee2ee97e5de3c, f8bd2f25afeef8e2; pixel 3c4a765e80566895, 53ef58cdd54ec9b7, 70e7593e763cd881, 882b0002876c7f6d, 983880428d478e0c, 9f017de907009627, dbb018b85fd4b6b1) that play reaches and the playtest did not: Carkol drew invisible and a player's phone logged them as not in the library (issue 313).
+# Rebuilt for version 3.0.0 (main 24b7f279...): the set above, minus the 12 keys this version's shader_map.tsv no longer has. Shaders this version adds (92 keys) are not in the set until a run asks for them; a log naming one "[RED] vk: shader <key> ... is not in the shader library" means add its key and stage here.
 key	stage
 000274aec30d28fb	pixel
 000443f25501673e	pixel
@@ -583,7 +584,6 @@ key	stage
 12612e21471c4185	pixel
 1268f91a7e0c69a8	compute
 127782a798b40e8c	pixel
-1282b0231a0ee8e8	vertex
 12908e204128bec2	vertex
 129683ffdb5f4bf3	pixel
 129facfd1f657df5	compute
@@ -671,7 +671,6 @@ key	stage
 15756c371723eb9a	pixel
 1578f37a72eb8348	pixel
 15862c1a60d60bca	pixel
-15882e6f064fef79	pixel
 158e2caa612e2989	pixel
 1594401d44c284e2	pixel
 15953ad55b7cb83f	compute
@@ -1213,7 +1212,6 @@ key	stage
 25eb698a7874b347	pixel
 25edeb132a9f6c8d	pixel
 25f63e6ace2f434a	pixel
-25fbeb7088c91840	pixel
 26091c3051e14062	vertex
 260a7b5d1bd1cabc	vertex
 261077ac952dd6fe	vertex
@@ -1874,7 +1872,6 @@ key	stage
 3be329405976714e	pixel
 3bf8238af333ab5b	pixel
 3c0a283e1ffa71ff	pixel
-3c120730ae312b0c	vertex
 3c1900a49fb845e2	compute
 3c1a887b7baabac6	pixel
 3c274cb572bae68a	compute
@@ -2354,7 +2351,6 @@ key	stage
 4ab6db0ae629a743	pixel
 4ab848a065beaf62	pixel
 4abbafab75167cc6	vertex
-4accbc4b2a5947fa	vertex
 4acf6664b7fd050a	vertex
 4adbd4da989db17a	pixel
 4ae0e06f17ad70d3	compute
@@ -4579,7 +4575,6 @@ key	stage
 8e4a74a7b9874b69	pixel
 8e4afbec0d0d68f2	pixel
 8e4e38f9af988fbb	pixel
-8e614cadd78999e2	pixel
 8e628cc69b4f0328	pixel
 8e65666987ee2114	pixel
 8e6f1f4cdacb75a9	vertex
@@ -5259,7 +5254,6 @@ a38dac83d3345d6b	pixel
 a391293a9b171f4e	pixel
 a3978b86c0229d1b	compute
 a3981ea215463565	pixel
-a39b0372bd13be65	vertex
 a39f5ddd93387a86	pixel
 a3b1443514571f0a	pixel
 a3b4de20a9d4c184	pixel
@@ -5793,7 +5787,6 @@ b55ccf2dca0f82a6	pixel
 b55ee2ffef68fe0b	pixel
 b55f8bf4794b4c71	pixel
 b560650cb30cf036	pixel
-b56a41562cf0fa18	pixel
 b56b00e3a492f1c2	pixel
 b5725dd889cbca94	pixel
 b57dfd9984a0a47b	pixel
@@ -6024,7 +6017,6 @@ bd1a6c42e134361a	pixel
 bd1d773298ce9bee	pixel
 bd25c54314535041	pixel
 bd26926a4e2ba207	vertex
-bd28fb4309ff5d77	pixel
 bd2c0625bb51a0e8	pixel
 bd2cdb3e1019b792	pixel
 bd35c6fe183b822a	pixel
@@ -6034,7 +6026,6 @@ bd4899c27a8c9cb1	pixel
 bd48abda09f9f70d	pixel
 bd48e1f8aaf35431	vertex
 bd4d0132f66f91cc	pixel
-bd51878924a488a6	pixel
 bd51a27da7ce0842	compute
 bd5713bc8fa2f5b9	pixel
 bd59aed0b4897e07	pixel
@@ -7099,7 +7090,6 @@ dd1e549649911e60	pixel
 dd2de2d995c09e6b	pixel
 dd377234a4adbcaa	pixel
 dd3cd2bdfed5d81f	pixel
-dd3f1cb74f22c7ed	vertex
 dd498cf899e46c95	pixel
 dd52a40aa6c07218	pixel
 dd5e095b0434e1dc	compute
@@ -7292,7 +7282,6 @@ e3a6d95a3f0a38dd	compute
 e3acb18c2bdfce3b	compute
 e3b82590f71f7839	pixel
 e3c1117f0cbb5a99	pixel
-e3cb9c2e7fa87493	vertex
 e3cf2896b57afbf1	pixel
 e3d26623e3572eb9	vertex
 e3d56cb7fab4c09f	pixel
@@ -8177,3 +8166,5 @@ f8bd2f25afeef8e2	vertex
 983880428d478e0c	pixel
 9f017de907009627	pixel
 dbb018b85fd4b6b1	pixel
+71b82f5d00cf5387	pixel
+c0212ff0e2b43232	vertex

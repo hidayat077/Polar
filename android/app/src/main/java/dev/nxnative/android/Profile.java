@@ -195,6 +195,28 @@ final class Profile {
         return false;
     }
 
+    /** Whether a pack's main.fixups.tsv has "# RENDER_SCALE\t<n>" (n >= 1), written by patch_nso.py for builds with a render-scale stub (DM_RENDER_SCALE) */
+    static boolean hasRenderScale(File packDir) {
+        if (packDir == null || !packDir.isDirectory()) return false;
+        File f = new File(packDir, "main.fixups.tsv");
+        if (!f.isFile()) return false;
+        try (BufferedReader r = Files.newBufferedReader(f.toPath(), StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (!line.startsWith("#")) break;
+                if (line.startsWith("# RENDER_SCALE\t") || line.startsWith("# RENDER_SCALE ")) {
+                    String[] parts = line.split("\\s+");
+                    if (parts.length >= 3) {
+                        try { if (Integer.parseInt(parts[2]) >= 1) return true; } catch (NumberFormatException ignored) {}
+                    }
+                }
+            }
+        } catch (IOException e) {
+            return false;
+        }
+        return false;
+    }
+
     /** Whether a pack's main.fixups.tsv has "# <marker> 1" */
     static boolean hasFixupMarker(File packDir, String marker) {
         if (packDir == null || !packDir.isDirectory() || marker == null || marker.trim().isEmpty()) return false;
@@ -563,7 +585,7 @@ final class Profile {
     /**
      * Why this APK cannot run a title, in one plain sentence (null when it has its profile). Nothing inside this app can fix it (the host has the profile compiled in),
      * so the sentence says what to get and no button offers Prepare or Retry. name: the game's name when known (a pack's, a job's), else null. The title IDs this app
-     * runs are in Settings › About
+     * runs are in Settings › Games list
      */
     static String missing(String titleId, String name) {
         if (of(titleId) != null) return null;

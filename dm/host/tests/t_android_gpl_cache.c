@@ -267,6 +267,8 @@ int main(void) {
     CHECK(vka_precompile_target_workers(4, 10.0, 4096, 10000, 65530, &ab) == 4 && !ab, "full 4 workers at 10s");
     CHECK(vka_precompile_target_workers(4, 120.0, 2372, 3610, 65530, &ab) == 4 && !ab, "stays 4 workers past 45s when MemAvailable > 1500 & maps < 50%%");
     CHECK(vka_precompile_target_workers(4, 50.0, 1450, 10000, 65530, &ab) == 2 && !ab, "steps to 2 workers when MemAvailable <= 1500");
+    CHECK(vka_precompile_target_workers(6, 10.0, 4096, 10000, 65530, &ab) == 6 && !ab, "full 6 workers when healthy");
+    CHECK(vka_precompile_target_workers(6, 50.0, 1450, 10000, 65530, &ab) == 2 && !ab, "6 workers step to 2 when MemAvailable <= 1500");
     CHECK(vka_precompile_target_workers(4, 50.0, 4096, 33000, 65530, &ab) == 2 && !ab, "steps to 2 workers when maps >= 50%%");
     CHECK(vka_precompile_target_workers(4, 10.0, 1000, 10000, 65530, &ab) == 1 && !ab, "low RAM step-down");
     CHECK(vka_precompile_target_workers(4, 10.0, 4096, 43000, 65530, &ab) == 1 && !ab, "high maps step-down");

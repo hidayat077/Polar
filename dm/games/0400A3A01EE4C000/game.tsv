@@ -1,6 +1,6 @@
-# Pokemon Pokopia (Switch 2, update v655360). Plays on the Mac
+# Pokemon Pokopia (Switch 2, version 3.0.0, the .nup's base package). The removed v655360 (Ver. 2.0.1) profile played on the Mac and on phones; this build is not run yet (README.md)
 # Koei Tecmo's KTGL (KTSL2 sound), SDK 20.5.25 built for the Switch 2 (Ounce), NVN2. Modules main + subsdk0 (NintendoSDK_movie: WebM movies) + sdk.
-# Packed from a dump folder (base/exefs, updates/<version>/) with scripts/pack_dump.py. RomFS: the newer RDB of ROMANCE OF THE THREE KINGDOMS 8 REMAKE under motor_asset_re/KIDS_PLATFORM_OUNCE
+# Read in place from a .nup (base/exefs, base/romfs). RomFS: the newer RDB of ROMANCE OF THE THREE KINGDOMS 8 REMAKE under motor_asset_re/KIDS_PLATFORM_OUNCE
 
 # ---- Identity ----
 title_id	0400A3A01EE4C000
@@ -21,10 +21,11 @@ mods	1
 option	DM_ONLINE	Online events	Tells the game it is online so events that need a connection, such as Apples to Applin, can start. Nothing is sent. Experimental	settings
 
 # ---- Versions ----
-# v655360 is the update's title version; a dump has no control data to name a display version
-build	v655360	v655360	main=76a489f3bd3642fa5e18bd83d32c98ba	subsdk0=9646a69cb1024ba919fddaa4265e6bc5	sdk=cc7da00d672399efe7958790d17fae39
-package	v655360
-shader_versions	v655360
+# The .nup holds this version as its base package (v0, display 3.0.0, no update package). subsdk0 and sdk keep the
+# removed v655360 profile's build IDs; main is new (24b7f279...).
+build	v0	3.0.0	main=24b7f2793553d9d274609fdd0db4b90f	subsdk0=9646a69cb1024ba919fddaa4265e6bc5	sdk=cc7da00d672399efe7958790d17fae39
+package	v0
+shader_versions	v0
 
 # ---- Files ----
 modules	main subsdk0 sdk
@@ -32,7 +33,7 @@ romfs_marker	motor_asset_re/KIDS_PLATFORM_OUNCE/root.rdb
 zip_store	.fdata:.file:.rdb:.webm:.metallib
 
 # ---- Memory ----
-# The Switch 2 leaves games 9 GB of its 12 GB (Donkey Kong Bananza's figure). The game takes all of it with SetHeapSize (8.92 GB) and makes 4,988 MiB of memory pools in it; the opening touches 4.6 GB (phone, README.md Memory). The NPDM declares no system resource (META +0x14 = 0): no virtual address memory.
+# The Switch 2 leaves games 9 GB of its 12 GB (Donkey Kong Bananza's figure). On v655360 the game took all of it with SetHeapSize (8.92 GB), made 4,988 MiB of memory pools in it and the opening touched 4.6 GB (phone, README.md Memory); carried over to this build, not measured again. The NPDM declares no system resource (META +0x14 = 0, checked in this dump): no virtual address memory.
 # 256 MB in front + 256 MB alias region + 256 MB stack region + 9 GB heap region
 mem_reserve	0x270000000
 mem_alias	0x10000000
@@ -41,24 +42,24 @@ app_pool	0x240000000
 sys_resource	0x0
 # nninitStartup asks for pool - used memory and does not check the answer; the rewritten modules take 82 MB, more than the default 64 MB SetHeapSize checks the request against
 mem_used	0x5600000
+# Android, devices of 12 GB or less only (MemTotal up to 12 GiB): memory pools of 256 MiB or more placed by parts of 16 MiB, and the texture cache at most
+# 1024 MiB on top of the limit it measures. 16 MiB granules placed 1,936 MiB of pools against 2,688 MiB with the 64 MiB default on 8 GB (the cost is loading-time segment joins).
+# DM_VK_LOW_RAM=0 turns them off, =1 applies them on any device
+low_ram_place_part_mb	256
+low_ram_place_granule_mb	16
+low_ram_img_cache_max_mb	1024
 
 # ---- Render size ----
-# KTGL's dynamic resolution: a table of 34 sizes at main+0x2849658 (u32 widths, then heights: level 0 = 960x540 up by 32x18 to level 30 = 1920x1080, then 1440p, 4K, 8K) and
-# nine level lists the controller (main+0x22cd20) walks down when the GPU runs late, picked at main+0x22d338 by oe::GetOperationMode, oe::GetCurrentGraphicsScale and a flag:
+# KTGL's dynamic resolution: a table of 34 sizes at main+0x2992390 (u32 widths, then heights at +0x88: level 0 = 960x540 up by 32x18 to level 30 = 1920x1080, then 1440p, 4K, 8K) and
+# nine level lists the controller walks down when the GPU runs late, picked around main+0x247968 (and again at main+0x247e98) by oe::GetOperationMode, oe::GetCurrentGraphicsScale and a flag:
 # docked at scale 1 it starts at level 24 (1728x972), docked at scale 0 at 30, handheld at 20 (1600x900). The host lowers the lists that start above DM_WINDOW_SIZE
 # (the Android launcher's Game resolution; loader.c levels_apply), the table stays: the game's own maximum must stay, or the terrain breaks (the game note, Render size)
-res_levels	76a489f3bd3642fa5e18bd83d32c98ba	0x2849658	34	0x2804ff0:8	0x2805160:8	0x2805198:8	0x2805458:8	0x28055c0:8	0x2808b60:9	0x2808b69:10	0x2808b73:9	0x2808b7c:9
+res_levels	24b7f2793553d9d274609fdd0db4b90f	0x2992390	34	0x294bf00:8	0x294c068:8	0x294c0a0:8	0x294c370:8	0x294c4e0:8	0x294fe94:9	0x294fe9d:10	0x294fea7:9	0x294feb0:9
 
 # ---- Graphics ----
-# Game settings > Aspect ratio: Screen shape only (the window's own shape, ScreenShape.tall: 1:1 up to 16:9; 16:9 or wider keeps 16:9).
-# The host follows it (dm/host/android/pkp_aspect.c, patches.py OBS rows): the frame fills the screen at that shape
-# (DM_VK_PICTURE_ASPECT), the world cameras see the taller view, the UI is laid out for it and the HUD sits in the corners.
-# A non-ratio row: GameSettings lists no fixed shapes, only Screen shape (fixed ones only showed a phone's own shape anyway)
-aspect	screen
-
-# ---- Variants (patches.py VARIANT_CUTS; Game settings > Aspect ratio) ----
-# 43: native 4:3 (1280x960 / 4:3 world camera via OBS 28-30 + kg175 ScreenLayout UI via 3 cuts and OBS 30|3..5): main only.
-variant	43	main	4:3
+# No aspect/variant rows on this build yet: the v655360 profile's patches.py OBS hooks (dm/host/android/pkp_aspect.c)
+# and its variant 43 (native 4:3) were gated to that build's main (76a489f3...) and their sites are not relocated
+# in main 24b7f279... (open, README.md). Without OBS rows the hooks simply never fire.
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/motor_asset_re/=rdb

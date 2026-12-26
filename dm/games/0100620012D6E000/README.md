@@ -76,4 +76,4 @@ General host changes first needed here; each applies to every game:
 
 - The 12 line-renderer geometry shaders and the ten run-time texture pixel shaders (above).
 - One 15-minute run of activities met one of the ten (`e10f24835bbaa5f6`, `03GamePerception.bnbshpk`) and the process aborted moments later, before the host caught SIGABRT, so its cause is not known; a second 15-minute run was clean.
-- The development notes and 04 say the line renderer's geometry shaders do not build and that the chain does not use Ryujinx's geometry-to-compute transforms yet; the geometry research (`docs/geometry-metal-research.md`) now describes a compute path that does, and names this game's line renderer as an end-to-end target. Whether these 12 build with it is not recorded.
+- The development notes and 04 say the line renderer's geometry shaders do not build and that the chain does not use Ryujinx's geometry-to-compute transforms yet; the removed geometry-on-Metal research note described a compute path that does and named this game's line renderer as an end-to-end target. Whether these 12 build with it is not recorded.

@@ -115,9 +115,9 @@ def find(img, text_end, ro_off, data_off):
     # Function starts: the targets of every bl and the defined symbols. A function here runs from its start to the next one (many have no FDE: DRAGON QUEST VII Reimagined's
     # nninitStartup is not among the 32,152 functions its FDEs describe)
     starts = {o for o, n in syms.values() if n and o < text_end}
-    for m in re.finditer(rb'[\x94-\x97]', img[:text_end]):
-        a = m.start() - 3
-        if a % 4 == 0 and word(a) >> 26 == 0x25: starts.add(target(a))
+    for m in re.finditer(rb'[\x94-\x97]', img[3:text_end:4]):
+        a = m.start() * 4
+        if word(a) >> 26 == 0x25: starts.add(target(a))
     starts = sorted(starts)
     end = lambda a: starts[bisect.bisect_right(starts, a)] if bisect.bisect_right(starts, a) < len(starts) else text_end
     # nninitStartup is a b to the engine's function (Unreal Engine 4.26 to 5.6; through a linker range-extension thunk in >128 MB binaries) or calls it first (DRAGON QUEST XI S, 4.18); that function may itself call a reservation helper (UE 5)

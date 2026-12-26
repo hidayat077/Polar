@@ -1,4 +1,4 @@
-# Builds the APK with the 53 games listed in .github/README.md; add a game by adding its ID to nxGames and its row to the player page.
+# Builds the APK with the games listed in .github/README.md; add a game by adding its ID to nxGames and its row to the player page.
 name: build-apk
 
 on:
@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  nxGames: 0100F2C0115B6000,01007EF00011E000,0100F43008C44000,0100606026F12000,01008F2005154000,0100F7E00C70E000,010035F022078000,0100DCA0064A6000,0100A3D008C5C000,010038900DFE0000,0100C3601518C000,010042D00D900000,010044500CF8E000,010066101A55A000,010097100EDD6000,0100CF801776C000,0100853015E86000,0100000000010000,01006F8002326000,01001F5010DFA000,010015100B514000,01006C300E9F0000,01008F6008C5E000,0100152000022000,0100623017A58000,0100A7C01B792000,0100B8E016F76000,0100BAC01E57E000,01006DC010326000,01001C700873E000,010014C011146000,0100CC80140F8000,01005270232F2000,010027400CDC6000,01008C8012920000,01000F1021FB0000,040074A01BF12000,0400A3A01EE4C000,010062B01525C000,01008D4007A1E000,0100E5D00CC0C000,04009B802881A000,040041E0212AE000,0100DE70085E8000,040091C0232EE000,040094B02455C000,0100AB401F136000,0400B6302227E000,010092A0172E4000,010099C022B96000,0100E5600D446000,010048701995E000,0100FD8022DAA000
+  nxGames: 0100F2C0115B6000,01007EF00011E000,0100F43008C44000,0100606026F12000,01008F2005154000,0100F7E00C70E000,010035F022078000,0100DCA0064A6000,0100A3D008C5C000,010038900DFE0000,0100C3601518C000,010042D00D900000,010044500CF8E000,010066101A55A000,010097100EDD6000,0100CF801776C000,0100853015E86000,0100000000010000,01006F8002326000,01001F5010DFA000,010015100B514000,01006C300E9F0000,01008F6008C5E000,0100152000022000,0100623017A58000,0100A7C01B792000,0100B8E016F76000,0100BAC01E57E000,01006DC010326000,01001C700873E000,010014C011146000,0100CC80140F8000,01005270232F2000,010027400CDC6000,01008C8012920000,01000F1021FB0000,040074A01BF12000,0400A3A01EE4C000,010062B01525C000,01008D4007A1E000,0100E5D00CC0C000,04009B802881A000,040041E0212AE000,0100DE70085E8000,040091C0232EE000,040094B02455C000,0100AB401F136000,0400B6302227E000,010092A0172E4000,010099C022B96000,0100E5600D446000,010048701995E000,0100FD8022DAA000,01004AB00A260000,0100D810170D0000,0100E95004038000,01006BD018B54000,01001040220E8000,0100E390124D8000,0100E67012924000,0400E5502720C000,040062C02722A000,0400F9E025342000,0100D5B026844000,01001C70249B8000
 
 jobs:
   # Network-mode host tests (t_net/t_ldn) cross-compiled for aarch64 and run under QEMU on loopback: the socket/LDN logic is checked here in minutes instead of after a full APK build on a phone. The host tests need an arm64 host (plat.h), hence the cross compile.
@@ -24,6 +24,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/images/
+            !/dm/games/*/
+            /dm/games/010015100B514000/
       - name: Cross toolchain and QEMU
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang gcc-aarch64-linux-gnu qemu-user
       - name: Network-mode host tests
@@ -36,17 +44,36 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/images/
+            !/dm/games/*/
+            /dm/games/*/patches.py
+      - name: Checkout nxGames profiles
+        run: |
+          pats=('/*' '!/docs/images/' '!/dm/games/*/' '/dm/games/*/patches.py')
+          IFS=',' read -ra ids <<< "$nxGames"
+          for id in "${ids[@]}"; do pats+=("/dm/games/$id/"); done
+          git sparse-checkout set --no-cone "${pats[@]}"
       - name: JDK 21
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV" && echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+      - name: Check preinstalled NDK
+        id: ndk-pre
+        run: |
+          if [ -d "$ANDROID_HOME/ndk/28.2.13676358" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
       - name: NDK cache
         id: ndk
+        if: steps.ndk-pre.outputs.present != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /usr/local/lib/android/sdk/ndk/28.2.13676358 # the runner image's ANDROID_HOME
           key: ndk-28.2.13676358
       - name: Android SDK and NDK
         run: |
-          if [ "${{ steps.ndk.outputs.cache-hit }}" != true ]; then
+          if [ "${{ steps.ndk-pre.outputs.present }}" != true ] && [ "${{ steps.ndk.outputs.cache-hit }}" != true ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
           fi
@@ -77,7 +104,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pack/stage
-          key: packer-${{ hashFiles('android/ondevice/**', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/*.cs', 'dm/gfx/tools/cra_unscramble.c', 'dm/third_party/ryujinx/**', 'dm/third_party/zstd-zbic/**', 'dm/tools/arm32_xlate.c', 'dm/host/arm32.h') }}
+          key: packer-${{ hashFiles('android/ondevice/**', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/*.cs', 'dm/gfx/tools/cra_unscramble.c', 'dm/gfx/tools/dmsh_spv.c', 'dm/gfx/tools/ue_aes.c', 'dm/tools/patchnso_accel.c', 'dm/third_party/ryujinx/**', 'dm/third_party/zstd-zbic/**', 'dm/tools/arm32_xlate.c', 'dm/host/arm32.h') }}
       - name: Packer stage
         if: steps.pack.outputs.cache-hit != 'true'
         run: |
@@ -93,7 +120,9 @@ jobs:
           restore-keys: |
             ccache-
       - name: Install ccache
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+        run: |
+          command -v ccache >/dev/null && exit 0
+          sudo apt-get install -y --no-install-recommends -qq ccache || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends -qq ccache)
       - name: Gradle cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

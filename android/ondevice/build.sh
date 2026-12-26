@@ -1,12 +1,13 @@
 #!/bin/zsh
 # Builds the on-device packer's native side (android/ONDEVICE.md) on the Mac, the stage the APK takes (build.gradle -PnxPackStage=<work dir>/stage):
 #   python: the official CPython 3.14 Android build, Capstone 5 and python-lz4 built with the NDK, libnxpack.so (dm_pack.c), libzbicdec.so (dm/third_party/zstd-zbic)
-#           and libcra.so (dm/gfx/tools/cra_unscramble.c)
+#           libcra.so (dm/gfx/tools/cra_unscramble.c), libdmsh_spv.so (dm/gfx/tools/dmsh_spv.c),
+#           libueaes.so (dm/gfx/tools/ue_aes.c), and libpatchnso.so (dm/tools/patchnso_accel.c)
 #   tools:  the translator (dm/gfx/tools/dmsh_xlate_android/build.sh lib: libdmsh_xlate.so, NativeAOT, .NET 10 SDK) and SPIRV-Tools' validator
 #           (build_spirv_tools.sh: libSPIRV-Tools-shared.so), which vk_android_build.py loads through ctypes on the phone
 # Usage: build.sh <work dir> [all|python|tools|zbic]   (default all; zbic adds only libzbicdec.so and libcra.so to an existing stage; downloads and intermediate files go into the work dir: put it on the dump drive, not in the home folder)
 # → <work dir>/stage/
-#     lib/libpython3.14.so, libnxpack.so, libzbicdec.so, libcra.so, libdmsh_xlate.so, libSPIRV-Tools-shared.so   the app's jniLibs (arm64-v8a)
+#     lib/libpython3.14.so, libnxpack.so, libzbicdec.so, libzstdlegacy.so, libcra.so, libdmsh_spv.so, libueaes.so, libpatchnso.so, libdmsh_xlate.so, libarm32_xlate.so, libSPIRV-Tools-shared.so   the app's jniLibs (arm64-v8a)
 #     python/lib/python3.14/                   the Python home: the standard library with lib-dynload/, site-packages/capstone (+ lib/libcapstone.so), site-packages/lz4
 #     bin/dm_pack_cli                          the adb shell test runner (dm_pack_cli.c)
 # The sources are pinned by version and SHA-256 (below; SPIRV-Tools by its Vulkan SDK tag); a mismatch stops the build. "python" makes the stage afresh, so run
@@ -77,6 +78,18 @@ if [[ $WHAT == all || $WHAT == python || $WHAT == zbic ]]; then
   $=CC -shared -fPIC -O2 -Wall -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libcra.so -Wl,-z,max-page-size=16384 -o $S/lib/libcra.so $HERE/../../dm/gfx/tools/cra_unscramble.c
   $BIN/llvm-strip --strip-debug $S/lib/libcra.so
   if grep -qaF "$HOME" $S/lib/libcra.so; then echo "[RED] $S/lib/libcra.so names this machine's home folder"; exit 1; fi
+  # libdmsh_spv.so (dm/gfx/tools/dmsh_spv.c): native C accelerator for hot SPIR-V passes in vk_android_spv.py (loaded optionally via ctypes, releases GIL)
+  $=CC -shared -fPIC -O2 -Wall -Wextra -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libdmsh_spv.so -Wl,-z,max-page-size=16384 -o $S/lib/libdmsh_spv.so $HERE/../../dm/gfx/tools/dmsh_spv.c
+  $BIN/llvm-strip --strip-debug $S/lib/libdmsh_spv.so
+  if grep -qaF "$HOME" $S/lib/libdmsh_spv.so; then echo "[RED] $S/lib/libdmsh_spv.so names this machine's home folder"; exit 1; fi
+  # libueaes.so (dm/gfx/tools/ue_aes.c): native C99 AES-256 ECB + UE pak key search accelerator for uepak.py (loaded optionally via ctypes, releases GIL)
+  $=CC -shared -fPIC -O2 -Wall -Wextra -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libueaes.so -Wl,-z,max-page-size=16384 -o $S/lib/libueaes.so $HERE/../../dm/gfx/tools/ue_aes.c
+  $BIN/llvm-strip --strip-debug $S/lib/libueaes.so
+  if grep -qaF "$HOME" $S/lib/libueaes.so; then echo "[RED] $S/lib/libueaes.so names this machine's home folder"; exit 1; fi
+  # libpatchnso.so (dm/tools/patchnso_accel.c): native C99 accelerator for x18/scan/spin pre-filter loops in patch_nso.py (loaded optionally via ctypes, releases GIL)
+  $=CC -shared -fPIC -O2 -Wall -Wextra -Werror -ffile-prefix-map=$HERE/../..=. -Wl,-soname,libpatchnso.so -Wl,-z,max-page-size=16384 -o $S/lib/libpatchnso.so $HERE/../../dm/tools/patchnso_accel.c
+  $BIN/llvm-strip --strip-debug $S/lib/libpatchnso.so
+  if grep -qaF "$HOME" $S/lib/libpatchnso.so; then echo "[RED] $S/lib/libpatchnso.so names this machine's home folder"; exit 1; fi
 fi
 if [[ $WHAT == all || $WHAT == tools ]]; then
   [ -d $S/lib ] || { echo "[RED] $S has no lib/: run build.sh $W python first"; exit 1; }

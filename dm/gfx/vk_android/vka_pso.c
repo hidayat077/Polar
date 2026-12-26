@@ -364,6 +364,29 @@ static uint64_t spv_cache_salt(void) {
         s ^= (uint64_t)(!!VKA_ENV("DM_VK_SNAP_CLAMP", 1)) << 37;   // DM_VK_SNAP_CLAMP mixed in (bit 37: above DM_VK_SANITIZE_MAX's <<5 field, bits 5..36); vka_spv_snap_clamp runs at vkCreateShaderModule time (csm_pfb)
         s ^= (uint64_t)(!!VKA_ENV("DM_VK_POOL_FB_ELECT", 1)) << 38;   // DM_VK_POOL_FB_ELECT mixed in (bit 38, likewise free); vka_tex_pfb_flags reads it when a module is made
         s ^= (uint64_t)(!!VKA_ENV("DM_VK_POOL_TEXEL_RETYPE", 1)) << 39;   // DM_VK_POOL_TEXEL_RETYPE mixed in (bit 39, likewise free); pool_texel_retype reads it when a module is made
+        // DM_VK_TESS_MAX / DM_VK_TESS_SCALE: leave s untouched at defaults (max=0, scale=1) so existing caches stay valid
+        { double mx = VKA_ENVF("DM_VK_TESS_MAX", 0.0); float f = 0.0f;
+          if (mx > 0.0 && isfinite(mx)) {
+              f = (float)mx;
+              if (!(f > 0.0f) || !isfinite(f)) f = 0.0f;
+              else if (f < 1.0f) f = 1.0f;
+          }
+          if (f > 0.0f) {
+              uint32_t bits; memcpy(&bits, &f, 4);
+              uint64_t h = ((uint64_t)bits ^ 0x9e3779b9u) * 0xbf58476d1ce4e5b9ULL;
+              if (f == 1.0f) h ^= 0x517cc1b727220a95ULL;   // invalidate old DM_VK_TESS_MAX=1 caches from before the clamp_one fast-path
+              s ^= h ^ (h >> 30);
+          } }
+        { double sc = VKA_ENVF("DM_VK_TESS_SCALE", 1.0); float f = 1.0f;
+          if (sc > 0.0 && isfinite(sc)) {
+              f = (float)sc;
+              if (!(f > 0.0f) || !isfinite(f)) f = 1.0f;
+          }
+          if (f != 1.0f) {
+              uint32_t bits; memcpy(&bits, &f, 4);
+              uint64_t h = ((uint64_t)bits ^ 0x7f4a7c15u) * 0x94d049bb133111ebULL;
+              s ^= h ^ (h >> 27);
+          } }
         g_spv_cache_salt = s;
     }
     return g_spv_cache_salt;
@@ -384,7 +407,7 @@ static void mono_cache_startup(const char *dir, uint64_t lib_hash, int gl_depth)
 static void svar_record(const vka_svar_rec *rec);
 static int vkf_int_class(uint32_t f);
 static uint64_t mem_total_mb(void);
-static void precomp_fill_dyn(VkDynamicState *out_dyn, VkPipelineDynamicStateCreateInfo *out_dy, int part);
+static void precomp_fill_dyn(VkDynamicState *out_dyn, VkPipelineDynamicStateCreateInfo *out_dy, int part, int tess);
 static VkPipelineCache shard_pc_acquire(uint64_t shader_key, int *out_slot) {
     if (out_slot) *out_slot = -1;
     if (!g_gpl_cache_on || !g_shard_store.map_base || !g_shard_store.table || !g_shard_store.shard_count || !shader_key)
@@ -939,6 +962,12 @@ static void pso_pin_bg(int allow_mid) {
     uint32_t m = allow_mid ? (aff.little | aff.mid) : aff.little;
     if (m) vka_aff_pin_self(m);
 }
+static void precomp_pin_boot(void) {
+    if (!VKA_ENV("DM_VK_AFF_AUTO", 1) || VKA_ENV("DM_VK_AFF_ALL", 0)) return;
+    vka_aff_masks aff = vka_aff_topology();
+    uint32_t m = aff.fast ? aff.fast : (aff.mid | aff.prime | aff.little);
+    if (m) vka_aff_pin_self(m);
+}
 static uint64_t mem_total_mb(void) {
     static uint64_t cached;
     if (cached) return cached;
@@ -1326,7 +1355,7 @@ void vka_pso_builds_log(void) {
     if (!n) VLOG("  being made now: no pipeline");
 }
 static int record_compile_outcome(const VkPipelineCreationFeedback *fb_all, const VkPipelineCreationFeedback *fb_st, uint32_t nst,
-                                  int has_cache, uint64_t dur_ns, const char *what, uint64_t vs, uint64_t fs);
+                                  int has_cache, uint64_t dur_ns, uint64_t shard_acq_ns, const char *what, uint64_t vs, uint64_t fs);
 // The whole pipeline (optimized), with creation feedback (core in 1.3) for the line of a slow one: whether the pipeline cache had it and each stage's share. how: NULL = on the
 // frame path (counted as the frame's), else where it was made (" in the background", " (prewarm)")
 static VkPipeline full_pipeline(pstate *P, vka_shader *const sh[VKA_NSTAGE], const char *how) {
@@ -1343,7 +1372,7 @@ static VkPipeline full_pipeline(pstate *P, vka_shader *const sh[VKA_NSTAGE], con
     build_end(bslot);
     P->ci.pNext = fbi.pNext;
     uint64_t dns = now_ns() - t0; double ms_ = dns / 1e6;
-    if (!how && !r && p) record_compile_outcome(&fb_all, fb_st, P->ns, pc_use != VK_NULL_HANDLE, dns, "whole graphics pipeline", pre0 ? pre0->key : 0, sh[1] ? sh[1]->key : 0);
+    if (!how && !r && p) record_compile_outcome(&fb_all, fb_st, P->ns, pc_use != VK_NULL_HANDLE, dns, 0, "whole graphics pipeline", pre0 ? pre0->key : 0, sh[1] ? sh[1]->key : 0);
     if (g_gpl_cache_on && g_pc_mono && !r && p) {
         int valid = (fb_all.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) != 0;
         int hit = (fb_all.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) != 0;
@@ -1430,7 +1459,7 @@ static _Atomic uint64_t g_retype_shard_hit, g_retype_shard_miss;   // Boot #1 mi
 static _Atomic int g_retype_miss_logged;                           // bounded diagnostic lines (max 12)
 
 static int record_compile_outcome(const VkPipelineCreationFeedback *fb_all, const VkPipelineCreationFeedback *fb_st, uint32_t nst,
-                                  int has_cache, uint64_t dur_ns, const char *what, uint64_t vs, uint64_t fs) {
+                                  int has_cache, uint64_t dur_ns, uint64_t shard_acq_ns, const char *what, uint64_t vs, uint64_t fs) {
     int valid = (fb_all->flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) != 0;
     int hit = (fb_all->flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) != 0;
     int all_st_valid = nst > 0, all_st_hit = nst > 0;
@@ -1443,8 +1472,9 @@ static int record_compile_outcome(const VkPipelineCreationFeedback *fb_all, cons
         return 1;
     } else {
         uint64_t m = atomic_fetch_add_explicit(&g_ir3_miss, 1, memory_order_relaxed) + 1;
-        if (m <= 32) VLOG("ir3_compiler_miss #%llu (%s, vs %016llx fs %016llx, %.1f ms)",
-                          (unsigned long long)m, what, (unsigned long long)vs, (unsigned long long)fs, dur_ns / 1e6);
+        if (m <= 32) VLOG("ir3_compiler_miss #%llu (%s, vs %016llx fs %016llx, %.1f ms, shard_acq %.1f ms, fb %#x st0 %#x)",
+                          (unsigned long long)m, what, (unsigned long long)vs, (unsigned long long)fs,
+                          dur_ns / 1e6, shard_acq_ns / 1e6, (unsigned)fb_all->flags, nst ? (unsigned)fb_st[0].flags : 0u);
         return 0;
     }
 }
@@ -1515,6 +1545,7 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
     uint64_t shard_key = (kind == L_FS) ? fs : (vs ? vs : fs);
     VkPipeline p = VK_NULL_HANDLE; VkResult r = VK_ERROR_UNKNOWN;
     int from_shard_local = 0, has_cache = 0, settled = 0, used_g_pc = 0;
+    uint64_t shard_acq_ns = 0, vk_ns = 0;
     // A retyped L_PRE / L_FS stage probes g_pc_retype, then the shader's Boot #1 mini-shard,
     // both cache-only. Non-retyped stages keep the single-cache path below.
     if (use_cache && pc_override && pc_override == g_pc_retype && V.cache_ctl &&
@@ -1523,11 +1554,15 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
         if (r == VK_SUCCESS && p) {
             atomic_fetch_add_explicit(&g_retype_delta_hit, 1, memory_order_relaxed);
             settled = 1; has_cache = 1;
-        } else if (g_gpl_cache_on) {
+        } else if (g_gpl_cache_on && !(kind == L_PRE && ci->stageCount > 1)) {
             p = VK_NULL_HANDLE;
+            uint64_t sa0 = now_ns();
             VkPipelineCache shard_pc = shard_pc_acquire(shard_key, &shard_slot);
+            shard_acq_ns += now_ns() - sa0;
             if (shard_pc != VK_NULL_HANDLE) {
+                uint64_t vk0 = now_ns();
                 r = retype_probe_gfx(ci, shard_pc, &p);        // 2: Boot #1 mini-shard
+                vk_ns += now_ns() - vk0;
                 shard_pc_release(shard_slot); shard_slot = -1;
                 if (r == VK_SUCCESS && p) {
                     atomic_fetch_add_explicit(&g_retype_shard_hit, 1, memory_order_relaxed);
@@ -1544,13 +1579,19 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
         }
     }
     if (!settled && !cache_only) {
-        VkPipelineCache pc_use = !use_cache ? VK_NULL_HANDLE
-                               : pc_override ? pc_override
-                               : (g_gpl_cache_on && (kind == L_PRE || kind == L_FS || kind == L_PREFS)) ? shard_pc_acquire(shard_key, &shard_slot)
-                               : g_pc;
+        VkPipelineCache pc_use = VK_NULL_HANDLE;
+        if (!use_cache) pc_use = VK_NULL_HANDLE;
+        else if (pc_override) pc_use = pc_override;
+        else if (g_gpl_cache_on && (kind == L_PRE || kind == L_FS || kind == L_PREFS)) {
+            uint64_t sa0 = now_ns();
+            pc_use = shard_pc_acquire(shard_key, &shard_slot);
+            shard_acq_ns += now_ns() - sa0;
+        } else pc_use = g_pc;
         has_cache = pc_use != VK_NULL_HANDLE;
         used_g_pc = (pc_use == g_pc && g_pc != VK_NULL_HANDLE);
+        uint64_t vk0 = now_ns();
         r = vk.vkCreateGraphicsPipelines(V.dev, pc_use, 1, ci, NULL, &p);
+        vk_ns = now_ns() - vk0;
     } else if (!settled) {
         // DM_VK_PSO_ASYNC cache-only try: both caches missed, report a miss without compiling.
         r = VK_PIPELINE_COMPILE_REQUIRED; p = VK_NULL_HANDLE;
@@ -1561,6 +1602,12 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
     ci->flags = orig_flags;
     uint64_t dns = now_ns() - t0;
     double ms_ = dns / 1e6;
+    if (shard_acq_ns >= 20000000ull) {
+        static _Atomic int nsa;
+        if (atomic_fetch_add(&nsa, 1) < 32)
+            VLOG("shard acquire slow (%s, vs %016llx fs %016llx): shard_acq %.1f ms, vk %.1f ms",
+                 g_lib_name[kind], (unsigned long long)vs, (unsigned long long)fs, shard_acq_ns / 1e6, vk_ns / 1e6);
+    }
     if (from_shard) *from_shard = from_shard_local;
     if (cache_only) {
         if (r != VK_SUCCESS || !p) return VK_NULL_HANDLE;
@@ -1576,9 +1623,26 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
     if (!r && p && nst) {
         // A Boot #1 mini-shard hit is a cache hit: never an ir3 miss, and never a reason to
         // grow the delta retype cache or the variant manifest.
-        int rehy = from_shard_local ? 1 : record_compile_outcome(&fb_all, fb_st, nst, has_cache, dns, g_lib_name[kind], vs, fs);
-        if (!rehy && !from_shard_local && pc_override && pc_override == g_pc_retype)
+        int rehy = from_shard_local ? 1 : record_compile_outcome(&fb_all, fb_st, nst, has_cache, vk_ns, shard_acq_ns, g_lib_name[kind], vs, fs);
+        if (!rehy && !from_shard_local && kind == L_PRE) {
+            static _Atomic int npre_diag;
+            if (atomic_fetch_add(&npre_diag, 1) < 16) {
+                uint32_t sid = (g_gpl_cache_on && g_shard_store.shard_count) ? vka_gpl_shard_of(shard_key, g_shard_store.shard_count) : 0;
+                uint32_t spec = (ci->stageCount && ci->pStages && ci->pStages[0].pSpecializationInfo) ? 1u : 0u;
+                uint32_t pin = (ci->stageCount && ci->pStages && ci->pStages[0].pNext) ? 1u : 0u;
+                uint32_t dc = ci->pRasterizationState ? (uint32_t)ci->pRasterizationState->depthClampEnable : 0u;
+                uint32_t pm = ci->pRasterizationState ? (uint32_t)ci->pRasterizationState->polygonMode : 0u;
+                uint32_t dn = ci->pDynamicState ? ci->pDynamicState->dynamicStateCount : 0u;
+                VLOG("pre miss diag vs %016llx: stages=%u tess=%d spec=%u pin=%u dc=%u pm=%u dyn=%u ov=%d rp=%d sid=%u st0=%.1f ms flags=%#x retype=%d",
+                     (unsigned long long)vs, ci->stageCount, ci->pTessellationState != NULL, spec, pin, dc, pm, dn,
+                     pc_override != NULL, ci->renderPass != VK_NULL_HANDLE, sid, fb_st[0].duration / 1e6,
+                     (unsigned)orig_flags, pc_override == g_pc_retype);
+            }
+        }
+        if (!rehy && !from_shard_local && pc_override && pc_override == g_pc_retype) {
             atomic_store_explicit(&g_retype_dirty, 1, memory_order_relaxed);
+            if (kind == L_PRE && ci->stageCount > 1) vka_pso_save(2);
+        }
     }
     pthread_mutex_lock(&g_mu);
     if (r) p = VK_NULL_HANDLE; else { g_nlib[kind]++; if (used_g_pc) __atomic_fetch_add(&g_made, 1, __ATOMIC_RELAXED); }
@@ -1625,7 +1689,7 @@ static void dyn_of(const pstate *P, int part, VkDynamicState *out, VkPipelineDyn
 static uint64_t mem_avail_mb(void);
 int plat_maps_count(int *max);
 
-static void precomp_fill_dyn(VkDynamicState *out_dyn, VkPipelineDynamicStateCreateInfo *out_dy, int part) {
+static void precomp_fill_dyn(VkDynamicState *out_dyn, VkPipelineDynamicStateCreateInfo *out_dy, int part, int tess) {
     static const VkDynamicState base[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE,
         VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE,
         VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
@@ -1638,6 +1702,7 @@ static void precomp_fill_dyn(VkDynamicState *out_dyn, VkPipelineDynamicStateCrea
     if (V.fb_loop && (dyn_part_mask(VK_DYNAMIC_STATE_ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT;
     if ((eds & VKA_EDS_DEPTH_CLAMP) && (dyn_part_mask(VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT;
     if ((eds & VKA_EDS_POLYGON_MODE) && (dyn_part_mask(VK_DYNAMIC_STATE_POLYGON_MODE_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_POLYGON_MODE_EXT;
+    if (tess && (eds & VKA_EDS_PATCH_CP) && (dyn_part_mask(VK_DYNAMIC_STATE_PATCH_CONTROL_POINTS_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_PATCH_CONTROL_POINTS_EXT;
     if ((eds & VKA_EDS_RAST_SAMPLES) && (dyn_part_mask(VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT;
     if ((eds & VKA_EDS_SAMPLE_MASK) && (dyn_part_mask(VK_DYNAMIC_STATE_SAMPLE_MASK_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_SAMPLE_MASK_EXT;
     if ((eds & VKA_EDS_ALPHA_TO_COV) && (dyn_part_mask(VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT) & want)) out_dyn[n++] = VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT;
@@ -1655,13 +1720,28 @@ static void precomp_pipe_keep(VkPipeline p, VkPipeline *pipes, int *npipes, int 
     else vk.vkDestroyPipeline(V.dev, p, NULL);   // still compiled into local_pc
 }
 
+typedef struct {
+    uint64_t open_ns;
+    uint64_t base_vk_ns;
+    uint64_t retype_vk_ns;
+    uint64_t destroy_ns;
+    uint64_t pc_cache_ns;
+    uint64_t shard_io_ns;
+    uint32_t base_pipes;
+    uint32_t retype_pipes;
+    uint32_t sync_n;
+} precomp_stats;
+
 static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCache local_pc, int gl_depth,
                                   VkPipeline *pipes, int *npipes, int max_pipes,
                                   uint32_t *c_vs, uint32_t *c_fs, uint32_t *c_cs, uint32_t *c_skip, uint32_t *c_fail,
                                   _Atomic uint32_t *r_vin, _Atomic uint32_t *r_tex, _Atomic uint32_t *r_fout,
-                                  _Atomic uint32_t *r_ok, _Atomic uint32_t *r_fail) {
+                                  _Atomic uint32_t *r_ok, _Atomic uint32_t *r_fail, precomp_stats *st_out) {
     vka_precomp_sh ps;
-    if (!vka_shader_precomp_open(L, idx, &ps)) { (*c_skip)++; return; }
+    uint64_t ts0 = now_ns();
+    int opened = vka_shader_precomp_open(L, idx, &ps);
+    st_out->open_ns += now_ns() - ts0;
+    if (!opened) { (*c_skip)++; return; }
     int hv = (ps.retype_hint.vin_u | ps.retype_hint.vin_s) != 0;
     int ht = (ps.retype_hint.tex_u | ps.retype_hint.tex_s) != 0;
     int hf = (ps.retype_hint.fout_u | ps.retype_hint.fout_s) != 0;
@@ -1679,7 +1759,7 @@ static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCa
         vka_layout lay;
         if (!vka_layout_pre_of(sh, &lay)) { (*c_fail)++; goto done; }
         VkDynamicState dl[40]; VkPipelineDynamicStateCreateInfo dy;
-        precomp_fill_dyn(dl, &dy, L_PRE);
+        precomp_fill_dyn(dl, &dy, L_PRE, 0);
         VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
         VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth = 1.0f};
         VkBool32 gl_true = VK_TRUE;
@@ -1699,7 +1779,11 @@ static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCa
                 .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | lto_flag, .stageCount = 1, .pStages = &st,
                 .pViewportState = &vp, .pRasterizationState = &rs, .pDynamicState = &dy, .layout = lay.pre_layout};
             VkPipeline p = VK_NULL_HANDLE;
-            if (vk.vkCreateGraphicsPipelines(V.dev, local_pc, 1, &ci, NULL, &p) == VK_SUCCESS && p) {
+            uint64_t tv0 = now_ns();
+            VkResult vr = vk.vkCreateGraphicsPipelines(V.dev, local_pc, 1, &ci, NULL, &p);
+            st_out->base_vk_ns += now_ns() - tv0;
+            st_out->base_pipes++;
+            if (vr == VK_SUCCESS && p) {
                 (*c_vs)++;
                 if (*npipes < max_pipes) pipes[(*npipes)++] = p; else vk.vkDestroyPipeline(V.dev, p, NULL);
             } else (*c_fail)++;
@@ -1711,7 +1795,11 @@ static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCa
                 .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | lto_flag, .stageCount = 1, .pStages = &st,
                 .pViewportState = &vp, .pRasterizationState = &rs, .pDynamicState = &dy, .layout = lay.pre_layout};
             VkPipeline p = VK_NULL_HANDLE;
-            if (vk.vkCreateGraphicsPipelines(V.dev, local_pc, 1, &ci, NULL, &p) == VK_SUCCESS && p) {
+            uint64_t tv0 = now_ns();
+            VkResult vr = vk.vkCreateGraphicsPipelines(V.dev, local_pc, 1, &ci, NULL, &p);
+            st_out->retype_vk_ns += now_ns() - tv0;
+            st_out->retype_pipes++;
+            if (vr == VK_SUCCESS && p) {
                 precomp_pipe_keep(p, pipes, npipes, max_pipes);
                 atomic_fetch_add_explicit(r_ok, 1, memory_order_relaxed);
             } else atomic_fetch_add_explicit(r_fail, 1, memory_order_relaxed);
@@ -1720,7 +1808,7 @@ static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCa
         vka_layout lay;
         if (!vka_layout_fs_of(&tmp, &lay)) { (*c_fail)++; goto done; }
         VkDynamicState dl[40]; VkPipelineDynamicStateCreateInfo dy;
-        precomp_fill_dyn(dl, &dy, L_FS);
+        precomp_fill_dyn(dl, &dy, L_FS, 0);
         VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .maxDepthBounds = 1.0f};
         uint32_t pin = (ps.e->flags & DMSH_VK_F_SUBGROUP) ? vka_shader_sg_pin(DMSH_VK_STAGE_FS) : 0;
         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rsg = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, .requiredSubgroupSize = pin};
@@ -1736,7 +1824,11 @@ static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCa
                 .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | lto_flag, .stageCount = 1, .pStages = &st,
                 .pMultisampleState = &ms, .pDepthStencilState = &ds, .pDynamicState = &dy, .layout = lay.fs_layout};
             VkPipeline p = VK_NULL_HANDLE;
-            if (vk.vkCreateGraphicsPipelines(V.dev, local_pc, 1, &ci, NULL, &p) == VK_SUCCESS && p) {
+            uint64_t tv0 = now_ns();
+            VkResult vr = vk.vkCreateGraphicsPipelines(V.dev, local_pc, 1, &ci, NULL, &p);
+            st_out->base_vk_ns += now_ns() - tv0;
+            st_out->base_pipes++;
+            if (vr == VK_SUCCESS && p) {
                 (*c_fs)++;
                 if (*npipes < max_pipes) pipes[(*npipes)++] = p; else vk.vkDestroyPipeline(V.dev, p, NULL);
             } else (*c_fail)++;
@@ -1750,14 +1842,22 @@ static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCa
                 .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | lto_flag, .stageCount = 1, .pStages = &st,
                 .pMultisampleState = &ms, .pDepthStencilState = &ds, .pDynamicState = &dy, .layout = lay.fs_layout};
             VkPipeline p = VK_NULL_HANDLE;
-            if (vk.vkCreateGraphicsPipelines(V.dev, local_pc, 1, &ci, NULL, &p) == VK_SUCCESS && p) {
+            uint64_t tv0 = now_ns();
+            VkResult vr = vk.vkCreateGraphicsPipelines(V.dev, local_pc, 1, &ci, NULL, &p);
+            st_out->retype_vk_ns += now_ns() - tv0;
+            st_out->retype_pipes++;
+            if (vr == VK_SUCCESS && p) {
                 precomp_pipe_keep(p, pipes, npipes, max_pipes);
                 atomic_fetch_add_explicit(r_ok, 1, memory_order_relaxed);
             } else atomic_fetch_add_explicit(r_fail, 1, memory_order_relaxed);
             if (ps.retype_pfb_late != VK_NULL_HANDLE) {   // same shape, twin without early fragment tests
                 st.module = ps.retype_pfb_late;
                 VkPipeline p2 = VK_NULL_HANDLE;
-                if (vk.vkCreateGraphicsPipelines(V.dev, local_pc, 1, &ci, NULL, &p2) == VK_SUCCESS && p2) {
+                tv0 = now_ns();
+                VkResult vr2 = vk.vkCreateGraphicsPipelines(V.dev, local_pc, 1, &ci, NULL, &p2);
+                st_out->retype_vk_ns += now_ns() - tv0;
+                st_out->retype_pipes++;
+                if (vr2 == VK_SUCCESS && p2) {
                     precomp_pipe_keep(p2, pipes, npipes, max_pipes);
                     atomic_fetch_add_explicit(r_ok, 1, memory_order_relaxed);
                 } else atomic_fetch_add_explicit(r_fail, 1, memory_order_relaxed);
@@ -1776,7 +1876,11 @@ static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCa
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .flags = spill ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT : 0, .layout = lay.layout,
             .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = pin ? &rsg : NULL, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = csm, .pName = "main"}};
         VkPipeline p = VK_NULL_HANDLE;
-        if (vk.vkCreateComputePipelines(V.dev, local_pc, 1, &ci, NULL, &p) == VK_SUCCESS && p) {
+        uint64_t tv0 = now_ns();
+        VkResult vr = vk.vkCreateComputePipelines(V.dev, local_pc, 1, &ci, NULL, &p);
+        st_out->base_vk_ns += now_ns() - tv0;
+        st_out->base_pipes++;
+        if (vr == VK_SUCCESS && p) {
             (*c_cs)++;
             if (*npipes < max_pipes) pipes[(*npipes)++] = p; else vk.vkDestroyPipeline(V.dev, p, NULL);
         } else (*c_fail)++;
@@ -1786,14 +1890,22 @@ static void precomp_compile_entry(const vka_shlib *L, uint32_t idx, VkPipelineCa
                 .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = pin ? &rsg : NULL,
                           .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = ps.retype_mod, .pName = "main"}};
             VkPipeline p = VK_NULL_HANDLE;
-            if (vk.vkCreateComputePipelines(V.dev, local_pc, 1, &ci, NULL, &p) == VK_SUCCESS && p) {
+            tv0 = now_ns();
+            VkResult vr = vk.vkCreateComputePipelines(V.dev, local_pc, 1, &ci, NULL, &p);
+            st_out->retype_vk_ns += now_ns() - tv0;
+            st_out->retype_pipes++;
+            if (vr == VK_SUCCESS && p) {
                 precomp_pipe_keep(p, pipes, npipes, max_pipes);
                 atomic_fetch_add_explicit(r_ok, 1, memory_order_relaxed);
             } else atomic_fetch_add_explicit(r_fail, 1, memory_order_relaxed);
         }
     }
 done:
-    vka_shader_precomp_destroy(&ps);
+    {
+        uint64_t td0 = now_ns();
+        vka_shader_precomp_destroy(&ps);
+        st_out->destroy_ns += now_ns() - td0;
+    }
 }
 
 typedef struct {
@@ -1818,6 +1930,10 @@ typedef struct {
     _Atomic uint64_t last_check_ns;
     _Atomic uint32_t vs_n, fs_n, cs_n, skip_n, fail_n;
     _Atomic uint32_t rv_n, rt_n, rf_n, rok_n, rfail_n;   // inferred vin / tex / fout, compiled, failed
+    _Atomic uint64_t open_ns, base_vk_ns, retype_vk_ns, destroy_ns, pc_cache_ns, shard_io_ns;
+    _Atomic uint32_t base_pipes, retype_pipes, sync_n;
+    _Atomic uint64_t worker_sum, worker_samples;
+    _Atomic int thermal_throttled;
 } precomp_ctx;
 
 typedef struct {
@@ -1832,12 +1948,15 @@ static void *precomp_worker(void *arg_) {
     char tname[16]; snprintf(tname, sizeof tname, "vk-pre-%d", wid);
     pthread_setname_np(pthread_self(), tname);
     vka_fp_host(tname);
-    setpriority(PRIO_PROCESS, 0, 5);
-    pso_pin_bg(1);
+    // Boot #1 runs behind the loading overlay before 3D gameplay starts: keep normal priority
+    // (still below vk-present at -8 so Skip / UI stays responsive) and include the prime core.
+    setpriority(PRIO_PROCESS, 0, 0);
+    precomp_pin_boot();
 
     enum { SHARD_PIPES_CAP = 512 };
     VkPipeline pipes[SHARD_PIPES_CAP];
     uint32_t c_vs = 0, c_fs = 0, c_cs = 0, c_skip = 0, c_fail = 0;
+    precomp_stats st = {0};
 
     for (;;) {
         if (atomic_load_explicit(&g_pre_skip, memory_order_acquire) || atomic_load_explicit(&g_pre_stop, memory_order_acquire)) break;
@@ -1854,12 +1973,27 @@ static void *precomp_worker(void *arg_) {
             uint64_t av = mem_avail_mb();
             double elapsed_s = (now - atomic_load_explicit(&g_pre_t0_ns, memory_order_relaxed)) / 1e9;
             int tgt = vka_precompile_target_workers(ctx->max_workers, elapsed_s, av, maps, mx, &abort_early);
+            int th_st = vka_perf_thermal_status();
+            float th_hr = vka_perf_thermal_headroom();
+            // Hysteresis thermal guard: step down to 2 workers at thermal>=4 or (thermal>=3 && headroom>=1.15);
+            // recover only when thermal<3 or headroom<=1.02 so steady 1.05-1.06 readings don't ping-pong.
+            int hot = atomic_load_explicit(&ctx->thermal_throttled, memory_order_relaxed);
+            if (!hot) {
+                if (th_st >= 4 || (th_st >= 3 && th_hr >= 1.15f)) hot = 1;
+            } else {
+                if (th_st < 3 || (th_st == 3 && th_hr >= 0.0f && th_hr <= 1.02f)) hot = 0;
+            }
+            atomic_store_explicit(&ctx->thermal_throttled, hot, memory_order_relaxed);
+            if (!abort_early && hot && tgt > 2) tgt = 2;
             if (abort_early) {
                 VLOG("boot precompile: stopping early for memory/maps safety (MemAvailable %llu MiB, maps %d / %d)", (unsigned long long)av, maps, mx);
                 atomic_store_explicit(&g_pre_stop, 1, memory_order_release);
             } else {
+                atomic_fetch_add_explicit(&ctx->worker_sum, (uint64_t)tgt, memory_order_relaxed);
+                atomic_fetch_add_explicit(&ctx->worker_samples, 1, memory_order_relaxed);
                 int was = atomic_exchange_explicit(&g_pre_active_workers, tgt, memory_order_acq_rel);
-                if (tgt != was) VLOG("boot precompile: workers %d -> %d (%.1fs, MemAvailable %llu MiB, maps %d / %d)", was, tgt, elapsed_s, (unsigned long long)av, maps, mx);
+                if (tgt != was) VLOG("boot precompile: workers %d -> %d (%.1fs, MemAvailable %llu MiB, maps %d / %d, thermal %d headroom %.2f)",
+                                     was, tgt, elapsed_s, (unsigned long long)av, maps, mx, th_st, (double)th_hr);
             }
         }
         while (wid >= atomic_load_explicit(&g_pre_active_workers, memory_order_acquire) &&
@@ -1878,8 +2012,10 @@ static void *precomp_worker(void *arg_) {
 
         VkPipelineCache local_pc = VK_NULL_HANDLE;
         if (sl.count > 0) {
+            uint64_t tc0 = now_ns();
             VkPipelineCacheCreateInfo pci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
             if (vk.vkCreatePipelineCache(V.dev, &pci, NULL, &local_pc)) local_pc = VK_NULL_HANDLE;
+            st.pc_cache_ns += now_ns() - tc0;
         }
         int npipes = 0;
         int aborted_mid_shard = 0;
@@ -1896,17 +2032,22 @@ static void *precomp_worker(void *arg_) {
             uint32_t idx = ctx->shard_indices[sl.start + j];
             if (local_pc) {
                 precomp_compile_entry(ctx->L, idx, local_pc, ctx->gl_depth, pipes, &npipes, SHARD_PIPES_CAP, &c_vs, &c_fs, &c_cs, &c_skip, &c_fail,
-                                      &ctx->rv_n, &ctx->rt_n, &ctx->rf_n, &ctx->rok_n, &ctx->rfail_n);
+                                      &ctx->rv_n, &ctx->rt_n, &ctx->rf_n, &ctx->rok_n, &ctx->rfail_n, &st);
             } else {
                 c_fail++;
             }
             atomic_fetch_add_explicit(&g_pre_compiled, 1, memory_order_relaxed);
         }
 
-        for (int k = 0; k < npipes; k++) if (pipes[k]) vk.vkDestroyPipeline(V.dev, pipes[k], NULL);
+        if (npipes > 0) {
+            uint64_t td0 = now_ns();
+            for (int k = 0; k < npipes; k++) if (pipes[k]) vk.vkDestroyPipeline(V.dev, pipes[k], NULL);
+            st.destroy_ns += now_ns() - td0;
+        }
 
         if (!aborted_mid_shard) {
             size_t n = 0; void *d = NULL;
+            uint64_t tc0 = now_ns();
             if (local_pc && sl.count > 0) {
                 VkResult gr = VK_INCOMPLETE;
                 for (int tr = 0; tr < 3 && gr == VK_INCOMPLETE; tr++) {
@@ -1917,20 +2058,26 @@ static void *precomp_worker(void *arg_) {
                 if (gr != VK_SUCCESS) { free(d); d = NULL; n = 0; }
             }
             if (local_pc && vk.vkDestroyPipelineCache) { vk.vkDestroyPipelineCache(V.dev, local_pc, NULL); local_pc = VK_NULL_HANDLE; }
+            st.pc_cache_ns += now_ns() - tc0;
             if (d || sl.count == 0) {
+                uint64_t tio0 = now_ns();
                 pthread_mutex_lock(&g_save_mu);
                 int want_sync = ((++ctx->shards_saved & 15u) == 0u) || atomic_exchange_explicit(&g_pre_checkpoint_want, 0, memory_order_acq_rel);
+                if (want_sync) st.sync_n++;
                 if (!vka_gpl_sharded_write_shard(ctx->rw_fd, &g_gpl_hdr, ctx->table, ctx->shard_count, sid, sl.count, d, (uint32_t)n, &ctx->append_off, want_sync)) {
                     static _Atomic int k;
                     if (atomic_fetch_add(&k, 1) < 4) VRED("gpl cache: failed writing shard %u to %s", sid, g_gpl_cache_path);
                 }
                 pthread_mutex_unlock(&g_save_mu);
+                st.shard_io_ns += now_ns() - tio0;
                 crash_watch_progress(g_gpl_hdr.compiled_entries, "boot shader precompile");
             }
             free(d);
         } else {
             // Rewind pre_compiled count for unfinished shard so UI doesn't double-count on resume.
+            uint64_t tc0 = now_ns();
             if (local_pc && vk.vkDestroyPipelineCache) { vk.vkDestroyPipelineCache(V.dev, local_pc, NULL); local_pc = VK_NULL_HANDLE; }
+            st.pc_cache_ns += now_ns() - tc0;
         }
     }
     atomic_fetch_add_explicit(&ctx->vs_n, c_vs, memory_order_relaxed);
@@ -1938,6 +2085,15 @@ static void *precomp_worker(void *arg_) {
     atomic_fetch_add_explicit(&ctx->cs_n, c_cs, memory_order_relaxed);
     atomic_fetch_add_explicit(&ctx->skip_n, c_skip, memory_order_relaxed);
     atomic_fetch_add_explicit(&ctx->fail_n, c_fail, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->open_ns, st.open_ns, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->base_vk_ns, st.base_vk_ns, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->retype_vk_ns, st.retype_vk_ns, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->destroy_ns, st.destroy_ns, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->pc_cache_ns, st.pc_cache_ns, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->shard_io_ns, st.shard_io_ns, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->base_pipes, st.base_pipes, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->retype_pipes, st.retype_pipes, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->sync_n, st.sync_n, memory_order_relaxed);
     return NULL;
 }
 
@@ -2009,12 +2165,15 @@ static void vka_boot_precompile_run(const vka_shlib *L, int rw_fd, vka_gpl_shard
         return;
     }
 
+    enum { PRECOMP_MAX_WORKERS = 8 };
     vka_aff_masks aff = vka_aff_topology();
-    int nmid = aff.mid ? __builtin_popcount(aff.mid) : (aff.fast ? __builtin_popcount(aff.fast) : (int)sysconf(_SC_NPROCESSORS_ONLN) / 2);
-    int max_w = nmid < 1 ? 1 : nmid > 4 ? 4 : nmid;
-    uint64_t mtot = mem_total_mb();
-    if (mtot && mtot <= 8704 && max_w > 2) max_w = 2;
-    if (VKA_ENV("DM_VK_RAM_SAVER", 0) >= 2 && max_w > 2) max_w = 2;
+    int nfast = aff.fast ? __builtin_popcount(aff.fast) : (aff.mid ? __builtin_popcount(aff.mid) : (int)sysconf(_SC_NPROCESSORS_ONLN) / 2);
+    int max_w = nfast < 1 ? 1 : nfast > 4 ? 4 : nfast;
+    int w_override = VKA_ENV("DM_VK_BOOT_PRECOMPILE_WORKERS", 0);
+    if (w_override > 0) max_w = w_override > PRECOMP_MAX_WORKERS ? PRECOMP_MAX_WORKERS : w_override;
+    // Sharded v2 keeps RSS flat (~1 GiB), so 8 GB devices use full fast-cluster parallelism
+    // unless DM_VK_RAM_SAVER>=2 asks for tighter clamping; MemAvailable/maps/thermal guards still apply.
+    if (w_override <= 0 && VKA_ENV("DM_VK_RAM_SAVER", 0) >= 2 && max_w > 2) max_w = 2;
     if ((uint32_t)max_w > rem_shards) max_w = (int)rem_shards;
 
     uint64_t t0 = now_ns();
@@ -2027,8 +2186,8 @@ static void vka_boot_precompile_run(const vka_shlib *L, int rw_fd, vka_gpl_shard
     atomic_store_explicit(&g_pre_active_workers, max_w, memory_order_relaxed);
     atomic_store_explicit(&g_pre_active, 1, memory_order_release);
 
-    VLOG("boot precompile: starting %u / %u shaders across %u remaining shards (%u total shards) on %d workers (gl_depth=%d, %s)",
-         total - already_shaders, total, rem_shards, shard_count, max_w, !vka_depth_zero(), g_gpl_cache_path);
+    VLOG("boot precompile: starting %u / %u shaders across %u remaining shards (%u total shards) on %d workers (aff 0x%x, gl_depth=%d, %s)",
+         total - already_shaders, total, rem_shards, shard_count, max_w, aff.fast ? aff.fast : (aff.mid | aff.prime | aff.little), !vka_depth_zero(), g_gpl_cache_path);
 
     precomp_ctx ctx = {
         .L = L, .slices = slices, .shard_indices = shard_indices, .shard_order = shard_order,
@@ -2041,9 +2200,14 @@ static void vka_boot_precompile_run(const vka_shlib *L, int rw_fd, vka_gpl_shard
     atomic_init(&ctx.skip_n, 0); atomic_init(&ctx.fail_n, 0);
     atomic_init(&ctx.rv_n, 0); atomic_init(&ctx.rt_n, 0); atomic_init(&ctx.rf_n, 0);
     atomic_init(&ctx.rok_n, 0); atomic_init(&ctx.rfail_n, 0);
+    atomic_init(&ctx.open_ns, 0); atomic_init(&ctx.base_vk_ns, 0); atomic_init(&ctx.retype_vk_ns, 0);
+    atomic_init(&ctx.destroy_ns, 0); atomic_init(&ctx.pc_cache_ns, 0); atomic_init(&ctx.shard_io_ns, 0);
+    atomic_init(&ctx.base_pipes, 0); atomic_init(&ctx.retype_pipes, 0); atomic_init(&ctx.sync_n, 0);
+    atomic_init(&ctx.worker_sum, (uint64_t)max_w); atomic_init(&ctx.worker_samples, 1);
+    atomic_init(&ctx.thermal_throttled, 0);
 
-    pthread_t th[4];
-    precomp_arg args[4];
+    pthread_t th[PRECOMP_MAX_WORKERS];
+    precomp_arg args[PRECOMP_MAX_WORKERS];
     int started = 0;
     for (int i = 0; i < max_w; i++) {
         args[i] = (precomp_arg){&ctx, i};
@@ -2056,6 +2220,7 @@ static void vka_boot_precompile_run(const vka_shlib *L, int rw_fd, vka_gpl_shard
         for (int i = 0; i < started; i++) dm_host_thread_join(th[i], NULL);
     }
 
+    double wall_s = (now_ns() - t0) / 1e9;
     int skipped_by_user = atomic_load_explicit(&g_pre_skip, memory_order_relaxed);
     int stopped_early = atomic_load_explicit(&g_pre_stop, memory_order_relaxed);
     uint32_t done_shards = 0, done_now = 0;
@@ -2075,11 +2240,17 @@ static void vka_boot_precompile_run(const vka_shlib *L, int rw_fd, vka_gpl_shard
     atomic_store_explicit(&g_pre_active, 0, memory_order_release);
     free(slices); free(shard_indices); free(shard_order); free(shard_prio);
 
+    uint64_t ws = atomic_load(&ctx.worker_samples);
+    double avg_w = ws ? (double)atomic_load(&ctx.worker_sum) / (double)ws : (double)(started ? started : 1);
     VLOG("boot precompile: %s (%u / %u shaders across %u / %u shards in %.1f s on %d workers; VS %u, FS %u, CS %u, skipped %u, failed %u; cache %.1f MB)",
          complete ? "complete" : skipped_by_user ? "skipped by user" : stopped_early ? "stopped early (memory/maps guard)" : "partial",
-         done_now, total, done_shards, shard_count, (now_ns() - t0) / 1e9, started ? started : 1,
+         done_now, total, done_shards, shard_count, wall_s, started ? started : 1,
          atomic_load(&ctx.vs_n), atomic_load(&ctx.fs_n), atomic_load(&ctx.cs_n),
          atomic_load(&ctx.skip_n), atomic_load(&ctx.fail_n), ctx.append_off / (1024.0 * 1024.0));
+    VLOG("boot precompile timing (summed worker-s): wall %.1f s, avg_workers %.2f, open %.1f s, vk_base %.1f s (%u pipes), vk_retype %.1f s (%u pipes), destroy %.1f s, pc_cache %.1f s, shard_io %.1f s (%u syncs)",
+         wall_s, avg_w, atomic_load(&ctx.open_ns) / 1e9, atomic_load(&ctx.base_vk_ns) / 1e9, atomic_load(&ctx.base_pipes),
+         atomic_load(&ctx.retype_vk_ns) / 1e9, atomic_load(&ctx.retype_pipes), atomic_load(&ctx.destroy_ns) / 1e9,
+         atomic_load(&ctx.pc_cache_ns) / 1e9, atomic_load(&ctx.shard_io_ns) / 1e9, atomic_load(&ctx.sync_n));
     VLOG("boot precompile retype: inferred vin %u, tex %u, fout %u; compiled %u, failed %u (DM_VK_BOOT_PRECOMPILE_RETYPE)",
          atomic_load(&ctx.rv_n), atomic_load(&ctx.rt_n), atomic_load(&ctx.rf_n),
          atomic_load(&ctx.rok_n), atomic_load(&ctx.rfail_n));
@@ -2169,7 +2340,7 @@ static void svar_compile_one(const vka_shlib *L, const vka_svar_rec *rec, VkPipe
         vka_layout lay;
         if (!vka_layout_fs_of(&tmp, &lay)) { (*fail_n)++; goto done; }
         VkDynamicState dl[40]; VkPipelineDynamicStateCreateInfo dy;
-        precomp_fill_dyn(dl, &dy, L_FS);
+        precomp_fill_dyn(dl, &dy, L_FS, 0);
         uint32_t afunc = rec->alpha_func;
         VkSpecializationMapEntry ae = {DMSH_VK_SPEC_ALPHA_FUNC, 0, sizeof afunc};
         VkSpecializationInfo aspec = {1, &ae, sizeof afunc, &afunc};
@@ -2206,11 +2377,11 @@ static void svar_compile_one(const vka_shlib *L, const vka_svar_rec *rec, VkPipe
         vka_layout lay;
         if (!vka_layout_pre_of(sh, &lay)) { (*fail_n)++; goto done; }
         VkDynamicState dl[40]; VkPipelineDynamicStateCreateInfo dy;
-        precomp_fill_dyn(dl, &dy, L_PRE);
+        int tess = (st_idx == 3 || st_idx == 4);
+        precomp_fill_dyn(dl, &dy, L_PRE, tess);
         VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
         VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth = 1.0f};
         VkPipelineTessellationStateCreateInfo ts = {VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO, .patchControlPoints = 3};
-        int tess = (st_idx == 3 || st_idx == 4);
         VkBool32 gl_true = VK_TRUE;
         VkSpecializationMapEntry me = {DMSH_VK_SPEC_GL_DEPTH, 0, sizeof gl_true};
         VkSpecializationInfo spec = {1, &me, sizeof gl_true, &gl_true};
@@ -2522,7 +2693,10 @@ static VkPipeline gpl_link(pstate *P, const vka_gkey *k, int cache_only) {
     fk.layout = fs_lay; fk.rp = rp; fk.samples = (uint8_t)P->ms.rasterizationSamples; fk.a2c = (uint8_t)P->ms.alphaToCoverageEnable; fk.vin_static = (uint8_t)k->vin_static;
     int pre_retyped = vka_svar_is_pre_retyped(P->mesh, k->vin_u, k->vin_s, k->tex_u, k->tex_s);
     int fs_retyped = vka_svar_is_fs_retyped(P->sh[1] != NULL, k->fs_variant == VKA_FS_RETYPE, P->fu, P->fsm, k->tex_u, k->tex_s, fk.afunc);
-    VkPipelineCache pre_pc = (g_pc_retype && pre_retyped) ? g_pc_retype : VK_NULL_HANDLE;
+    // Multi-stage pre-raster libraries (VS+TCS+TES, VS+GS) are skipped by Boot #1 single-stage shards,
+    // and tessellation pipelines skip vk_monolithic_cache via tess_keep_dyn(). Route them through the
+    // writable delta cache (g_pc_retype) so they persist across boots instead of recompiling every launch.
+    VkPipelineCache pre_pc = (g_pc_retype && (pre_retyped || npre > 1)) ? g_pc_retype : VK_NULL_HANDLE;
     VkPipelineCache fs_pc = (g_pc_retype && fs_retyped) ? g_pc_retype : VK_NULL_HANDLE;
     int pre_from_shard = 0, fs_from_shard = 0;   // a Boot #1 mini-shard hit needs no svar entry
     int pre_missed = 0, fs_missed = 0;           // bounded miss diagnostics below
@@ -2737,7 +2911,8 @@ static uint64_t g_opt_waiting;
 static _Atomic uint32_t g_pw_done; static int g_pw_threads;   // prewarm threads started / finished (defined here for opt_main; used by pw_main below)
 static void *opt_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-psopt"); vka_fp_host("vk-psopt");
-    pso_pin_bg(1);
+    // Pin to little cores only so background GPL->monolithic compiles never steal mid cores from vk-replay/vk-enc during scene transitions.
+    pso_pin_bg(0);
     // Under the game's threads, as the prewarm and asynchronous threads: nothing waits for an optimized pipeline (its linked one draws meanwhile). Before 2026-11-10 it kept
     // the priority of the thread that queued its first job: nice 10 when that was an asynchronous thread, but the replay thread's -8 without DM_VK_PSO_ASYNC (the default),
     // so every optimized compile (60-130 ms each on Turnip) competed with the recording and the game's threads for a core
@@ -2770,7 +2945,13 @@ static void *opt_main(void *a) {
     }
     return NULL;
 }
+// Under V.gpl_indep, pstate_fill_ex(..., mono=1) clears eds = 0u and bakes patchControlPoints = 3.
+// Keep tessellation pipelines on p_hybrid / GPL so VKA_EDS_PATCH_CP stays dynamic on Boot #1 and Boot #2+.
+static int tess_keep_dyn(vka_shader *const sh[VKA_NSTAGE]) {
+    return V.gpl_indep && (V.eds_mask & VKA_EDS_PATCH_CP) && (sh[3] || sh[4]);
+}
 static void opt_queue(gval *g, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k) {
+    if (tess_keep_dyn(sh)) return;
     static int ok;
     opt_job *j = malloc(sizeof *j); if (!j) return;
     j->next = NULL; j->g = g; memcpy(j->sh, sh, sizeof j->sh); j->lay = *lay; j->k = *k;
@@ -3260,7 +3441,7 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
         vka_layout lay_indep_saved = {0};
         pstate *P = malloc(sizeof *P);
         if (P && gpl_on() && !sh[7]) {   // (the cache-only try needs pipelineCreationCacheControl, which GPL is on with)
-            VkPipelineCache pc_mono_probe = g_gpl_cache_on ? (g_mono_cache_loaded ? g_pc_mono : VK_NULL_HANDLE) : (V.gpl_indep ? g_pc : VK_NULL_HANDLE);
+            VkPipelineCache pc_mono_probe = tess_keep_dyn(sh) ? VK_NULL_HANDLE : g_gpl_cache_on ? (g_mono_cache_loaded ? g_pc_mono : VK_NULL_HANDLE) : (V.gpl_indep ? g_pc : VK_NULL_HANDLE);
             if (pc_mono_probe && V.cache_ctl && pstate_fill_ex(P, sh, lay_mono, k_canon, 1)) {
                 P->ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
                 uint64_t tm0 = now_ns();
@@ -3334,10 +3515,10 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
     VkPipeline p = VK_NULL_HANDLE; int linked = 0, have_indep = 0;
     vka_layout lay_indep_saved = {0};
     pstate *P = malloc(sizeof *P);
-    int pw_gpl = prewarm && V.gpl_indep && !V.gpl_lto && VKA_ENV("DM_VK_PREWARM_GPL", 1);
+    int pw_gpl = prewarm && V.gpl_indep && ((!V.gpl_lto && VKA_ENV("DM_VK_PREWARM_GPL", 1)) || tess_keep_dyn(sh));
     if (P) {
         if ((!prewarm || pw_gpl) && gpl_on() && !sh[7]) {
-            VkPipelineCache pc_mono_probe = g_gpl_cache_on ? (g_mono_cache_loaded ? g_pc_mono : VK_NULL_HANDLE) : (V.gpl_indep ? g_pc : VK_NULL_HANDLE);
+            VkPipelineCache pc_mono_probe = tess_keep_dyn(sh) ? VK_NULL_HANDLE : g_gpl_cache_on ? (g_mono_cache_loaded ? g_pc_mono : VK_NULL_HANDLE) : (V.gpl_indep ? g_pc : VK_NULL_HANDLE);
             if (pc_mono_probe && V.cache_ctl && pstate_fill_ex(P, sh, lay_mono, k_canon, 1)) {
                 P->ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
                 uint64_t tm0 = now_ns();
@@ -3359,7 +3540,7 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
                 vka_layout lay_gpl = *lay_mono;
                 int have_gpl_lay = V.gpl_indep ? vka_layout_of(sh, 0, &lay_gpl) : 1;
                 if (have_gpl_lay && pstate_fill_ex(P, sh, &lay_gpl, &k_rt, 0)) {
-                    if (async || pw_gpl || (V.gpl_indep && !V.gpl_lto)) {
+                    if (async || pw_gpl || (V.gpl_indep && (!V.gpl_lto || tess_keep_dyn(sh)))) {
                         uint64_t t1 = now_ns();
                         p = gpl_link(P, &k_rt, 0);
                         uint64_t d2 = now_ns() - t1;
@@ -3613,9 +3794,14 @@ static void cs_build(gval *g, vka_shader *cs, const vka_layout *lay, VkShaderMod
     VkPipeline p = VK_NULL_HANDLE; VkResult r; int over = 0, from_shard = 0;
     uint32_t smax = V.props.limits.maxComputeSharedMemorySize;
     int shard_slot = -1;
-    VkPipelineCache pc_use = ((umask | smask) && g_pc_retype) ? g_pc_retype
-                           : g_gpl_cache_on ? shard_pc_acquire(cs->key, &shard_slot)
-                           : g_pc;
+    uint64_t shard_acq_ns = 0, vk_ns = 0;
+    VkPipelineCache pc_use = VK_NULL_HANDLE;
+    if ((umask | smask) && g_pc_retype) pc_use = g_pc_retype;
+    else if (g_gpl_cache_on) {
+        uint64_t sa0 = now_ns();
+        pc_use = shard_pc_acquire(cs->key, &shard_slot);
+        shard_acq_ns += now_ns() - sa0;
+    } else pc_use = g_pc;
     if (smax && cs->e->shared > smax && !VKA_ENV("DM_VK_CS_SHARED_OVER", 0)) {
         r = VK_ERROR_FEATURE_NOT_PRESENT; over = 1;
         static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VRED("compute program %016llx takes %u bytes of shared memory, the device at most %u: not made, its dispatches are skipped (the first 16 are logged; the count is in the pipeline line)", (unsigned long long)cs->key, cs->e->shared, smax);
@@ -3627,22 +3813,30 @@ static void cs_build(gval *g, vka_shader *cs, const vka_layout *lay, VkShaderMod
             if (r == VK_SUCCESS && p) atomic_fetch_add_explicit(&g_retype_delta_hit, 1, memory_order_relaxed);
             else if (g_gpl_cache_on) {
                 p = VK_NULL_HANDLE;
+                uint64_t sa0 = now_ns();
                 VkPipelineCache shard_pc = shard_pc_acquire(cs->key, &shard_slot);
+                shard_acq_ns += now_ns() - sa0;
                 if (shard_pc != VK_NULL_HANDLE) {
+                    uint64_t vk0 = now_ns();
                     r = retype_probe_cs(&ci, shard_pc, &p);            // 2: Boot #1 mini-shard
+                    vk_ns += now_ns() - vk0;
                     shard_pc_release(shard_slot); shard_slot = -1;
                     if (r == VK_SUCCESS && p) { atomic_fetch_add_explicit(&g_retype_shard_hit, 1, memory_order_relaxed); from_shard = 1; }
                     else { atomic_fetch_add_explicit(&g_retype_shard_miss, 1, memory_order_relaxed); p = VK_NULL_HANDLE; }
                 } else atomic_fetch_add_explicit(&g_retype_shard_miss, 1, memory_order_relaxed);
             }
         }
-        if (!from_shard && !(r == VK_SUCCESS && p)) r = vk.vkCreateComputePipelines(V.dev, pc_use, 1, &ci, NULL, &p);   // 3: live compile
+        if (!from_shard && !(r == VK_SUCCESS && p)) {
+            uint64_t vk0 = now_ns();
+            r = vk.vkCreateComputePipelines(V.dev, pc_use, 1, &ci, NULL, &p);   // 3: live compile
+            vk_ns = now_ns() - vk0;
+        }
         build_end(bs);
     }
     shard_pc_release(shard_slot);   // always; -1 is a no-op
     uint64_t dns = now_ns() - t0;
     if (!prewarm && !r && p && !from_shard) {
-        int rehy = record_compile_outcome(&fb_all, &fb_st, 1, pc_use != VK_NULL_HANDLE, dns, "compute pipeline", cs->key, 0);
+        int rehy = record_compile_outcome(&fb_all, &fb_st, 1, pc_use != VK_NULL_HANDLE, vk_ns, shard_acq_ns, "compute pipeline", cs->key, 0);
         if ((umask | smask) != 0) {
             vka_svar_rec vr = {0};
             vr.shader_hash = cs->key;

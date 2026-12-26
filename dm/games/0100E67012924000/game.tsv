@@ -1,0 +1,63 @@
+# The Witcher 3: Wild Hunt (base game, update 4.04b / v262144), REDengine 3, SDK 15.3.0, NVN, Havok, Wwise.
+# Surveyed from its .nup read in place (dm/games/profile_guess.py); Android bring-up is still open. The frame
+# rate, depth mode and memory rows are carried over from the Complete Edition profile (0100A0800E9C4000, same
+# display version and sdk build), not measured for this main build. See README.md.
+# Format: see dm/games/README.md
+
+# ---- Identity ----
+title_id	0100E67012924000
+program_id	0100E67012924000
+
+# ---- App ----
+# Game name: only a label for profile listings and the Mac window title; the iOS app name is the game name in the base NSP, and the bundle ID comes from the base game title ID (build_ipa.sh / NSP script)
+name	The Witcher 3: Wild Hunt
+ipa	TheWitcher3WildHunt.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+# The .nup holds the base package only (v262144, display 4.04b in its meta block); the code modules' build IDs are from offset 0x40 of each NSO
+build	v262144	4.04b	main=b151a224a429f9a73abb05c5a3de9468	sdk=d5a1029a57d8cd4fdf4eacad87b0cfd0
+package	v262144
+shader_versions	v262144
+
+# ---- Files ----
+# every module main imports from (there is no movie subsdk in this build)
+modules	main sdk
+romfs_marker	content/patch0/texture.cache
+zip_store	.bundle:.cache:.dds:.png:.redscripts:.snd:.store:.usm:.w3speech
+
+# ---- Memory ----
+# Carried over from the Complete Edition profile, where the Mac measured it: a DT_INIT_ARRAY constructor
+# reserves a 48 GiB address region and later allocations use fixed offsets up to alias +48.97 GiB, so the
+# alias region must hold 49 GiB (50 GiB here, as the Complete Edition takes on iOS). mem_reserve is the alias
+# region plus the 640 MB the provisional profile had besides it (256 MB in front, a 128 MB heap region, the
+# 256 MB of stacks). Unverified for this main build - confirm at bring-up.
+mem_reserve	0xCA8000000
+mem_alias	0xC80000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares 4 MB of system resource
+sys_resource	0x400000
+
+# ---- Frame rate ----
+# On-device testing showed present_interval display makes the game run too fast (bad frame pacing), while
+# DM_PRESENT_INTERVAL=game restores normal speed by honoring the game's requested present interval (2 = 30 fps).
+fps_target	60
+present_interval	game
+# REDengine 3's native Dynamic Resolution Scaling reads per-segment GPU timestamp deltas; device testing
+# with DM_NVN_GPU_TS=segment dropped GPU busy p50 from 41-42 ms to 26.5-28.7 ms (29.7-30.0 fps).
+gpu_timestamps	segment
+# Adreno 650 A/B saved ~1.1-1.35 ms/frame (abf2d97e/d6491dd1 -0.66 to -0.94 ms, water VS a645b48a with
+# 37 divides in 2 loops -0.22 ms / -26%, 4c960b53 -0.10 ms, 7e064573 -0.10 ms) with clean visuals;
+# DM_VK_SAFE_RSQT stays at its default 1.
+# REDengine 3 / Scaleform UI, fonts (bfd75fb6), bitmap UI (478d2d14), and YUV video (d9fb497c) bind sid=0
+# unregistered; DM_VK_SAMP_DEFAULT_LINEAR=1 switches the unregistered-sampler fallback from NEAREST to
+# NVN's default LINEAR (verified on device on 37ca35a to fix bloated/jagged UI and HUD text).
+game_env	DM_VK_SAFE_FDIV=0 DM_VK_SAMP_DEFAULT_LINEAR=1
+
+# ---- Shader split ----
+shader_groups	/bin/=bin /dlc/=dlc /content/=content
+shader_note	The Witcher 3: Wild Hunt shaders (REDengine 3 shader caches in content and the DLCs, main, loose .bin files)
+# Carried over from the Complete Edition, where the game selects near-zero NVN depth (log: "depth mode
+# near=0"); offline pipeline bases use main0_z. Unverified for this main build.
+depth_mode	zero

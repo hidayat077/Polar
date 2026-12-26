@@ -54,12 +54,49 @@ JOB_MAGIC, OUT_MAGIC = 0x4a4f4d44, 0x524f4d44   # "DMOJ", "DMOR" (hle_oodle.c)
 FREQ = {0: 'vs', 1: 'hs', 2: 'ds', 3: 'ps', 4: 'gs', 5: 'cs'}   # EShaderFrequency (the archive's frequency census: 0 vertex, 3 pixel, 5 compute)
 
 _cc = None
+_ue_aes = []
+UE_AES_LIB_ENV = 'DM_UE_AES_LIB'
+
+def _ue_aes_lib():
+    """Optional native C99 AES-256 ECB accelerator libueaes.so (dm/gfx/tools/ue_aes.c) via ctypes; None falls back to Python."""
+    if _ue_aes: return _ue_aes[0]
+    cands = []
+    if UE_AES_LIB_ENV in os.environ:
+        val = os.environ[UE_AES_LIB_ENV]
+        if val: cands.append(val)
+    elif sys.platform == 'android' or os.environ.get('ANDROID_ROOT'):
+        cands.append('libueaes.so')
+    else:
+        local = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'libueaes.so')
+        if os.path.isfile(local): cands.append(local)
+    lib = None
+    for p in cands:
+        try:
+            l = ctypes.CDLL(p)
+            l.ue_aes256_ecb_decrypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+            l.ue_aes256_ecb_decrypt.restype = ctypes.c_int
+            l.ue_find_key_in_span.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_char_p]
+            l.ue_find_key_in_span.restype = ctypes.c_int64
+            lib = l
+            break
+        except (OSError, AttributeError):
+            pass
+    _ue_aes.append(lib)
+    return lib
+
 def aes_decrypt(key, data):
     """AES-256 ECB decryption (data a multiple of 16 bytes) with what the system has, no Python package needed: CommonCrypto on the Mac, CNG (bcrypt.dll) on Windows,
-    elsewhere (the Linux packer) the pure-Python cipher below, fast enough for an index and the key search but not for gigabytes of encrypted entries"""
+    elsewhere libueaes.so (dm/gfx/tools/ue_aes.c, bundled on Android) or the pure-Python cipher below as fallback"""
     global _cc
     if sys.platform == 'win32': return _cng_decrypt(key, data)
-    if sys.platform != 'darwin': return aes_decrypt_py(key, data)
+    if sys.platform != 'darwin':
+        if len(key) != 32 or len(data) % 16: raise ValueError('AES-256 ECB: a 32-byte key and a multiple of 16 bytes of data')
+        lib = _ue_aes_lib()
+        if lib is not None:
+            out = ctypes.create_string_buffer(len(data))
+            if lib.ue_aes256_ecb_decrypt(bytes(key), bytes(data), out, len(data)): raise ValueError('ue_aes256_ecb_decrypt failed')
+            return out.raw
+        return aes_decrypt_py(key, data)
     if _cc is None:
         _cc = ctypes.CDLL('/usr/lib/libSystem.B.dylib').CCCrypt
         _cc.restype = ctypes.c_int32
@@ -240,6 +277,7 @@ LEGACY = (4, 5, 8, 9)   # legacy pak versions read (the per-file index); 11 has 
 #   compression method as an index (from 1) into the footer's method names, and version 11's footer: key GUID, encrypted flag, magic 0xcc from the end (0xcd in
 #   version 9, whose names are the footer's last 160 bytes), five 32-byte names after the SHA-1
 LEGACY_METHODS = {1: 'Zlib', 2: 'Gzip', 3: 'LZ5', 4: 'Custom'}   # compression flags of a legacy pak (3: DRAGON QUEST XI S's engine, see the header)
+BUILTIN_METHODS = ('', 'zlib', 'zstd', 'zstandard', 'lz4')   # pak entry methods Pak.read decodes in Python (case-insensitive); others (Oodle, LZ5) need decode=OodleHost
 
 def magic_back(f):
     """(how far from the end the footer's magic is, the pak version): a legacy footer is the last 0x2d bytes (magic 0x2c from the end); version 11's magic is 0xc8 from the end in
@@ -251,6 +289,12 @@ def magic_back(f):
         f.seek(-back, 2); m, ver = struct.unpack('<II', f.read(8))
         if m == PAK_MAGIC: return back, ver
     raise ValueError('no pak footer')
+
+def magic_in_tail(f, span=0x100):
+    """Whether the pak magic lies in the last span bytes: an Unreal pak, even with a footer magic_back / footer do not read (GitHub issue #2134: a version 9 footer at
+    0xcd, before that layout was read, left the pak out with no word, and the split of a game that keeps its shaders there ended with none)"""
+    size = f.seek(0, 2); f.seek(max(0, size - span))
+    return struct.pack('<I', PAK_MAGIC) in f.read()
 
 def pak_version(f):
     return magic_back(f)[1]
@@ -298,9 +342,20 @@ def code_keys(img, lo):
         if a is not None and b is not None and a + 16 <= len(img) and b + 16 <= len(img): out.append(img[a:a + 16] + img[b:b + 16])
     return out
 
-def find_key(img, lo, hi, pak, first=()):
+_CODE_KEYS_CACHE = {}   # (path, size, mtime_ns) -> list[bytes]; in-memory only, never printed or written
+_PAK_KEY_CACHE = {}      # (pak_path, size, mtime_ns) -> bytes; in-memory only, never printed or written
+
+def _file_sig(p):
+    try:
+        st = os.stat(p)
+        return (p, st.st_size, getattr(st, 'st_mtime_ns', 0))
+    except OSError:
+        return None
+
+def find_key(img, lo, hi, pak, first=(), ckeys=None):
     """The AES key that decrypts the index start to a short mount point: one of first (a key another pak of the game opened with), one main's code stores from two 16-byte literals
-    (code_keys), else one of main's 32-byte windows (read-only and data segments, 4-aligned, at least 20 distinct bytes)"""
+    (code_keys), else one of main's 32-byte windows (read-only and data segments, 4-aligned, at least 20 distinct bytes).
+    When libueaes.so is loaded, the native span scan (~40 ms) runs before code_keys() (~4-12 s across .text)."""
     with open(pak, 'rb') as f:
         _, ioff, _, _, _ = footer(f); f.seek(ioff); blk = f.read(16)
     def opens(k):   # the index starts with its mount point, an FString: length with the NUL (< 512), then a path from "." or "/": "../../../", or "/" in the empty paks beside
@@ -311,11 +366,19 @@ def find_key(img, lo, hi, pak, first=()):
         return all(0x20 <= c < 0x7F for c in s[:n - 1]) and (len(s) < n or s[n - 1] == 0)
     for k in first:   # before code_keys, which reads all of main's code
         if opens(k): return k
-    for k in code_keys(img, lo):
+    lib = _ue_aes_lib() if sys.platform not in ('win32', 'darwin') else None
+    if lib is not None and hi > lo + 32:
+        out_key = ctypes.create_string_buffer(32)
+        # img may be bytes or bytearray; ctypes accepts bytes directly without copying the whole image if already bytes.
+        buf = img if isinstance(img, bytes) else bytes(img)
+        if lib.ue_find_key_in_span(buf, lo, hi, blk, out_key) >= 0:
+            return out_key.raw
+    for k in (code_keys(img, lo) if ckeys is None else ckeys):
         if opens(k): return k
-    for a in range(lo, hi - 32, 4):
-        w = img[a:a + 32]
-        if len(set(w)) >= 20 and opens(w): return w
+    if lib is None:
+        for a in range(lo, hi - 32, 4):
+            w = img[a:a + 32]
+            if len(set(w)) >= 20 and opens(w): return w
     return None
 
 class Keys:
@@ -327,12 +390,45 @@ class Keys:
     def __call__(self, pak):
         with open(pak, 'rb') as f: enc = footer(f)[0]
         if not enc: return None
+        psig = _file_sig(pak)
+        if psig is not None and psig in _PAK_KEY_CACHE:
+            k = _PAK_KEY_CACHE[psig]
+            if k not in self.found: self.found.append(k)
+            return k
+        has_native_aes = sys.platform not in ('win32', 'darwin') and _ue_aes_lib() is not None
         for m in self.mains:
             if m not in self.imgs: self.imgs[m] = nso_image(m)
             img, lo, hi = self.imgs[m]
-            k = find_key(img, lo, hi, pak, first=self.found)
+            msig = _file_sig(m)
+            ckeys = _CODE_KEYS_CACHE.get(msig) if msig is not None else None
+            if has_native_aes and ckeys is None:
+                # Try the ~40 ms native C ro/data span scan before paying seconds for code_keys().
+                k = find_key(img, lo, hi, pak, first=self.found, ckeys=())
+                if k:
+                    if k not in self.found: self.found.append(k)
+                    if psig is not None: _PAK_KEY_CACHE[psig] = k
+                    return k
+                ckeys = code_keys(img, lo)
+                if msig is not None: _CODE_KEYS_CACHE[msig] = ckeys
+                with open(pak, 'rb') as f:
+                    _, ioff, _, _, _ = footer(f); f.seek(ioff); blk = f.read(16)
+                for ck in ckeys:
+                    d = aes_decrypt(ck, blk)
+                    n = struct.unpack_from('<i', d)[0]
+                    if 1 < n < 512 and d[4] in b'./':
+                        s = d[4:min(4 + n, 16)]
+                        if all(0x20 <= c < 0x7F for c in s[:n - 1]) and (len(s) < n or s[n - 1] == 0):
+                            if ck not in self.found: self.found.append(ck)
+                            if psig is not None: _PAK_KEY_CACHE[psig] = ck
+                            return ck
+                continue
+            if ckeys is None:
+                ckeys = code_keys(img, lo)
+                if msig is not None: _CODE_KEYS_CACHE[msig] = ckeys
+            k = find_key(img, lo, hi, pak, first=self.found, ckeys=ckeys)
             if k:
                 if k not in self.found: self.found.append(k)
+                if psig is not None: _PAK_KEY_CACHE[psig] = k
                 return k
         raise ValueError(f'{pak}: the index is encrypted and no key in main (a 32-byte window or two 16-byte literals its code stores together) decrypts it')
 
@@ -762,6 +858,18 @@ def unreal_paks(romfs, inline=None, mains=()):
         if inline is None or inl == inline: out.append(p)
     return out
 
+def pak_archives_need_decoder(romfs, mains=()):
+    """Whether any .ushaderbytecode entry in an Unreal pak under romfs uses a pak compression method Pak.read cannot decode in Python (such as Oodle)."""
+    keys = Keys(mains)
+    for pak in unreal_paks(romfs, inline=False, mains=mains):
+        p = Pak(pak, keys(pak))
+        with p.f:
+            for path in p.files:
+                if not path.endswith('.ushaderbytecode'): continue
+                e = p.entry(path)
+                if not e.get('deleted') and e['method'].lower() not in BUILTIN_METHODS: return True
+    return False
+
 def job(romfs, main_nso, work, decode=None):
     """The shader code archives of every pak under the RomFS into <work>/archives, and one Oodle job (<work>/oodle.job) of every compressed shader in them; <work>/job.json lists them.
     The shader libraries of IoStore containers (Unreal Engine 5.6, FINAL FANTASY RESONANCE: no archive in the pak) go there already decoded: their container blocks and shader groups are
@@ -786,23 +894,24 @@ def job(romfs, main_nso, work, decode=None):
             listing.append(dict(name=name, pak=os.path.relpath(t.path, romfs), path=f'chunk {t.ids[i].hex()}', shaders=len(archive(b)['shaders']), compressed=0, compression='IoStore, decoded'))
     for pak in unreal_paks(romfs, inline=False, mains=[main_nso]):
         p = Pak(pak, keys(pak))
-        for path in sorted(x for x in p.files if x.endswith('.ushaderbytecode')):
-            b = p.read(path); a = archive(b, f'{pak}: {path}'); name = os.path.basename(path)
-            comp = [i for i, (_, size, raw, _) in enumerate(a['shaders']) if size != raw]
-            # Write the private work file in the final layout as we decode: an LZ4 / zlib attempt that hits an Oodle block is replaced by the original archive below.
-            target = os.path.join(work, 'archives', name)
-            how = 'Oodle' if comp else ''
-            if comp:
-                local = zlib_records if a['version'] == ARCHIVE_V1 else lz4_records
-                try:
-                    with open(target, 'wb') as f: write_decoded_archive(f, b, a, local(b, a))
-                    comp, how = [], 'Zlib' if a['version'] == ARCHIVE_V1 else 'LZ4'   # decoded here: the Oodle job gets none of them
-                except (NotLz4, NotZlib): pass
-            if how not in ('LZ4', 'Zlib'):
-                with open(target, 'wb') as f: f.write(b)
-            for i in comp:
-                off, size, raw, _ = a['shaders'][i]; recs.append((name, i, b[a['code'] + off:a['code'] + off + size], raw))
-            listing.append(dict(name=name, pak=os.path.relpath(pak, romfs), path=path, shaders=len(a['shaders']), compressed=len(comp), compression=how))
+        with p.f:
+            for path in sorted(x for x in p.files if x.endswith('.ushaderbytecode') and not p.entry(x).get('deleted')):
+                b = p.read(path, decode=decode); a = archive(b, f'{pak}: {path}'); name = os.path.basename(path)
+                comp = [i for i, (_, size, raw, _) in enumerate(a['shaders']) if size != raw]
+                # Write the private work file in the final layout as we decode: an LZ4 / zlib attempt that hits an Oodle block is replaced by the original archive below.
+                target = os.path.join(work, 'archives', name)
+                how = 'Oodle' if comp else ''
+                if comp:
+                    local = zlib_records if a['version'] == ARCHIVE_V1 else lz4_records
+                    try:
+                        with open(target, 'wb') as f: write_decoded_archive(f, b, a, local(b, a))
+                        comp, how = [], 'Zlib' if a['version'] == ARCHIVE_V1 else 'LZ4'   # decoded here: the Oodle job gets none of them
+                    except (NotLz4, NotZlib): pass
+                if how not in ('LZ4', 'Zlib'):
+                    with open(target, 'wb') as f: f.write(b)
+                for i in comp:
+                    off, size, raw, _ = a['shaders'][i]; recs.append((name, i, b[a['code'] + off:a['code'] + off + size], raw))
+                listing.append(dict(name=name, pak=os.path.relpath(pak, romfs), path=path, shaders=len(a['shaders']), compressed=len(comp), compression=how))
     with open(os.path.join(work, 'oodle.job'), 'wb') as f:
         f.write(struct.pack('<II', JOB_MAGIC, len(recs)))
         for _, _, c, raw in recs: f.write(struct.pack('<II', len(c), raw)); f.write(c)
@@ -810,28 +919,74 @@ def job(romfs, main_nso, work, decode=None):
     return listing, len(recs)
 
 def finish(work, out):
-    """The decoded archives into out, from <work>/oodle.job.out (the host's results, in job order)"""
+    """The decoded archives into out, from <work>/oodle.job.out (the host's results, in job order).
+    Streams oodle.job.out one archive at a time when records are grouped by archive (job()'s layout) to keep peak RAM bounded on 8 GB phones."""
     meta = json.load(open(os.path.join(work, 'job.json')))
-    b = open(os.path.join(work, 'oodle.job.out'), 'rb').read() if meta['records'] else struct.pack('<II', OUT_MAGIC, 0)   # no Oodle shader: no host run
-    magic, n = struct.unpack_from('<II', b)
-    if magic != OUT_MAGIC or n != len(meta['records']): raise ValueError('the job output does not match the job')
-    o, dec = 8, {}
-    for name, i in meta['records']:
-        l = struct.unpack_from('<I', b, o)[0]; o += 4
-        if not l: raise ValueError(f'{name}: shader {i} was not decoded')
-        dec[(name, i)] = b[o:o + l]; o += l
+    recs = meta['records']
     os.makedirs(out, exist_ok=True)
-    for x in meta['archives']:
-        source = os.path.join(work, 'archives', x['name'])
-        tmp = os.path.join(out, x['name'] + '.partial')
-        if x.get('compression') in ('LZ4', 'Zlib', 'IoStore, decoded'):
-            import shutil
-            shutil.copyfile(source, tmp)   # job already wrote the final layout
-        else:
-            src = open(source, 'rb').read(); a = archive(src, x['name'])
-            raws = (dec.get((x['name'], i)) or src[a['code'] + off:a['code'] + off + size] for i, (off, size, _, _) in enumerate(a['shaders']))
-            with open(tmp, 'wb') as f: write_decoded_archive(f, src, a, raws)
-        os.replace(tmp, os.path.join(out, x['name']))
+    # Check whether records are contiguous in meta['archives'] order (job() always emits them that way).
+    order = {x['name']: idx for idx, x in enumerate(meta['archives'])}
+    last_idx, contiguous = -1, True
+    for name, _ in recs:
+        idx = order.get(name, -1)
+        if idx < last_idx:
+            contiguous = False
+            break
+        last_idx = idx
+    out_path = os.path.join(work, 'oodle.job.out')
+    if recs:
+        fout = open(out_path, 'rb')
+        hdr = fout.read(8)
+        if len(hdr) < 8:
+            fout.close()
+            raise ValueError('the job output does not match the job')
+        magic, n = struct.unpack_from('<II', hdr)
+        if magic != OUT_MAGIC or n != len(recs):
+            fout.close()
+            raise ValueError('the job output does not match the job')
+    else:
+        fout = None
+    try:
+        dec_all = None
+        if recs and not contiguous:
+            dec_all = {}
+            for name, i in recs:
+                lb = fout.read(4)
+                if len(lb) < 4: raise ValueError('the job output ends early')
+                l = struct.unpack_from('<I', lb)[0]
+                if not l: raise ValueError(f'{name}: shader {i} was not decoded')
+                data = fout.read(l)
+                if len(data) < l: raise ValueError('the job output ends early')
+                dec_all[(name, i)] = data
+        ri = 0
+        for x in meta['archives']:
+            aname = x['name']
+            source = os.path.join(work, 'archives', aname)
+            tmp = os.path.join(out, aname + '.partial')
+            if x.get('compression') in ('LZ4', 'Zlib', 'IoStore, decoded'):
+                import shutil
+                shutil.copyfile(source, tmp)   # job already wrote the final layout
+            else:
+                if dec_all is not None:
+                    dec = dec_all
+                else:
+                    dec = {}
+                    while ri < len(recs) and recs[ri][0] == aname:
+                        _, i = recs[ri]; ri += 1
+                        lb = fout.read(4)
+                        if len(lb) < 4: raise ValueError('the job output ends early')
+                        l = struct.unpack_from('<I', lb)[0]
+                        if not l: raise ValueError(f'{aname}: shader {i} was not decoded')
+                        data = fout.read(l)
+                        if len(data) < l: raise ValueError('the job output ends early')
+                        dec[(aname, i)] = data
+                src = open(source, 'rb').read(); a = archive(src, aname)
+                raws = (dec.get((aname, i)) or src[a['code'] + off:a['code'] + off + size] for i, (off, size, _, _) in enumerate(a['shaders']))
+                with open(tmp, 'wb') as f: write_decoded_archive(f, src, a, raws)
+                if dec_all is None: dec.clear()
+            os.replace(tmp, os.path.join(out, aname))
+    finally:
+        if fout is not None: fout.close()
     return [x['name'] for x in meta['archives']]
 
 def lslg(s):

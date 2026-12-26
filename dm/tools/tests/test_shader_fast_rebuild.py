@@ -195,8 +195,10 @@ class ShaderFastRebuildTest(unittest.TestCase):
             )
             _, env_with = sfr.build_pack_command(ctx, 4, ooz_path='/tmp/unoodle')
             self.assertEqual(env_with.get('DM_OODLE_OOZ'), '/tmp/unoodle')
-            _, env_without = sfr.build_pack_command(ctx, 4, ooz_path=None)
+            self.assertEqual(env_with.get('DMSH_VK_REQUIRE_ALL'), '1')
+            _, env_without = sfr.build_pack_command(ctx, 4, ooz_path=None, require_all=False)
             self.assertNotIn('DM_OODLE_OOZ', env_without)
+            self.assertEqual(env_without.get('DMSH_VK_REQUIRE_ALL'), '0')
 
 
 if __name__ == '__main__':

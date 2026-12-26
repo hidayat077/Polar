@@ -41,3 +41,11 @@ mem_used	0x6000000
 # The whole RomFS is NMSARC*.pak; the compiled shaders are expected in NMSARC.Shaders.pak.
 shader_groups	/NMSARC.Shaders.pak=shaders .pak=pak
 shader_note	No Man's Sky shaders
+
+# ---- Runtime defaults (measured on Snapdragon 870 / Adreno 650, Turnip v27.0.0-R3) ----
+# gpu_timestamps segment enables dynamic resolution timing.
+# DM_VK_RT_WB=0 (-2.25 ms GPU), DM_VK_RP_BAR_NARROW=1 (narrowed pass-end barriers), DM_VK_POOL_FB=0 (-5.5 to -6.8 ms GPU;
+# avoids 96/24/16 un-elected fragment SSBO load+branch+atomicOr diamonds in terrain shaders; sparse mip streaming verified intact;
+# note: also disables DM_VK_TABLE_POOL handle-table promotion past 32 entries), DM_VK_PLACE_PART_MB=256 / GRANULE_MB=16.
+gpu_timestamps	segment
+game_env	DM_VK_RP_BAR_NARROW=1 DM_VK_RT_WB=0 DM_VK_POOL_FB=0 DM_VK_PLACE_PART_MB=256 DM_VK_PLACE_GRANULE_MB=16

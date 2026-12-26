@@ -140,6 +140,66 @@ def landing_pads(img):
     return out
 
 
+_pns_sv_cache = []
+def _pns_count_sure_valid():
+    if _pns_sv_cache: return _pns_sv_cache[0]
+    import ctypes, os, sys
+    cands = []
+    if 'DM_PATCHNSO_LIB' in os.environ:
+        v = os.environ['DM_PATCHNSO_LIB']
+        if v: cands.append(v)
+    elif sys.platform == 'android' or os.environ.get('ANDROID_ROOT'):
+        cands.append('libpatchnso.so')
+    else:
+        local = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'libpatchnso.so')
+        if os.path.isfile(local): cands.append(local)
+    fn = None
+    for p in cands:
+        try:
+            lib = ctypes.CDLL(p)
+            f = lib.pns_count_sure_valid
+            f.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
+            f.restype = ctypes.c_uint64
+            fn = f
+            break
+        except (OSError, AttributeError):
+            pass
+    _pns_sv_cache.append(fn)
+    return fn
+
+def _is_data_gap(img, s, e, md):
+    """True when strictly more than a quarter of the 4-byte words in [s, e) fail to decode as AArch64 instructions."""
+    total = (e - s) // 4
+    limit = total // 4   # u * 4 > (e - s) // 4  <=>  u > ((e - s) // 4) // 4
+    # Fast C path: if at least (total - limit) words are unconditionally valid AArch64 encodings
+    # (0 false positives vs Capstone across 1M random words), undecodable <= limit is guaranteed.
+    fn = _pns_count_sure_valid()
+    if fn is not None and total > 0:
+        import ctypes
+        need = total - limit
+        buf = (ctypes.c_char * len(img)).from_buffer(img) if isinstance(img, bytearray) else img
+        if fn(buf, s, e, need) >= need:
+            return False
+    undecodable, a, CHUNK = 0, s, 0x10000
+    while a < e:
+        end = min(e, a + CHUNK)
+        pos = a
+        while pos < end:
+            last = pos - 4
+            for addr, size, _, _ in md.disasm_lite(bytes(img[pos:end]), pos):
+                last = addr
+            pos = last + 4
+            if pos < end:
+                undecodable += 1
+                pos += 4
+                if undecodable > limit:
+                    return True
+        if undecodable + (e - pos) // 4 <= limit:
+            return False
+        a = end
+    return undecodable > limit
+
+
 def data_blocks(img, text_end, md):
     """Sorted [(start, end)] of the data blocks in text [0, text_end) (see the module docstring). md: a capstone AArch64 disassembler"""
     # An NRO's text includes its header: the build ID at +0x40 is arbitrary bytes, not instructions. FFX/X-2's magic_0898_2015.nro has a literal ldr x18 there.
@@ -152,11 +212,17 @@ def data_blocks(img, text_end, md):
         last = max(last, e)
     if last < text_end: gaps.append((last, text_end))
     out = [(8, 0x80)] if nro else []
-    for s, e in gaps:
-        s, e = (s + 3) & ~3, e & ~3
-        if e - s < DATA_MIN: continue
-        undecodable = sum(1 for a in range(s, e, 4) if next(md.disasm_lite(bytes(img[a:a + 4]), a), None) is None)
-        if undecodable * 4 > (e - s) // 4: out.append((s, e))
+    old_detail = getattr(md, 'detail', None)
+    if old_detail:
+        md.detail = False
+    try:
+        for s, e in gaps:
+            s, e = (s + 3) & ~3, e & ~3
+            if e - s < DATA_MIN: continue
+            if _is_data_gap(img, s, e, md): out.append((s, e))
+    finally:
+        if old_detail:
+            md.detail = True
     return out
 
 
@@ -299,18 +365,30 @@ def sead_check(img, text_end, off):
     return (r, None) if r else (None, f'{off:#x} ({w[off // 4]:08x}) is not the controller\'s sdiv of 60 by its interval')
 
 
+_SDIV_RE = __import__('re').compile(rb'[\x0c-\x0f][\xc0-\xdf]\x1a')
+
 def sead_find(img, text_end):
     """(offset, (N, M, C), why): the controller's sdiv, or None and why not (a why starting [RED] when the search found a controller it could not take; '' for a main without one)"""
     import bisect
-    w = struct.unpack_from(f'<{text_end // 4}I', img, 0)
+    limit = text_end // 4 * 4
+    text = img[:limit]
+    w = memoryview(text).cast('I')
+    cands = []
+    md = None
+    for m in _SDIV_RE.finditer(text):
+        pos = m.start()
+        if (pos & 3) != 1: continue
+        i = (pos - 1) // 4
+        if w[i] & SDIV_M != SDIV_W: continue
+        if md is None: md = _sead_md()
+        r = sead_site(w, i, md)
+        if r: cands.append((i, r))
+    if not cands: return None, None, ''
     try: fns = fde_ranges(img)
     except (AssertionError, ValueError, struct.error, IndexError): return None, None, ''   # no unwind table: no function bounds to check a controller by
     starts = [s for s, _ in fns]
-    hits, md = {}, _sead_md()
-    for i, v in enumerate(w):
-        if v & SDIV_M != SDIV_W: continue
-        r = sead_site(w, i, md)
-        if not r: continue
+    hits = {}
+    for i, r in cands:
         j = bisect.bisect_right(starts, i * 4) - 1
         if j < 0 or i * 4 >= fns[j][1]: continue
         lo, hi = fns[j]

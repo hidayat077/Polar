@@ -43,6 +43,12 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
         public Dictionary<IoDefinition, Instruction> InputsPerPatch { get; } = new();
         public Dictionary<IoDefinition, Instruction> OutputsPerPatch { get; } = new();
 
+        // nxnative: indexed fragment inputs are declared as individually decorated Input vec4
+        // variables and read directly (or via OpSwitch for dynamic indices) without a local array
+        public Instruction[] IndexedFragmentInputs { get; set; }
+        public Instruction IndexedFragmentInputElemType { get; set; }
+        public AggregateType IndexedFragmentInputScalarType { get; set; }
+
         public StructuredFunction CurrentFunction { get; set; }
 
         // nxnative: shared memory in a storage buffer (StructuredIr/SharedSpillInfo.cs): the Private word holding this workgroup's slice base (set at the start of main), and
@@ -169,6 +175,10 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             List<Instruction> mainInterface = [];
 
             mainInterface.AddRange(Inputs.Values);
+            if (IndexedFragmentInputs != null)
+            {
+                mainInterface.AddRange(IndexedFragmentInputs);
+            }
             mainInterface.AddRange(Outputs.Values);
             mainInterface.AddRange(InputsPerPatch.Values);
             mainInterface.AddRange(OutputsPerPatch.Values);

@@ -69,6 +69,75 @@ static inline vka_aff_masks vka_aff_topology(void) {
     return vka_aff_compute(khz, (int)n);
 }
 
+// Adaptive mid-first replay affinity policy (DM_VK_AFF_MID_FIRST=1, vka_worker.c).
+// Expands from mid to mid|prime (fast) when rolling replay CPU > 65% of budget, OR when schedstat runnable wait
+// shows sustained mid-cluster contention (> 2.5 ms/frame or cpu + runnable_wait > 65% of budget). Returns to mid
+// after 60 consecutive frames with both low CPU (< 45% of budget) and low runnable wait (< 1.0 ms/frame and
+// cpu + runnable_wait < 45% of budget). Unreadable schedstat wait is never approximated as wall - cpu.
+enum { VKA_AFF_MID_WIN = 30, VKA_AFF_MID_MIN = 20, VKA_AFF_MID_SHRINK_FRAMES = 60 };
+typedef struct {
+    double cpu_win[VKA_AFF_MID_WIN];
+    double wait_win[VKA_AFF_MID_WIN];
+    uint8_t wait_ok[VKA_AFF_MID_WIN];
+    int n, i;
+    int prime_on;
+    int below_cnt;
+} vka_aff_mid_state;
+
+// Parses the runnable-wait nanoseconds (2nd field) from a Linux schedstat line ("<run_ns> <wait_ns> <slices>").
+static inline int vka_aff_parse_schedstat_wait(const char *t, uint64_t *wait_ns) {
+    unsigned long long r = 0, w = 0;
+    if (!t || !wait_ns || sscanf(t, "%llu %llu", &r, &w) != 2) return 0;
+    *wait_ns = (uint64_t)w;
+    return 1;
+}
+
+// Updates the rolling window and returns: 1 = expand to fast, -1 = shrink back to mid, 0 = no change.
+// When non-zero, *out_avg_cpu and *out_avg_wait report the rolling averages used for the decision (*out_wait_valid = 1 if wait samples exist).
+static inline int vka_aff_mid_step(vka_aff_mid_state *s, double cpu_ms, double wait_ms, int wait_valid,
+                                   double budget_ms, double *out_avg_cpu, double *out_avg_wait, int *out_wait_valid) {
+    int slot = s->i;
+    s->i = (s->i + 1) % VKA_AFF_MID_WIN;
+    s->cpu_win[slot] = cpu_ms;
+    s->wait_win[slot] = wait_valid ? wait_ms : 0.0;
+    s->wait_ok[slot] = wait_valid ? 1 : 0;
+    if (s->n < VKA_AFF_MID_WIN) s->n++;
+    if (s->n < VKA_AFF_MID_MIN) return 0;
+    double csum = 0.0, wsum = 0.0;
+    int wn = 0;
+    for (int k = 0; k < s->n; k++) {
+        csum += s->cpu_win[k];
+        if (s->wait_ok[k]) { wsum += s->wait_win[k]; wn++; }
+    }
+    double avg_cpu = csum / (double)s->n;
+    int has_w = wn >= VKA_AFF_MID_MIN;
+    double avg_wait = has_w ? wsum / (double)wn : 0.0;
+    if (out_avg_cpu) *out_avg_cpu = avg_cpu;
+    if (out_avg_wait) *out_avg_wait = avg_wait;
+    if (out_wait_valid) *out_wait_valid = has_w;
+    int expand = avg_cpu > budget_ms * 0.65 ||
+                 (has_w && (avg_wait > 2.5 || avg_cpu + avg_wait > budget_ms * 0.65));
+    int low = avg_cpu < budget_ms * 0.45 &&
+              (!has_w || (avg_wait < 1.0 && avg_cpu + avg_wait < budget_ms * 0.45));
+    if (!s->prime_on && expand) {
+        s->prime_on = 1;
+        s->below_cnt = 0;
+        return 1;
+    }
+    if (s->prime_on) {
+        if (low) {
+            if (++s->below_cnt >= VKA_AFF_MID_SHRINK_FRAMES) {
+                s->prime_on = 0;
+                s->below_cnt = 0;
+                return -1;
+            }
+        } else {
+            s->below_cnt = 0;
+        }
+    }
+    return 0;
+}
+
 #if defined(__ANDROID__)
 #include <sched.h>
 static inline void vka_aff_pin_self(uint32_t mask) {

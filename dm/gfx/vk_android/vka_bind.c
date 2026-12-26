@@ -33,6 +33,8 @@ int vka_texu_swap = 1;   // a TEX_UBO whose texture word reads 0 takes its textu
 static unsigned ubo_elem(const dmsh_vk_bind *b, unsigned k) { return b->count > 1 && vka_texu_elem ? 8u * k : 0; }
 static int ubo_tex_id(const vka_bstate *s, uint32_t h) { int t = (int)(h & 0xfffff); return t ? t + s->tex_base : 0; }
 static int ubo_samp_id(const vka_bstate *s, uint32_t h) { int x = (int)(h >> 20); return x ? x + s->samp_base : 0; }
+// Handle type 2 (SeparateSamplerId): raw unshifted 12-bit sampler ID in a uniform buffer (shifted << 20 by the translator)
+static int ubo_samp_id_raw(const vka_bstate *s, uint32_t h) { int x = (int)(h & 0xfff); return x ? x + s->samp_base : 0; }
 // A handle word as stored in s->tex[] / s->img[] (hle_nvn.c bind_handles already added the bound pool's base): strip the pool-relative ID, then re-add this draw's tex_base
 // so pool #2 (>= 0x100000) and pool #3 (>= 0x200000) textures resolve to their real host IDs instead of wrapping into pool #1
 static int tex_id(const vka_bstate *s, uint64_t h) { int t = (int)(h & 0xfffff); return t ? t + s->tex_base : 0; }
@@ -45,6 +47,7 @@ static int samp_of(const vka_bstate *s, int st, const dmsh_vk_bind *b, unsigned 
     case DMSH_VK_KIND_SAMP: return b->sreg >= 0 && b->sreg < 128 ? SID_OF(s->samp[st][b->sreg]) : 0;
     case DMSH_VK_KIND_SAMP_ID: return b->sreg > 0 ? b->sreg : 0;   // a constant of the shader (nvn_mtl.m NVN_RB_SAMPI): taken as it is
     case DMSH_VK_KIND_SAMP_UBO: return ubo_samp_id(s, (uint32_t)ubo_word(s, st, b->sreg, b->soff + ubo_elem(b, k), 4, rd, ctx, uf));
+    case DMSH_VK_KIND_SAMP_ID_UBO: return ubo_samp_id_raw(s, (uint32_t)ubo_word(s, st, b->sreg, b->soff, 4, rd, ctx, uf));
     case DMSH_VK_KIND_SAMP_C2A: {   // the handle at c2 byte off + 8 k, ORed with the separate sampler word at soff (nvn_mtl.m NVN_RB_SAMPA)
         uint64_t sw = b->soff != 0xFFFF ? vka_c2_handle(s, st, b->soff) : 0;
         return SID_OF(vka_c2_handle(s, st, b->off + 8u * k) | sw); }
@@ -141,7 +144,7 @@ int vka_walk_ex(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_
                 int tid = noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx, uf));
                 if (tid) { r.what = VKA_R_IMG; r.tid = tid; }
                 break; }
-            case DMSH_VK_KIND_SAMP: case DMSH_VK_KIND_SAMP_TEX: case DMSH_VK_KIND_SAMP_ID: case DMSH_VK_KIND_SAMP_UBO: case DMSH_VK_KIND_SAMP_C2A: {
+            case DMSH_VK_KIND_SAMP: case DMSH_VK_KIND_SAMP_TEX: case DMSH_VK_KIND_SAMP_ID: case DMSH_VK_KIND_SAMP_UBO: case DMSH_VK_KIND_SAMP_ID_UBO: case DMSH_VK_KIND_SAMP_C2A: {
                 dmsh_vk_bind sb = *b; sb.skind = b->kind; sb.sreg = b->reg; sb.soff = b->kind == DMSH_VK_KIND_SAMP_C2A ? b->soff : b->off;   // a sampler on its own: its own fields name it
                 int sid = noslot && b->kind != DMSH_VK_KIND_SAMP_C2A ? 0 : samp_of(s, st, &sb, k, rd, ctx, uf);
                 if ((b->flags & VKA_BF_TABPOOL) && uses_pool) *uses_pool |= VKA_POOL_READS;   // its textures come from the pool (vka_shader.c tabpool)

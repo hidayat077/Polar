@@ -127,6 +127,13 @@ A game may tell NVN objects apart by their bytes, without an NVN call. A host re
 - **Fix:** `vpool_map` and `vpool_drop` call `mtl_vpool_map(vaddr, paddr, size)` (`nvn_mtl.h`, `vka_mem.c`), maintaining a sorted virtual-to-physical run table (`g_vm`) that places underlying physical pools and resolves virtual addresses in `vka_addr`, `vka_addr_run`, `vka_mem_chunks`, `vka_read`, and `vka_canon` without touching the `PROT_NONE` reservation on the CPU.
 - **Found on:** [Immortals Fenyx Rising](../../dm/games/01004A600EC0A000/README.md), virtual pool `0x4015c6c298` (`0x73…` storage buffers, buffer copies, and buffer textures).
 
+### Dynamic sorted virtual-pool run table and `g_vm_gen` / `lcache` split (Android)
+
+- **Symptom:** `[RED] virtual pool …: more than 1024 separate mapped runs` spammed during planet streaming, dropping runs past 1,024, running an O(n²) insertion sort over a 16 KiB stack buffer, allocating/freeing `g_vm[]` on every `mtl_vpool_map()`, and bumping `g_sg_gen` so every thread's entire physical `lcache` was wiped.
+- **Fix:** `dm/gfx/nvn/nvn_vrun.h` replaces the fixed `run[1024]` array in `hle_nvn.c` with a dynamically grown sorted, coalesced run table (binary search + `memmove`, `NVN_VRUN_MAX = 65536`, rate-limited overflow warning, freed in `vpool_drop()`). `vka_mem.c` keeps a capacity-grown `g_vm` buffer with early no-op return and splits `_Atomic uint64_t g_vm_gen` from `g_sg_gen` so virtual-pool updates invalidate only `is_vm` `lcache` entries while physical entries stay cached.
+- **Verification:** host unit tests (`t_nvn_vrun`, `t_nvn_dpool`) pass; pending on-device verification.
+- **Found on:** [No Man's Sky](../../dm/games/0100853015E86000/README.md) (`0100853015E86000`), Snapdragon 870 / Adreno 650, Turnip v27.0.0-R3.
+
 ### A finalized sparse pool read through a registered texture
 
 - **Symptom:** Android: `CRASH sig=11` at a non-canonical address (`0x6db6db6db0ff0e`) in `vpool_at` ← `nvn_sparse_any` ← `upload_sparse_parts` ← `img_first_use` ← `vka_tex_get` ← `write_tex` ← `vka_tex_prepare` (`hle_nvn.c`, `vka_tex.c`), a few seconds after the first frames, right after `pool memory … given back as anonymous memory`.

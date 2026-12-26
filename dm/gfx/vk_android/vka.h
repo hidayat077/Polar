@@ -345,6 +345,7 @@ typedef struct vka_img {
     uint8_t gw_dyn_streak, gw_dyn_cool; uint64_t gw_dyn_fr;   // DM_VK_GW_UNCHANGED_SKIP adaptive backoff for >64 KiB gw textures (vka_gw_opt.h vka_gwo_dyn_*; under g_tmu): consecutive Tier 2 mismatches, the cooldown left, the frame it was last decremented in (vka_frame()+1)
     uint64_t gw_match_fr, gw_def_seq; uint8_t gw_def_q;   // DM_VK_GW_UNCHANGED_SKIP Tier 2 opaque deferral (vka_gw_opt.h vka_gwo_should_defer_opaque; vka_tex.c, under g_tmu): the frame Tier 2 last proved this image unchanged, the highest deferred landed opaque seq awaiting re-check next frame, and whether it is queued in g_gw_def (removed in unref_locked)
     uint64_t gw_lazy_seq;   // DM_VK_GW_LAZY_IDLE: newest landed GW_OPAQUE seq awaiting lazy verification of an idle image; 0 = none (under g_tmu)
+    uint8_t cpu_lazy;       // DM_VK_TEX_LAZY_IDLE: CPU-tracked image deferred while idle; wake re-uploads and re-protects on next use (under g_tmu)
     uint8_t *last_mem, *last_lin; uint32_t last_mem_sz, last_lin_sz;   // DM_VK_TEX_UNCHANGED_SKIP: exact last-uploaded bytes for <=128 KiB pure CPU-uploaded textures (memcmp skip)
     vka_reg_cache *reg_cache;                                           // DM_VK_TEX_REG_DEDUP: per-slice/rect hashes for multi-layer/sub-rect WriteTexels deduplication
     vka_hot_st hot;   // DM_VK_TEX_HOT_PROMOTE/DEMOTE: sliding-window promotion & dirty-span polling without mprotect fault storms
@@ -392,6 +393,14 @@ static inline int vka_img_lv(const vka_img *im, uint32_t *lv) { if (!vksoft_lv(i
 // The layers a render target view of level lv can name: a 3D texture's slices at that level (drawn into through 2D / 2D-array views, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT), else the array layers
 static inline uint32_t vka_img_slices(const vka_img *im, uint32_t lv) { return im->d.target == NVN_TEXTURE_TARGET_3D ? (im->depth >> lv ? im->depth >> lv : 1) : im->layers; }
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb);   // the texture's image, made (and filled from guest memory, or cleared) on first use in cb; NULL = no image
+// Single-lock fast path for render-pass attachments (rp_begin_impl): looks up im by t->serial, verifies attachment preconditions
+// (inited, !m.z, !cpu_lazy, !stale video epoch, usage/kind/samples/format list, valid level/slices), stamps last_frame/last_fence,
+// and fetches/creates the attachment VkImageView under one g_tmu acquisition. Returns NULL to fall back to the full slow path.
+vka_img *vka_tex_rt_attach(const tex_t *t, const view_t *vw, int has_vw, int is_depth, uint32_t req_samples, VkFormat col_fmt,
+                           int mark_written, int *out_written,
+                           VkImageView *out_view, uint32_t *out_lv, uint32_t *out_l0, uint32_t *out_nl);
+int vka_tex_is_in_fb(const vka_img *im);
+int vka_tex_any_in_fb(vka_img *const *ims, int n);
 void vka_tex_why(const char *why);   // (diagnostic) names the operation in the buffer-texture refusal line ("texture buffers are not images yet")
 uint64_t vka_tex_mem(int *n, uint64_t *gpu_written);   // bytes of image memory now: n images, of which gpu_written bytes the GPU wrote (the rest copies pool storage)
 void vka_tex_alias_stats(char *b, size_t n);        // image bytes by content (cleared, filled once, tracked) and how many of them could live on their pool storage
@@ -449,6 +458,8 @@ void vka_xp_ts(VkCommandBuffer cb, int site);   // DM_VK_XP_TS experiment (vka_t
 #define vka_barrier(cb) vka_barrier_at(cb, __FILE_NAME__, __LINE__)   // the site names the step that ends there in DM_VK_GPUPROF's report (vka_gprof.c)
 void vka_barrier_rp_at(VkCommandBuffer cb, int has_color, int has_ds, const char *file, int line);
 #define vka_barrier_rp(cb, has_color, has_ds) vka_barrier_rp_at(cb, has_color, has_ds, __FILE_NAME__, __LINE__)
+void vka_barrier_rp_swrite_at(VkCommandBuffer cb, int has_color, int has_ds, const char *file, int line);
+#define vka_barrier_rp_swrite(cb, has_color, has_ds) vka_barrier_rp_swrite_at(cb, has_color, has_ds, __FILE_NAME__, __LINE__)
 // Narrow buffer-texture copy barriers (Batch 9, vka_tbuf.c): order the work before a CopyBuffer* (pre) and the copies
 // before the shader reads after them (post) with TRANSFER scopes only. Under DM_VK_GPUPROF they delegate to the full
 // vka_barrier_at so the profiler's timestamps stay exact; they never settle deferred clears or pending dispatches.
@@ -530,6 +541,10 @@ uint64_t vka_tbuf_wrote_gen(void);                  // monotonic generation bump
 int vka_tex_id_pending(int id);                     // texture ID id is registered and its image is not made yet (its first use records commands)
 VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout);   // the same on the recording thread, through a memo (DM_VK_TEX_MEMO)
 VkImageView vka_tex_id_view_samp_rec(int id, int sid, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout);   // the same paired with sampler ID sid (DM_VK_FB_PIN)
+VkImageView vka_tex_id_view_samp_rec_im(int id, int sid, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout, vka_img **out_im);   // also returns the resolved vka_img* for recording-thread stamping
+void vka_tex_touch_rec(vka_img *im);                // stamp im->last_frame / last_fence on the recording thread (for g_swm / g_pd_fast hits)
+void vka_tex_wake_cpu_lazy(vka_img *im, VkCommandBuffer cb);   // wake a DM_VK_TEX_LAZY_IDLE image outside any pass (takes nvn_pool_use -> g_tmu only when cpu_lazy != 0)
+void vka_tex_clear_cpu_lazy(vka_img *im);           // clear cpu_lazy when the image is completely overwritten without reading guest bytes
 VkFormat vka_tex_id_vkfmt(int id);   // the format texture ID id is viewed in, not its (possibly shared) image's (vka_tex.c)
 VkImageView vka_tex_id_view_bits(int id, VkCommandBuffer cb, VkImageLayout *layout);   // a storage view of its image as R32_UINT (4-byte texels), not written into the bindless table (vka_tex.c)
 int vka_tex_id_pending_rec(int id, uint8_t dim);
@@ -541,7 +556,9 @@ int vka_tex_id_class(int id);                       // the numeric class of text
 int vka_tex_id_class_rec(int id);                   // the same, memoized for the recording thread (by the ID's registration version)
 VkSampler vka_samp_id_rec(int id);
 VkSampler vka_samp_id(int id);                      // sampler ID id; VK_NULL_HANDLE = not registered
+void vka_samp_id_desc(int id, char *b, size_t n);   // sampler ID id described for diagnostics (including slot 0)
 VkSampler vka_samp_default(void);                   // the sampler an unbound sampler slot reads with (nearest, clamp to edge)
+VkSampler vka_samp_default_linear(void);            // opt-in linear fallback for unbound sampler slots (DM_VK_SAMP_DEFAULT_LINEAR)
 uint32_t vka_tex_fb_loop_take(void);                // attachment aspects sampled at an attached level of the open pass since the last call, then cleared
 void vka_tex_fb_loop_or(uint32_t mask);             // restore cached feedback loop aspects for a memoized stage write
 int vka_tex_bc_dirty_any(void);                        // lock-free check: any uncompressed block-storage image has a pending BC alias flush
@@ -709,6 +726,7 @@ typedef struct {
     p_poly_offset po; float vp[16][4]; float dr[2]; int has_vp, depth_clamp; uint8_t vp_sw[16][4];
     uint8_t vp_origin[16];             // per viewport: the recording device's window origin, 1 + NVNwindowOriginMode (p_viewports.origin), 0 = the device origin now
     float blend_color[4], alpha_ref;
+    uint32_t patch_cp;
     p_prim_restart restart; int rast_discard, tf_on;
     p_tf_bind tf[4]; uint64_t tf_off[4];   // the capture buffers bound and the bytes captured into each since the capture began (kept by the replay: the draws' record counts are known)
     int inited;
@@ -727,7 +745,19 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a);   // 1 = a state re
 // The render pass the draws of a submission go into: opened at a draw, closed by anything that is not a draw or state (vka_rp_end), and by a new SET_RT
 enum { VKA_NSLOT = 32 };   // command-buffer slots in flight (vka_exec.c) and per-slot descriptor pools (vka_draw.c): one shared value so the two can never drift (exec waits for a slot's fence before reusing it; draw resets that slot's descriptor pools at sub-begin on the same guarantee). Must stay <= 64 (vka_exec.c's g_rc_subf[64] done-invariant)
 void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot);    // the slot's per-draw descriptor sets are free again (its last fence is done)
+enum {
+    VKA_RPE_OTHER = 0,       // unattributed residual
+    VKA_RPE_BAR_NOKEEP,      // vka_exec.c OP_BARRIER not kept inside pass
+    VKA_RPE_CLEAR_OP,        // vka_exec.c OP_CLEAR_TEX / DISCARD / DISPATCH / DLSS
+    VKA_RPE_STATE_OP,        // vka_exec.c state op returned 0
+    VKA_RPE_CHUNK_PART,      // vka_exec.c chunk_check / part split
+    VKA_RPE_SUB_END,         // vka_exec.c sub_commit / vka_rp_gate
+    VKA_RPE_PREP_CLEAR,      // vka_draw.c vka_rp_prep_clear
+    VKA_RPE_TEX_OUTSIDE,     // vka_tex.c vka_tex_own / vka_tex_soft_copy
+    VKA_RPE_COUNT
+};
 void vka_rp_end(void);
+void vka_rp_end_r(int reason);   // vka_rp_end attributing the close to VKA_RPE_* when a pass was open
 int vka_rp_split_ok(const p_set_rt *rt, int has_rt);
 void vka_draw_cb_switch(VkCommandBuffer cb);
 void vka_dyn_invalidate(void);                       // the draws' dynamic state is set again in full at the next draw (another pipeline was bound)

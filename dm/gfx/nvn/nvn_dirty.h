@@ -8,12 +8,20 @@ void nvn_dirty_stat(int *live, int *peak, int *cap);                // number of
 void nvn_dirty_remove_range(const void *mem);                     // Pool destruction: restore protected pages to writable and mark invalid
 int nvn_dirty_tracked(const void *addr, size_t len);
 void nvn_dirty_protect(const void *addr, size_t len);              // Set the covered pages read-only
-void nvn_dirty_hold(const void *addr, size_t len);                 // Unprotect (and stamp) every protected page of [addr, addr+len) and protect nothing more until nvn_dirty_unhold
-void nvn_dirty_unhold(void);                                      // (a placement swapping those pages, vka_mem.c place: the tracker's protections must not change under it)
+int nvn_dirty_hold(const void *addr, size_t len);                  // Unprotect (and stamp) every protected page of [addr, addr+len) and block overlapping protects until nvn_dirty_unhold(token) (-1 = no-op)
+void nvn_dirty_unhold(int token);                                  // Release the range hold token returned by nvn_dirty_hold
+void nvn_dirty_prot_tls_read(uint64_t *mu_wait_ns, uint64_t *hold_wait_ns, uint64_t *busy_wait_ns, uint64_t *mp_ns); // Per-thread cumulative nvn_dirty_protect() breakdown (ns)
 void nvn_dirty_release_all(void);                                  // Unprotect all pages of all live ranges back to PROT_READ | PROT_WRITE (allows OS to merge split VMAs)
 size_t nvn_dirty_block_at_least(size_t bytes);                     // Protection changes in blocks of at least bytes from now on (a power of two; only grows); the block size in force
 size_t nvn_dirty_block_bytes(void);                                // The block size in force (0 = by the page)
 uint64_t nvn_dirty_now(void);                                      // Current generation: take the content's stamp before nvn_dirty_protect and before reading it
+// Lock-free dirty-range summary ring: collects byte ranges [lo, hi) dirtied between cursor snapshots so callers
+// (vka_tex_prepare) can skip images that cannot overlap any dirty write. Returns range count (0..cap) on exact
+// success, or -1 if the ring overflowed, a pool was added/removed, or a writer was in flight (caller must fall back to full scan).
+typedef struct { uintptr_t lo, hi; } nvn_dirty_range;
+typedef struct { uint64_t now, head, epoch; int valid; } nvn_dirty_cursor;
+void nvn_dirty_cursor_snap(nvn_dirty_cursor *c);
+int nvn_dirty_ranges_since(const nvn_dirty_cursor *since, nvn_dirty_cursor *now_out, nvn_dirty_range *out, int cap);
 int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp); // Covered pages were written after the stamp -> 1
 const void *nvn_dirty_span(const void *addr, size_t len);          // The tracked range holding the span (a handle to keep; NULL = untracked)
 int nvn_dirty_since_span(const void *span, const void *addr, size_t len, uint64_t stamp);   // nvn_dirty_since through a kept handle (rechecked, scanned again only if it no longer holds the span)

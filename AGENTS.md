@@ -9,7 +9,7 @@ Graphics translation operates through two distinct paths:
 - **Guest Vulkan pass-through:** Direct pass-through via `dm/gfx/vk_android/vka_guest.c`, enabled with `guest_vulkan` in `game.tsv` (used by Vulkan/SDL_GPU titles). These titles do not use the NVN shader library—do not misclassify them as NVN.
 
 **Development & Target Environment:**
-- Primary development happens on **Linux**, with CI handling macOS host tests and APK builds.
+- Primary development happens on **Linux**, with CI handling Linux unit tests (`android-linux-ci.yml`), legacy macOS host tests (`tests.yml`), and APK builds.
 - Active on-device testing targets **8 GB RAM / Snapdragon 870 (Adreno 650) / Android 14** using both Turnip and the system Vulkan driver. Do not assume 16 GB flagship headroom; all memory, heap, buffer, and cache changes must stay safe within 8 GB RAM limits.
 
 ## Where to Start
@@ -42,13 +42,14 @@ Read the relevant guide before modifying a subsystem:
 ## Shaders, Builds & Verification
 
 - **Android-first shader workflow:** Android work does **not** require building or testing macOS/iOS Metal libraries (`dmsh_build.py`). Use `vk_android_build.py` or `scripts/shader_fast_rebuild.py` for Android shader work.
+- **Verify on-device shader prep on Linux:** Before pushing shader or split fixes, run `python3 scripts/test_ondevice_shaders.py --game <ID> <android-shaders>` (default `audit`, `<1s`, checks `DMSH_VK_REQUIRE_ALL=1` against `vk_delta.tsv`, `pkg/*.bin` headers, and `shader_map.tsv` parity); use `--mode smoke` or `--mode aot-check` after C#/translator changes ([android/SHADERS.md#on-device-simulation](android/SHADERS.md#on-device-simulation)). `pack_android.py` also warns if `_vk_build.json` holds unexcused failures.
 - **Shader chain source of truth:** Do not rely on hardcoded file lists. Check `dmsh_chain.py`, `vk_android_build.py --digest`, and `android/SHADERS.md#versions` for the current chain inputs.
 - **Chain headers (Direct work vs. External PRs):**
   - *Direct repo work (maintainer/agent):* After modifying shader chain tools, regenerate and commit the updated chain header (`vk_android_build.py --header` / `dmsh_chain.py --header`).
   - *External PRs:* Source changes only—do not include `dmsh_chain.lock` or generated chain headers (see `CONTRIBUTING.md` and `docs/agents/07-pr-review.md`).
 - **Linux & CI verification:**
   - Run local checks available on Linux: `clang -fsyntax-only` for edited C/C++ files, `dm/tools/tests` (especially `test_docs.py` and `test_android_*.py`), and `python3 dm/tools/ui_strings.py --check` when touching UI or strings.
-  - macOS-dependent host C tests run in CI via `.github/workflows/tests.yml`.
+  - Linux Android unit tests and doc checks run in CI via `.github/workflows/android-linux-ci.yml`; legacy macOS-dependent host C tests remain in `.github/workflows/tests.yml`.
   - APK builds run in CI via `.github/workflows/build-apk.yml` or `.github/workflows/build-apk-experiment.yml`.
 - **Package IDs:** Never modify or target the legacy play app (`dev.nxnative.android.play`) or release signing configs for `dev.polar.android` unless explicitly requested.
 - **Explicit verification status:** If you did not run a local APK build or test on a physical Android device, explicitly note **"unverified on device / CI build pending"** in your summary and commit notes.

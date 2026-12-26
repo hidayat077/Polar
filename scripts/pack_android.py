@@ -43,8 +43,8 @@ import game
 sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
 import dmsh_chain
 
-REWRITER = ('patch_nso.py', 'nso.py', 'nso_code.py', 'nso_asm.py', 'nso_match.py', 'sdk_patches.py', 'engine_patches.py', 'jump_solver.py', 'ue_cvar.py', 'ue_malloc.py', 'fps_target.py',
-            'ue_region.py', 'loader_census.py', 'monolith_fps.py', 'ue_fixed_rate.py', 'unity_fps.py', 'unity_bucket.py', 'ue_ring.py', 'snowdrop_pools.py')
+REWRITER = ('patch_nso.py', 'exefs_patch.py', 'nso.py', 'nso_code.py', 'nso_asm.py', 'nso_match.py', 'sdk_patches.py', 'engine_patches.py', 'jump_solver.py', 'ue_cvar.py', 'ue_malloc.py', 'fps_target.py',
+            'ue_region.py', 'loader_census.py', 'monolith_fps.py', 'ue_fixed_rate.py', 'unity_fps.py', 'unity_bucket.py', 'ue_ring.py', 'snowdrop_pools.py', 'monolith_region.py', 're_engine_region.py')
 FORMAT = 1   # pack.tsv format; the launcher refuses another
 
 
@@ -227,7 +227,7 @@ ARM32_LIB = os.environ.get('ARM32_XLATE_LIB', 'libarm32_xlate.so')   # the libra
 
 def is_arm32_profile(g):
     """The profile's `arch 32` row: its modules are 32-bit ARM, translated to AArch64 at pack time instead of rewritten"""
-    v = g.values('arch')
+    v = g.values('arch') if hasattr(g, 'values') else None
     return bool(v and v[0] and v[0][0] in ('32', '0x32'))
 
 
@@ -253,6 +253,50 @@ def ensure_arm32_xlate(workdir):
     if r.returncode: raise Error(f'arm32_xlate build failed (clang exit code {r.returncode}); see the compiler messages above')
     os.replace(tmp, exe); write_lf(kf, key + '\n')
     return exe
+
+
+ACCEL_LIBS = {
+    'DM_PATCHNSO_LIB': ('libpatchnso', 'dm/tools/patchnso_accel.c'),
+    'DMSH_SPV_LIB': ('libdmsh_spv', 'dm/gfx/tools/dmsh_spv.c'),
+    'DM_UE_AES_LIB': ('libueaes', 'dm/gfx/tools/ue_aes.c'),
+}
+
+
+def ensure_accel_lib(tools_dir, env_var):
+    """Compile an optional zero-dependency C99 accelerator into tools_dir on POSIX hosts (reused while its source matches).
+    Returns the library path, or None on Android/Windows, without a C compiler, or if compilation fails (callers keep Python fallback)."""
+    if WINDOWS or sys.platform == 'android' or os.environ.get('ANDROID_ROOT'): return None
+    base, src_rel = ACCEL_LIBS[env_var]
+    src = REPO / src_rel
+    if not src.is_file(): return None
+    ext = '.dylib' if sys.platform == 'darwin' else '.so'
+    lib = tools_dir / f'{base}{ext}'
+    kf = tools_dir / f'{base}.key'
+    h = hashlib.sha256(); part(h, src.name, src.read_bytes())
+    key = h.hexdigest()
+    if lib.is_file() and kf.is_file() and kf.read_text().strip() == key: return lib
+    cc = shutil.which('clang') or shutil.which('cc') or shutil.which('gcc')
+    if not cc: return None
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    tmp = tools_dir / f'{base}.{os.getpid()}.partial'
+    r = subprocess.run([cc, '-O2', '-shared', '-fPIC', str(src), '-o', str(tmp)], capture_output=True, text=True)
+    if r.returncode:
+        tmp.unlink(missing_ok=True)
+        print(f'tools: {lib.name} build skipped ({cc} exit {r.returncode}); using Python fallback', flush=True)
+        return None
+    os.replace(tmp, lib); write_lf(kf, key + '\n')
+    print(f'tools: built {lib.name} into {tools_dir}', flush=True)
+    return lib
+
+
+def accel_env(tools_dir, *env_vars):
+    """Return {env_var: path} for requested accelerators unless explicitly overridden in os.environ."""
+    extra = {}
+    for ev in env_vars:
+        if ev in os.environ: continue
+        p = ensure_accel_lib(tools_dir, ev)
+        if p is not None: extra[ev] = str(p)
+    return extra
 
 
 def rewrite_keys(src, g, pack=None):
@@ -544,11 +588,203 @@ def rewriter_src(src, out, m):
     f = d / src.name; f.write_bytes(src.read_bytes()); return f
 
 
+def _rewrite_workers(cpus, max_procs, active_and_pending):
+    """DM_REWRITE_J for a spawned patch_nso.py process: honor an explicit env override; otherwise give
+    a lone module all CPUs instead of dividing by the total module count (e.g. 2 // 3 -> 1 on a 2-core host)."""
+    if (explicit := os.environ.get('DM_REWRITE_J')):
+        return explicit
+    cpus = max(1, cpus)
+    if active_and_pending <= 1 or max_procs <= 1:
+        return str(cpus)
+    return str(max(1, cpus // max(1, max_procs)))
+
+
+def _module_sort_size(src):
+    try:
+        if '.nup:' in str(src) or '.nsp:' in str(src):
+            return src.stat().st_size
+        return nso_text_size(src) or Path(src).stat().st_size
+    except OSError:
+        return 0
+
+
+def _rewrite_log_progress(log_path):
+    """Latest (done, total) fraction from patch_nso.py's 'progress <d> <t> <phase>' lines in log_path."""
+    try:
+        with open(log_path, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            end = f.tell()
+            f.seek(max(0, end - 8192))
+            lines = f.read().decode('utf-8', 'replace').splitlines()
+    except OSError:
+        return 0.0
+    for ln in reversed(lines):
+        if ln.startswith('progress '):
+            parts = ln.split()
+            if len(parts) >= 3:
+                try:
+                    d, t = int(parts[1]), int(parts[2])
+                    if t > 0: return max(0.0, min(1.0, d / t))
+                except ValueError:
+                    pass
+    return 0.0
+
+
+def _nso_lz4_predecompress(path):
+    """Pre-decompress LZ4 segments of an NSO file in the parent interpreter (python-lz4 C extension refuses to load in sub-interpreters).
+    Returns (blob: bytes, map_json: str) mapping SHA-256 hex of compressed segment -> [offset, length]."""
+    import hashlib, json, struct
+    try:
+        d = Path(path).read_bytes()
+        if len(d) < 0x100 or d[:4] != b'NSO0': return b'', '{}'
+        flags = struct.unpack_from('<I', d, 0xc)[0]
+        if flags & 0x80: return b'', '{}'   # NSO_ZSTD: does not import lz4.block
+        if not (flags & 0x7): return b'', '{}'
+        import lz4.block
+        blob = bytearray()
+        meta = {}
+        for i in range(3):
+            if not ((flags >> i) & 1): continue
+            fo, _, sz = struct.unpack_from('<III', d, 0x10 + 0x10 * i)
+            csz = struct.unpack_from('<I', d, 0x60 + 4 * i)[0]
+            raw = d[fo:fo + csz]
+            dec = lz4.block.decompress(raw, uncompressed_size=sz)
+            meta[hashlib.sha256(raw).hexdigest()] = [len(blob), len(dec)]
+            blob += dec
+        return bytes(blob), json.dumps(meta)
+    except Exception:
+        return b'', '{}'
+
+
+def _rewrite_in_process_parallel(g, todo, files, size, out, total, jobs):
+    """Run independent NSO module rewrites concurrently in Python 3.14 sub-interpreters (no fork(), patch_nso.py untouched).
+    Returns True if handled, False to fall back to the serial loop (e.g. Python without concurrent.interpreters)."""
+    try:
+        from concurrent import interpreters as ci
+    except ImportError:
+        return False
+    import json, threading
+    order = sorted(todo, key=lambda m: (-size[m], m))
+    max_w = max(1, min(jobs, len(order)))
+    if max_w < 2: return False
+    script = str(REPO / 'dm/tools/patch_nso.py')
+    base_env = dict(os.environ)
+    sys_path = json.dumps(sys.path)
+    setup_code = '''if 1:
+    import json, os, sys
+    sys.argv, sys.path[:] = json.loads(argv), json.loads(path)
+    _env = json.loads(env)
+    for _k in set(os.environ) - set(_env): del os.environ[_k]
+    for _k, _v in _env.items():
+        if os.environ.get(_k) != _v: os.environ[_k] = _v
+'''
+    run_code = '''if 1:
+    import hashlib, json, runpy, signal, sys, traceback, types
+    rc = 0
+    _lf = open(log_path, 'w', encoding='utf-8', buffering=1)
+    _old_out, _old_err = sys.stdout, sys.stderr
+    _old_signal = signal.signal
+    sys.stdout = sys.stderr = _lf
+    signal.signal = lambda *_a, **_kw: None   # sub-interpreters cannot install signal handlers (patch_nso.py line 30)
+    _lz4_map = json.loads(lz4_map)
+    if _lz4_map:   # python-lz4 refuses to load in sub-interpreters: serve segments pre-decompressed by the parent
+        class _LZ4BlockError(Exception): pass
+        def _lz4_decompress(data, uncompressed_size=-1, **_kw):
+            hit = _lz4_map.get(hashlib.sha256(data).hexdigest())
+            if hit is None: raise _LZ4BlockError('segment not pre-decompressed for sub-interpreter')
+            return lz4_blob[hit[0]:hit[0] + hit[1]]
+        _lz4 = types.ModuleType('lz4')
+        _lz4b = types.ModuleType('lz4.block')
+        _lz4b.LZ4BlockError = _LZ4BlockError
+        _lz4b.decompress = _lz4_decompress
+        _lz4.block = _lz4b
+        sys.modules['lz4'] = _lz4
+        sys.modules['lz4.block'] = _lz4b
+    try:
+        runpy.run_path(script, run_name='__main__')
+    except SystemExit as e:
+        rc = 0 if e.code in (0, None) else (e.code if isinstance(e.code, int) else 1)
+    except BaseException:
+        traceback.print_exc()
+        rc = 1
+    finally:
+        signal.signal = _old_signal
+        sys.stdout, sys.stderr = _old_out, _old_err
+        _lf.close()
+    results.put(json.dumps([mod, rc]))
+'''
+    results = ci.create_queue()
+    pending = list(order)
+    running = {}   # mod -> (thread, interp, log_path, t0)
+    done_frac = {}
+    last_shown = -1
+    first_err = None
+    def launch(m):
+        src, _ = todo[m]
+        kf = out / f'{m}.android.key'; kf.unlink(missing_ok=True)
+        st = staging(out, m)
+        shutil.rmtree(st, ignore_errors=True)
+        log_path = out / f'rewrite_{m}.log'
+        env = dict(base_env, DM_GAME=g.id, DM_REWRITE_J='1')
+        argv = [script, str(files[m]), str(st), m, '--target', 'android']
+        lz4_blob, lz4_map = _nso_lz4_predecompress(files[m])
+        it = ci.create()
+        it.prepare_main(argv=json.dumps(argv), path=sys_path, env=json.dumps(env), script=script, mod=m,
+                        log_path=str(log_path), results=results, lz4_blob=lz4_blob, lz4_map=lz4_map)
+        it.exec(setup_code)
+        def worker():
+            try: it.exec(run_code)
+            except Exception:
+                results.put(json.dumps([m, 1]))
+        print(f'  {m}: rewriting {src} (in process, parallel)', flush=True)
+        t = threading.Thread(target=worker, name=f'rw-{m}')
+        running[m] = (t, it, log_path, time.monotonic())
+        t.start()
+    try:
+        while pending and len(running) < max_w:
+            launch(pending.pop(0))
+    except Exception as e:
+        if not running: return False
+        first_err = f'sub-interpreter launch failed: {e}'
+    stage(f'rewriting {", ".join(running)} ({len(done_frac) + len(running)} of {len(order)})')
+    while running:
+        try:
+            item = results.get_nowait()
+        except ci.QueueEmpty:
+            acc = sum(done_frac.get(m, 0.0) * size[m] for m in order)
+            for m, (_, _, lp, _) in running.items():
+                acc += _rewrite_log_progress(lp) * size[m]
+            pct = min(999, int(1000 * acc // total))
+            if pct > last_shown:
+                print(f'progress {pct} 1000 code', flush=True)
+                last_shown = pct
+            time.sleep(0.5)
+            continue
+        m, rc = json.loads(item)
+        th, it, lp, t0 = running.pop(m)
+        th.join()
+        try: it.close()
+        except Exception: pass
+        if rc:
+            tail = lp.read_text(errors='replace').splitlines()[-20:]
+            if first_err is None:
+                first_err = f'patch_nso.py exit code {rc} on {m}:\n' + '\n'.join(tail)
+        else:
+            swap_in(out, m, todo[m][1])
+            done_frac[m] = 1.0
+            print(f'  {m}: done ({time.monotonic() - t0:.1f} s)', flush=True)
+        while pending and first_err is None and len(running) < max_w:
+            launch(pending.pop(0))
+    if first_err is not None:
+        raise Error(first_err)
+    return True
+
+
 def rewrite(py, srcs, out, jobs, g, in_process=False):
     """patch_nso.py --target android on each module into out (each its own <module>.* files); a module whose key file matches is kept. Each module is
     rewritten into a staging folder and swapped in when it is complete (swap_in), so a run stopped part way never leaves new code with old tables.
     in_process: each in this process (run_in_process) with one worker, one module after the other"""
-    env = child_env(DM_GAME=g.id, DM_REWRITE_J=str(max(1, (os.cpu_count() or 4) // max(1, len(srcs)))))
+    cpus = max(1, os.cpu_count() or 4)
     arm32 = is_arm32_profile(g)
     xlate = None   # the compiled translator, built on first use (ensure_arm32_xlate)
     todo = {}
@@ -569,6 +805,9 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
         size = {m: max(1, nso_text_size(f)) for m, f in files.items()}
         base, total = 0, sum(size.values())
         if todo: print('progress 0 1000 code', flush=True)
+        if not arm32 and len(todo) >= 2 and jobs >= 2 and _rewrite_in_process_parallel(g, todo, files, size, out, total, jobs):
+            print('progress 1000 1000 code', flush=True)
+            return
         for n, (m, (src, key)) in enumerate(todo.items(), 1):
             kf = out / f'{m}.android.key'; kf.unlink(missing_ok=True)
             shutil.rmtree(staging(out, m), ignore_errors=True)
@@ -596,12 +835,17 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
         if todo: print('progress 1000 1000 code', flush=True)
         return
     procs = {}
+    max_procs = 1 if cpus <= 2 or len(todo) <= 1 else max(1, min(jobs, len(todo), cpus))
     try:
-        pending = list(todo)
+        # Largest module first so main does not sit alone at the tail on multi-core hosts.
+        pending = sorted(todo, key=lambda m: (-_module_sort_size(todo[m][0]), m))
+        rw_accel = accel_env(out.parent / 'tools', 'DM_PATCHNSO_LIB') if not arm32 else {}
         while pending or procs:
-            while pending and len(procs) < jobs:
+            while pending and len(procs) < max_procs:
                 m = pending.pop(0); kf = out / f'{m}.android.key'; kf.unlink(missing_ok=True); shutil.rmtree(staging(out, m), ignore_errors=True)
-                print(f'  {m}: rewriting {todo[m][0]}', flush=True)
+                rw_j = _rewrite_workers(cpus, max_procs, len(procs) + 1 + len(pending))
+                env = child_env(DM_GAME=g.id, DM_REWRITE_J=rw_j, **({} if (arm32 and not m.startswith('nro')) else rw_accel))
+                print(f'  {m}: rewriting {todo[m][0]} (DM_REWRITE_J={rw_j})', flush=True)
                 log = open(out / f'rewrite_{m}.log', 'w')
                 if arm32 and not m.startswith('nro'):
                     if xlate is None: xlate = ensure_arm32_xlate(out.parent)
@@ -657,7 +901,7 @@ def rewrite_variants(py, srcs, out, g, in_process=False):
             if in_process: rc = run_in_process(REPO / 'dm/tools/patch_nso.py', args, {'DM_GAME': g.id, 'DM_REWRITE_J': '1', 'DM_PATCH_VARIANT': v}, log)
             else:
                 with open(log, 'w') as f:
-                    rc = subprocess.call([py, str(REPO / 'dm/tools/patch_nso.py'), *args], env=child_env(DM_GAME=g.id, DM_PATCH_VARIANT=v), stdout=f, stderr=subprocess.STDOUT)
+                    rc = subprocess.call([py, str(REPO / 'dm/tools/patch_nso.py'), *args], env=child_env(DM_GAME=g.id, DM_PATCH_VARIANT=v, **accel_env(out.parent / 'tools', 'DM_PATCHNSO_LIB')), stdout=f, stderr=subprocess.STDOUT)
             if rc:
                 tail = log.read_text(errors='replace').splitlines()[-20:]
                 raise Error(f'patch_nso.py exit code {rc} on {m} (variant {v}):\n' + '\n'.join(tail))
@@ -852,8 +1096,18 @@ def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: th
         if cand.is_file(): lz5 = str(cand)
         else:
             lz5 = shutil.which('lz5unoodle') or ''
+    # Mirror PackService: keep only shader_seen.tsv (+ paired pixel shaders) when a profile defines a selected set,
+    # and cap split workers instead of shader_split.py's default J=8 (Pokopia's full split takes 6.41 GB vs 0.91 GB selected).
+    split_sel = os.environ.get('DM_SPLIT_SELECTED')
+    if split_sel is None and selected_keys(g.dir):
+        split_sel = '1'
+        print('shaders: DM_SPLIT_SELECTED=1 (keeping only shader_seen.tsv + paired pixel shader code to save RAM/disk)', flush=True)
+    split_j = os.environ.get('J') or str(max(1, min(os.cpu_count() or 2, 4)))
     # DM_UE_DECODE makes shader_split.py decode Unreal archives on this PC with the ooz worker (dm/third_party/ooz); the folders are beside the other shader work
-    env = child_env(DM_GAME=g.id, DM_SPLIT_TARGETED='1', **({'DM_NRO_DIR': str(nros)} if nros else {}),
+    env = child_env(DM_GAME=g.id, DM_SPLIT_TARGETED='1', J=split_j,
+                    **accel_env(pkg.parent.parent / 'tools', 'DM_UE_AES_LIB'),
+                    **({'DM_SPLIT_SELECTED': split_sel} if split_sel is not None else {}),
+                    **({'DM_NRO_DIR': str(nros)} if nros else {}),
                     **({'DM_UE_DECODE': str(pkg.parent / 'ue_shaders')} if ooz else {}),
                     **({'DM_LZ5_DECODER': lz5} if lz5 else {}))
     # a program n > 0 keeps its shaders in the application's add-ons (pack_dump.split_addons): a Switch 2 Edition's NVN2 archives are in its add-on (Wonder's 010015100B515001)
@@ -892,6 +1146,30 @@ def shader_work(a, work):
     return a.shader_cache.resolve().parent / 'work' if a.shader_cache else work / 'android-shaders' / 'work'
 
 
+def warn_ondevice_failures(g, lib, version):
+    """Non-blocking check after vk_android_build.py: if _vk_build.json holds failed shaders that are not excused as '-' in the profile's
+    vk_delta.tsv of this chain version, warn that the APK's Prepare step (DMSH_VK_REQUIRE_ALL=1) will fail on them."""
+    summary = lib / '_vk_build.json'
+    if not summary.is_file(): return
+    try:
+        import json, vk_android_delta
+        rows = json.loads(summary.read_text(encoding='utf-8'))
+        failed = [r for r in rows if r.get('st') != 'ok']
+        if not failed: return
+        mf = g.dir / 'vk_delta.tsv'
+        manifest = vk_android_delta.parse_manifest(mf.read_text(encoding='utf-8')) if mf.is_file() else None
+        excused = vk_android_delta.not_built_there(manifest, [r['key'] for r in failed]) if manifest and manifest.get('version') == version else set()
+        bad = [r for r in failed if r['key'] not in excused]
+        if not bad: return
+        eg = bad[0]
+        print(f'[RED] on-device warning: {len(bad)} of {len(rows)} shader(s) failed and are not excused in vk_delta.tsv '
+              f'(e.g. {eg["key"]}: {eg["st"]}: {eg.get("err", "")}).\n'
+              f'      The APK\'s Prepare step uses DMSH_VK_REQUIRE_ALL=1 and WILL FAIL on these shaders.\n'
+              f'      Run: python3 scripts/test_ondevice_shaders.py --mode audit --game {g.id} "{lib.parent.parent}"', flush=True)
+    except Exception as e:
+        print(f'[RED] on-device warning check failed: {type(e).__name__}: {e}', flush=True)
+
+
 def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
     """shaders/v-<V>/ in the pack: an up-to-date library from the cache (built there first when it is missing or stale, from the shader package, split from the dump
     first when there is none and --shader-pkg names none). → the library path in the pack, or None"""
@@ -910,7 +1188,7 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
         py = shader_python(a.shader_python)
         print(f'shaders: building the Vulkan library {lib} from {pkg} with {py} (J={a.J}; about 10 minutes on DKB)', flush=True)
         swork = shader_work(a, work); swork.mkdir(parents=True, exist_ok=True)   # beside a --shader-cache folder (shader_work)
-        env = child_env(DM_GAME=g.id, J=str(a.J), WORK=str(swork))
+        env = child_env(DM_GAME=g.id, J=str(a.J), WORK=str(swork), **accel_env(work / 'tools', 'DMSH_SPV_LIB'))
         keys = selected_keys(g.dir)   # a profile with a selected set (shader_seen.tsv): only its shaders, as the phone builds them (PackService, ShaderLibs.selection)
         if keys is not None:
             if not keys: raise Error(f'the profile\'s shader_seen.tsv names none of the shaders of its shader_map.tsv')
@@ -930,6 +1208,7 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
             r = subprocess.run([py, str(VK_BUILD_WIN if WINDOWS or sys.platform.startswith('linux') else VK_BUILD), '--target', 'vulkan', str(pkg), str(cache), *args], env=env)   # on Linux too, for the translator's start (the repository's apphost is the Mac's; vk_android_win.py starts the dlls with dotnet)
         if r.returncode: raise Error(f'vk_android_build.py exit code {r.returncode} (a package that lacks the profile\'s shaders stops it: delete {pkg} and the split runs again)')
         if not library_current(lib, g): raise Error(f'vk_android_build.py finished but {lib} is not a full library of {g.id} with the current inputs')
+        warn_ondevice_failures(g, lib, v)
     else: print(f'shaders: {lib} is current (game {g.id}, inputs {dmsh_chain.inputs(g)})')
     kept = pack_library_to_keep(dst, lib, g)
     if kept:
@@ -1025,7 +1304,10 @@ def main():
     ap.add_argument('--keep-code', action='store_true', help='do not rewrite: the pack\'s modules must be there with their key files (the phone\'s pack step)')
     ap.add_argument('--made-by', help='who makes this pack, written as its made_by row (the phone\'s pack step: "app <version>"; the launcher then updates the pack\'s code by itself when only the tools changed)')
     ap.add_argument('--in-process', action='store_true', help='run the rewriter in this process, no subprocesses (the phone\'s packer); the shader library must be current or left out')
+    ap.add_argument('--exefs-patches', action='append', default=[], help='folder of Atmosphère/IPSwitch ExeFS code patches (*.ips, *.pchtxt) to bake before rewriting (repeatable, sets DM_EXEFS_PATCHES)')
     a = ap.parse_args()
+    if a.exefs_patches:
+        os.environ['DM_EXEFS_PATCHES'] = os.pathsep.join(a.exefs_patches)
     if WINDOWS:
         for s in (sys.stdout, sys.stderr): s.reconfigure(encoding='utf-8', errors='backslashreplace')   # as the tools' output (child_env): one encoding for the reader
         if not a.in_process: _job = windows_job()   # noqa: F841  (held until the process ends)

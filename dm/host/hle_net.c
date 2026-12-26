@@ -276,7 +276,7 @@ static int lb_autobind_locked(lb_slot *s) {   // a first send/connect on an unbo
 }
 static void lb_clear_locked(lb_slot *s) { lb_dgram *d = s->head; while (d) { lb_dgram *nx = d->next; free(d->data); free(d); d = nx; } s->head = s->tail = NULL; s->qcount = 0; s->qbytes = 0; }
 int dm_lb_socket(int family, int type, int proto) {
-    int ty = type & ~(0x20000000 | 0x40000000);   // SOCK_NONBLOCK / SOCK_CLOEXEC bits ride along on FreeBSD
+    int ty = type & ~(0x10000000 | 0x20000000 | 0x40000000);   // FreeBSD SOCK_CLOEXEC (0x10000000) / SOCK_NONBLOCK (0x20000000) / Linux-style bits ride along
     if (family != 2 || ty != 2 || (proto != 0 && proto != 17)) return lb_err(SK_ENETDOWN, 100);
     pthread_mutex_lock(&g_lb_mu);
     lb_slot *s = NULL; for (int i = 0; i < LB_MAX; i++) if (!g_lb[i].used) { s = &g_lb[i]; break; }
@@ -696,6 +696,41 @@ SKF("_ZN2nn6socket4PollEPNS0_6PollFdEmi", h_sk_Poll, void *f, unsigned long n, i
 // The C library's poll (SDK 21's nnmusl, Star Fox): it needs the socket state of the initialization cut above and fails with EFAULT without it, which the game's loop takes as fatal, so it goes
 // to the host's Poll too
 SKF("poll", h_libc_Poll, void *f, unsigned long n, int t) { return dm_sk_poll(f, n, t); }
+// SDK nnmusl's multi-purpose POSIX descriptor operations (close, fcntl, read, write) consult nnmusl's internal fd table before forwarding to nn::socket.
+// Because host sockets replace nn::socket::Socket without populating nnmusl's table, calling POSIX close/fcntl/read/write on a host socket (e.g. Unity 6 baselib_Socket)
+// fails with EBADF in nnmusl. Route open host socket descriptors to host socket hooks and forward all other descriptors to SDK nnmusl via guest_sym.
+static int sk_owns_open(int fd) {
+    return (dm_net_owns(fd) && dm_net_enabled()) || dm_coop_vfd(fd) || dm_lb_is(fd);
+}
+static void *sk_orig_sym(_Atomic uintptr_t *slot, const char *name) {
+    uintptr_t p = atomic_load_explicit(slot, memory_order_acquire);
+    if (!p) {
+        void *sym = guest_sym(name);
+        p = sym ? (uintptr_t)sym : 1;
+        atomic_store_explicit(slot, p, memory_order_release);
+    }
+    return p == 1 ? NULL : (void *)p;
+}
+HLE_FORCE("close", "host socket close when fd is a host socket, else SDK nnmusl close", int, h_libc_Close, int fd) {
+    if (sk_owns_open(fd)) return h_sk_Close(fd);
+    static _Atomic uintptr_t orig; int (*fn)(int) = sk_orig_sym(&orig, "close");
+    return fn ? fn(fd) : (dm_sk_set_errno(SK_EBADF), -1);
+}
+HLE_FORCE("fcntl", "host socket fcntl when fd is a host socket, else SDK nnmusl fcntl", int, h_libc_Fcntl, int fd, int cmd, intptr_t arg) {
+    if (sk_owns_open(fd)) return h_sk_Fcntl(fd, cmd, (long)arg);
+    static _Atomic uintptr_t orig; int (*fn)(int, int, intptr_t) = sk_orig_sym(&orig, "fcntl");
+    return fn ? fn(fd, cmd, arg) : (dm_sk_set_errno(SK_EBADF), -1);
+}
+HLE_FORCE("read", "host socket/EventFd read when fd is a host socket, else SDK nnmusl read", long, h_libc_Read, int fd, void *buf, unsigned long n) {
+    if (sk_owns_open(fd)) return h_sk_Read(fd, buf, n);
+    static _Atomic uintptr_t orig; long (*fn)(int, void *, unsigned long) = sk_orig_sym(&orig, "read");
+    return fn ? fn(fd, buf, n) : (dm_sk_set_errno(SK_EBADF), -1);
+}
+HLE_FORCE("write", "host socket/EventFd write when fd is a host socket, else SDK nnmusl write", long, h_libc_Write, int fd, const void *buf, unsigned long n) {
+    if (sk_owns_open(fd)) return h_sk_Write(fd, buf, n);
+    static _Atomic uintptr_t orig; long (*fn)(int, const void *, unsigned long) = sk_orig_sym(&orig, "write");
+    return fn ? fn(fd, buf, n) : (dm_sk_set_errno(SK_EBADF), -1);
+}
 SKF("_ZN2nn6socket6SelectEiPNS0_5FdSetES2_S2_PNS0_7TimeValE", h_sk_Select, int n, void *r, void *w, void *e, void *t) { return dm_sk_select(n, r, w, e, t); }
 SKF("_ZN2nn6socket17ResolverGetOptionEPNS0_14ResolverOptionENS0_17ResolverOptionKeyE", h_sk_ResGet, void *o, int k) { (void)o; (void)k; return sk_fail(); }
 SKF("_ZN2nn6socket17ResolverSetOptionERKNS0_14ResolverOptionE", h_sk_ResSet, const void *o) { (void)o; return sk_fail(); }

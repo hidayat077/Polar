@@ -209,11 +209,45 @@ def find(img, text_end, ro_off, data_off, name):
 
 def find_all(img, text_end, ro_off, data_off):
     """{name: offset} of the NAMES registered once, and the reasons of those not found (a [RED] one first)"""
+    word = lambda a: struct.unpack_from('<I', img, a)[0]
+    by_lo = {}   # lo -> {page -> set(names)}
+    objs = {n: set() for n in NAMES}
+    for n in NAMES:
+        for z in (2, 4):   # TCHAR: UTF-16 (UE 4.2x and 5), UTF-32 (older Switch builds)
+            pat = n.encode('utf-16-le' if z == 2 else 'utf-32-le') + b'\0' * z
+            s = img.find(pat, ro_off, data_off)
+            while s >= 0:
+                if s % z == 0:
+                    by_lo.setdefault(s & 0xFFF, {}).setdefault(s & ~0xFFF, set()).add(n)
+                s = img.find(pat, s + z, data_off)
+    if by_lo:
+        # One single pass over 4-byte-aligned add (64-bit, shift=0) words instead of scanning .text per name.
+        for m in re.finditer(b'\x91', img[3:text_end:4]):
+            j = m.start() * 4
+            w = word(j)
+            if (w & 0xFF800000) != 0x91000000: continue
+            pages = by_lo.get((w >> 10) & 0xFFF)
+            if not pages: continue
+            rn = (w >> 5) & 31
+            checked, o = False, None
+            for i in range(max(0, j - 20), j, 4):
+                wi = word(i)
+                if not is_adrp(wi) or (wi & 31) != rn: continue
+                names = pages.get(adrp_page(wi, i))
+                if not names: continue
+                if not checked:
+                    o = registered_at(word, text_end, j, data_off)
+                    checked = True
+                if o is not None:
+                    for n in names: objs[n].add(o)
     found, why = {}, []
     for n in NAMES:
-        o, r = find(img, text_end, ro_off, data_off, n)
-        if o is not None: found[n] = o
-        else: why.append(r)
+        s_objs = objs[n]
+        if not s_objs: why.append(f'{n}: not registered')
+        elif len(s_objs) > 1: why.append(f'[RED] {n}: registered at {len(s_objs)} objects (' + ', '.join(f'{o:#x}' for o, _ in sorted(s_objs)) + ')')
+        else:
+            o, is_ref = next(iter(s_objs))
+            found[n] = (o, True) if is_ref else o
     return found, sorted(why, key=lambda r: not r.startswith('[RED] '))
 
 if __name__ == '__main__':

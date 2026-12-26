@@ -31,6 +31,11 @@ def have_zstd():
     except nup.Error: return False
 
 
+def have_lz4():
+    try: nup.lz4(); return True
+    except nup.Error: return False
+
+
 def npdm(tid):
     d = bytearray(0x100)
     d[:4] = b'META'
@@ -241,6 +246,33 @@ class Damaged(Fixture):
         try: same = m.read(k) == BIG
         except Exception: same = False
         self.assertFalse(same and m.verify(k))
+
+    def test_lz4b_extent(self):   # codec 2: LZ4 blocks and a block stored raw, reads and seeks across blocks, fileno, and refusals
+        if not have_lz4(): raise unittest.SkipTest('no lz4 module')
+        from lz4 import block as lz4b
+        bs = 1 << 16
+        rnd = b''.join(hashlib.sha256(i.to_bytes(4, 'little')).digest() for i in range(bs // 32))
+        raw = b'A' * bs + rnd + b'tail'   # compressible, incompressible (stored raw), and a partial last block
+        blocks = []
+        for i in range(0, len(raw), bs):
+            blk = raw[i:i + bs]; comp = lz4b.compress(blk, store_size=False); blocks.append(blk if len(comp) >= len(blk) else comp)
+        idx = [16 + 8 * (len(blocks) + 1)]
+        for b in blocks: idx.append(idx[-1] + len(b))
+        ext = b'LZ4B' + struct.pack('<III', 16, len(blocks), 0) + struct.pack('<' + 'Q' * len(idx), *idx) + b''.join(blocks)
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / 'ext.bin'; p.write_bytes(ext)
+            with nup._Lz4(str(p), 0, len(ext), len(raw)) as f:
+                self.assertEqual(f.read(), raw)
+                f.seek(bs - 4); self.assertEqual(f.read(8), raw[bs - 4:bs + 4])
+                f.seek(2 * bs - 2); self.assertEqual(f.read(10), raw[2 * bs - 2:2 * bs + 8])
+                f.seek(0, 2); self.assertEqual((f.tell(), f.read(1)), (len(raw), b''))
+                f.seek(bs + 3); self.assertEqual(os.pread(f.fileno(), 5, bs + 3), raw[bs + 3:bs + 8])
+            bad = bytearray(ext); bad[:4] = b'XXXX'; p.write_bytes(bytes(bad))
+            with self.assertRaisesRegex(nup.Error, 'not an LZ4B extent'), nup._Lz4(str(p), 0, len(bad), len(raw)) as f: f.read()
+            dmg = bytearray(ext); dmg[idx[0] + 5] ^= 0xff; p.write_bytes(bytes(dmg))
+            try: same = nup._Lz4(str(p), 0, len(dmg), len(raw)).read() == raw
+            except Exception: same = False
+            self.assertFalse(same)
 
     def test_verify_names_every_damaged_file(self):   # Forgejo #291, #342: zeros over a run of extents (a cut or sparse copy): the CLI names each file, it does not stop at the first
         d = bytearray(self.nup.read_bytes()); n = nup.open_nup(self.nup)
