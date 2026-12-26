@@ -574,9 +574,46 @@ def dim_byte(d):
     return v
 
 
+IMG_KINDS = (abi.KIND_IMG, abi.KIND_IMG_UBO, KIND_IMG_POOL)
+
+
+def _img_usage(m):
+    """Single O(N) pass over m.ins -> (atomic_vids, write_vids) matching m_atomic / m_writes semantics."""
+    chain_of = {}
+    texel_ptrs = []
+    load_of = {}
+    written_loads = set()
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op in (spv.OP_ACCESS_CHAIN, spv.OP_IN_BOUNDS_ACCESS_CHAIN):
+            chain_of[x[2]] = x[3]
+        elif op == spv.OP_IMAGE_TEXEL_POINTER:
+            texel_ptrs.append(x[3])
+        elif op == spv.OP_LOAD:
+            load_of[x[2]] = x[3]
+        elif op == 99:  # OpImageWrite
+            written_loads.add(x[1])
+    atomic = set()
+    for ptr in texel_ptrs:
+        atomic.add(ptr)
+        base = chain_of.get(ptr)
+        if base is not None:
+            atomic.add(base)
+    writes = set(atomic)
+    for lid in written_loads:
+        ptr = load_of.get(lid)
+        if ptr is not None:
+            writes.add(ptr)
+            base = chain_of.get(ptr)
+            if base is not None:
+                writes.add(base)
+    return atomic, writes
+
+
 def place(stage, binds, m):
     """Set and binding of each record in the Vulkan ABI, written into the module"""
     base = BIND_RANGE[stage] * VK['STAGE_BINDINGS']; n = 0
+    atomic, writes = _img_usage(m) if any(e['kind'] in IMG_KINDS for e in binds) else ((), ())
     for e in sorted(binds, key=lambda e: e['tbind']):
         if e['kind'] in (abi.KIND_TEX_POOL, abi.KIND_SAMP_POOL, KIND_IMG_POOL):
             e['set'] = VK['SET_POOL']
@@ -588,19 +625,10 @@ def place(stage, binds, m):
             e['set'], e['binding'] = VK['SET_DRAW'], base + n; n += 1
         m.set_binding(e['id'], e['set'], e['binding'])
         if e['kind'] in SLOT_KINDS and e.get('reg') is None: e['flags'] |= VK['BF_NOSLOT']
-        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO, KIND_IMG_POOL) and m_atomic(m, e['id']): e['flags'] |= VK['BF_ATOMIC']
-        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO, KIND_IMG_POOL) and m_writes(m, e['id']): e['flags'] |= VK['BF_RW']
-
-
-def m_atomic(m, vid):   # an image texel pointer on this image: its atomics
-    return any(x[0] & 0xffff == spv.OP_IMAGE_TEXEL_POINTER and x[3] == vid for x in m.ins) or \
-        any(x[0] & 0xffff == spv.OP_IMAGE_TEXEL_POINTER and x[3] in {y[2] for y in m.ins if y[0] & 0xffff in (spv.OP_ACCESS_CHAIN, spv.OP_IN_BOUNDS_ACCESS_CHAIN) and y[3] == vid} for x in m.ins)
-
-
-def m_writes(m, vid):   # an OpImageWrite (99) of an image loaded from this variable, or an atomic on it
-    chains = {x[2] for x in m.ins if x[0] & 0xffff in (spv.OP_ACCESS_CHAIN, spv.OP_IN_BOUNDS_ACCESS_CHAIN) and x[3] == vid}   # an array element: loaded through its access chain, never from the variable itself
-    loads = {x[2] for x in m.ins if x[0] & 0xffff == spv.OP_LOAD and (x[3] == vid or x[3] in chains)}
-    return any(x[0] & 0xffff == 99 and x[1] in loads for x in m.ins) or m_atomic(m, vid)
+        if e['kind'] in IMG_KINDS:
+            vid = e['id']
+            if vid in atomic: e['flags'] |= VK['BF_ATOMIC']
+            if vid in writes: e['flags'] |= VK['BF_RW']
 
 
 CAP_FLAGS = {'Float64': None, 'GeometryShaderPassthroughNV': 'F_NV_PASSTHROUGH', 'ShaderViewportMaskNV': 'F_NV_VIEWPORT', 'FragmentShaderPixelInterlockEXT': 'F_INTERLOCK',
