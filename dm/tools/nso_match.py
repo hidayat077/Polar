@@ -25,6 +25,7 @@ with its assumptions checked, or none.
 import bisect
 import hashlib
 import json
+import re
 import struct
 
 from nso_code import fde_ranges
@@ -35,6 +36,7 @@ class MatchError(ValueError):
 
 
 TRAP_WORD, BRK = 0xe7ffdefe, 0xd4200000  # the word some compilers leave after a call that does not return, which Capstone cannot decode; brk #0
+_BL_TOP_RE = re.compile(rb'[\x94-\x97]')
 
 
 def _signed(n, bits):
@@ -112,6 +114,9 @@ class Image:
             self.functions[start] = end
         self.imports = None
         self._text = None
+        self._plt_by_name = None
+        self._plt_addr_to_name = None
+        self._bl_index = None
 
     @property
     def text(self):
@@ -196,18 +201,79 @@ class Image:
                 if (c >> 10) & 0xfff == lo: return self._import_slots().get(page + lo)
         return None
 
+    def _plt_targets(self):
+        """Lazily map imported symbol names to their verified PLT stub addresses."""
+        if self._plt_by_name is not None:
+            return self._plt_by_name
+        by_name, addr_to_name = {}, {}
+        img = self.image
+        limit = min(self.text_end, len(img))
+        slots = self._import_slots()
+        if slots:
+            pos = img.find(b'\x20\x02\x1f\xd6', 12, limit)  # br x17
+            while pos >= 0:
+                if (pos & 3) == 0:
+                    stub = pos - 12
+                    name = self._plt_import(stub)
+                    if name:
+                        addr_to_name[stub] = name
+                        by_name.setdefault(name, set()).add(stub)
+                pos = img.find(b'\x20\x02\x1f\xd6', pos + 1, limit)
+        self._plt_by_name = by_name
+        self._plt_addr_to_name = addr_to_name
+        return by_name
+
+    def _bl_callers(self):
+        """Lazily index every direct bl inside unwind functions that targets a verified PLT stub."""
+        if self._bl_index is not None:
+            return self._bl_index
+        self._plt_targets()
+        addr_to_name = self._plt_addr_to_name
+        index = {}
+        if not addr_to_name or not self.functions:
+            self._bl_index = index
+            return index
+        img = self.image
+        limit = min(self.text_end, len(img)) // 4 * 4
+        words = self.text
+        starts = sorted(self.functions)
+        ends = [self.functions[s] for s in starts]
+        has_overlap = any(ends[k] > starts[k + 1] for k in range(len(starts) - 1))
+        n_fns = len(starts)
+        fi = 0
+        b3 = bytes(img[3:limit:4])
+        for m in _BL_TOP_RE.finditer(b3):
+            i = m.start()
+            pc = i * 4
+            w = words[i]
+            imm = w & 0x3ffffff
+            target = pc + (((imm - 0x4000000) if (imm & 0x2000000) else imm) * 4)
+            name = addr_to_name.get(target)
+            if name is None:
+                continue
+            if not has_overlap:
+                while fi < n_fns and ends[fi] <= pc:
+                    fi += 1
+                if fi < n_fns and starts[fi] <= pc:
+                    start = starts[fi]
+                    index.setdefault(name, {}).setdefault(start, []).append(pc - start)
+            else:
+                k = bisect.bisect_right(starts, pc) - 1
+                while k >= 0 and starts[k] <= pc:
+                    if pc < ends[k]:
+                        index.setdefault(name, {}).setdefault(starts[k], []).append(pc - starts[k])
+                    k -= 1
+        self._bl_index = index
+        return index
+
     def callers(self, name):
         """{function start: [offsets in it of each bl to the imported symbol name]}: the complete unwind functions that call it directly"""
-        out, plt = {}, {}
-        words = self.text
-        for start, end in self.functions.items():
-            for i in range(start // 4, end // 4):
-                w = words[i]
-                if w & 0xfc000000 != 0x94000000: continue
-                target = 4 * i + _signed(w & 0x3ffffff, 26) * 4
-                if target not in plt: plt[target] = self._plt_import(target) == name
-                if plt[target]: out.setdefault(start, []).append(4 * i - start)
-        return out
+        if name not in self._plt_targets():
+            return {}
+        found = self._bl_callers().get(name)
+        if not found:
+            return {}
+        return {start: list(offs) for start, offs in found.items()}
 
     def _callee(self, target):
         if 0 <= target <= min(self.text_end, len(self.image)) - 16:

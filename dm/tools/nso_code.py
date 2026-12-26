@@ -365,18 +365,30 @@ def sead_check(img, text_end, off):
     return (r, None) if r else (None, f'{off:#x} ({w[off // 4]:08x}) is not the controller\'s sdiv of 60 by its interval')
 
 
+_SDIV_RE = __import__('re').compile(rb'[\x0c-\x0f][\xc0-\xdf]\x1a')
+
 def sead_find(img, text_end):
     """(offset, (N, M, C), why): the controller's sdiv, or None and why not (a why starting [RED] when the search found a controller it could not take; '' for a main without one)"""
     import bisect
-    w = struct.unpack_from(f'<{text_end // 4}I', img, 0)
+    limit = text_end // 4 * 4
+    text = img[:limit]
+    w = memoryview(text).cast('I')
+    cands = []
+    md = None
+    for m in _SDIV_RE.finditer(text):
+        pos = m.start()
+        if (pos & 3) != 1: continue
+        i = (pos - 1) // 4
+        if w[i] & SDIV_M != SDIV_W: continue
+        if md is None: md = _sead_md()
+        r = sead_site(w, i, md)
+        if r: cands.append((i, r))
+    if not cands: return None, None, ''
     try: fns = fde_ranges(img)
     except (AssertionError, ValueError, struct.error, IndexError): return None, None, ''   # no unwind table: no function bounds to check a controller by
     starts = [s for s, _ in fns]
-    hits, md = {}, _sead_md()
-    for i, v in enumerate(w):
-        if v & SDIV_M != SDIV_W: continue
-        r = sead_site(w, i, md)
-        if not r: continue
+    hits = {}
+    for i, r in cands:
         j = bisect.bisect_right(starts, i * 4) - 1
         if j < 0 or i * 4 >= fns[j][1]: continue
         lo, hi = fns[j]

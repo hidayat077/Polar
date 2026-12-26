@@ -267,6 +267,14 @@ KEY_INDEX = {k: i for i, k in enumerate(('K18', 'KTLS', 'KTLR', 'KGATE'))}
 
 # Reuse one immutable snapshot across load-phase scanners instead of copying IMG (~100 MB+) 19 times.
 IMG_BYTES = bytes(IMG)
+_NSO_IMG = False
+def _shared_nso_img():
+    global _NSO_IMG
+    if _NSO_IMG is False:
+        import nso_match
+        try: _NSO_IMG = nso_match.Image(IMG_BYTES, TEXT_END)
+        except nso_match.MatchError: _NSO_IMG = None
+    return _NSO_IMG
 
 # ---- Unreal console variables in main (dm/tools/ue_cvar.py finds them by their registered names, without a build ID) ----
 # The fixups table names each one's TAutoConsoleVariable (UE_CVAR:<name>); the host writes those the profile decides on (hle_fpslock.c, hle_uecvar.c)
@@ -303,7 +311,7 @@ elif fps_mode_i32_why.startswith('[RED] '): print(f'[RED] {NAME}: {fps_mode_i32_
 FROMSOFT_FLIPPER_TABLE, FROMSOFT_FLIPPER_COUNT, fromsoft_flipper_why = fps_target.fromsoft_flipper_table(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, 0, '')
 if FROMSOFT_FLIPPER_TABLE is not None: print(f'{NAME}: {fromsoft_flipper_why} (fps_target.py)')
 elif fromsoft_flipper_why.startswith('[RED] '): print(f'[RED] {NAME}: {fromsoft_flipper_why[6:]}: the host cannot write it')
-NLG_LIMIT_MS, nlg_why = fps_target.find_nlg_limiter(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAME == 'main' else (None, '')
+NLG_LIMIT_MS, nlg_why = fps_target.find_nlg_limiter(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF, module=_shared_nso_img()) if NAME == 'main' else (None, '')
 if NLG_LIMIT_MS is not None: print(f'{NAME}: {nlg_why} (fps_target.py)')
 elif nlg_why.startswith('[RED] '): print(f'[RED] {NAME}: {nlg_why[6:]}: the host cannot write it')
 CRYENGINE_FPS, cryengine_why = fps_target.find_cryengine_fps(ORIG_TEXT + IMG_BYTES[TEXT_END:], TEXT_END, RO_OFF, DATA_OFF, DATA_END) if NAME == 'main' else (None, '')
@@ -340,6 +348,7 @@ for _c in UE_CALLS or ():
     struct.pack_into('<I', IMG, _c, NOP)
 if UE_CALLS:
     IMG_BYTES = bytes(IMG)
+    _NSO_IMG = False
     print(f'{NAME}: {ue_why}')
 elif ue_why.startswith('[RED] '): print(f'[RED] {NAME}: {ue_why[6:]}: Unreal\'s own allocator runs')
 
@@ -350,6 +359,7 @@ UB_CUT, ub_why = unity_bucket.find(IMG_BYTES, TEXT_END, RO_OFF, DATA_OFF) if NAM
 if UB_CUT:
     cuts.append(UB_CUT); IMG[UB_CUT[0]:UB_CUT[0] + 4] = bytes.fromhex(UB_CUT[2])
     IMG_BYTES = bytes(IMG)
+    _NSO_IMG = False
     print(f'{NAME}: {ub_why}')
 elif ub_why.startswith('[RED] '): print(f'[RED] {NAME}: {ub_why[6:]}: its whole reservation stays')
 
@@ -369,7 +379,7 @@ elif monolith_region_why.startswith('[RED] '): print(f'[RED] {NAME}: {monolith_r
 
 # ---- Switch 2 RE Engine virtual allocator (32 GB) and GPU pool budget clamps (16 GB) (main: dm/tools/re_engine_region.py) ----
 import re_engine_region
-RE_ENGINE_SITES, re_engine_why = re_engine_region.find(IMG_BYTES, TEXT_END) if NAME == 'main' else (None, '')
+RE_ENGINE_SITES, re_engine_why = re_engine_region.find(_shared_nso_img() or IMG_BYTES, TEXT_END) if NAME == 'main' else (None, '')
 if RE_ENGINE_SITES is not None: print(f'{NAME}: {re_engine_why}')
 elif re_engine_why.startswith('[RED] '): print(f'[RED] {NAME}: {re_engine_why[6:]}: its 32 GB / 16 GB reservations stay and fail on small alias')
 

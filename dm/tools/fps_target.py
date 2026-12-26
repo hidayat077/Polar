@@ -786,7 +786,7 @@ def _bl_targets(img, text_end):
     return out
 
 
-def find_nlg_limiter(img, text_end, ro_off, data_off):
+def find_nlg_limiter(img, text_end, ro_off, data_off, module=None):
     """Find Next Level Games' 33.333332f ms frame-limiter target in .rodata.
 
     Anchored on the unique function calling nn::os::SleepThread, GetSystemTick,
@@ -803,10 +803,11 @@ def find_nlg_limiter(img, text_end, ro_off, data_off):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import nso_match
 
-    try:
-        module = nso_match.Image(img, text_end)
-    except nso_match.MatchError:
-        return None, ''
+    if module is None:
+        try:
+            module = nso_match.Image(img, text_end)
+        except nso_match.MatchError:
+            return None, ''
     cands = sorted(
         set(module.callers('_ZN2nn2os11SleepThreadENS_8TimeSpanE'))
         & set(module.callers('_ZN2nn2os13GetSystemTickEv'))
