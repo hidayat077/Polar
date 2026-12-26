@@ -10,6 +10,7 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -759,4 +760,109 @@ PNS_API uint64_t pns_count_sure_valid(const uint8_t *img, uint64_t s, uint64_t e
         }
     }
     return valid;
+}
+
+/* 5. Native C implementation of patch_nso.py's pieces(fa, fb): computes safe cut offsets (in bytes from module base)
+ *    and far b/bl edges [(site, target)] for huge text ranges lacking unwind entries.
+ *    If out_cuts / out_far are NULL, writes only exact counts to *out_ncuts / *out_nfar. Returns 0 on success, -1 on error. */
+typedef struct {
+    uint64_t site;
+    uint64_t target;
+} pns_far_t;
+
+PNS_API int pns_pieces(const uint8_t *img, uint64_t fa, uint64_t fb,
+                       uint32_t piece_bytes, uint32_t piece_b_bytes,
+                       uint64_t *out_cuts, size_t max_cuts,
+                       pns_far_t *out_far, size_t max_far,
+                       size_t *out_ncuts, size_t *out_nfar) {
+    if (!img || fb < fa || !out_ncuts || !out_nfar || !piece_bytes) return -1;
+    uint64_t n = (fb - fa) / 4u;
+    if (n == 0) { *out_ncuts = 0; *out_nfar = 0; return 0; }
+    int32_t *cross = (int32_t *)calloc((size_t)(n + 2u), sizeof(int32_t));
+    if (!cross) return -1;
+    size_t nfar = 0;
+    int64_t pb = (int64_t)piece_b_bytes;
+    for (uint64_t i = 0; i < n; i++) {
+        uint32_t x = rd32(img, fa + i * 4u);
+        uint32_t t = x >> 24;
+        int64_t d;
+        if ((t == 0x54u && !(x & 0x10u)) || (t & 0x7Eu) == 0x34u) {
+            d = (int64_t)((x >> 5) & 0x7FFFFu);
+            d -= (d & 0x40000ll) << 1;
+        } else if ((t & 0x7Eu) == 0x36u) {
+            d = (int64_t)((x >> 5) & 0x3FFFu);
+            d -= (d & 0x2000ll) << 1;
+        } else if ((t & 0x7Cu) == 0x14u) {
+            d = (int64_t)(x & 0x3FFFFFFu);
+            d -= (d & 0x2000000ll) << 1;
+            int64_t ad = d < 0 ? -d : d;
+            if ((t & 0x80u) || 4ll * ad > pb) {
+                if (out_far) {
+                    if (nfar >= max_far) { free(cross); return -1; }
+                    out_far[nfar].site = fa + 4u * i;
+                    out_far[nfar].target = (uint64_t)((int64_t)fa + 4ll * ((int64_t)i + d));
+                }
+                nfar++;
+                continue;
+            }
+        } else {
+            continue;
+        }
+        int64_t a = (int64_t)i, b = a + d;
+        int64_t lo = a < b ? a : b;
+        int64_t hi = a < b ? b : a;
+        if (lo < -1) lo = -1;
+        if (hi > (int64_t)n) hi = (int64_t)n;
+        cross[(size_t)(lo + 1)]++;
+        cross[(size_t)(hi + 1)]--;
+    }
+    size_t cand_cap = 4096, ncand = 0;
+    uint64_t *cand = (uint64_t *)malloc(cand_cap * sizeof(uint64_t));
+    if (!cand) { free(cross); return -1; }
+    int64_t c = 0;
+    uint32_t prev = 0;
+    for (uint64_t k = 0; k < n; k++) {
+        c += cross[k];
+        if (k && c == 0 &&
+            ((prev & 0xFFFFFC1Fu) == 0xD65F0000u ||
+             (prev & 0xFFFFFC1Fu) == 0xD61F0000u ||
+             (prev >> 26) == 0x05u)) {
+            if (ncand == cand_cap) {
+                size_t nc2 = cand_cap * 2u;
+                uint64_t *tmp = (uint64_t *)realloc(cand, nc2 * sizeof(uint64_t));
+                if (!tmp) { free(cand); free(cross); return -1; }
+                cand = tmp;
+                cand_cap = nc2;
+            }
+            cand[ncand++] = k;
+        }
+        prev = rd32(img, fa + k * 4u);
+    }
+    free(cross);
+    uint64_t step = (uint64_t)(piece_bytes / 4u);
+    size_t ncuts = 0;
+    uint64_t s = 0;
+    while (s + step < n) {
+        uint64_t target = s + step;
+        size_t lo = 0, hi = ncand;
+        while (lo < hi) {
+            size_t m = lo + (hi - lo) / 2;
+            if (cand[m] <= target) lo = m + 1;
+            else hi = m;
+        }
+        size_t j;
+        if (lo > 0 && cand[lo - 1] > s) j = lo - 1;
+        else j = lo;
+        if (j >= ncand) break;
+        s = cand[j];
+        if (out_cuts) {
+            if (ncuts >= max_cuts) { free(cand); return -1; }
+            out_cuts[ncuts] = s;
+        }
+        ncuts++;
+    }
+    free(cand);
+    *out_ncuts = ncuts;
+    *out_nfar = nfar;
+    return 0;
 }

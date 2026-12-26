@@ -173,6 +173,36 @@ class PatchNsoAccelTest(unittest.TestCase):
         self.assertEqual(kept, 3)
         self.assertEqual(list(keep), [1, 0, 1, 0, 0, 1, 0])
 
+    def test_pieces(self):
+        fn = self.lib.pns_pieces
+        fn.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64,
+            ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t),
+        ]
+        fn.restype = ctypes.c_int
+        # Build a synthetic function block with a safe cut after ret (0x08) and a far bl (0x10)
+        words = [
+            0xD503201F,  # 0x00: nop
+            0xD65F03C0,  # 0x04: ret  (cut candidate before 0x08)
+            0xD503201F,  # 0x08: nop
+            0xD65F03C0,  # 0x0c: ret  (cut candidate before 0x10)
+            0x94000100,  # 0x10: bl +0x400 (far)
+            0xD65F03C0,  # 0x14: ret
+        ]
+        img = bytearray(struct.pack(f'<{len(words)}I', *words))
+        buf = (ctypes.c_char * len(img)).from_buffer(img)
+        nc, nf = ctypes.c_size_t(0), ctypes.c_size_t(0)
+        self.assertEqual(fn(buf, 0, len(img), 8, 64, None, 0, None, 0, ctypes.byref(nc), ctypes.byref(nf)), 0)
+        self.assertEqual((nc.value, nf.value), (2, 1))
+        carr = (ctypes.c_uint64 * nc.value)()
+        farr = (ctypes.c_uint64 * (nf.value * 2))()
+        self.assertEqual(fn(buf, 0, len(img), 8, 64, carr, nc.value, farr, nf.value, ctypes.byref(nc), ctypes.byref(nf)), 0)
+        self.assertEqual(list(carr), [2, 4])
+        self.assertEqual(list(farr), [0x10, 0x410])
+
 
 if __name__ == '__main__':
     unittest.main()

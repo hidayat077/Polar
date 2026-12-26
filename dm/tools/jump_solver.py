@@ -49,9 +49,17 @@ def _pattern(lo, hi):
     if a <= b: return ((1 << (b - a + 1)) - 1) << a
     return ((1 << (b + 1)) - 1) | (((1 << (4096 - a)) - 1) << a)
 
+_BITS_FULL = tuple(range(4096))
 def _bits(bs):
     """The members of a 4096-bit set, ascending"""
-    return [i for i, c in enumerate(reversed(bin(bs)[2:])) if c == '1'] if bs else []
+    if not bs: return ()
+    if bs == FULL: return _BITS_FULL
+    out = []
+    while bs:
+        lsb = bs & -bs
+        out.append(lsb.bit_length() - 1)
+        bs ^= lsb
+    return out
 
 def _apply(chain, v):
     for op in chain:
@@ -97,8 +105,14 @@ class Abs:
 
 def _mk(lo, hi, bs, lo32, hi32):
     """A root's constraint: its range, the set of its low 12 bits, and the range of its low 32 bits (what a 32-bit compare of a 64-bit value narrows)"""
-    if hi <= M32: lo32, hi32 = max(lo32, lo), min(hi32, hi); lo, hi = lo32, hi32
-    return (lo, hi, bs & _pattern(lo, hi) & _pattern(lo32, hi32), lo32, hi32)
+    if hi <= M32:
+        if lo > lo32: lo32 = lo
+        if hi < hi32: hi32 = hi
+        lo, hi = lo32, hi32
+    if bs:
+        if hi - lo < LOW: bs &= _pattern(lo, hi)
+        if bs and hi32 - lo32 < LOW: bs &= _pattern(lo32, hi32)
+    return (lo, hi, bs, lo32, hi32)
 
 def _cunion(a, b): return _mk(min(a[0], b[0]), max(a[1], b[1]), a[2] | b[2], min(a[3], b[3]), max(a[4], b[4]))
 
@@ -109,7 +123,14 @@ def _addresses(v):
     table load: Cuphead 1.3.7 main+0x59dc90 uses x12 as one loop's base and as another's constant 1)"""
     return frozenset(x for x in v[1] if x not in v[2] or x >= 0x1000)
 
-def _default(root): return (0, M64 if len(root) == 1 else _mask(root[-1]), FULL, 0, M32)
+_DEF32 = (0, M32, FULL, 0, M32)
+_DEF64 = (0, M64, FULL, 0, M32)
+def _default(root):
+    if len(root) == 1: return _DEF64
+    w = root[-1]
+    if w == 64: return _DEF64
+    if w == 32: return _DEF32
+    return (0, _mask(w), FULL, 0, M32)
 
 def _widen(old, new, root):
     """new, with each part that grew since old (the range, the low 12 bits, the low 32 bits' range) made unknown and the others kept: a guard on the low 32 bits
@@ -128,10 +149,15 @@ class State:
     def copy(self): return State(list(self.regs), dict(self.cons), self.flags)
     def con(self, root): return self.cons.get(root) or _default(root)
     def key(self): return (tuple(self.regs), tuple(sorted(self.cons.items())), self.flags)
+    def same(self, o):
+        return self.flags == o.flags and self.regs == o.regs and self.cons == o.cons
     def tidy(self):
+        cons = self.cons
+        if not cons: return
         live = {v[1] for v in self.regs if v[0] == 's'}
-        if self.flags and self.flags[1][0] == 's': live.add(self.flags[1][1])
-        self.cons = {r: c for r, c in self.cons.items() if r in live and c != _default(r)}
+        fl = self.flags
+        if fl and fl[1][0] == 's': live.add(fl[1][1])
+        self.cons = {r: c for r, c in cons.items() if r in live and c != _default(r)}
 
 def _image(bs, op):
     """The low-12-bit set of op's outputs for inputs with low bits in bs"""
@@ -237,16 +263,25 @@ def _refine(st, v, reg, key, interval=None, low=False):
     st.cons[root] = c
     return True
 
+_REG_ID_NAME = {}
 def _reg(p, op):
     """(number, width) of a register operand, 'zr' for wzr / xzr, None for anything else (sp, vector registers)"""
     if op.type != ARM64_OP_REG: return None
-    return _name(p.reg_name(op.reg))
+    rid = op.reg
+    res = _REG_ID_NAME.get(rid)
+    if res is None and rid not in _REG_ID_NAME:
+        res = _name(p.reg_name(rid))
+        _REG_ID_NAME[rid] = res
+    return res
 
+_STR_NAME = {'xzr': 'zr', 'wzr': 'zr', 'lr': (30, 64), 'fp': (29, 64)}
 def _name(n):
-    if n in ('xzr', 'wzr'): return 'zr'
-    n = {'lr': 'x30', 'fp': 'x29'}.get(n, n)
-    if n and n[0] in 'xw' and n[1:].isdigit(): return (int(n[1:]), 64 if n[0] == 'x' else 32)
-    return None
+    res = _STR_NAME.get(n)
+    if res is not None or n in _STR_NAME: return res
+    if n and n[0] in 'xw' and n[1:].isdigit(): res = (int(n[1:]), 64 if n[0] == 'x' else 32)
+    else: res = None
+    _STR_NAME[n] = res
+    return res
 
 def _imm(op):
     v = op.imm
@@ -301,13 +336,20 @@ class Function:
     def detach(self, st, root, n):
         """root is about to name a new value in register n: other registers still holding it (or a value narrowed from it) from an earlier pass (a loop)
         keep that value as a root of their own"""
-        def stale(r): return r == root or (r[0] == 'r' and r[1] == root)
-        for i, v in enumerate(st.regs):
-            if v[0] == 's' and stale(v[1]) and (i != n or v[1] != root):
-                old = ('x', v[1], i, 64); st.regs[i] = ('s', old, v[2])
-                if v[1] in st.cons: st.cons[old] = st.cons[v[1]]
-        if st.flags and st.flags[1][0] == 's' and stale(st.flags[1][1]): st.flags = None
-        for r in [r for r in st.cons if stale(r)]: del st.cons[r]
+        cons = st.cons
+        regs = st.regs
+        for i, v in enumerate(regs):
+            if v[0] == 's':
+                r = v[1]
+                if (r == root or (r[0] == 'r' and r[1] == root)) and (i != n or r != root):
+                    old = ('x', r, i, 64); regs[i] = ('s', old, v[2])
+                    if r in cons: cons[old] = cons[r]
+        fl = st.flags
+        if fl and fl[1][0] == 's':
+            r = fl[1][1]
+            if r == root or (r[0] == 'r' and r[1] == root): st.flags = None
+        if cons:
+            for r in [r for r in cons if r == root or (r[0] == 'r' and r[1] == root)]: del cons[r]
 
     def fresh(self, st, k, n, w):
         """The value instruction k writes into register n when nothing better is known"""
@@ -513,8 +555,16 @@ class Function:
             if x == y:
                 regs.append(x)
                 if x[0] == 's':
-                    r = x[1]; ca = a.con(r); c = _cunion(ca, b.con(r))
-                    cons[r] = _widen(ca, c, r) if widen else c
+                    r = x[1]
+                    ca = a.cons.get(r); cb = b.cons.get(r)
+                    if ca == cb:
+                        if ca is not None: cons[r] = ca
+                    else:
+                        if ca is None: ca = _default(r)
+                        if cb is None: cb = _default(r)
+                        c = _cunion(ca, cb)
+                        if widen: c = _widen(ca, c, r)
+                        cons[r] = c
                 continue
             if x[0] == 'c' and y[0] == 'c' and len(x[1] | y[1]) <= MAXC and not (widen and not y[1] <= x[1]):
                 regs.append(('c', x[1] | y[1], x[2] | y[2])); continue
@@ -562,7 +612,7 @@ class Function:
                 for c in after[1:]: land = self.join(land, c, -1, 1)
                 land.tidy(); old = states.get(k)
                 new = land if old is None else self.join(old, land, k, visits.get(k, 0) + 1)
-                if old is None or new.key() != old.key(): states[k] = new; visits[k] = visits.get(k, 0) + 1; work.append(k)
+                if old is None or not new.same(old): states[k] = new; visits[k] = visits.get(k, 0) + 1; work.append(k)
             if not work: break
           while work:
               k = work.pop(); st = states[k].copy()
@@ -577,7 +627,7 @@ class Function:
                       if old is None: states[dest] = s2; visits[dest] = 1; work.append(dest); continue
                       visits[dest] += 1
                       new = self.join(old, s2, dest, visits[dest])
-                      if new.key() != old.key(): states[dest] = new; work.append(dest)
+                      if not new.same(old): states[dest] = new; work.append(dest)
                   break
         self.reached = reached
         return states, loads

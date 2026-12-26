@@ -1245,6 +1245,15 @@ def _pns_lib():
                     ctypes.POINTER(ctypes.c_uint8),
                 ]
                 l.pns_spin_filter_ex.restype = ctypes.c_int64
+            if hasattr(l, 'pns_pieces'):
+                l.pns_pieces.argtypes = [
+                    ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64,
+                    ctypes.c_uint32, ctypes.c_uint32,
+                    ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t),
+                ]
+                l.pns_pieces.restype = ctypes.c_int
             lib = l
             break
         except (OSError, AttributeError):
@@ -1542,6 +1551,21 @@ def disasm_fn(fa, fb):
 BIG_FN, PIECE, PIECE_B = 0x40000, 0x40000, 0x10000
 def pieces(fa, fb):
     """[(start, end)] covering [fa, fb), and the far b / bl in it as [(site, target)]"""
+    lib = _pns_lib()
+    n = (fb - fa) // 4
+    if lib is not None and hasattr(lib, 'pns_pieces') and n > 0:
+        _buf = (ctypes.c_char * len(IMG)).from_buffer(IMG)
+        _nc, _nf = ctypes.c_size_t(0), ctypes.c_size_t(0)
+        if lib.pns_pieces(_buf, fa, fb, PIECE, PIECE_B, None, 0, None, 0, ctypes.byref(_nc), ctypes.byref(_nf)) == 0:
+            _carr = (ctypes.c_uint64 * _nc.value)() if _nc.value else None
+            _farr = (ctypes.c_uint64 * (_nf.value * 2))() if _nf.value else None
+            _nc2, _nf2 = ctypes.c_size_t(0), ctypes.c_size_t(0)
+            if lib.pns_pieces(_buf, fa, fb, PIECE, PIECE_B, _carr, _nc.value, _farr, _nf.value, ctypes.byref(_nc2), ctypes.byref(_nf2)) == 0:
+                cuts_ = list(_carr) if _carr is not None else []
+                b = [0] + cuts_ + [n]
+                fv = list(_farr) if _farr is not None else []
+                far_ = [(fv[i], fv[i + 1]) for i in range(0, len(fv), 2)]
+                return [(fa + 4 * p, fa + 4 * q) for p, q in zip(b, b[1:])], far_
     from array import array
     n = (fb - fa) // 4
     w = memoryview(bytes(IMG[fa:fa + 4 * n])).cast('I')
