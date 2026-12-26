@@ -3320,24 +3320,45 @@ def ue_inline_shaders(d, label, out):
             red(f'{label}: shader at {at:#x} ({st}): {why}')
         out.append((f'{label}#UE{at:x}', st, bytes(ctl), bytes(code)))
         return True
+    mv = memoryview(d); dlen = len(d)
     for m in ZLIB_HEAD.finditer(d):
-        i = m.start(); n = int.from_bytes(d[i - 4:i], 'little') if i >= 4 else 0
-        if not 2 <= n <= len(d) - i: continue
+        i = m.start(); n = struct.unpack_from('<I', d, i - 4)[0] if i >= 4 else 0
+        if not 2 <= n <= dlen - i: continue
+        zp = zlib.decompressobj()
+        try: head = zp.decompress(mv[i:i + min(n, 4096)], 4)
+        except zlib.error: continue
+        if head != b'LSLG' and (len(head) == 4 or zp.eof or n <= 4096): continue
         z = zlib.decompressobj()
-        try: s = z.decompress(d[i:i + n])
+        try: s = z.decompress(mv[i:i + n])
         except zlib.error: continue
         if z.eof and not z.unused_data and s[:4] == b'LSLG': take(s, i)
+    def _lslg_ok(buf, off, end):
+        if end - off < 16 or buf[off:off + 4] != b'LSLG': return False
+        tag = buf[off + 4:off + 6]
+        if tag in UE_RT_TAG:
+            k = buf.find(uepak.CTL_NVN2, off, end)
+            return k >= off + 8 and k + struct.unpack_from('<I', buf, k - 4)[0] <= end
+        # Bound the search for CTL_MAGIC: if CTL_MAGIC is absent (e.g. a false-positive length inside LZ4 data), skip copying d[i:i+n].
+        k = buf.find(CTL_MAGIC, off, end)
+        if k < off + 8: return False
+        is_nvn2 = buf[k:k + 8] == uepak.CTL_NVN2
+        if k + (0x48 if is_nvn2 else 0x708) > end: return False
+        nctl, ncode = struct.unpack_from('<I', buf, k - 4)[0], struct.unpack_from('<I', buf, k + (0x44 if is_nvn2 else 0x704))[0]
+        c = k - 4 - ncode
+        return c >= off + 4 and struct.unpack_from('<I', buf, c - 4)[0] == ncode and k + nctl <= end
+    valid_tags = set(UE_RT_TAG) | {k.encode('latin1') for k in UE_TAG}
     for m in re.finditer(b'LSLG', d):
-        i = m.start(); n = int.from_bytes(d[i - 4:i], 'little') if i >= 4 else 0
+        i = m.start(); n = struct.unpack_from('<I', d, i - 4)[0] if i >= 4 else 0
         # A literal LSLG can be part of a compressed stream. Require a valid shader before taking it as stored data.
-        if 2 <= n <= len(d) - i and take(d[i:i + n], i, probe=True): continue
+        if 6 <= n <= dlen - i and d[i + 4:i + 6] in valid_tags and _lslg_ok(d, i, i + n) and take(d[i:i + n], i, probe=True): continue
         for j in range(i - 1, max(i - 6, 4) - 1, -1):   # an LZ4 block whose first literals start here: token at j, then (literal length 15 and up) its length bytes
             t, ext = d[j] >> 4, d[j + 1:i]
             if (t < 15 and ext) or (t == 15 and not (ext and ext[-1] < 0xff and all(x == 0xff for x in ext[:-1]))): continue
-            n = int.from_bytes(d[j - 4:j], 'little')
-            if not 8 <= n <= len(d) - j - 5: continue
-            raw = int.from_bytes(d[j + n:j + n + 4], 'little')
-            try: s = lz4.block.decompress(d[j:j + n], uncompressed_size=raw)
+            n = struct.unpack_from('<I', d, j - 4)[0]
+            if not 8 <= n <= dlen - j - 5: continue
+            raw = struct.unpack_from('<I', d, j + n)[0]
+            if not 4 <= raw <= 1 << 28: continue
+            try: s = lz4.block.decompress(mv[j:j + n], uncompressed_size=raw)
             except Exception: continue
             if len(s) == raw and s[:4] == b'LSLG': take(s, j); break
     # The same tables of the shader map with the code in Oodle: Unreal Engine 5.4 for the Switch 2 (Yoshi and the Mysterious Book) with an NVN2 record that has no LSLG (uepak.sage_record), and
