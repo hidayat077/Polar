@@ -444,8 +444,6 @@ final class GameSettings {
             speed.add(new Ui.Setting(a, "🚀", Tx.s(R.string.game_mouse_perf), v -> mousePerf(a, g, again)).value(mousePerfLabel(Prefs.mousePerf(a, id))).chevron(a));
         if ("0400E5502720C000".equalsIgnoreCase(id))
             speed.add(new Ui.Setting(a, "🚀", Tx.s(R.string.game_mouse_perf), v -> truxtonPerf(a, g, again)).value(mousePerfLabel(Prefs.truxtonPerf(a, id))).chevron(a));
-        if (W3Perf.supported(id))
-            speed.add(new Ui.Setting(a, "🚀", Tx.s(R.string.game_mouse_perf), v -> w3Perf(a, g, again)).value(uePerfLabel(Prefs.w3Perf(a, id))).chevron(a));
         speed.add(track(recRows, Recommend.DRIVER, new Ui.Setting(a, "🎮", Tx.s(R.string.common_gpu_driver), v -> driver(a, g, again)).value(driverShort(a, id)).chevron(a)));
 
         // ---- Game options: the profile's own switches ----
@@ -985,30 +983,6 @@ final class GameSettings {
         rg.check(cur + 1);
         rg.setOnCheckedChangeListener((x, w) -> {
             Prefs.truxtonPerf(a, g.titleId, w - 1);
-            d[0].dismiss();
-            done.run();
-        });
-        Ui.add(box, rg, 8);
-        d[0] = Ui.sheet(a, Tx.s(R.string.game_title_for, Tx.s(R.string.game_mouse_perf), g.name), box).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
-    }
-
-    private static void w3Perf(MainActivity a, Game g, Runnable done) {
-        String[] labels = {Tx.s(R.string.game_ue_perf_off), Tx.s(R.string.game_ue_perf_balanced), Tx.s(R.string.game_ue_perf_performance), Tx.s(R.string.game_ue_perf_extreme)};
-        int cur = Prefs.w3Perf(a, g.titleId);
-        LinearLayout box = new LinearLayout(a);
-        box.setOrientation(LinearLayout.VERTICAL);
-        AlertDialog[] d = new AlertDialog[1];
-        box.addView(Ui.small(a, Tx.s(R.string.game_w3_perf_explain)));
-        android.widget.RadioGroup rg = new android.widget.RadioGroup(a);
-        for (int k = 0; k < labels.length; k++) {
-            android.widget.RadioButton rb = new android.widget.RadioButton(a);
-            rb.setText(labels[k]);
-            rb.setId(k + 1);
-            rg.addView(rb);
-        }
-        rg.check(cur + 1);
-        rg.setOnCheckedChangeListener((x, w) -> {
-            Prefs.w3Perf(a, g.titleId, w - 1);
             d[0].dismiss();
             done.run();
         });

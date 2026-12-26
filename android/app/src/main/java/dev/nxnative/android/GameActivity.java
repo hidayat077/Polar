@@ -1011,15 +1011,6 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 sceneNote = SceneRes.note(scenes, sceneName, ov);
             }
             Mods.addTo(env, ModsUi.overlay(this, id));   // the player's mods (Game settings › Mods), after the Resolution choice's overlay; a DM_ROMFS_OVERLAY line of the user's comes later and wins
-            if (W3Perf.supported(id)) {   // Game settings › Performance preset (DM_W3_PERF=1|2|3): generated rendering.ini overlay + DM_VK_TESS_MAX=1 (after player mods so mods still win)
-                int w3Perf = Prefs.w3Perf(this, id);
-                if (w3Perf > 0) {
-                    env.add("DM_W3_PERF=" + w3Perf);
-                    env.add("DM_VK_TESS_MAX=1");
-                    File w3Ov = W3Perf.writeOverlay(this, id, w3Perf);
-                    if (w3Ov != null) Mods.addTo(env, w3Ov.getPath());
-                }
-            }
             String resNote = resPresets.isEmpty() ? null   // the choice in force, for the log: which preset (or Advanced), and the window and scene it gave
                     : "[nxlaunch] resolution " + Prefs.resolutionChoice(this, id) + (Prefs.resPreset(this, id).isEmpty() ? " (nothing chosen: the earlier settings' match or the default)" : "")
                     + ": window " + Prefs.startWindow(this, id) + ", scene " + (sceneName.isEmpty() ? "the game's own palette" : sceneName);

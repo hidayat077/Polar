@@ -578,9 +578,6 @@ final class Prefs {
     /** TRUXTON EXTREME (0400E5502720C000) URP performance preset (DM_TRUXTON_PERF): 0 = Default (off), 1 = Balanced, 2 = Performance */
     static int truxtonPerf(Context c, String titleId) { int v = of(c).getInt(gameKey("truxton_perf", titleId), 0); return v < 0 ? 0 : Math.min(v, 2); }
     static void truxtonPerf(Context c, String titleId, int mode) { of(c).edit().putInt(gameKey("truxton_perf", titleId), mode < 0 ? 0 : Math.min(mode, 2)).commit(); }
-    /** The Witcher 3: Wild Hunt (0100E67012924000) REDengine 3 performance preset (DM_W3_PERF + rendering.ini overlay): 0 = Off, 1 = Balanced, 2 = Performance, 3 = Extreme */
-    static int w3Perf(Context c, String titleId) { int v = of(c).getInt(gameKey("w3_perf", titleId), 0); return v < 0 ? 0 : Math.min(v, 3); }
-    static void w3Perf(Context c, String titleId, int mode) { of(c).edit().putInt(gameKey("w3_perf", titleId), mode < 0 ? 0 : Math.min(mode, 3)).commit(); }
     /** Game settings › Classic render passes (DM_VK_CLASSIC_RP): VkRenderPasses with imageless framebuffers instead of dynamic rendering. Off by default (a GPU loss on Adreno 830 with Turnip, open) */
     static boolean classicPasses(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_classic_rp", titleId), false); }
     static void classicPasses(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_classic_rp", titleId), on).commit(); }
