@@ -36,9 +36,8 @@ final class GameSettings {
 
     static final String INFO = "info", SETTINGS = "settings", MISC = "misc";
 
-    /** The tab, the section the rail shows on a wide window, and whether Advanced is open on a narrow one: kept while the app runs, so the page built again after a choice keeps its place */
+    /** The tab and whether Advanced is open on a narrow window: kept while the app runs, so the page built again after a choice keeps its place */
     private static String tab = INFO;
-    private static String shown = "picture";
     private static boolean advancedOpen;
     private static boolean custom;   // the player picked Custom while nothing was changed yet (else the choice follows the changed count)
     private static String customFor;
@@ -662,15 +661,6 @@ final class GameSettings {
         ImageView shade = new ImageView(a);
         shade.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x55000000, 0xDD000000}));
         hero.addView(shade, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        int artSide = Ui.dp(a, compact ? 56 : 96);
-        ImageView art = new ImageView(a);
-        art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        art.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), Ui.dp(a, 14)); }
-        });
-        art.setClipToOutline(true);
-        art.setVisibility(View.GONE);
-        hero.addView(art, new android.widget.FrameLayout.LayoutParams(artSide, artSide, Gravity.CENTER));
         android.widget.FrameLayout.LayoutParams backLp = new android.widget.FrameLayout.LayoutParams(Ui.dp(a, 44), Ui.dp(a, 44), Gravity.TOP | Gravity.START);
         backLp.setMargins(Ui.dp(a, 10), Ui.dp(a, 10), 0, 0);
         hero.addView(Ui.back(a, v -> close.run()), backLp);
@@ -713,7 +703,6 @@ final class GameSettings {
                 hasLandscape[0] = true;
                 banner.setImageBitmap(bmp);
                 banner.setAlpha(1.0f);
-                art.setVisibility(View.GONE);
             });
         }
         GameMeta.loadControl(new File(g.gameDir), Edition.control(a, g), m -> {
@@ -723,8 +712,6 @@ final class GameSettings {
                 if (!ownCover && !hasLandscape[0]) {
                     banner.setImageBitmap(m.icon);
                     banner.setAlpha(0.28f);
-                    art.setImageBitmap(m.icon);
-                    art.setVisibility(View.VISIBLE);
                 }
             }
             String l = m.line();

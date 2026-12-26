@@ -411,7 +411,7 @@ final class SidePanel extends FrameLayout {
     /** The running game's title ID (GameActivity's intent): the panel's settings are that game's own */
     private String game() { return String.valueOf(act.getIntent().getStringExtra("title_id")); }
 
-    /** The tab's rows (TAB_NAMES); Performance's here: the frame rate cap, the Upscaler (with a render_cfg game's Upscaling quality and Graphics quality), the dynamic resolution and frame generation */
+    /** The tab's rows (TAB_NAMES); Performance's here: the frame rate cap, a render_cfg game's Upscaling quality and Graphics quality, the dynamic resolution and frame generation (Upscaler is on Display) */
     private void build() {
         tabBar();
         fpsNow = lsfgNow = layerNow = null;
@@ -475,14 +475,9 @@ final class SidePanel extends FrameLayout {
         docked.setOnCheckedChangeListener((b, on) -> { Prefs.dockedMode(act, game(), on); pushLiveCtl("opmode " + (on ? 1 : 0)); });
         box.addView(docked);
         fpsNow = note("");
-        boolean simple = Prefs.simpleRes(act, game());   // a game with Resolution presets, tester rows off: no Upscaler or Dynamic resolution here (Settings › Help › Tester settings)
-        if (!simple && (Prefs.dlssGame(game()) || GameUpscaler.shown(act, game()))) {   // right under the frame rate cap: the Upscaler (the game's own upscaler and the window's scaling to the screen), for games whose network it replaces; for a game on the DLSS stand-in (no network to replace), the stand-in's modes with Motion clarity / sharpness
-            GameUpscaler.rows(act, game(), box);
-            note(act instanceof GameActivity && ((GameActivity) act).live() ? Tx.s(R.string.game_applies_from_the_next_frame)
-                    : Tx.s(R.string.game_applies_at_the_next_start));
-        }
+        boolean simple = Prefs.simpleRes(act, game());   // a game with Resolution presets, tester rows off: no Dynamic resolution here (Settings › Help › Tester settings)
         Profile rp = Profile.of(game());
-        if (rp != null && rp.renderCfg()) renderQuality(rp);   // a render_cfg game: Upscaling quality and Graphics quality under the Upscaler (Resolution is on Display)
+        if (rp != null && rp.renderCfg()) renderQuality(rp);   // a render_cfg game: Upscaling quality and Graphics quality (Resolution and Upscaler are on Display)
         if (Prefs.drsGame(game()) && !simple) {
             TextView drsHead = head(Tx.s(R.string.common_dynamic_resolution));   // the render size's range (Prefs.DRS), applied at each step; the heading shows it
             box.addView(DrsSlider.view(act, Prefs.drs(act, game()), drsHead::setText, i -> { Prefs.drs(act, game(), i); Native.drsSet(Prefs.DRS[i][0], Prefs.DRS[i][1]); }));

@@ -51,9 +51,10 @@ public final class MainActivity extends Activity {
     private LinearLayout gameBox;   // the game cards (refresh)
     private View accessCard;
     private View background;   // the plain colour behind the screen
-    private Ui.Setting overlayRow, resRow, renderScaleRow, capRow, upsRow, sharpRow, drsRow, lsfgRow, gpuRow, updateRow, timeRow;
+    private Ui.Setting overlayRow, resRow, renderScaleRow, capRow, upsRow, sharpRow, drsRow, lsfgRow, gpuRow, updateRow, timeRow, usersRow;
     private boolean resumed, settingsPage;
     private boolean usersPage;   // the Users page (UsersUi) in place of Home
+    private boolean usersFromSettings;   // Users was opened from Settings › System (Back returns there)
     private String usersEdit;   // the player whose own page it shows, else the page of all players
     private boolean advancedOpen;   // the Advanced page (AdvancedPage) is open over Settings or a game's page
     private String advancedTitleId, advancedName;   // its game (null: Settings' page for every game)
@@ -117,14 +118,26 @@ public final class MainActivity extends Activity {
         if (resumed) onResumeViews();
     }
 
-    /** The Users page: the players as round pictures (UsersUi); Back returns to Home */
+    /** The Users page: the players as round pictures (UsersUi); Back returns to Settings when opened from there, else Home */
     private void openUsers() {
         advancedOpen = false;
+        usersFromSettings = settingsPage;
         settingsPage = false;
         settingsGame = null;
         usersPage = true;
         usersEdit = null;
         Ondevice.pause(this);
+        build();
+        if (resumed) onResumeViews();
+    }
+
+    /** Leaves the Users page back to Settings (keeping the open section) or Home */
+    void closeUsers() {
+        if (!usersFromSettings) { page(false); return; }
+        usersFromSettings = false;
+        usersPage = false;
+        usersEdit = null;
+        settingsPage = true;
         build();
         if (resumed) onResumeViews();
     }
@@ -139,6 +152,7 @@ public final class MainActivity extends Activity {
         advancedOpen = false;
         settingsOpen = -1;
         boolean wasUsers = usersPage;
+        usersFromSettings = false;
         usersPage = false;
         usersEdit = null;
         if (!wasUsers && settingsPage == settings && settingsGame == null) return;
@@ -239,7 +253,7 @@ public final class MainActivity extends Activity {
         if (ReleasePage.back(this)) return;   // the release page over Home
         if (moveId != null) { endMove(false); return; }   // a lifted game goes back to its place
         if (advancedOpen) closeAdvanced();
-        else if (usersPage) { if (usersEdit != null) usersBack(); else page(false); }
+        else if (usersPage) { if (usersEdit != null) usersBack(); else closeUsers(); }
         else if (settingsPage && settingsGame == null && settingsOpen >= 0 && getResources().getConfiguration().screenWidthDp < 600) { settingsOpen = -1; build(); }   // a section back to the list
         else if (settingsPage || settingsGame != null) page(false);
         else super.onBackPressed();
@@ -549,7 +563,7 @@ public final class MainActivity extends Activity {
 
     /** The emoji of a Settings section, by its (translated) label */
     private static String sectionEmoji(String label) {
-        String[][] map = {{Tx.s(R.string.settings_updates), "\uD83D\uDD04"}, {Tx.s(R.string.common_appearance), "\uD83C\uDF17"}, {Tx.s(R.string.common_display), "\uD83D\uDDA5\uFE0F"},
+        String[][] map = {{Tx.s(R.string.settings_updates), "\uD83D\uDD04"}, {Tx.s(R.string.common_display), "\uD83D\uDDA5\uFE0F"},
                 {Tx.s(R.string.common_controls), "\uD83D\uDD79\uFE0F"}, {Tx.s(R.string.common_defaults_for_all_games), "\uD83C\uDF9B\uFE0F"}, {Tx.s(R.string.common_system), "\u2699\uFE0F"},
                 {Tx.s(R.string.common_help), "\uD83D\uDEDF"}, {Tx.s(R.string.common_about), "\u2139\uFE0F"}};
         for (String[] m : map) if (m[0].equals(label)) return m[1];
@@ -588,21 +602,11 @@ public final class MainActivity extends Activity {
         return null;
     }
 
-    /** A big group caption over the small section labels (General / System), without the "section" tag the wide-screen split uses */
-    private void groupLabel(LinearLayout content, int res) {
-        TextView t = Ui.text(this, Tx.s(res), 12, R.color.bn_accent, 700);
-        t.setAllCaps(true);
-        t.setLetterSpacing(0.08f);
-        t.setPadding(Ui.dp(this, 4), 0, 0, 0);
-        Ui.add(content, t, Ui.SECTION_GAP);
-    }
-
     private void buildSettingsInto(LinearLayout content) {
         accessCard = null;
         gameBox = null;
         content.addView(Ui.header(this, Ui.back(this, v -> page(false)), Tx.s(R.string.settings_settings), null));
 
-        groupLabel(content, R.string.settings_group_general);
         // Updates first, so the version and the check are easy to find (Updater: the release app also checks at every fresh start)
         Ui.add(content, Ui.section(this, Tx.s(R.string.settings_updates)), 12);
         LinearLayout upd = settingsCard(content);
@@ -689,6 +693,8 @@ public final class MainActivity extends Activity {
         sys.addView(advRow.view);
         sys.addView(new Ui.Setting(this, "📁", Tx.s(R.string.common_folders), v -> Folders.dialog(this)).value(Tx.s(R.string.common_game_pack_and_save_folders)).chevron(this).view);
         sys.addView(new Ui.Setting(this, "🧹", Tx.s(R.string.settings_storage), v -> StorageUi.dialog(this)).value(Tx.s(R.string.settings_remove_leftovers_and_old_files)).chevron(this).view);   // (StorageUi.java)
+        usersRow = new Ui.Setting(this, "👤", Tx.s(R.string.common_users), v -> openUsers()).chevron(this);   // (UsersUi.java)
+        sys.addView(usersRow.view);
         // some phones stop or slow a background job once the screen is off (GitHub discussion 58): Home keeps the screen on while preparing (Ondevice), the service its wake lock
         sys.addView(new Ui.Setting(this, "🔆", Tx.s(R.string.settings_keep_the_screen_on_while), null).toggle(this, Prefs.keepScreenPreparing(this), (b, on) -> Prefs.keepScreenPreparing(this, on))
                 .value(Tx.s(R.string.settings_while_home_shows_a_game)).view);   // the game, pack and save folders, kept across updates (Folders.java)
@@ -787,6 +793,7 @@ public final class MainActivity extends Activity {
         GpuDriver.Info d = GpuDriver.selected(this);
         gpuRow.value(d == null ? Tx.s(R.string.common_system) : d.label());
         timeRow.value(TimeOfDay.label(this));
+        usersRow.value(UsersUi.summary(this));
     }
 
     @Override public void onWindowFocusChanged(boolean focus) {
@@ -1573,7 +1580,7 @@ public final class MainActivity extends Activity {
         info.text.setTextSize(12);
         Ui.add(content, info, 8);
         Ui.add(content, Ui.divider(this), 12, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-        Ui.add(content, Ui.button(this, Tx.s(R.string.home_remove_from_list), Ui.Kind.DANGER, v -> { page(false); confirmRemove(g); }), 12, Ui.wrap());
+        Ui.add(content, Ui.button(this, Tx.s(R.string.home_remove_from_list), Ui.Kind.SOFT, v -> { page(false); confirmRemove(g); }), 12, Ui.wrap());
         Ui.add(content, Ui.small(this, Tx.s(R.string.home_delete_game_hint)), 6);
         Ui.add(content, Ui.button(this, Tx.s(R.string.home_delete_game), Ui.Kind.DANGER, v -> GameDelete.ask(this, g)), 8, Ui.wrap());
     }
