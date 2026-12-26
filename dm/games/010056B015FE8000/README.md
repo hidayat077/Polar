@@ -143,9 +143,7 @@ The earlier direct-encoding experiment is not forced. The iPhone retest below is
 
 ### Mac: M4 Pro
 
-The author of [PR #336](https://github.com/seedds/nxnative/pull/336) reports a complete playthrough at stable 60 FPS on that revision. The 2B/Adam capture below shows 60.00 FPS, 8.48 ms GPU time and a 16.67 ms frame interval on macOS 27.0. That screenshot is one scene; the full-game result comes from that reported playthrough, not from the still image. The HUD's 2560×1440 value is the presentation size, not proof of the game's internal render resolution.
-
-![NieR on M4 Pro: 2B facing Adam, HUD at 60.00 FPS](../../../docs/images/nier-mac-m4-pro-adam-gameplay.png)
+The author of [PR #336](https://github.com/seedds/nxnative/pull/336) reports a complete playthrough at stable 60 FPS on that revision. The 2B/Adam capture reported 60.00 FPS, 8.48 ms GPU time and a 16.67 ms frame interval on macOS 27.0 (the HUD's 2560×1440 value is the presentation size, not proof of the game's internal render resolution).
 
 ### iPhone: 17 Pro Max
 
