@@ -788,10 +788,10 @@ HLE_FORCE("_ZN2nn5audio24ListVirtualOutputDevicesEPNS0_15AudioDeviceNameEi", "co
     return 1;
 }
 HLE_FORCE("_ZN2nn5audio42IsVirtualOutputDeviceStreamFormatSupportedERKNS0_15AudioDeviceNameERKNS0_12StreamFormatE",
-          "connect to auddmg:u; matches what os_open supports (PCM16/float, 48 kHz)", bool, h_os_Supported, const char *dev, const int32_t *fmt) {
-    if (!dev || !fmt || memcmp(dev, "AudioVirtualOutput", sizeof("AudioVirtualOutput") - 1)) return false;
+          "connect to auddmg:u; returns Result (0 = supported): matches what os_open supports (PCM16/float, 48 kHz)", Result, h_os_Supported, const char *dev, const int32_t *fmt) {
+    if (!dev || !fmt || memcmp(dev, "AudioVirtualOutput", sizeof("AudioVirtualOutput") - 1)) return RES_FAIL;
     int f = fmt[0], ch = fmt[1], rate = fmt[2];
-    return (f == OS_FLOAT || f == OS_PCM16) && ch > 0 && ch <= 8 && (!rate || rate == RATE);
+    return ((f == OS_FLOAT || f == OS_PCM16) && ch > 0 && ch <= 8 && (!rate || rate == RATE)) ? RES_OK : RES_FAIL;
 }
 HLE_FORCE("_ZN2nn5audio32GetVirtualOutputDevicePropertiesEPNS0_23VirtualDevicePropertiesERKNS0_15AudioDeviceNameE",
           "connect to auddmg:u; the host's virtual output properties", Result, h_os_Props, void *props, const char *dev) {
