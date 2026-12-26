@@ -565,7 +565,7 @@ public final class MainActivity extends Activity {
     private static String sectionEmoji(String label) {
         String[][] map = {{Tx.s(R.string.settings_updates), "\uD83D\uDD04"}, {Tx.s(R.string.common_display), "\uD83D\uDDA5\uFE0F"},
                 {Tx.s(R.string.common_controls), "\uD83D\uDD79\uFE0F"}, {Tx.s(R.string.common_defaults_for_all_games), "\uD83C\uDF9B\uFE0F"}, {Tx.s(R.string.common_system), "\u2699\uFE0F"},
-                {Tx.s(R.string.common_help), "\uD83D\uDEDF"}, {Tx.s(R.string.settings_games_list), "\uD83C\uDFAE"}};
+                {Tx.s(R.string.settings_games_list), "\uD83C\uDFAE"}};
         for (String[] m : map) if (m[0].equals(label)) return m[1];
         return "\u2022";
     }
@@ -698,14 +698,9 @@ public final class MainActivity extends Activity {
         // some phones stop or slow a background job once the screen is off (GitHub discussion 58): Home keeps the screen on while preparing (Ondevice), the service its wake lock
         sys.addView(new Ui.Setting(this, "🔆", Tx.s(R.string.settings_keep_the_screen_on_while), null).toggle(this, Prefs.keepScreenPreparing(this), (b, on) -> Prefs.keepScreenPreparing(this, on))
                 .value(Tx.s(R.string.settings_while_home_shows_a_game)).view);   // the game, pack and save folders, kept across updates (Folders.java)
-
-        Ui.add(content, Ui.section(this, Tx.s(R.string.common_help)), Ui.SECTION_GAP);
-        LinearLayout help = settingsCard(content);
-        help.addView(new Ui.Setting(this, "📋", Tx.s(R.string.common_readiness_check), v -> startActivityForResult(new Intent(this, ReadinessActivity.class), ReadinessActivity.REQUEST))
+        sys.addView(new Ui.Setting(this, "📋", Tx.s(R.string.common_readiness_check), v -> startActivityForResult(new Intent(this, ReadinessActivity.class), ReadinessActivity.REQUEST))
                 .value(Tx.s(R.string.settings_can_this_phone_run_your)).chevron(this).view);   // (ReadinessActivity.java)
-        help.addView(new Ui.Setting(this, "🧪", Tx.s(R.string.settings_graphics_self_test), v -> startActivity(new Intent(this, SelftestActivity.class))).value(Tx.s(R.string.settings_needs_no_game)).chevron(this).view);
-        help.addView(new Ui.Setting(this, "📨", Tx.s(R.string.common_share_log), v -> shareLog()).value(Tx.s(R.string.settings_the_newest_log)).chevron(this).view);
-        help.addView(new Ui.Setting(this, "🧰", Tx.s(R.string.settings_tester_settings), null).toggle(this, Prefs.testerRows(this), (b, on) -> Prefs.testerRows(this, on))
+        sys.addView(new Ui.Setting(this, "🧰", Tx.s(R.string.settings_tester_settings), null).toggle(this, Prefs.testerRows(this), (b, on) -> Prefs.testerRows(this, on))
                 .says(Tx.s(R.string.settings_showing_the_rows_made_for), Tx.s(R.string.settings_hidden_a_game_with_resolution)).view);   // (Prefs.simpleRes)
         if (BuildConfig.NX_PLAY) {   // a test build always takes adb's commands (Prefs.adbControl)
             Ui.Setting adb = new Ui.Setting(this, "🛠", Tx.s(R.string.settings_adb_control_debug), null)
@@ -717,7 +712,7 @@ public final class MainActivity extends Activity {
                 Ui.confirmDanger(this, Tx.s(R.string.settings_turn_adb_control_on), Tx.s(R.string.settings_adb_control_warning),
                         Tx.s(R.string.settings_turn_on), () -> { Prefs.adbControl(this, true); b.setChecked(true); });
             });
-            help.addView(adb.view);
+            sys.addView(adb.view);
         }
 
         Ui.add(content, Ui.section(this, Tx.s(R.string.settings_games_list)), Ui.SECTION_GAP);
@@ -956,7 +951,7 @@ public final class MainActivity extends Activity {
         if (i == null || Prefs.adbControl(this)) return i;
         List<String> asked = AdbControl.asked(i::hasExtra);
         if (asked.isEmpty()) return i;
-        android.util.Log.w("nxnative", "launcher intent from " + getReferrer() + " with " + asked + " ignored: ADB control is off (Settings › Help › ADB control)");
+        android.util.Log.w("nxnative", "launcher intent from " + getReferrer() + " with " + asked + " ignored: ADB control is off (Settings › System › ADB control)");
         Toast.makeText(this, Tx.s(R.string.home_a_command_from_another_app), Toast.LENGTH_LONG).show();
         Intent out = new Intent(i);
         for (String k : asked) out.removeExtra(k);
@@ -2320,8 +2315,6 @@ public final class MainActivity extends Activity {
                     startActivityForResult(i, PICK_DLL);
                 }).show();
     }
-
-    private void shareLog() { shareLog((String) null); }
 
     /** The newest log of a game (titleId), or of any run (null) */
     private void shareLog(String titleId) {
