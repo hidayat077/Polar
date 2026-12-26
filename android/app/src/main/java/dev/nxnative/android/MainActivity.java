@@ -565,7 +565,7 @@ public final class MainActivity extends Activity {
     private static String sectionEmoji(String label) {
         String[][] map = {{Tx.s(R.string.settings_updates), "\uD83D\uDD04"}, {Tx.s(R.string.common_display), "\uD83D\uDDA5\uFE0F"},
                 {Tx.s(R.string.common_controls), "\uD83D\uDD79\uFE0F"}, {Tx.s(R.string.common_defaults_for_all_games), "\uD83C\uDF9B\uFE0F"}, {Tx.s(R.string.common_system), "\u2699\uFE0F"},
-                {Tx.s(R.string.common_help), "\uD83D\uDEDF"}, {Tx.s(R.string.common_about), "\u2139\uFE0F"}};
+                {Tx.s(R.string.common_help), "\uD83D\uDEDF"}, {Tx.s(R.string.settings_games_list), "\uD83C\uDFAE"}};
         for (String[] m : map) if (m[0].equals(label)) return m[1];
         return "\u2022";
     }
@@ -720,19 +720,135 @@ public final class MainActivity extends Activity {
             help.addView(adb.view);
         }
 
-        Ui.add(content, Ui.section(this, Tx.s(R.string.common_about)), Ui.SECTION_GAP);
-        LinearLayout about = Ui.add(content, Ui.card(this), 8);
-        TextView appName = Ui.text(this, Tx.s(R.string.home_polar) + " v" + BuildConfig.VERSION_NAME, 16, R.color.bn_text, 700);
-        about.addView(appName, Ui.wrap());
+        Ui.add(content, Ui.section(this, Tx.s(R.string.settings_games_list)), Ui.SECTION_GAP);
+        buildGamesList(content);
+        refreshSettings();
+    }
+
+    /** Settings › Games list: searchable, alphabetically sorted list of profiles included in this APK (no Polar version heading or upstream attribution) */
+    private void buildGamesList(LinearLayout content) {
+        List<Profile> sorted = new ArrayList<>(Profile.all());
+        sorted.sort((a, b) -> {
+            int c = a.name.compareToIgnoreCase(b.name);
+            return c != 0 ? c : a.titleId.compareToIgnoreCase(b.titleId);
+        });
+        LinearLayout topCard = Ui.add(content, Ui.card(this), 8);
+        android.widget.EditText search = new android.widget.EditText(this);
+        search.setHint(Tx.s(R.string.settings_games_list_search));
+        search.setHintTextColor(Ui.col(this, R.color.bn_text_2));
+        search.setTextColor(Ui.col(this, R.color.bn_text));
+        search.setTextSize(14);
+        search.setSingleLine(true);
+        search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        search.setBackground(Ui.round(Ui.col(this, R.color.bn_tint), dp(14), Ui.col(this, R.color.bn_card_stroke), dp(1)));
+        search.setPaddingRelative(dp(14), dp(10), dp(14), dp(10));
+        topCard.addView(search, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout filters = Ui.add(topCard, Ui.row(this), 10);
+        int[] filterMode = {0};   // 0 all, 1 switch 2 (0400...), 2 switch 1 (0100...)
+        String[] filterLabels = {Tx.s(R.string.settings_games_list_all), Tx.s(R.string.settings_games_list_switch2), Tx.s(R.string.settings_games_list_switch1)};
+        TextView[] chips = new TextView[filterLabels.length];
+        TextView countChip = Ui.chip(this, "");
+
+        LinearLayout listCard = Ui.add(content, Ui.listCard(this), 10);
+        List<View> rowViews = new ArrayList<>(sorted.size());
+        List<View> dividerViews = new ArrayList<>(sorted.size());
+        List<Boolean> isS2List = new ArrayList<>(sorted.size());
+        List<String> needleList = new ArrayList<>(sorted.size());
+        for (int i = 0; i < sorted.size(); i++) {
+            Profile p = sorted.get(i);
+            String tid = p.titleId.toUpperCase(Locale.ROOT);
+            boolean s2 = tid.startsWith("0400");
+            View div = Ui.divider(this);
+            div.setVisibility(View.GONE);
+            listCard.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+            LinearLayout row = Ui.row(this);
+            row.setPaddingRelative(dp(12), dp(11), dp(12), dp(11));
+            row.setBackground(Ui.ripple(this, Ui.round(android.graphics.Color.TRANSPARENT, dp(12), 0, 0)));
+            row.setForeground(ring(12, false));
+            row.setFocusable(true);
+            row.setClickable(true);
+            row.setOnClickListener(v -> {
+                android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("title_id", tid));
+                Toast.makeText(this, Tx.s(R.string.settings_games_list_copied, tid), Toast.LENGTH_SHORT).show();
+            });
+            LinearLayout meta = new LinearLayout(this);
+            meta.setOrientation(LinearLayout.VERTICAL);
+            TextView name = Ui.text(this, p.name, 14, R.color.bn_text, 600);
+            meta.addView(name);
+            TextView idView = Ui.text(this, tid, 12, R.color.bn_text_2, 400);
+            idView.setTypeface(android.graphics.Typeface.MONOSPACE);
+            idView.setPadding(0, dp(2), 0, 0);
+            meta.addView(idView);
+            row.addView(meta, Ui.weight());
+            TextView badge = Ui.text(this, s2 ? "S2" : "S1", 11, s2 ? R.color.bn_on_polar : R.color.bn_text_2, 700);
+            badge.setBackground(Ui.round(Ui.col(this, s2 ? R.color.bn_polar : R.color.bn_tint), dp(8), 0, 0));
+            badge.setPaddingRelative(dp(8), dp(3), dp(8), dp(3));
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            bp.setMarginStart(dp(10));
+            row.addView(badge, bp);
+            listCard.addView(row);
+            rowViews.add(row);
+            dividerViews.add(div);
+            isS2List.add(s2);
+            needleList.add((p.name + " " + tid).toLowerCase(Locale.ROOT));
+        }
+
+        TextView empty = Ui.small(this, Tx.s(R.string.settings_games_list_empty));
+        empty.setGravity(Gravity.CENTER);
+        empty.setPadding(dp(12), dp(20), dp(12), dp(20));
+        empty.setVisibility(View.GONE);
+        listCard.addView(empty);
+
+        Runnable applyFilter = () -> {
+            String q = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+            int shown = 0;
+            for (int i = 0; i < rowViews.size(); i++) {
+                boolean s2 = isS2List.get(i);
+                boolean matchMode = filterMode[0] == 0 || (filterMode[0] == 1 && s2) || (filterMode[0] == 2 && !s2);
+                boolean ok = matchMode && (q.isEmpty() || needleList.get(i).contains(q));
+                rowViews.get(i).setVisibility(ok ? View.VISIBLE : View.GONE);
+                dividerViews.get(i).setVisibility(ok && shown > 0 ? View.VISIBLE : View.GONE);
+                if (ok) shown++;
+            }
+            empty.setVisibility(shown == 0 ? View.VISIBLE : View.GONE);
+            countChip.setText(Tx.n(R.plurals.settings_games_list_count, shown, shown));
+            for (int k = 0; k < chips.length; k++) {
+                boolean on = k == filterMode[0];
+                chips[k].setTextColor(Ui.col(this, on ? R.color.bn_on_polar : R.color.bn_text_2));
+                chips[k].setBackground(Ui.round(Ui.col(this, on ? R.color.bn_polar : R.color.bn_tint), dp(999), 0, 0));
+            }
+        };
+
+        for (int k = 0; k < filterLabels.length; k++) {
+            final int mode = k;
+            TextView c = Ui.text(this, filterLabels[k], 12, R.color.bn_text_2, 700);
+            c.setPaddingRelative(dp(12), dp(6), dp(12), dp(6));
+            c.setFocusable(true);
+            c.setClickable(true);
+            c.setForeground(ring(999, false));
+            c.setOnClickListener(v -> { filterMode[0] = mode; applyFilter.run(); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (k > 0) lp.setMarginStart(dp(6));
+            filters.addView(c, lp);
+            chips[k] = c;
+        }
+        filters.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        filters.addView(countChip, Ui.wrap());
+
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable e) { applyFilter.run(); }
+        });
+        applyFilter.run();
+
+        TextView hint = Ui.add(content, Ui.small(this, Tx.s(R.string.settings_games_list_tap_copy)), 8);
+        hint.setPaddingRelative(dp(4), 0, dp(4), 0);
         TextView tag = Ui.chip(this, Prefs.buildTag(this));   // which build this is (also the first line of every log)
         tag.setTextIsSelectable(true);
-        Ui.add(about, tag, 8, Ui.wrap());
-        StringBuilder ids = new StringBuilder();   // the games this build includes, so a player can tell whether it has theirs (Profile.missing points here)
-        for (Profile p : Profile.all()) ids.append("\n· ").append(p.name).append(" (").append(p.titleId).append(")");   // names and title IDs, not text   // names and title IDs, not text
-        TextView t = Ui.small(this, Tx.s(R.string.settings_about_games, ids) + (BuildConfig.NX_LSFG ? "" : Tx.s(R.string.settings_built_without_lsfg)));
-        t.setTextIsSelectable(true);
-        Ui.add(about, t, 10);
-        refreshSettings();
+        Ui.add(content, tag, 10, Ui.wrap());
     }
 
     /** "Defaults for all games": a closed group (its head is one focusable line, like Advanced on a game's page) whose card keeps its rows as views while closed,

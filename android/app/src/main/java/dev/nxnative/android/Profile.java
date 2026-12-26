@@ -585,7 +585,7 @@ final class Profile {
     /**
      * Why this APK cannot run a title, in one plain sentence (null when it has its profile). Nothing inside this app can fix it (the host has the profile compiled in),
      * so the sentence says what to get and no button offers Prepare or Retry. name: the game's name when known (a pack's, a job's), else null. The title IDs this app
-     * runs are in Settings › About
+     * runs are in Settings › Games list
      */
     static String missing(String titleId, String name) {
         if (of(titleId) != null) return null;

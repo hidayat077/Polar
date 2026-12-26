@@ -1140,7 +1140,7 @@
     <!-- second sweep: Add game results, storage, saves -->
     <string name="home_added_list">Added: %1$s.</string>
     <string name="home_needs_prepare_list">Needs Prepare: %1$s. No pack that fits was found: its card\'s Prepare makes one on this phone (one game at a time).</string>
-    <string name="home_not_in_version_list">Not in this app version: %1$s. Install a build that includes them (Settings › About lists the games this one has).</string>
+    <string name="home_not_in_version_list">Not in this app version: %1$s. Install a build that includes them (Settings › Games list lists the games this one has).</string>
     <string name="home_no_pack_found_list">No pack found: %1$s. Add it on its own to pick its pack folder.</string>
     <string name="home_not_added_list">Not added: %1$s</string>
     <string name="home_both_cards_kept">Another dump of the same game was on the list already, so both cards are kept: %1$s. The game page › Storage › Remove from list takes one away (nothing is deleted).</string>
@@ -1495,4 +1495,16 @@
     <string name="game_shader_cache_exported">Exported %1$d shader cache file(s).</string>
     <string name="game_shader_cache_imported">Imported %1$d shader cache file(s).</string>
     <string name="game_shader_cache_failed">Shader cache failed: %1$s</string>
+    <string name="settings_games_list">Games list</string>
+    <string name="settings_games_list_search">Search by name or title ID</string>
+    <string name="settings_games_list_empty">No matching games</string>
+    <string name="settings_games_list_all">All</string>
+    <string name="settings_games_list_switch2">Switch 2</string>
+    <string name="settings_games_list_switch1">Switch 1</string>
+    <string name="settings_games_list_tap_copy">Tap a game to copy its title ID</string>
+    <string name="settings_games_list_copied">Copied %1$s</string>
+    <plurals name="settings_games_list_count">
+        <item quantity="one">%1$d game</item>
+        <item quantity="other">%1$d games</item>
+    </plurals>
 </resources>

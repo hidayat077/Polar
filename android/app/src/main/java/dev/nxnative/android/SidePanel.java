@@ -47,7 +47,7 @@ final class SidePanel extends FrameLayout {
     static final String[] TAB_NAMES = {"Performance", "Display", "Controls", "General"};
     private static final int TAB_PERF = 0, TAB_DISPLAY = 1, TAB_CONTROLS = 2, TAB_GENERAL = 3;
     private int tab = TAB_PERF;
-    private static final int FOCUS = 0xFF3B82F6;   // the tab bar's selected tab and the focus frame: Polar blue, white text on it
+    private final int focusColor;   // the tab bar's selected tab and the focus frame: Polar blue (R.color.bn_polar)
 
     // A controller: its confirm and back keys (padButtons), the held direction and its repeat
     private int confirm = KeyEvent.KEYCODE_BUTTON_B, back = KeyEvent.KEYCODE_BUTTON_A;
@@ -70,6 +70,7 @@ final class SidePanel extends FrameLayout {
         super(a);
         act = a;
         this.rows = rows;
+        focusColor = Ui.col(a, R.color.bn_polar);
         float dp = getResources().getDisplayMetrics().density;
         View scrim = new View(a);
         scrim.setBackgroundColor(0x66000000);
@@ -85,7 +86,7 @@ final class SidePanel extends FrameLayout {
         sh.setOrientation(LinearLayout.VERTICAL);
         final float rad = 24 * dp;   // the launcher's card corner: the sheet is a rounded card whose right side is off screen
         android.graphics.drawable.GradientDrawable shBg = new android.graphics.drawable.GradientDrawable();
-        shBg.setColor(0xF01C1C1F);
+        shBg.setColor((Ui.col(a, R.color.bn_card) & 0x00FFFFFF) | 0xF0000000);
         shBg.setCornerRadii(new float[]{rad, rad, 0, 0, 0, 0, rad, rad});
         sh.setBackground(shBg);
         sh.setOutlineProvider(new android.view.ViewOutlineProvider() {
@@ -98,7 +99,7 @@ final class SidePanel extends FrameLayout {
         int tp = Math.round(6 * dp);
         tabs.setPadding(tp, tp, tp, tp);
         android.graphics.drawable.GradientDrawable tabsBg = new android.graphics.drawable.GradientDrawable();
-        tabsBg.setColor(0xFF2A2A2E);
+        tabsBg.setColor(Ui.col(a, R.color.bn_tint));
         tabs.setBackground(tabsBg);
         sh.addView(tabs, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         sh.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -240,14 +241,14 @@ final class SidePanel extends FrameLayout {
         if (f != null) f.requestFocus();
     }
 
-    /** The focus frame: a yellow outline on the focused row of the panel (not in touch mode, where nothing has the focus) */
+    /** The focus frame: a polar blue outline on the focused row of the panel (not in touch mode, where nothing has the focus) */
     private void focusMoved(View old, View now) {
         if (lit != null) { lit.setForeground(null); lit = null; }
         if (now == null || !inside(now) || isInTouchMode()) return;
         float dp = getResources().getDisplayMetrics().density;
         android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
-        d.setColor(0x263B82F6);
-        d.setStroke(Math.round(2.5f * dp), FOCUS);
+        d.setColor((focusColor & 0x00FFFFFF) | 0x26000000);
+        d.setStroke(Math.round(2.5f * dp), focusColor);
         d.setCornerRadius(14 * dp);
         now.setForeground(d);
         lit = now;
@@ -287,9 +288,9 @@ final class SidePanel extends FrameLayout {
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);   // one size for every tab, set once the bar is laid out (tabTextSize)
             t.setPadding(pad, 0, pad, 0);
             t.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            t.setTextColor(on ? 0xFFFFFFFF : 0xFFE8EAED);
+            t.setTextColor(Ui.col(act, on ? R.color.bn_on_polar : R.color.bn_text));
             android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();   // the selected tab is a polar pill
-            pill.setColor(on ? FOCUS : 0);
+            pill.setColor(on ? focusColor : 0);
             pill.setCornerRadius(999 * dp);
             t.setBackground(pill);
             t.setSelected(on);
@@ -304,7 +305,7 @@ final class SidePanel extends FrameLayout {
         x.setText("✕");
         x.setGravity(Gravity.CENTER);
         x.setTextSize(18);
-        x.setTextColor(0xFFE8EAED);
+        x.setTextColor(Ui.col(act, R.color.bn_text));
         x.setFocusable(true);
         x.setOnClickListener(v -> close());
         x.setContentDescription(Tx.s(R.string.game_close_the_panel_back_to));
@@ -694,7 +695,7 @@ final class SidePanel extends FrameLayout {
                 for (int k = 0; k < ps.size(); k++) labels[k] = ResPresets.itemText(ps.get(k), k == 0, ps.get(k).id.equals(recPreset));
                 if (!simple) labels[ps.size()] = Tx.s(R.string.game_advanced_for_testers_nwindow_and);
                 ResPresets.Preset cur0 = ResPresets.of(ps, Prefs.resolutionChoice(act, game()));
-                new AlertDialog.Builder(act).setTitle(Tx.s(R.string.common_resolution)).setSingleChoiceItems(labels, cur0 != null ? ps.indexOf(cur0) : simple ? -1 : ps.size(), (d, w) -> {
+                padDialog(new AlertDialog.Builder(act).setTitle(Tx.s(R.string.common_resolution)).setSingleChoiceItems(labels, cur0 != null ? ps.indexOf(cur0) : simple ? -1 : ps.size(), (d, w) -> {
                     Prefs.resPreset(act, game(), w < ps.size() ? ps.get(w).id : ResPresets.ADVANCED);   // the game's own setting: the next start takes it too
                     if (now) {
                         int[] m = p.resolutionLive(Prefs.startWindow(act, game()));
@@ -702,7 +703,7 @@ final class SidePanel extends FrameLayout {
                     }
                     d.dismiss();
                     restyle(ID_RES_PRESET);
-                }).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+                }).setNegativeButton(Tx.s(R.string.common_cancel), null).show());
             });
             note(ResPresets.NOTE + " " + Tx.s(R.string.game_kept_for_game_resolution));
             if (!ResPresets.ADVANCED.equals(rc) || simple) return;
@@ -732,7 +733,7 @@ final class SidePanel extends FrameLayout {
             labels[0] = Tx.s(R.string.game_default_value, Prefs.windowName(Prefs.defaultWindow(act, game()), false));
             { Profile lp = Profile.of(game()); for (int li = 0; li < Prefs.WINDOWS.length; li++) labels[li + 1] = lp != null ? lp.windowLabel(Prefs.WINDOWS[li], Prefs.WINDOW_NAMES[li]) : Prefs.WINDOW_NAMES[li]; }   // a choice the game draws at another size says so (Profile.windowLabel)
             int checked = Prefs.ownWindow(act, game()) ? 1 + Math.max(0, java.util.Arrays.asList(Prefs.WINDOWS).indexOf(cur)) : 0;
-            new AlertDialog.Builder(act).setTitle(winTitle).setSingleChoiceItems(labels, checked, (d, w) -> {
+            padDialog(new AlertDialog.Builder(act).setTitle(winTitle).setSingleChoiceItems(labels, checked, (d, w) -> {
                 Prefs.gameWindow(act, game(), w == 0 ? null : Prefs.WINDOWS[w - 1]);   // the game's own setting: the next start takes it too
                 if (!ps.isEmpty()) Prefs.resPreset(act, game(), ResPresets.ADVANCED);   // a window chosen under Advanced keeps Advanced
                 if (now) {
@@ -741,7 +742,7 @@ final class SidePanel extends FrameLayout {
                 }
                 d.dismiss();
                 restyle(ID_RES);
-            }).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+            }).setNegativeButton(Tx.s(R.string.common_cancel), null).show());
         });
         note(now ? Tx.s(R.string.game_applies_now_resizes_picture)
                 + (p.resolution.contains("/console") ? Tx.s(R.string.game_the_larger_sizes_run_the) : "")
