@@ -48,6 +48,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | unused 272-byte slot pool: 4,194,304 → 65,536 slots | address space | gap | judgement | 1 | [Mario + Rabbids® Sparks of Hope](../../dm/games/0100317013770000/README.md) | Sparks of Hope's own init (Kingdom Battle has none) |
 | `build` → `game` | Game Freak's frame time of present interval 2 at a fixed address (Pokémon Sword and Shield) | frame rate | blocked: one version of each game on hand | checked: Sword main a3b75bcd3311385a and Shield main a16802625e7826bf (1.3.2): the same offset in both | 2 | [Pokémon Shield](../../dm/games/01008DB008C2C000/README.md); [Pokémon Sword](../../dm/games/0100ABF008968000/README.md) | the game's own table of frame times by present interval (16666667, 33333334, 50000000 ... ns as 64-bit words), which a search for those values could find in any build |
 | `build` → `host` | resource heap size +16 KB (ExpHeap create size, main+0x130514) | memory | blocked: the native NVN2 sizes of a recorded indexed draw are not established (nxnative #1580) | judgement | 1 | [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) | the shortfall comes from the host's NVN2 command-memory accounting (nxnative #1580); a correct host representation would make the cut unnecessary for every build |
+| `build` → `engine` | 3D render scale override at ScalableBufferManager::ResizeBuffers (DM_RENDER_SCALE) | rendering | blocked: one build on hand; the icall wrapper name is engine code and could be located by string xref | checked: disassembled in 1.0.2 main fde81dd4a0bef165765435c535342489: ScalableBufferManager::ResizeBuffers wrapper at main+0x3345360 and its 10 callers including the [0.80, 1.00] dynamic-res scaler at main+0x1b8a494..0x1b8a4ec. On-device check pending | 1 | [Silver Pines](../../dm/games/0100D5B026844000/README.md) | Unity 6000.3 ScalableBufferManager::ResizeBuffers icall wrapper; the game clamps its dynamic resolution to [0.80, 1.00] |
 | `build` → `engine` | Criterion's 60 fps mode, frame ticks and game step at fixed addresses | frame rate | blocked: one game on that engine here | judgement | 1 | [Need For Speed™ Hot Pursuit Remastered](../../dm/games/010029B0118E8000/README.md) | the studio's engine, which its other games ship |
 | `build` → `engine` | Frostbite's frame regulator at a fixed pointer | frame rate | blocked: one Frostbite game here | judgement | 1 | [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md) | engine code other Frostbite games ship (the simulation's own rate is already set by name) |
 | `build` → `engine` | Next Level Games' frame limiter target at a fixed address | frame rate | blocked: one game on that engine here | judgement | 1 | [Luigi's Mansion 3](../../dm/games/0100DCA0064A6000/README.md) | the studio's engine, which its other games ship |
@@ -155,6 +156,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Pokémon Sword](#pokémon-sword) | 0 | 0 | 0 | 0 | 1 | `build` → `game` |
 | [Pokémon: Let's Go, Eevee!](#pokémon-lets-go-eevee) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Pokémon: Let's Go, Pikachu!](#pokémon-lets-go-pikachu) | 0 | 0 | 0 | 1 | 0 | `game` |
+| [Silver Pines](#silver-pines) | 0 | 0 | 1 | 0 | 0 | `build` → `engine` |
 | [South Park: The Stick of Truth](#south-park-the-stick-of-truth) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Super Mario 3D All-Stars: Super Mario Sunshine](#super-mario-3d-all-stars-super-mario-sunshine) | 2 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](#super-mario-bros-wonder---nintendo-switch-2-edition) | 1 | 0 | 0 | 0 | 0 | `build` → `host` |
@@ -908,6 +910,16 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`game`**, frame rate, at goal, checked: Pikachu and Eevee 1.0.0 and 1.0.2 match both functions and the period table offline: one-tick render and simulation periods. The profiles choose a faster default and the game's application override sets the simulation period. Both functions and the relocated period table must match
 
 - **function-matched** (`main` of builds without CUTS): one-tick render and simulation periods: 2 functions, 2 cuts
+
+### Silver Pines
+
+[Silver Pines](../../dm/games/0100D5B026844000/README.md), `0100D5B026844000`, [patches.py](../../dm/games/0100D5B026844000/patches.py).
+
+- **`build` → `engine`**, rendering, blocked: one build on hand; the icall wrapper name is engine code and could be located by string xref, checked: disassembled in 1.0.2 main fde81dd4a0bef165765435c535342489: ScalableBufferManager::ResizeBuffers wrapper at main+0x3345360 and its 10 callers including the [0.80, 1.00] dynamic-res scaler at main+0x1b8a494..0x1b8a4ec. On-device check pending: 3D render scale override at ScalableBufferManager::ResizeBuffers (DM_RENDER_SCALE). Unity 6000.3 ScalableBufferManager::ResizeBuffers icall wrapper; the game clamps its dynamic resolution to [0.80, 1.00]
+
+- **1.0.2 `main`** `fde81dd4…` ([patches.py:31](../../dm/games/0100D5B026844000/patches.py#L31))
+  - frame step `+0x3345360`: ScalableBufferManager::ResizeBuffers: 3D scale = host DM_RENDER_SCALE (1.0 = game dynamic resolution)
+  - render scale stub (the launcher offers DM_RENDER_SCALE)
 
 ### South Park: The Stick of Truth
 
