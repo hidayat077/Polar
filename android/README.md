@@ -26,17 +26,17 @@ Capstone comes from pip: conda-forge's Capstone 5 finds its library only through
 
 ### The launcher and the window
 
-`scripts/polar.command` (macOS), `scripts/polar.sh` (Linux, e.g. Fedora KDE) and `scripts/polar.bat` (Windows, through `polar.ps1`) make the environment ready without any of the above: they use `POLAR_ENV`, the environment remembered in `.polar-env` (not committed), an active conda environment or virtualenv (`CONDA_PREFIX` / `VIRTUAL_ENV`), or a micromamba / conda environment named `polar*`, the first whose tools pass `scripts/polar_env.py` (Python 3.14, Capstone 5, lz4, zbic, zstd, Tk, `spirv-val`, the translator under .NET 10). With none, they make one from `android/environment.yml` in `<folder>/polar/` (asked once; micromamba is downloaded there when none is on PATH, and its package caches stay there); one of theirs that lacks a tool is remade. An environment made before zbic was in `android/environment.yml` (before 0.2.2) only needs it added: `<environment>/bin/python -m pip install zbic==1.0.1.post1` (Windows: `<environment>\python.exe -m pip install zbic==1.0.1.post1`). `android/environment.yml` carries the .NET runtime (conda-forge `dotnet-runtime`), so no system .NET is needed: the launchers and `polar_env.apply()` set `DOTNET_ROOT` to the environment's.
+`scripts/polar.sh` (Linux, e.g. Fedora KDE) and `scripts/polar.bat` (Windows, through `polar.ps1`) make the environment ready without any of the above: they use `POLAR_ENV`, the environment remembered in `.polar-env` (not committed), an active conda environment or virtualenv (`CONDA_PREFIX` / `VIRTUAL_ENV`), or a micromamba / conda environment named `polar*`, the first whose tools pass `scripts/polar_env.py` (Python 3.14, Capstone 5, lz4, zbic, zstd, Tk, `spirv-val`, the translator under .NET 10). With none, they make one from `android/environment.yml` in `<folder>/polar/` (asked once; micromamba is downloaded there when none is on PATH, and its package caches stay there); one of theirs that lacks a tool is remade. An environment made before zbic was in `android/environment.yml` (before 0.2.2) only needs it added: `<environment>/bin/python -m pip install zbic==1.0.1.post1` (Windows: `<environment>\python.exe -m pip install zbic==1.0.1.post1`). `android/environment.yml` carries the .NET runtime (conda-forge `dotnet-runtime`), so no system .NET is needed: the launchers and `polar_env.apply()` set `DOTNET_ROOT` to the environment's.
 
 | Command | What |
 |---|---|
-| `scripts/polar.command` | the window, `scripts/pack_gui.py`: pick a `.nup` file or a dump folder, its versions and DLC, the tool check, **Prepare** with a progress bar (the rewrite, `shader_split.py`'s `progress:` lines, `vk_android_build.py`'s `progress` lines) and the log; **Stop** ends the packer and its subprocesses, and the next run resumes |
-| `scripts/polar.command pack <game> [...]` | `pack_android.py` with the environment's Python and tools |
-| `scripts/polar.command check` | the tool check |
-| `scripts/polar.command setup [<folder>]` | make (or remake) the environment in `<folder>/polar/` |
-| `scripts/polar.command python [...]` | the environment's Python, set up as for the packer |
+| `scripts/polar.sh` | the window, `scripts/pack_gui.py`: pick a `.nup` file or a dump folder, its versions and DLC, the tool check, **Prepare** with a progress bar (the rewrite, `shader_split.py`'s `progress:` lines, `vk_android_build.py`'s `progress` lines) and the log; **Stop** ends the packer and its subprocesses, and the next run resumes |
+| `scripts/polar.sh pack <game> [...]` | `pack_android.py` with the environment's Python and tools |
+| `scripts/polar.sh check` | the tool check |
+| `scripts/polar.sh setup [<folder>]` | make (or remake) the environment in `<folder>/polar/` |
+| `scripts/polar.sh python [...]` | the environment's Python, set up as for the packer |
 
-On Linux the same commands are `scripts/polar.sh` (mark it executable); it picks a Linux micromamba build when it has to make the environment. For a KDE application-menu entry, make `~/.local/share/applications/polar.desktop` with `Exec=<repo>/scripts/polar.sh gui`, `Icon=<repo>/android/images/logo.svg`, `Type=Application`, `Terminal=false` and a `Name`/`Comment` (a local file, not committed: its paths are machine-specific).
+On Linux (`scripts/polar.sh`, marked executable), it picks a Linux micromamba build when it has to make the environment. For a KDE application-menu entry, make `~/.local/share/applications/polar.desktop` with `Exec=<repo>/scripts/polar.sh gui`, `Icon=<repo>/android/images/logo.svg`, `Type=Application`, `Terminal=false` and a `Name`/`Comment` (a local file, not committed: its paths are machine-specific).
 
 The window runs `pack_android.py` as a subprocess with the options it shows (the first log line is the command), so both make the same pack. The Windows launcher and the window's Windows parts have not run on Windows yet.
 
