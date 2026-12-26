@@ -11,9 +11,11 @@ ipa	SilverPines.ipa
 app_category	public.app-category.adventure-games
 
 # ---- Versions ----
+# v0 / 1.0.0: the first dump (README.md Mac testing). v131072 / 1.0.2: the second .nup, whose container version v131072 (2.0.0 encoded) is not its display version: its base package's meta TLV 0x0004 reads 1.0.2. The shader tables are the second dump's (re-split from its .nup read in place, README.md Android registration); sdk and subsdk0 builds are unchanged between the two dumps, main is not.
 build	v0	1.0.0	main=91046036f8850de3ec306056fcc6ba12	subsdk0=92a5f1a1e8d50e4d05b2212f564bf226	sdk=ab3835b2a37b1916e296f27e82dd4e36
-package	v0
-shader_versions	v0
+build	v131072	1.0.2	main=fde81dd4a0bef165765435c535342489	subsdk0=92a5f1a1e8d50e4d05b2212f564bf226	sdk=ab3835b2a37b1916e296f27e82dd4e36
+package	v131072
+shader_versions	v131072
 
 # ---- Files ----
 # every module main imports from

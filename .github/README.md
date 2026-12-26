@@ -69,6 +69,7 @@ Currently supported games:
 | [Pokémon Scarlet](../dm/games/0100A3D008C5C000/README.md) | 4.0.0 | `0100A3D008C5C000` |
 | [Pokémon Violet](../dm/games/01008F6008C5E000/README.md) | 1.0.0 | `01008F6008C5E000` |
 | [Sid Meier's Civilization VII](../dm/games/0100C3601518C000/README.md) | 1.5.1 | `0100C3601518C000` |
+| [Silver Pines](../dm/games/0100D5B026844000/README.md) | 1.0.2 | `0100D5B026844000` |
 | [South Park: The Fractured but Whole](../dm/games/01008F2005154000/README.md) | 1.0.5 | `01008F2005154000` |
 | [Subnautica: Below Zero](../dm/games/010014C011146000/README.md) | 1.23.55063 | `010014C011146000` |
 | [Super Mario Bros. Wonder](../dm/games/010015100B514000/README.md) | 1.2.1 | `010015100B514000` |
