@@ -14,7 +14,10 @@ $(B)/t_fs $(B)/t_fs_case $(B)/t_fs_commit_list $(B)/t_fs_commit_list_tsan: ../ro
 GAME_H = ../gen/$(GAME)/game_profile.h
 # hle_movie.c and android/av_android.h ask the Vulkan replay whether the swapchain swaps red and blue (vka_swap_rb, a weak reference the Android host defines); Mach-O links a weak
 # reference to an undefined symbol only when it is named as allowed to stay undefined
+WEAK_HOST =
+ifeq ($(shell uname -s),Darwin)
 WEAK_HOST = -Wl,-U,_vka_swap_rb
+endif
 
 run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_fs $(B)/t_fs_commit_list $(B)/t_thread_leak $(B)/t_fs_case $(B)/t_audio $(B)/t_output_stream $(B)/t_opus_hw $(B)/t_audio_spsc $(B)/t_swkbd $(B)/t_altstack $(B)/t_condvar $(B)/t_condvar_old $(B)/t_pollwait $(B)/t_pctl $(B)/t_sf $(B)/t_time $(B)/t_shared_font $(B)/t_vorbis $(B)/t_vorbis_divides $(B)/t_hid $(B)/t_haptics $(B)/t_haptics_apple $(B)/t_cheats $(B)/t_pad_hid
 	$(B)/t_language
@@ -703,7 +706,7 @@ $(B)/t_android_soft: t_android_soft.c $(VKA)/vka_soft.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_soft.c
 # NVN2 task and mesh draws through compute (vka_memu_spv.c): the fixtures in memu/ converted and validated by spirv-val when it is on the PATH; DM_VK_MEMU_LIB=<dmsh_vk.lib> adds every task and mesh module of a real library
 $(B)/t_android_layerreq: t_android_layerreq.c $(VKA)/vka_layerreq.h $(VKA)/vka_shlib.c $(VKA)/vka_shlib.h ../../gfx/nvn/dmsh_abi_vk.h ../../gfx/nvn/dmsh_chain_vk.h $(B)/zstddeclib.o | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_layerreq.c $(VKA)/vka_shlib.c $(B)/zstddeclib.o -lpthread
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined $(if $(filter Linux,$(shell uname -s)),-D_GNU_SOURCE,) -I.. -o $@ t_android_layerreq.c $(VKA)/vka_shlib.c $(B)/zstddeclib.o -lpthread
 $(B)/t_android_memu: t_android_memu.c $(VKA)/vka_memu_spv.c $(VKA)/vka_memu_spv.h $(VKA)/vka_memu_abi.h $(VKA)/vka_memu_order.h $(VKA)/vka_spvpatch.c $(VKA)/vka_shlib.c $(VKA)/vka_bind.c memu/memu_fixtures.h $(B)/zstddeclib.o | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_memu.c $(VKA)/vka_memu_spv.c $(VKA)/vka_spvpatch.c $(VKA)/vka_shlib.c $(VKA)/vka_bind.c $(B)/zstddeclib.o
 # The replay's SPIR-V rewrite of integer-fed vertex inputs (vka_spvpatch.c): the selftest's vertex shader, validated by spirv-val when it is on the PATH; DM_VK_SPV_DIR=<.spv folder> adds those modules
