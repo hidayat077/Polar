@@ -829,6 +829,12 @@ HLE_FORCE("_ZN2nn5audio16OpenOutputStreamEPNS0_16OutputStreamTypeEPvmRKNS0_15Aud
     (void)buf; (void)size; (void)dev; (void)flags;
     return os_open(g, NULL, fmt, frames, __builtin_return_address(0));
 }
+HLE_FORCE("_ZN2nn5audio16OpenOutputStreamEPNS0_16OutputStreamTypeEPvmRKNS0_15AudioDeviceNameERKNS0_12StreamFormatEi",
+          "connect to auddmg:u (no event, no flags: the game polls); an AudioOut of the host's", Result, h_os_OpenNoEvNoFlags,
+          void *g, void *buf, size_t size, const char *dev, const int32_t *fmt, int frames) {
+    (void)buf; (void)size; (void)dev;
+    return os_open(g, NULL, fmt, frames, __builtin_return_address(0));
+}
 // A started stream with free room fires its event immediately rather than waiting for a played block to release
 // (games that open an event-driven OutputStream, start it empty, and block on WaitSystemEvent before their first write).
 static void os_signal_if_room(ostream *o) {
