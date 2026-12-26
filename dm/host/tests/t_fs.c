@@ -202,6 +202,32 @@ static void nup_tests(const char *root) {
         nup_write(bp, b, n - 16); CHECK(!img_open(bp), "a cut-off .nup is refused (file size)");
         memcpy(c, b, n); c[0x4C] = 1; nup_write(bp, c, n); CHECK(!img_open(bp), "unknown superblock flags are refused");
     }
+    // LZ4B (codec 2): compressed block (with overlapping match), raw-stored block, partial tail, and zeroed/truncated refusals
+    {   uint8_t got_lz[600], want_lz[520]; memset(want_lz, 'A', 256);
+        for (int i = 0; i < 256; i++) want_lz[256 + i] = (uint8_t)(i * 73 + 19);
+        memcpy(want_lz + 512, "tail1234", 8);
+        // Block 0 (256 'A's): literal 1 'A' (0x1f), offset 1, matchlen (15 + 4) + 236 = 255 (1 + 255 = 256 bytes)
+        const uint8_t blk0[] = {0x1f, 'A', 0x01, 0x00, 236};
+        const uint8_t *blk1 = want_lz + 256; size_t blk1_n = 256;   // stored raw
+        const uint8_t blk2[] = {0x80, 't', 'a', 'i', 'l', '1', '2', '3', '4'};
+        uint8_t ext[512]; uint64_t idx[4] = {16 + 32, 16 + 32 + sizeof blk0, 16 + 32 + sizeof blk0 + blk1_n, 16 + 32 + sizeof blk0 + blk1_n + sizeof blk2};
+        memcpy(ext, "LZ4B", 4); uint32_t sh = 8, cnt = 3, res = 0;
+        memcpy(ext + 4, &sh, 4); memcpy(ext + 8, &cnt, 4); memcpy(ext + 12, &res, 4);
+        memcpy(ext + 16, idx, sizeof idx);
+        memcpy(ext + idx[0], blk0, sizeof blk0); memcpy(ext + idx[1], blk1, blk1_n); memcpy(ext + idx[2], blk2, sizeof blk2);
+        char lp[1100]; snprintf(lp, sizeof lp, "%s/lz4b.bin", root); nup_write(lp, ext, (size_t)idx[3]);
+        int lfd = open(lp, O_RDONLY); CHECK(lfd >= 0, "open lz4b fixture");
+        nup_z nz = {0, idx[3], sizeof want_lz, NULL, 2, 0, 0, 0, 0}; int err = 0; char why[256] = "";
+        CHECK(nup_lz4_read(lfd, &nz, got_lz, -1, &err, why, sizeof why) && !memcmp(got_lz, want_lz, sizeof want_lz),
+              "LZ4B decodes compressed, raw-stored, and partial tail blocks (%s)", why);
+        CHECK(!nup_lz4_block((const uint8_t[]){0x10, 'a', 0x05, 0x00}, 4, got_lz, 5), "LZ4B refuses out-of-range match offset");
+        CHECK(!nup_lz4_block((const uint8_t[]){0xf0, 0xff}, 2, got_lz, 64), "LZ4B refuses truncated literal length");
+        close(lfd);
+        memset(ext, 0, 16); nup_write(lp, ext, (size_t)idx[3]);
+        lfd = open(lp, O_RDONLY); why[0] = 0;
+        CHECK(!nup_lz4_read(lfd, &nz, got_lz, -1, &err, why, sizeof why) && strstr(why, "all zeros"), "LZ4B zeroed header fails with all-zeros message");
+        close(lfd); unlink(lp);
+    }
     g_nmnt = 0; unsetenv("DM_ROMFS");
 }
 // A stand-in for the SDK's own mount table: one RAM disk, and what the host asks of it (Unmount of an SDK-owned mount, GitHub issue #1012)

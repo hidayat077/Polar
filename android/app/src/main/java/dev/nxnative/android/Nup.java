@@ -436,7 +436,7 @@ final class Nup {
         byte[] b = toc(r, offFile + 0x50 * fi, 0x50);
         long size = u64(b, 8), eo = u64(b, 0x10), es = u64(b, 0x18);
         int codec = b[0x40] & 0xff;
-        if (codec > 1) throw new IOException(file.getName() + ": a file of codec " + codec + ", which this app does not read");
+        if (codec > 2) throw new IOException(file.getName() + ": a file of codec " + codec + ", which this app does not read");
         if (es > 0 && (eo < blobOffset || eo + es > fileSize || eo + es < eo)) throw new IOException(file.getName() + ": a file's extent is outside the blob region");
         return new Node(false, fi, name(r, u32(b, 0), u32(b, 4)), size, eo, es, codec, Arrays.copyOfRange(b, 0x20, 0x40), 0, 0);
     }
@@ -505,6 +505,10 @@ final class Nup {
                 out = new byte[n];
                 r.read(f.extentOffset, out, 0, n);
                 if (max >= 0) return out;
+            } else if (f.codec == 2) {
+                out = Lz4b.read(r, f, max);
+                if (max >= 0) return out;
+                if (out.length != f.size) throw new IOException(f.name + ": decompressed to " + out.length + " bytes, the TOC says " + f.size);
             } else {
                 if (max >= 0) {   // a head (an NSO's build ID, 0x60 bytes of a module of tens of MiB): only the extent's first pieces, not the whole compressed file (Forgejo #214, second path)
                     for (long take = Math.min(f.extentSize, HEAD_EXTENT); ; take = Math.min(f.extentSize, take * 4)) {
@@ -555,6 +559,9 @@ final class Nup {
                     r.read(f.extentOffset + at, buf, 0, k);
                     sink.accept(buf, 0, k);
                 }
+            } else if (f.codec == 2) {
+                Lz4b.decodeTo(r, f, -1, null, sink);
+                if (n[0] != f.size) throw new IOException(f.name + ": decompressed to " + n[0] + " bytes, the TOC says " + f.size);
             } else {
                 if (f.extentSize > Integer.MAX_VALUE - 16) throw new IOException(f.name + " is too large to read into memory");
                 byte[] z = new byte[(int) f.extentSize];
@@ -572,6 +579,115 @@ final class Nup {
             throw new IOException(file.getName() + ": " + f.name + ": " + e.getMessage(), e);
         }
         if (synth == null && !Arrays.equals(own.digest(), f.sha256)) throw new IOException(file.getName() + ": " + f.name + " does not match its SHA-256: the file is damaged");
+    }
+
+    // ---- LZ4B (codec 2, the framing some packers write for SPEC's reserved LZ4 codec; matches dm/tools/nup.py _Lz4 and dm/host/nup_image.h) ----
+
+    /** A codec-2 extent: {"LZ4B", u32 shift, u32 count, u32 0}, count+1 u64 cumulative offsets, then independent LZ4 blocks (or raw bytes when a block did not shrink). */
+    static final class Lz4b {
+        private Lz4b() {}
+
+        static byte[] read(Source r, Node f, long max) throws IOException {
+            int want = (int) (max < 0 ? f.size : Math.min(f.size, max));
+            byte[] out = new byte[want];
+            decodeTo(r, f, want, out, null);
+            return out;
+        }
+
+        static void decodeTo(Source r, Node f, int want, byte[] out, Zstd.Sink sink) throws IOException {
+            if (f.extentSize < 16) throw new IOException("LZ4B extent shorter than its header (" + f.extentSize + " bytes)");
+            byte[] hdr = new byte[16];
+            r.read(f.extentOffset, hdr, 0, 16);
+            if (hdr[0] != 'L' || hdr[1] != 'Z' || hdr[2] != '4' || hdr[3] != 'B')
+                throw new IOException("not an LZ4B extent");
+            int shift = (int) u32(hdr, 4);
+            long count = u32(hdr, 8);
+            if (shift < 8 || shift > 24) throw new IOException("LZ4B header block shift " + shift + " out of range");
+            long bs = 1L << shift;
+            long need = f.size == 0 ? 0 : (((f.size - 1) >>> shift) + 1);
+            if (count != need) throw new IOException("LZ4B header block count " + count + " for " + f.size + " bytes (expected " + need + ")");
+            if (count + 1 > (f.extentSize - 16) / 8) throw new IOException("LZ4B extent shorter than its block index");
+            int idxBytes = (int) ((count + 1) * 8);
+            long idxEnd = 16L + idxBytes;
+            byte[] rawIdx = new byte[idxBytes];
+            r.read(f.extentOffset + 16, rawIdx, 0, idxBytes);
+            long prev = u64(rawIdx, 0), maxClen = 0;
+            boolean ok = prev == idxEnd;
+            for (int i = 0; ok && i < count; i++) {
+                long next = u64(rawIdx, (i + 1) * 8);
+                if (next < prev || next > f.extentSize) ok = false;
+                else if (next - prev > maxClen) maxClen = next - prev;
+                prev = next;
+            }
+            if (!ok || prev != f.extentSize) throw new IOException("LZ4B block index does not span the extent");
+            if (maxClen > Integer.MAX_VALUE - 16) throw new IOException("LZ4B block too large (" + maxClen + " bytes)");
+            byte[] comp = new byte[(int) Math.max(1, maxClen)];
+            byte[] blk = new byte[(int) bs];
+            long done = 0;
+            for (int i = 0; i < count; i++) {
+                if (want >= 0 && done >= want) break;
+                long offI = u64(rawIdx, i * 8), offNext = u64(rawIdx, (i + 1) * 8);
+                int clen = (int) (offNext - offI);
+                int rawLen = (int) Math.min(bs, f.size - done);
+                if (clen > 0) r.read(f.extentOffset + offI, comp, 0, clen);
+                if (!decompressBlock(comp, clen, blk, rawLen)) {
+                    if (clen == rawLen) System.arraycopy(comp, 0, blk, 0, rawLen);
+                    else throw new IOException("LZ4B block " + i + " (" + clen + " bytes) does not decompress as LZ4 to " + rawLen + " bytes");
+                }
+                if (sink != null) sink.accept(blk, 0, rawLen);
+                if (out != null) {
+                    int take = want < 0 ? rawLen : Math.min(rawLen, want - (int) done);
+                    System.arraycopy(blk, 0, out, (int) done, take);
+                }
+                done += rawLen;
+            }
+        }
+
+        /** Strict LZ4 block decoder (no frame header or size prefix). Returns true iff src is fully consumed and dst is exactly filled. */
+        static boolean decompressBlock(byte[] src, int slen, byte[] dst, int dlen) {
+            int ip = 0, op = 0;
+            while (ip < slen) {
+                int tok = src[ip++] & 0xff;
+                int lit = tok >>> 4;
+                if (lit > dlen - op) return false;
+                if (lit == 15) {
+                    int s;
+                    do {
+                        if (ip >= slen) return false;
+                        s = src[ip++] & 0xff;
+                        if (s > dlen - op - lit) return false;
+                        lit += s;
+                    } while (s == 255);
+                }
+                if (lit > slen - ip) return false;
+                if (lit > 0) {
+                    System.arraycopy(src, ip, dst, op, lit);
+                    ip += lit;
+                    op += lit;
+                }
+                if (ip == slen) return op == dlen;
+                if (slen - ip < 2) return false;
+                int dist = (src[ip] & 0xff) | ((src[ip + 1] & 0xff) << 8);
+                ip += 2;
+                if (dist == 0 || dist > op) return false;
+                int mlen = (tok & 15) + 4;
+                if (mlen > dlen - op) return false;
+                if ((tok & 15) == 15) {
+                    int s;
+                    do {
+                        if (ip >= slen) return false;
+                        s = src[ip++] & 0xff;
+                        if (s > dlen - op - mlen) return false;
+                        mlen += s;
+                    } while (s == 255);
+                }
+                int mp = op - dist;
+                if (dist >= mlen) System.arraycopy(dst, mp, dst, op, mlen);
+                else for (int k = 0; k < mlen; k++) dst[op + k] = dst[mp + k];
+                op += mlen;
+            }
+            return op == dlen;
+        }
     }
 
     // ---- Little-endian fields ----

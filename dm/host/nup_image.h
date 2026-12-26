@@ -6,7 +6,7 @@
 // package whose title ID's low 12 bits are the index (pack_android.py's index, tid - application - 0x1000).
 //
 // Files: a raw file (codec 0) is an image entry like a DMROMFS1 file (a = its extent's offset in the .nup, b = its size) and is read with pread.
-// A zstd file (codec 1, one frame for the whole file) has IMG_ENT_ZSTD set, a = its index in the image's nup_z table; it is decompressed whole
+// A zstd file (codec 1, one frame for the whole file) or LZ4B file (codec 2, independent LZ4 blocks of 2**shift bytes, or raw when a block did not shrink) has IMG_ENT_ZSTD set, a = its index in the image's nup_z table; it is decompressed whole
 // into memory when the game opens it and kept while it is open, then in a small least-recently-used cache (DM_NUP_CACHE_MB, default 128: memory is tight on the phone, MKW runs with under 700 MB free, and a file decompresses again in milliseconds).
 // The largest compressed file in Donkey Kong Bananza is 53 MiB and only 8 are over 16 MiB, so whole-file buffers stay small; a cache on disk
 // would have given back what compression saved (5.6 GiB of compressed files that shrink by 13 %).
@@ -53,6 +53,7 @@ static inline uint64_t dm_now_ns_nup(void) { struct timespec t; clock_gettime(CL
 typedef struct {
     uint64_t off, stored, size;
     uint8_t *buf;          // the decompressed file, or NULL
+    uint8_t codec;         // 1 = zstd, 2 = LZ4B
     uint8_t mapped;        // buf is a read-only map of a temporary file (a large file): kept for the image's life, not in the cache's budget
     uint32_t refs;         // opens holding buf
     uint8_t loading;       // a thread is decompressing it (the others wait on nup_aux.cv)
@@ -195,10 +196,10 @@ static romfs_img *nup_image_open(const char *spec, char *why, size_t wn) {
               if (id < nd) { if (seen[id]) NUP_BAD("a directory is reached twice"); seen[id] = 1; queue[qt++] = id; }
               else {
                   uint64_t size = nup_u64(r + 8), xo = nup_u64(r + 0x10), xs = nup_u64(r + 0x18); uint8_t codec = r[0x40];
-                  if (codec > 1) NUP_BAD("unknown codec %u", codec);
+                  if (codec > 2) NUP_BAD("unknown codec %u", codec);
                   if (size && (xo < blob || (xo % 16 && !nsp) || xs > fsize - xo || xo > fsize)) NUP_BAD("a file's extent is out of bounds");
                   if (!codec && xs != size) NUP_BAD("a raw file's extent is not its size");
-                  if (codec == 1) { if (!xs) NUP_BAD("an empty zstd extent"); nz++; }
+                  if (codec == 1 || codec == 2) { if (!xs) NUP_BAD(codec == 1 ? "an empty zstd extent" : "an empty LZ4B extent"); nz++; }
               }
               n++; names += nl;
           }
@@ -235,7 +236,7 @@ static romfs_img *nup_image_open(const char *spec, char *why, size_t wn) {
               if (id < nd) { ent_of[qt] = k; queue[qt++] = id; }
               else {
                   x->type = 1; x->b = nup_u64(r + 8);
-                  if (r[0x40] == 1) { nup_z *z = &aux->z[zi]; z->off = nup_u64(r + 0x10); z->stored = nup_u64(r + 0x18); z->size = x->b; x->a = zi++; x->flags = IMG_ENT_ZSTD; }
+                  if (r[0x40] == 1 || r[0x40] == 2) { nup_z *z = &aux->z[zi]; z->off = nup_u64(r + 0x10); z->stored = nup_u64(r + 0x18); z->size = x->b; z->codec = r[0x40]; x->a = zi++; x->flags = IMG_ENT_ZSTD; }
                   else x->a = nup_u64(r + 0x10);
               }
           }
@@ -296,6 +297,133 @@ static uint8_t *nup_z_disk(int fd, const nup_z *z, int *bad, char *why, size_t w
     return p;
 }
 #endif
+// Strict LZ4 block decoder (no frame header or size prefix, as stored in LZ4B codec-2 extents). Returns 1 iff src is fully consumed and dst is exactly filled.
+static int nup_lz4_block(const uint8_t *src, size_t slen, uint8_t *dst, size_t dlen) {
+    size_t ip = 0, op = 0;
+    while (ip < slen) {
+        uint8_t tok = src[ip++];
+        size_t lit = tok >> 4;
+        if (lit > dlen - op) return 0;
+        if (lit == 15) {
+            uint8_t s;
+            do {
+                if (ip >= slen) return 0;
+                s = src[ip++];
+                if (s > dlen - op - lit) return 0;
+                lit += s;
+            } while (s == 255);
+        }
+        if (lit > slen - ip) return 0;
+        if (lit) { memcpy(dst + op, src + ip, lit); ip += lit; op += lit; }
+        if (ip == slen) return op == dlen;
+        if (slen - ip < 2) return 0;
+        size_t dist = (size_t)src[ip] | ((size_t)src[ip + 1] << 8);
+        ip += 2;
+        if (!dist || dist > op) return 0;
+        size_t mlen = (size_t)(tok & 15) + 4;
+        if (mlen > dlen - op) return 0;
+        if ((tok & 15) == 15) {
+            uint8_t s;
+            do {
+                if (ip >= slen) return 0;
+                s = src[ip++];
+                if (s > dlen - op - mlen) return 0;
+                mlen += s;
+            } while (s == 255);
+        }
+        size_t mp = op - dist;
+        if (dist >= mlen) memcpy(dst + op, dst + mp, mlen);
+        else for (size_t k = 0; k < mlen; k++) dst[op + k] = dst[mp + k];
+        op += mlen;
+    }
+    return op == dlen;
+}
+// Decodes an LZ4B extent (codec 2) one block at a time into out_mem (when non-NULL) or out_fd (when >= 0).
+// Framing (matching dm/tools/nup.py _Lz4): {"LZ4B", u32 shift, u32 count, u32 0}, count+1 u64 cumulative offsets, then independent LZ4 blocks (or raw bytes when clen == raw_len and LZ4 fails).
+static int nup_lz4_read(int fd, const nup_z *z, uint8_t *out_mem, int out_fd, int *err, char *why, size_t wn) {
+    uint8_t hdr[16];
+    if (z->stored < 16) { *err = EIO; snprintf(why, wn, "LZ4B: extent shorter than its header (%llu bytes)", (unsigned long long)z->stored); return 0; }
+    if (!romfs_image_read(fd, hdr, sizeof hdr, (off_t)z->off)) { *err = errno ? errno : EIO; snprintf(why, wn, "cannot read the LZ4B header (errno %d)", *err); return 0; }
+    if (memcmp(hdr, "LZ4B", 4)) {
+        int zeros = 1; for (size_t i = 0; i < sizeof hdr; i++) if (hdr[i]) { zeros = 0; break; }
+        *err = EIO;
+        snprintf(why, wn, "LZ4B: bad header magic; the stored extent (%llu bytes at 0x%llx of the .nup) begins %02x %02x %02x %02x%s",
+                 (unsigned long long)z->stored, (unsigned long long)z->off, hdr[0], hdr[1], hdr[2], hdr[3],
+                 zeros ? " and is all zeros there: the package file is damaged or was copied incompletely; copy it again and check it against its hashes" : "");
+        return 0;
+    }
+    uint32_t shift = nup_u32(hdr + 4), count = nup_u32(hdr + 8);
+    uint64_t bs = (shift >= 8 && shift <= 24) ? (1ull << shift) : 0;
+    uint64_t need = (bs && z->size) ? (((z->size - 1) >> shift) + 1) : 0;
+    if (!bs || count != need) { *err = EIO; snprintf(why, wn, "LZ4B: header block shift %u, block count %u for %llu bytes", shift, count, (unsigned long long)z->size); return 0; }
+    if ((uint64_t)count + 1 > (z->stored - 16) / 8) { *err = EIO; snprintf(why, wn, "LZ4B: extent shorter than its block index (%u blocks)", count); return 0; }
+    uint64_t idx_bytes = ((uint64_t)count + 1) * 8, idx_end = 16 + idx_bytes;
+    uint8_t *raw_idx = malloc((size_t)idx_bytes);
+    if (!raw_idx) { *err = ENOMEM; snprintf(why, wn, "out of memory for the LZ4B block index"); return 0; }
+    if (!romfs_image_read(fd, raw_idx, (size_t)idx_bytes, (off_t)(z->off + 16))) {
+        *err = errno ? errno : EIO; free(raw_idx); snprintf(why, wn, "cannot read the LZ4B block index (errno %d)", *err); return 0;
+    }
+    uint64_t prev = nup_u64(raw_idx), max_clen = 0;
+    int idx_ok = (prev == idx_end);
+    for (uint32_t i = 0; idx_ok && i < count; i++) {
+        uint64_t next = nup_u64(raw_idx + 8ull * (i + 1));
+        if (next < prev || next > z->stored) idx_ok = 0;
+        else if (next - prev > max_clen) max_clen = next - prev;
+        prev = next;
+    }
+    if (!idx_ok || prev != z->stored) { free(raw_idx); *err = EIO; snprintf(why, wn, "LZ4B: block index does not span the extent"); return 0; }
+    if (!z->size) { free(raw_idx); return 1; }
+    uint8_t *comp = malloc(max_clen ? (size_t)max_clen : 1);
+    uint8_t *blk = out_mem ? NULL : malloc((size_t)bs);
+    if (!comp || (!out_mem && !blk)) { free(raw_idx); free(comp); free(blk); *err = ENOMEM; snprintf(why, wn, "out of memory for LZ4B scratch buffers"); return 0; }
+    uint64_t done = 0; int ok = 1;
+    for (uint32_t i = 0; i < count; i++) {
+        uint64_t off_i = nup_u64(raw_idx + 8ull * i), off_next = nup_u64(raw_idx + 8ull * (i + 1));
+        uint64_t clen = off_next - off_i, raw_len = z->size - done < bs ? z->size - done : bs;
+        if (clen && !romfs_image_read(fd, comp, (size_t)clen, (off_t)(z->off + off_i))) {
+            *err = errno ? errno : EIO; snprintf(why, wn, "LZ4B: cannot read block %u (errno %d)", i, *err); ok = 0; break;
+        }
+        uint8_t *dst = out_mem ? out_mem + done : blk;
+        if (!nup_lz4_block(comp, (size_t)clen, dst, (size_t)raw_len)) {
+            if (clen == raw_len) memcpy(dst, comp, (size_t)raw_len);
+            else {
+                size_t nz4 = clen < 4096 ? (size_t)clen : 4096, nzero = 0; while (nzero < nz4 && !comp[nzero]) nzero++;
+                *err = EIO;
+                snprintf(why, wn, "LZ4B: block %u at 0x%llx (%llu bytes) does not decompress as LZ4 to %llu bytes%s",
+                         i, (unsigned long long)(z->off + off_i), (unsigned long long)clen, (unsigned long long)raw_len,
+                         nz4 && nzero == nz4 ? " (all zeros: the package file is damaged or was copied incompletely)" : "");
+                ok = 0; break;
+            }
+        }
+        if (out_fd >= 0) {
+            for (size_t w = 0; w < (size_t)raw_len;) {
+                ssize_t k = pwrite(out_fd, dst + w, (size_t)raw_len - w, (off_t)(done + w));
+                if (k <= 0) { *err = errno ? errno : EIO; snprintf(why, wn, "LZ4B: cannot write temporary file (errno %d)", *err); ok = 0; break; }
+                w += (size_t)k;
+            }
+            if (!ok) break;
+        }
+        done += raw_len;
+    }
+    free(raw_idx); free(comp); free(blk);
+    return ok;
+}
+static uint8_t *nup_lz4_disk(int fd, const nup_z *z, int *bad, char *why, size_t wn) {
+    const char *td = getenv("TMPDIR"); char path[512];
+    snprintf(path, sizeof path, "%s/nup-XXXXXX", td && *td ? td : "/tmp");
+    int t = mkstemp(path); if (t < 0) { LOG("[RED] fs NUP: no temporary file in %s (errno %d): a %llu MiB LZ4B file is decompressed into memory", td && *td ? td : "/tmp", errno, (unsigned long long)(z->size >> 20)); return NULL; }
+    unlink(path);
+    int e = 0;
+    if (!nup_lz4_read(fd, z, NULL, t, &e, why, wn)) {
+        close(t);
+        if (e == ENOMEM || e == ENOSPC) { LOG("[RED] fs NUP: LZ4B temporary file failed for a %llu MiB file (%s): falling back to memory", (unsigned long long)(z->size >> 20), why); return NULL; }
+        *bad = 1; return NULL;
+    }
+    void *p = mmap(NULL, z->size ? (size_t)z->size : 1, PROT_READ, MAP_SHARED, t, 0);
+    close(t);
+    if (p == MAP_FAILED) { LOG("[RED] fs NUP: mmap failed for a %llu MiB LZ4B file in %s (errno %d): decompressed into memory", (unsigned long long)(z->size >> 20), td && *td ? td : "/tmp", errno); return NULL; }
+    return p;
+}
 // The decompressed bytes of compressed file zi, held for the caller (one reference: nup_z_put gives it back). NULL with errno set on failure, the
 // reason in why. A file being decompressed by another thread is waited for, not decompressed twice
 static const uint8_t *nup_z_get(romfs_img *m, uint64_t zi, char *why, size_t wn) {
@@ -304,46 +432,52 @@ static const uint8_t *nup_z_get(romfs_img *m, uint64_t zi, char *why, size_t wn)
     while (z->loading) pthread_cond_wait(&a->cv, &a->lock);
     if (z->buf) { z->refs++; z->used = ++a->clock; pthread_mutex_unlock(&a->lock); return z->buf; }
     z->loading = 1; pthread_mutex_unlock(&a->lock);
-    uint8_t *out = NULL, *src = NULL; int e = 0;
-#ifndef DM_NUP_ZSTD
-    snprintf(why, wn, "this host is built without a zstd decompressor (DM_NUP_ZSTD)"); e = ENOTSUP;
-#else
-    int bad = 0; uint8_t mapped = 0;
-    if (a->disk_min && z->size >= a->disk_min) {
-        uint64_t t0 = dm_now_ns_nup();
-        if ((out = nup_z_disk(m->fd, z, &bad, why, wn))) { mapped = 1; LOG("fs NUP: a %.0f MiB compressed file of %s decompressed into a temporary file (%.1f s), mapped read-only", z->size / 1048576.0, a->what, (dm_now_ns_nup() - t0) / 1e9); }
-        else if (bad) e = EIO;
-    }
-    if (mapped || e) {}
-    else if (!(out = malloc(z->size ? (size_t)z->size : 1)) || !(src = malloc((size_t)z->stored))) { snprintf(why, wn, "out of memory for %llu bytes", (unsigned long long)z->size); e = ENOMEM; }
-    else if (!romfs_image_read(m->fd, src, (size_t)z->stored, (off_t)z->off)) { e = errno ? errno : EIO; snprintf(why, wn, "cannot read the extent (errno %d)", e); }
-    else {
-        size_t r = ZSTD_decompress(out, (size_t)z->size, src, (size_t)z->stored);
-        if (ZSTD_isError(r) || r != z->size) {
-            // The decoder's error strings are stripped (dm/third_party/zstd), so name what the extent holds: a package copy that has zeros where a file was (a
-            // cut or sparse copy) or other wrong bytes shows in the extent's start, and says the file must be copied again, not that the reader is wrong
-            size_t nz4 = z->stored < 4096 ? (size_t)z->stored : 4096, nzero = 0; while (nzero < nz4 && !src[nzero]) nzero++;
-            snprintf(why, wn, "zstd: %s (%zu of %llu bytes decoded); the stored extent (%llu bytes at 0x%llx of the .nup) begins %02x %02x %02x %02x%s",
-                     ZSTD_isError(r) ? "the frame does not decode" : "short frame", ZSTD_isError(r) ? 0 : r, (unsigned long long)z->size, (unsigned long long)z->stored, (unsigned long long)z->off,
-                     src[0], z->stored > 1 ? src[1] : 0, z->stored > 2 ? src[2] : 0, z->stored > 3 ? src[3] : 0,
-                     nzero == nz4 ? " and is all zeros there: the package file is damaged or was copied incompletely; copy it again and check it against its hashes" : "");
-            e = EIO;
+    uint8_t *out = NULL, *src = NULL; int e = 0, bad = 0; uint8_t mapped = 0;
+    if (z->codec == 2) {
+        if (a->disk_min && z->size >= a->disk_min) {
+            uint64_t t0 = dm_now_ns_nup();
+            if ((out = nup_lz4_disk(m->fd, z, &bad, why, wn))) { mapped = 1; LOG("fs NUP: a %.0f MiB LZ4B file of %s decompressed into a temporary file (%.1f s), mapped read-only", z->size / 1048576.0, a->what, (dm_now_ns_nup() - t0) / 1e9); }
+            else if (bad) e = EIO;
         }
-    }
+        if (!mapped && !e) {
+            if (!(out = malloc(z->size ? (size_t)z->size : 1))) { snprintf(why, wn, "out of memory for %llu bytes", (unsigned long long)z->size); e = ENOMEM; }
+            else nup_lz4_read(m->fd, z, out, -1, &e, why, wn);
+        }
+    } else {
+#ifndef DM_NUP_ZSTD
+        snprintf(why, wn, "this host is built without a zstd decompressor (DM_NUP_ZSTD)"); e = ENOTSUP;
+#else
+        if (a->disk_min && z->size >= a->disk_min) {
+            uint64_t t0 = dm_now_ns_nup();
+            if ((out = nup_z_disk(m->fd, z, &bad, why, wn))) { mapped = 1; LOG("fs NUP: a %.0f MiB compressed file of %s decompressed into a temporary file (%.1f s), mapped read-only", z->size / 1048576.0, a->what, (dm_now_ns_nup() - t0) / 1e9); }
+            else if (bad) e = EIO;
+        }
+        if (mapped || e) {}
+        else if (!(out = malloc(z->size ? (size_t)z->size : 1)) || !(src = malloc((size_t)z->stored))) { snprintf(why, wn, "out of memory for %llu bytes", (unsigned long long)z->size); e = ENOMEM; }
+        else if (!romfs_image_read(m->fd, src, (size_t)z->stored, (off_t)z->off)) { e = errno ? errno : EIO; snprintf(why, wn, "cannot read the extent (errno %d)", e); }
+        else {
+            size_t r = ZSTD_decompress(out, (size_t)z->size, src, (size_t)z->stored);
+            if (ZSTD_isError(r) || r != z->size) {
+                // The decoder's error strings are stripped (dm/third_party/zstd), so name what the extent holds: a package copy that has zeros where a file was (a
+                // cut or sparse copy) or other wrong bytes shows in the extent's start, and says the file must be copied again, not that the reader is wrong
+                size_t nz4 = z->stored < 4096 ? (size_t)z->stored : 4096, nzero = 0; while (nzero < nz4 && !src[nzero]) nzero++;
+                snprintf(why, wn, "zstd: %s (%zu of %llu bytes decoded); the stored extent (%llu bytes at 0x%llx of the .nup) begins %02x %02x %02x %02x%s",
+                         ZSTD_isError(r) ? "the frame does not decode" : "short frame", ZSTD_isError(r) ? 0 : r, (unsigned long long)z->size, (unsigned long long)z->stored, (unsigned long long)z->off,
+                         src[0], z->stored > 1 ? src[1] : 0, z->stored > 2 ? src[2] : 0, z->stored > 3 ? src[3] : 0,
+                         nzero == nz4 ? " and is all zeros there: the package file is damaged or was copied incompletely; copy it again and check it against its hashes" : "");
+                e = EIO;
+            }
+        }
 #endif
+    }
     free(src);
     pthread_mutex_lock(&a->lock);
     z->loading = 0;
-#ifdef DM_NUP_ZSTD
     if (e) { if (!mapped) free(out); out = NULL; }
     else {
         z->buf = out; z->mapped = mapped; z->refs++; z->used = ++a->clock; a->ndec++; if (!mapped) a->held += z->size; nup_z_trim(a);
         if (!(a->ndec & 255)) LOG("fs NUP: %llu decompressions of the %llu compressed files of %s so far (a file the cache gave up is decompressed again at its next open)", (unsigned long long)a->ndec, (unsigned long long)a->nz, a->what);
     }
-#else
-    if (e) { free(out); out = NULL; }
-    else { z->buf = out; z->refs++; z->used = ++a->clock; a->held += z->size; nup_z_trim(a); }
-#endif
     pthread_cond_broadcast(&a->cv); pthread_mutex_unlock(&a->lock);
     if (e) errno = e;
     return out;
