@@ -1554,7 +1554,7 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
         if (r == VK_SUCCESS && p) {
             atomic_fetch_add_explicit(&g_retype_delta_hit, 1, memory_order_relaxed);
             settled = 1; has_cache = 1;
-        } else if (g_gpl_cache_on) {
+        } else if (g_gpl_cache_on && !(kind == L_PRE && ci->stageCount > 1)) {
             p = VK_NULL_HANDLE;
             uint64_t sa0 = now_ns();
             VkPipelineCache shard_pc = shard_pc_acquire(shard_key, &shard_slot);
@@ -1639,8 +1639,10 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
                      (unsigned)orig_flags, pc_override == g_pc_retype);
             }
         }
-        if (!rehy && !from_shard_local && pc_override && pc_override == g_pc_retype)
+        if (!rehy && !from_shard_local && pc_override && pc_override == g_pc_retype) {
             atomic_store_explicit(&g_retype_dirty, 1, memory_order_relaxed);
+            if (kind == L_PRE && ci->stageCount > 1) vka_pso_save(2);
+        }
     }
     pthread_mutex_lock(&g_mu);
     if (r) p = VK_NULL_HANDLE; else { g_nlib[kind]++; if (used_g_pc) __atomic_fetch_add(&g_made, 1, __ATOMIC_RELAXED); }
@@ -2691,7 +2693,10 @@ static VkPipeline gpl_link(pstate *P, const vka_gkey *k, int cache_only) {
     fk.layout = fs_lay; fk.rp = rp; fk.samples = (uint8_t)P->ms.rasterizationSamples; fk.a2c = (uint8_t)P->ms.alphaToCoverageEnable; fk.vin_static = (uint8_t)k->vin_static;
     int pre_retyped = vka_svar_is_pre_retyped(P->mesh, k->vin_u, k->vin_s, k->tex_u, k->tex_s);
     int fs_retyped = vka_svar_is_fs_retyped(P->sh[1] != NULL, k->fs_variant == VKA_FS_RETYPE, P->fu, P->fsm, k->tex_u, k->tex_s, fk.afunc);
-    VkPipelineCache pre_pc = (g_pc_retype && pre_retyped) ? g_pc_retype : VK_NULL_HANDLE;
+    // Multi-stage pre-raster libraries (VS+TCS+TES, VS+GS) are skipped by Boot #1 single-stage shards,
+    // and tessellation pipelines skip vk_monolithic_cache via tess_keep_dyn(). Route them through the
+    // writable delta cache (g_pc_retype) so they persist across boots instead of recompiling every launch.
+    VkPipelineCache pre_pc = (g_pc_retype && (pre_retyped || npre > 1)) ? g_pc_retype : VK_NULL_HANDLE;
     VkPipelineCache fs_pc = (g_pc_retype && fs_retyped) ? g_pc_retype : VK_NULL_HANDLE;
     int pre_from_shard = 0, fs_from_shard = 0;   // a Boot #1 mini-shard hit needs no svar entry
     int pre_missed = 0, fs_missed = 0;           // bounded miss diagnostics below
