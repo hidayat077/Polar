@@ -1624,6 +1624,21 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
         // A Boot #1 mini-shard hit is a cache hit: never an ir3 miss, and never a reason to
         // grow the delta retype cache or the variant manifest.
         int rehy = from_shard_local ? 1 : record_compile_outcome(&fb_all, fb_st, nst, has_cache, vk_ns, shard_acq_ns, g_lib_name[kind], vs, fs);
+        if (!rehy && !from_shard_local && kind == L_PRE) {
+            static _Atomic int npre_diag;
+            if (atomic_fetch_add(&npre_diag, 1) < 16) {
+                uint32_t sid = (g_gpl_cache_on && g_shard_store.shard_count) ? vka_gpl_shard_of(shard_key, g_shard_store.shard_count) : 0;
+                uint32_t spec = (ci->stageCount && ci->pStages && ci->pStages[0].pSpecializationInfo) ? 1u : 0u;
+                uint32_t pin = (ci->stageCount && ci->pStages && ci->pStages[0].pNext) ? 1u : 0u;
+                uint32_t dc = ci->pRasterizationState ? (uint32_t)ci->pRasterizationState->depthClampEnable : 0u;
+                uint32_t pm = ci->pRasterizationState ? (uint32_t)ci->pRasterizationState->polygonMode : 0u;
+                uint32_t dn = ci->pDynamicState ? ci->pDynamicState->dynamicStateCount : 0u;
+                VLOG("pre miss diag vs %016llx: stages=%u tess=%d spec=%u pin=%u dc=%u pm=%u dyn=%u ov=%d rp=%d sid=%u st0=%.1f ms flags=%#x retype=%d",
+                     (unsigned long long)vs, ci->stageCount, ci->pTessellationState != NULL, spec, pin, dc, pm, dn,
+                     pc_override != NULL, ci->renderPass != VK_NULL_HANDLE, sid, fb_st[0].duration / 1e6,
+                     (unsigned)orig_flags, pc_override == g_pc_retype);
+            }
+        }
         if (!rehy && !from_shard_local && pc_override && pc_override == g_pc_retype)
             atomic_store_explicit(&g_retype_dirty, 1, memory_order_relaxed);
     }
