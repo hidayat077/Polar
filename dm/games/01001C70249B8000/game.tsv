@@ -1,0 +1,51 @@
+# The Invincible: Starward Industries, Unreal Engine 4.27.2 (project TheInvincible; IoStore containers beside one pak,
+# PhysX 3.4, FMOD, Oodle), SDK 22.2.4, NVN, NintendoSDK_movie (subsdk0); base game 1.0.0 (v0).
+# Profile registered from the .nup read in place (no Mac or Android run yet — bring-up is open). See README.md.
+# Format: see dm/games/README.md
+
+# ---- Identity ----
+title_id	01001C70249B8000
+program_id	01001C70249B8000
+
+# ---- App ----
+name	The Invincible
+ipa	TheInvincible.ipa
+app_category	public.app-category.adventure-games
+
+# ---- Versions ----
+# Base package only (v0; NACP and .nup meta TLV 0x0004 read 1.0.0). Code module build IDs are from offset 0x40 of each NSO.
+build	v0	1.0.0	main=82e39daa0ee93f36a755e957d2dbd74b	subsdk0=d76d4593f0ec30eac461f2b3c6308d29	sdk=fcebd88f8a34cf80fc08a0917da662d7
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# load order as on Horizon: main, subsdk*, sdk (subsdk0 = NintendoSDK_movie)
+modules	main subsdk0 sdk
+romfs_marker	TheInvincible/Content/Paks/pakchunk0-Switch.ucas
+zip_store	.avi:.bank:.mp4:.pak:.ttf:.txt:.ucas:.utoc:.metallib
+
+# ---- Graphics ----
+# Switch's BaseSwitchDeviceProfiles.ini sets rhi.SyncInterval=2 (30 fps); keep fps_target at 60 as other UE4.27 profiles (unverified on device).
+fps_target	60
+
+# ---- Memory ----
+# Unreal Engine 4.27: as other UE4.27 profiles, nninitStartup needs virtual address memory and reserves a 62 GB region for the engine.
+# Carried over from the shared UE4.27 layout (not measured yet for this game): alias region = node area + the engine region + 256 MB;
+# 256 MB stacks. Refine on a real boot (note: SDK 22.2.4; sdk_patches.py / SDK 22 runtime paths should be checked during bring-up).
+mem_reserve	0xF0000000
+mem_alias	0xC8000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares 24 MB of system resource
+sys_resource	0x1800000
+
+# ---- Input ----
+# A first-person adventure game with free camera on the right stick (DefaultInput.ini binds Gamepad_Left/Right axes).
+pad_layout	full
+
+# ---- Shader split ----
+# bShareMaterialShaderCode=False: each material's shaders are inline in its cooked package (IoStore export bundles across pakchunk0..11-Switch.utoc,
+# unencrypted, Zlib-compressed), and the engine's global shaders are in Engine/GlobalShaderCache-SF_GLSL_SWITCH.bin inside pakchunk0-Switch.pak
+# (shader_split.py ue_legacy_jobs / ue_io_shaders).
+shader_groups	GlobalShaderCache=global #Engine/=engine #TheInvincible/=game
+shader_note	The Invincible shaders
