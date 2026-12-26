@@ -8,10 +8,13 @@ A package is named as android/NUP.md says: `<file>.nup:<selector>[/<path in the 
 
 Open() checks the file per SPEC §6.1 before anything is read from it: the superblock, the TOC's SHA-256 (before any TOC value is used), the bounds of every
 record, extent and name, the regions not overlapping, the tree (sorted, unique, acyclic), and it refuses an unknown codec, package kind (>= 5) or flags bit.
-A file's content is read through its record: codec 0 is a slice of the file (pread), codec 1 one zstd frame of the whole file. zstd is compression.zstd
-(Python 3.14, as on the Mac's environment and the phone's embedded CPython 3.14), else backports.zstd (the same API); it is imported on the first zstd file,
-so a raw-only file needs no zstd module. A small zstd file is decompressed into memory when it is first read, a large one is streamed (a seek back starts the
-frame again) and goes to an unlinked temporary file only when a caller asks for its descriptor (mmap: romfs.py).
+A file's content is read through its record: codec 0 is a slice of the file (pread), codec 1 one zstd frame of the whole file, codec 2 the LZ4B framing some
+packers write for the LZ4 codec SPEC reserves (a 16-byte header, a u64 index of the blocks' offsets in the extent, then LZ4 blocks or the raw bytes where a
+block did not shrink: _Lz4). zstd is compression.zstd (Python 3.14, as on the
+Mac's environment and the phone's embedded CPython 3.14), else backports.zstd (the same API); it is imported on the first zstd file, so a raw-only file needs
+no zstd module (and lz4 likewise, on the first codec-2 file). A small zstd file is decompressed into memory when it is first read, a large one is streamed (a
+seek back starts the frame again) and goes to an unlinked temporary file only when a caller asks for its descriptor (mmap: romfs.py); a codec-2 file decodes
+only the LZ4 blocks a read touches, and likewise goes to a temporary file for its descriptor.
 romfs.py's Path / open / os / mmap take these paths as they take paths inside a RomFS image, so tools that read a RomFS folder through romfs.py read a package.
 
 A .nup may also be read through a descriptor in place of its path (android/NUP.md "A .nup used where it is"): DM_NUP_FD=<fd>:<path> names a path that is read
@@ -31,8 +34,9 @@ FILE = struct.Struct('<IIQQQ32sBBH12s')       # file record, 0x50 (§3.4)
 NONE = 0xFFFFFFFF
 BASE, UPDATE, ADDON = 0, 1, 2
 KINDS = {BASE: 'base', UPDATE: 'update', ADDON: 'addon', 3: 'addon_update', 4: 'system'}   # 3 and 4 are reserved: accepted in a file, never selected
-RAW, ZSTD = 0, 1
+RAW, ZSTD, LZ4 = 0, 1, 2
 ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'   # a zstd frame's first four bytes (RFC 8878 §3.1.1)
+LZ4B_MAGIC = b'LZ4B'              # a codec-2 extent's header magic (the framing SPEC §4.1 leaves TBD for its reserved LZ4 codec)
 SMALL = 64 << 20   # a zstd file up to this size is decompressed into memory at its first read; a larger one is streamed
 PEEK = 1 << 20     # a read that ends within this many bytes of a file's start, and before its end, decompresses only up to the read's end (_Zstd._prefix)
 SELECTOR = re.compile(r'(base|update/[0-9]+|addon/[0-9a-fA-F]{16})(?:/(.*))?', re.S)
@@ -92,6 +96,13 @@ def zstd():
         except ImportError: raise Error(f'Python {sys.version_info[0]}.{sys.version_info[1]} has no compression.zstd (3.14+): a .nup with zstd files needs it, '
                                         'or pip install backports.zstd') from None
     return z
+
+
+def lz4():
+    """The lz4.block module (a codec-2 file needs it, imported on its first read like zstd)"""
+    try: from lz4 import block as b
+    except ImportError: raise Error('no lz4 module: a .nup with codec-2 (LZ4B) files needs it (pip install lz4)') from None
+    return b
 
 
 class Package:
@@ -181,7 +192,7 @@ class Nup:
         for i in range(self.nf):
             no, nl, size, off, stored, _, codec, cflags, r1, _ = FILE.unpack_from(self.toc, self.o_file + FILE.size * i)
             if not self._name_ok(no, nl): raise Error(f'{self.path}: file {i} name out of bounds')
-            if codec not in (RAW, ZSTD): raise Error(f'{self.path}: file {self.name(self.nd + i)!r} has unknown codec {codec}')
+            if codec not in (RAW, ZSTD, LZ4): raise Error(f'{self.path}: file {self.name(self.nd + i)!r} has unknown codec {codec}')
             if cflags: raise Error(f'{self.path}: file {self.name(self.nd + i)!r} has unknown codec flags {cflags:#x}')
             if not size:
                 if stored or codec: raise Error(f'{self.path}: empty file {i} with an extent')
@@ -319,6 +330,7 @@ class Nup:
         if self.is_dir(k): raise IsADirectoryError(errno.EISDIR, 'is a directory', self.path)
         size, off, stored, _, codec = self.record(k)
         if codec == RAW or not size: return _Raw(self.path, off, size, regions)
+        if codec == LZ4: return _Lz4(self.path, off, stored, size, regions, os.fsdecode(self.name(k)))
         return _Zstd(self.path, off, stored, size, regions, os.fsdecode(self.name(k)))
 
     def read(self, k):
@@ -458,6 +470,83 @@ class _Zstd(io.RawIOBase):
                 if self.regions is not None: self.regions.pop(self.tmp.fileno(), None)
                 self.tmp.close()
             self.data = self.head = None
+        super().close()
+
+
+class _Lz4(io.RawIOBase):
+    """A codec-2 file (the LZ4B framing some packers write for SPEC's reserved LZ4 codec): a 16-byte header {"LZ4B", u32 block shift, u32 block count, u32 0},
+    then count+1 u64 cumulative offsets of the blocks within the extent, then the blocks: each an LZ4 block of 2**shift raw bytes (the last one partial), or
+    the raw bytes themselves when a block is not smaller compressed (it does not decompress as LZ4 and is exactly its raw length). The blocks are independent,
+    so a read decodes only the blocks it touches; fileno() decompresses it into an unlinked temporary file ($DM_TEMP, else the system's) and reads from there
+    from then on, as _Zstd does"""
+    def __init__(self, path, start, stored, size, regions=None, name=None):
+        self.path, self.start, self.stored, self.length, self.regions, self.name = path, start, stored, size, regions, name
+        self.pos, self.tmp, self.index, self.bs, self._blk_i, self._blk = 0, None, None, None, -1, b''
+        lz4()   # fails here, at open, when there is no lz4 module
+    def readable(self): return True
+    def seekable(self): return True
+    def tell(self): return self.pos
+    def seek(self, offset, whence=0):
+        pos = offset + (self.pos if whence == 1 else self.length if whence == 2 else 0)
+        if whence not in (0, 1, 2) or pos < 0: raise ValueError('invalid seek')
+        self.pos = pos; return pos
+    def _bad(self, got): return Error(f'{self.path}: LZ4B extent at {self.start:#x} gives {got} bytes, its record says {self.length}')
+    def _header(self):
+        if self.index is not None: return
+        what = f'{self.path}: LZ4B extent at {self.start:#x} ({self.stored} bytes): '
+        if self.stored < 16: raise Error(what + 'shorter than its header')
+        with _Raw(self.path, self.start, 16) as r: head = r.readall()
+        if len(head) < 16 or head[:4] != LZ4B_MAGIC: raise Error(what + f'not an LZ4B extent (holds {head[:16].hex(" ")})')
+        shift, count, _ = struct.unpack_from('<III', head, 4)
+        bs = 1 << shift if 8 <= shift <= 24 else 0
+        if not bs or count != -(-self.length // bs): raise Error(what + f'header block shift {shift}, block count {count} for {self.length} bytes')
+        if self.stored < 16 + 8 * (count + 1): raise Error(what + 'shorter than its block index')
+        with _Raw(self.path, self.start + 16, 8 * (count + 1)) as r: raw = r.readall()
+        idx = struct.unpack('<' + 'Q' * (count + 1), raw) if len(raw) == 8 * (count + 1) else ()
+        if len(idx) != count + 1 or idx[0] != 16 + 8 * (count + 1) or idx[-1] != self.stored or any(idx[i] > idx[i + 1] for i in range(count)):
+            raise Error(what + 'block index does not span the extent')
+        self.bs, self.index = bs, idx
+    def _block(self, i):
+        if i == self._blk_i: return self._blk
+        self._header()
+        raw_len = min(self.bs, self.length - i * self.bs)
+        clen = self.index[i + 1] - self.index[i]
+        with _Raw(self.path, self.start + self.index[i], clen) as r: comp = r.readall()
+        try: data = lz4().decompress(comp, uncompressed_size=raw_len)
+        except Exception:
+            if clen == raw_len: data = comp   # stored raw: the block did not shrink, so it is kept as it is
+            else: raise Error(f'{self.path}: LZ4B block {i} at {self.start + self.index[i]:#x} ({clen} bytes) does not decompress as LZ4 to {raw_len} bytes') from None
+        if len(data) != raw_len: raise Error(f'{self.path}: LZ4B block {i} gives {len(data)} bytes, its index says {raw_len}')
+        self._blk_i, self._blk = i, data
+        return data
+    def readinto(self, buffer):
+        want = min(len(buffer), max(0, self.length - self.pos))
+        if not want: return 0
+        if self.tmp is not None: data = pread(self.tmp.fileno(), want, self.pos)
+        else:
+            self._header(); out = bytearray(); pos = self.pos
+            while len(out) < want:
+                i, at = divmod(pos, self.bs); blk = self._block(i)
+                take = min(want - len(out), len(blk) - at); out += blk[at:at + take]; pos += take
+            data = bytes(out)
+        buffer[:len(data)] = data; self.pos += len(data)
+        return len(data)
+    def fileno(self):
+        if self.tmp is None:
+            tmp = tempfile.TemporaryFile(dir=os.environ.get('DM_TEMP') or None)
+            src = _Lz4(self.path, self.start, self.stored, self.length, name=self.name)
+            n = 0
+            while b := src.read(8 << 20): tmp.write(b); n += len(b)
+            src.close(); tmp.flush()
+            if n != self.length: tmp.close(); raise self._bad(n)
+            self.tmp = tmp
+            if self.regions is not None: self.regions[tmp.fileno()] = (0, self.length)
+        return self.tmp.fileno()
+    def close(self):
+        if not self.closed:
+            if self.tmp is not None:
+                if self.regions is not None: self.regions.pop(self.tmp.fileno(), None)
+                self.tmp.close()
         super().close()
 
 
