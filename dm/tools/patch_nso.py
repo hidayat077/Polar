@@ -1236,6 +1236,15 @@ def _pns_lib():
                 ctypes.POINTER(ctypes.c_uint8),
             ]
             l.pns_spin_filter.restype = ctypes.c_int64
+            if hasattr(l, 'pns_spin_filter_ex'):
+                l.pns_spin_filter_ex.argtypes = [
+                    ctypes.c_void_p, ctypes.c_uint64,
+                    ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_uint8),
+                ]
+                l.pns_spin_filter_ex.restype = ctypes.c_int64
             lib = l
             break
         except (OSError, AttributeError):
@@ -2446,7 +2455,14 @@ def find_spin_regions():
         _de = (ctypes.c_uint64 * _nd)(*_SPIN_DATA_ENDS) if _nd else None
         _keep = (ctypes.c_uint8 * nh)()
         _buf = (ctypes.c_char * len(IMG)).from_buffer(IMG)
-        if lib.pns_spin_filter(_buf, TEXT_END, _h, _hi, nh, _ds, _de, _nd, _keep) >= 0:
+        if hasattr(lib, 'pns_spin_filter_ex'):
+            _ts = sorted(spin_touched)
+            _nt = len(_ts)
+            _tarr = (ctypes.c_uint32 * _nt)(*_ts) if _nt else None
+            _rc = lib.pns_spin_filter_ex(_buf, TEXT_END, _h, _hi, nh, _ds, _de, _nd, _tarr, _nt, _keep)
+        else:
+            _rc = lib.pns_spin_filter(_buf, TEXT_END, _h, _hi, nh, _ds, _de, _nd, _keep)
+        if _rc >= 0:
             spin_heads = [T for T, k in zip(spin_heads, _keep) if k]
     if not spin_heads:
         return []

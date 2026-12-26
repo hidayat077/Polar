@@ -137,6 +137,42 @@ class PatchNsoAccelTest(unittest.TestCase):
         self.assertEqual(fn(buf, 0, len(img), 3), 3)  # early exit at target
         self.assertEqual(fn(buf, 0, len(img), 5), 4)  # below target
 
+    def test_spin_filter_ex_cfg(self):
+        fn = self.lib.pns_spin_filter_ex
+        fn.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint64,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint8),
+        ]
+        fn.restype = ctypes.c_int64
+        words = [
+            # 0x00..0x08: real spin wait (ldr w8, [x0]; cmp w8, #0; b.eq 0x00) -> KEEP
+            0xB9400008, 0x7100011F, 0x54FFFFC0,
+            # 0x0c..0x14: counted loop (add x1, x1, #1; cmp x1, x2; b.ne 0x0c) -> DROP
+            0x91000421, 0xEB02003F, 0x54FFFFC1,
+            # 0x18..0x20: same counted loop, but 0x18 is in touched -> KEEP (conservative)
+            0x91000421, 0xEB02003F, 0x54FFFFC1,
+            # 0x24..0x28: CAS loop (cas w0, w1, [x2]; cbnz w0, 0x24) -> DROP (stop)
+            0x88A07C41, 0x35FFFFE0,
+            # 0x2c..0x30: AdvSIMD st2 loop (st2 {v0.2d, v1.2d}, [x0]; cbnz w1, 0x2c) -> DROP (stop)
+            0x4C008000, 0x35FFFFE1,
+            # 0x34..0x3c: prfm loop (prfm pldl1keep, [x0]; cmp x0, #0; b.eq 0x34) -> KEEP (prfm bailout)
+            0xF9800000, 0xF100001F, 0x54FFFFC0,
+            # 0x40..0x4c: sp-modifying loop reading sp (ldr x0, [sp]; sub sp, sp, #16; cmp x0, #0; b.ne 0x40) -> DROP
+            0xF94003E0, 0xD10043FF, 0xF100001F, 0x54FFFFA1,
+        ]
+        img = bytearray(struct.pack(f'<{len(words)}I', *words))
+        buf = (ctypes.c_char * len(img)).from_buffer(img)
+        heads = (ctypes.c_uint32 * 7)(0x00, 0x0c, 0x18, 0x24, 0x2c, 0x34, 0x40)
+        his = (ctypes.c_uint32 * 7)(0x08, 0x14, 0x20, 0x28, 0x30, 0x3c, 0x4c)
+        touched = (ctypes.c_uint32 * 1)(0x18)
+        keep = (ctypes.c_uint8 * 7)()
+        kept = fn(buf, len(img), heads, his, 7, None, None, 0, touched, 1, keep)
+        self.assertEqual(kept, 3)
+        self.assertEqual(list(keep), [1, 0, 1, 0, 0, 1, 0])
+
 
 if __name__ == '__main__':
     unittest.main()

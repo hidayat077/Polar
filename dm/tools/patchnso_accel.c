@@ -162,6 +162,10 @@ static inline int in_data_blocks(uint32_t T, uint32_t hi,
 }
 
 static inline int spin_is_stop(uint32_t w) {
+    /* CAS/CASP (ARMv8.1 LSE) and AdvSIMD st1..st4 structure stores always fail spin_kind(). */
+    if ((w & 0x3FA07C00u) == 0x08A07C00u || (w & 0xBFA07C00u) == 0x08207C00u ||
+        (w & 0xBF400000u) == 0x0C000000u || (w & 0xBF400000u) == 0x0D000000u)
+        return 1;
     uint32_t is_stop =
         ((w & 0xFC000000u) == 0x94000000u) ||
         ((w & 0xFE000000u) == 0xD6000000u) ||
@@ -176,12 +180,13 @@ static inline int spin_is_stop(uint32_t w) {
         ((w & 0x3A400000u) == 0x28000000u) ||
         ((w & 0x3F200C00u) == 0x38200000u);
     if (!is_stop) return 0;
-    /* str / strb / strh (immediate, unscaled) may store the same value on every pass. */
-    uint32_t m1 = w & 0xBFC00000u;
-    uint32_t m2 = w & 0xBFE00C00u;
-    if (m1 == 0xB9000000u || m1 == 0x39000000u ||
-        m2 == 0xB8000000u || m2 == 0x38000000u)
+    /* str / strb / strh (immediate, unscaled) of w or xzr may store the same value on every pass.
+     * 64-bit str/stur of x0..x30 fails spin_store() and always stops the path. */
+    if ((w & 0xBFC00000u) == 0xB9000000u || (w & 0xBFE00C00u) == 0xB8000000u) {
+        if (!(w & 0x40000000u) || (w & 31u) == 31u) return 0;
+    } else if ((w & 0xBFC00000u) == 0x39000000u || (w & 0xBFE00C00u) == 0x38000000u) {
         return 0;
+    }
     return 1;
 }
 
@@ -306,13 +311,320 @@ static int spin_prefix_self_mod(const uint8_t *img, uint32_t T, uint32_t hi) {
     return 0;
 }
 
-/* 3. Fast C filter for spin_cand heads. Sets out_keep[i] = 1 for heads that MUST go through full Python spin_region(),
- *    0 for heads proven to have no spin region. Returns number of kept heads, or -1 on bad input. */
-PNS_API int64_t pns_spin_filter(const uint8_t *img, uint64_t text_end,
+/* 3b. Sound full-CFG live[T] & defs rejection for heads with no stores, exclusives, locks, FP/SIMD, or touched sites in R.
+ * Uses a 64-bit register mask (bits 0..30 = x0..x30/w0..w30, bit 31 = sp, bit 32 = nzcv) matching patch_nso.py's spin_rw().
+ * Returns 1 iff spin_region() is GUARANTEED to return None; returns 0 conservatively on any unsupported instruction or edge case. */
+#define SPIN_BIT_SP   (1ull << 31)
+#define SPIN_BIT_NZCV (1ull << 32)
+static inline uint64_t spin_bit_zr(uint32_t r) { return r < 31u ? (1ull << r) : 0ull; }
+static inline uint64_t spin_bit_sp(uint32_t r) { return r < 31u ? (1ull << r) : SPIN_BIT_SP; }
+
+static inline int spin_in_touched(uint32_t a, const uint32_t *touched, size_t ntouched) {
+    size_t lo = 0, hi = ntouched;
+    while (lo < hi) {
+        size_t m = lo + (hi - lo) / 2;
+        if (touched[m] < a) lo = m + 1;
+        else if (touched[m] > a) hi = m;
+        else return 1;
+    }
+    return 0;
+}
+
+static inline int spin_decode_rw(uint32_t w, uint64_t *out_u, uint64_t *out_d) {
+    uint32_t t = w >> 24;
+    uint32_t rd = w & 31u, rn = (w >> 5) & 31u, rm = (w >> 16) & 31u;
+    if (w == 0xD503201Fu) { *out_u = 0; *out_d = 0; return 1; }                          /* nop */
+    if (t >= 0x14u && t <= 0x17u) { *out_u = 0; *out_d = 0; return 1; }                  /* b */
+    if (t == 0x54u && !(w & 0x10u)) { *out_u = SPIN_BIT_NZCV; *out_d = 0; return 1; }    /* b.cond */
+    if ((t & 0x7Eu) == 0x34u || (t & 0x7Eu) == 0x36u) {                                  /* cbz/cbnz, tbz/tbnz */
+        *out_u = spin_bit_zr(rd); *out_d = 0; return 1;
+    }
+    if ((w & 0x1F000000u) == 0x10000000u) {                                              /* adr, adrp */
+        *out_u = 0; *out_d = spin_bit_zr(rd); return 1;
+    }
+    uint32_t g = w & 0x1F800000u;
+    if (g == 0x11000000u) {                                                              /* add/sub/adds/subs imm */
+        uint32_t S = (w >> 29) & 1u;
+        *out_u = spin_bit_sp(rn);
+        *out_d = S ? (spin_bit_zr(rd) | SPIN_BIT_NZCV) : spin_bit_sp(rd);
+        return 1;
+    }
+    if (g == 0x12000000u) {                                                              /* logical imm (and/orr/eor/ands) */
+        uint32_t opc = (w >> 29) & 3u;
+        *out_u = spin_bit_zr(rn);
+        *out_d = (opc == 3u) ? (spin_bit_zr(rd) | SPIN_BIT_NZCV) : spin_bit_sp(rd);
+        return 1;
+    }
+    if ((w & 0x1F200000u) == 0x0B000000u && ((w >> 22) & 3u) != 3u) {                    /* add/sub/adds/subs shifted reg */
+        uint32_t S = (w >> 29) & 1u;
+        *out_u = spin_bit_zr(rn) | spin_bit_zr(rm);
+        *out_d = spin_bit_zr(rd) | (S ? SPIN_BIT_NZCV : 0ull);
+        return 1;
+    }
+    if ((w & 0x1F200000u) == 0x0B200000u && ((w >> 22) & 3u) != 3u) {                    /* add/sub/adds/subs extended reg */
+        uint32_t S = (w >> 29) & 1u;
+        *out_u = spin_bit_sp(rn) | spin_bit_zr(rm);
+        *out_d = S ? (spin_bit_zr(rd) | SPIN_BIT_NZCV) : spin_bit_sp(rd);
+        return 1;
+    }
+    if ((w & 0x1F000000u) == 0x0A000000u) {                                              /* logical shifted reg */
+        uint32_t opc = (w >> 29) & 3u;
+        *out_u = spin_bit_zr(rn) | spin_bit_zr(rm);
+        *out_d = spin_bit_zr(rd) | ((opc == 3u) ? SPIN_BIT_NZCV : 0ull);
+        return 1;
+    }
+    if (g == 0x12800000u) {                                                              /* movz/movn/movk */
+        uint32_t opc = (w >> 29) & 3u;
+        if (opc == 1u) return 0;
+        *out_u = (opc == 3u) ? spin_bit_zr(rd) : 0ull;
+        *out_d = spin_bit_zr(rd);
+        return 1;
+    }
+    if (g == 0x13000000u) {                                                              /* sbfm/bfm/ubfm */
+        uint32_t opc = (w >> 29) & 3u;
+        if (opc == 3u) return 0;
+        *out_u = spin_bit_zr(rn) | ((opc == 1u) ? spin_bit_zr(rd) : 0ull);
+        *out_d = spin_bit_zr(rd);
+        return 1;
+    }
+    if ((w & 0x7FE00000u) == 0x1B000000u) {                                              /* madd/msub (incl. mul) */
+        uint32_t ra = (w >> 10) & 31u;
+        *out_u = spin_bit_zr(rn) | spin_bit_zr(rm) | spin_bit_zr(ra);
+        *out_d = spin_bit_zr(rd);
+        return 1;
+    }
+    if ((w & 0xFF200000u) == 0x9B200000u && (((w >> 21) & 7u) == 1u || ((w >> 21) & 7u) == 5u)) {
+        uint32_t ra = (w >> 10) & 31u;                                                   /* smaddl/smsubl/umaddl/umsubl */
+        *out_u = spin_bit_zr(rn) | spin_bit_zr(rm) | spin_bit_zr(ra);
+        *out_d = spin_bit_zr(rd);
+        return 1;
+    }
+    if ((w & 0x7FE0FC00u) == 0x1AC00800u || (w & 0x7FE0FC00u) == 0x1AC00C00u ||
+        (w & 0x7FE0FC00u) == 0x1AC02000u || (w & 0x7FE0FC00u) == 0x1AC02400u ||
+        (w & 0x7FE0FC00u) == 0x1AC02800u || (w & 0x7FE0FC00u) == 0x1AC02C00u) {
+        *out_u = spin_bit_zr(rn) | spin_bit_zr(rm);                                      /* udiv/sdiv/lslv/lsrv/asrv/rorv */
+        *out_d = spin_bit_zr(rd);
+        return 1;
+    }
+    if ((w & 0x7FE00800u) == 0x1A800000u && ((w >> 12) & 15u) < 14u) {                   /* csel/csinc/csinv/csneg */
+        *out_u = spin_bit_zr(rn) | spin_bit_zr(rm) | SPIN_BIT_NZCV;
+        *out_d = spin_bit_zr(rd);
+        return 1;
+    }
+    if ((w & 0x1FE00410u) == 0x1A400000u && ((w >> 12) & 15u) < 14u) {                   /* ccmp/ccmn */
+        *out_u = spin_bit_zr(rn) | ((w & 0x800u) ? 0ull : spin_bit_zr(rm)) | SPIN_BIT_NZCV;
+        *out_d = SPIN_BIT_NZCV;
+        return 1;
+    }
+    /* Non-SIMD integer loads (excluding prfm/prfum: size=11, opc=10) */
+    if ((w & 0x3B000000u) == 0x39000000u && ((w >> 22) & 3u) != 0u && !(w & 0x04000000u) &&
+        (w & 0xC0C00000u) != 0xC0800000u) {                                              /* ldr* unsigned imm */
+        *out_u = spin_bit_sp(rn); *out_d = spin_bit_zr(rd); return 1;
+    }
+    if ((w & 0x3B200C00u) == 0x38200800u && ((w >> 22) & 3u) != 0u && !(w & 0x04000000u) &&
+        (w & 0xC0C00000u) != 0xC0800000u) {                                              /* ldr* reg offset */
+        *out_u = spin_bit_sp(rn) | spin_bit_zr(rm); *out_d = spin_bit_zr(rd); return 1;
+    }
+    if ((w & 0x3B200C00u) == 0x38000000u && ((w >> 22) & 3u) != 0u && !(w & 0x04000000u) &&
+        (w & 0xC0C00000u) != 0xC0800000u) {                                              /* ldur* unscaled */
+        *out_u = spin_bit_sp(rn); *out_d = spin_bit_zr(rd); return 1;
+    }
+    if ((w & 0x3B200400u) == 0x38000400u && ((w >> 22) & 3u) != 0u && !(w & 0x04000000u) &&
+        (w & 0xC0C00000u) != 0xC0800000u) {                                              /* ldr* pre/post-index */
+        *out_u = spin_bit_sp(rn); *out_d = spin_bit_zr(rd) | spin_bit_sp(rn); return 1;
+    }
+    if ((w & 0x3A400000u) == 0x28400000u && !(w & 0x04000000u)) {                        /* ldp/ldpsw (non-SIMD) */
+        uint32_t am = (w >> 23) & 3u, rt2 = (w >> 10) & 31u;
+        int wb = (am == 1u || am == 3u);
+        *out_u = spin_bit_sp(rn);
+        *out_d = spin_bit_zr(rd) | spin_bit_zr(rt2) | (wb ? spin_bit_sp(rn) : 0ull);
+        return 1;
+    }
+    /* SIMD/FP loads: only GPR address regs/writeback affect GPR/sp/nzcv liveness. */
+    if ((w & 0x3F400000u) == 0x3D400000u) {                                              /* ldr b/h/s/d/q unsigned imm */
+        *out_u = spin_bit_sp(rn); *out_d = 0ull; return 1;
+    }
+    if ((w & 0x3F600C00u) == 0x3C600800u) {                                              /* ldr b/h/s/d/q reg offset */
+        *out_u = spin_bit_sp(rn) | spin_bit_zr(rm); *out_d = 0ull; return 1;
+    }
+    if ((w & 0x3F600C00u) == 0x3C400000u) {                                              /* ldur b/h/s/d/q unscaled */
+        *out_u = spin_bit_sp(rn); *out_d = 0ull; return 1;
+    }
+    if ((w & 0x3F600400u) == 0x3C400400u) {                                              /* ldr b/h/s/d/q pre/post-index */
+        *out_u = spin_bit_sp(rn); *out_d = spin_bit_sp(rn); return 1;
+    }
+    if ((w & 0x3E400000u) == 0x2C400000u) {                                              /* ldp s/d/q */
+        uint32_t am = (w >> 23) & 3u;
+        int wb = (am == 1u || am == 3u);
+        *out_u = spin_bit_sp(rn);
+        *out_d = wb ? spin_bit_sp(rn) : 0ull;
+        return 1;
+    }
+    /* Pure single-source integer data-processing (rbit/rev/clz/cls). */
+    if ((w & 0x7FFFE000u) == 0x5AC00000u && ((w >> 10) & 31u) <= 5u) {
+        *out_u = spin_bit_zr(rn); *out_d = spin_bit_zr(rd); return 1;
+    }
+    /* Pure AdvSIMD three-same vector arithmetic (0 GPR operands, verified). */
+    if ((w & 0xBF200000u) == 0x0E200000u) {
+        *out_u = 0ull; *out_d = 0ull; return 1;
+    }
+    return 0;
+}
+
+static inline int spin_is_stc(uint32_t w) {
+    /* Exact match to spin_store(): str/strb/strh/stur/sturb/sturh of w or xzr, no writeback, no index. */
+    if ((w & 0xBFC00000u) == 0xB9000000u || (w & 0xBFE00C00u) == 0xB8000000u)
+        return !(w & 0x40000000u) || (w & 31u) == 31u;
+    return (w & 0xBFC00000u) == 0x39000000u || (w & 0xBFE00C00u) == 0x38000000u;
+}
+
+static int spin_reaches_without(uint32_t n, const uint8_t *reach, const uint8_t *is_back,
+                                const int16_t *s0, const int16_t *s1, const uint8_t *blocked) {
+    uint8_t vis[130];
+    memset(vis, 0, n);
+    uint32_t stk[132];
+    int sp = 0;
+    if (!blocked[0]) stk[sp++] = 0;
+    while (sp > 0) {
+        uint32_t i = stk[--sp];
+        if (!reach[i] || blocked[i] || vis[i]) continue;
+        vis[i] = 1;
+        if (is_back[i]) return 1;
+        if (s0[i] >= 0 && !blocked[s0[i]] && !vis[s0[i]] && sp < 130) stk[sp++] = (uint32_t)s0[i];
+        if (s1[i] >= 0 && !blocked[s1[i]] && !vis[s1[i]] && sp < 130) stk[sp++] = (uint32_t)s1[i];
+    }
+    return 0;
+}
+
+static int spin_cfg_live_defs(const uint8_t *img, uint64_t text_end, uint32_t T, uint32_t hi,
+                              const uint32_t *touched, size_t ntouched) {
+    if (hi < T || hi - T > 512u || (uint64_t)hi + 4u > text_end) return 0;
+    uint32_t n = ((hi - T) >> 2) + 1u;
+    uint8_t reach[130], inR[130], is_back[130], is_stc[130];
+    int16_t s0[130], s1[130];
+    uint64_t uses[130], defs[130], live[130];
+    memset(reach, 0, n);
+    memset(inR, 0, n);
+    memset(is_back, 0, n);
+    memset(is_stc, 0, n);
+    uint32_t stk[132];
+    int sp = 0, nback = 0, saw_stc = 0;
+    stk[sp++] = 0;
+    while (sp > 0) {
+        uint32_t i = stk[--sp];
+        if (reach[i]) continue;
+        reach[i] = 1;
+        uint32_t a = T + (i << 2);
+        if (ntouched && spin_in_touched(a, touched, ntouched)) return 0;
+        uint32_t w = rd32(img, a);
+        /* Bail out on exclusives/atomics (spin_rmw/spin_lock). */
+        if ((w & 0x3F000000u) == 0x08000000u) return 0;
+        if (spin_is_stop(w)) { s0[i] = s1[i] = -1; continue; }
+        if (spin_is_stc(w)) {
+            is_stc[i] = 1; saw_stc = 1;
+            int16_t nx = (i + 1u < n) ? (int16_t)(i + 1u) : -1;
+            s0[i] = nx; s1[i] = -1;
+            if (nx >= 0 && !reach[nx] && sp < 130) stk[sp++] = (uint32_t)nx;
+            continue;
+        }
+        /* Bail out if a non-head ldr/ldrb/ldrh starts a spin_lock('tst') sequence. */
+        if (i > 0 && ((w & 0xBFC00000u) == 0xB9400000u || (w & 0xFFC00000u) == 0x39400000u || (w & 0xFFC00000u) == 0x79400000u) &&
+            (uint64_t)a + 12u <= text_end) {
+            uint32_t w1 = rd32(img, a + 4u), w2 = rd32(img, a + 8u);
+            if ((w1 & 0xFF80001Fu) == 0x7100001Fu && (w2 & 0xFF00001Eu) == 0x54000000u &&
+                ((int64_t)(a + 8u) + ((((int64_t)((w2 >> 5) & 0x7FFFFu) ^ 0x40000ll) - 0x40000ll) * 4)) == (int64_t)a)
+                return 0;
+        }
+        uint32_t t = w >> 24;
+        int64_t d0, d1 = -1;
+        if (t >= 0x14u && t <= 0x17u) {
+            d0 = (int64_t)a + ((((int64_t)(w & 0x03FFFFFFu) ^ 0x02000000ll) - 0x02000000ll) * 4);
+        } else if (t == 0x54u || (t & 0x7Eu) == 0x34u) {
+            d0 = (int64_t)a + ((((int64_t)((w >> 5) & 0x7FFFFu) ^ 0x40000ll) - 0x40000ll) * 4);
+            d1 = (int64_t)a + 4;
+        } else if ((t & 0x7Eu) == 0x36u) {
+            d0 = (int64_t)a + ((((int64_t)((w >> 5) & 0x3FFFu) ^ 0x2000ll) - 0x2000ll) * 4);
+            d1 = (int64_t)a + 4;
+        } else {
+            d0 = (int64_t)a + 4;
+        }
+        int16_t k0 = -1, k1 = -1;
+        if (d0 == (int64_t)T || d1 == (int64_t)T) { is_back[i] = 1; nback++; }
+        if (d0 >= (int64_t)T && d0 <= (int64_t)hi && !((d0 - (int64_t)T) & 3)) {
+            k0 = (int16_t)((d0 - (int64_t)T) >> 2);
+            if (!reach[k0] && sp < 130) stk[sp++] = (uint32_t)k0;
+        }
+        if (d1 >= (int64_t)T && d1 <= (int64_t)hi && !((d1 - (int64_t)T) & 3)) {
+            k1 = (int16_t)((d1 - (int64_t)T) >> 2);
+            if (!reach[k1] && sp < 130) stk[sp++] = (uint32_t)k1;
+        }
+        s0[i] = k0; s1[i] = k1;
+    }
+    if (!nback) return 0;
+    /* Backward prune from is_back to compute exact R. */
+    sp = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (is_back[i]) { inR[i] = 1; stk[sp++] = i; }
+    }
+    while (sp > 0) {
+        uint32_t cur = stk[--sp];
+        for (uint32_t p = 0; p < n; p++) {
+            if (reach[p] && !inR[p] && (s0[p] == (int16_t)cur || s1[p] == (int16_t)cur)) {
+                inR[p] = 1;
+                if (sp < 130) stk[sp++] = p;
+            }
+        }
+    }
+    if (!inR[0]) return 0;
+    /* If any store node is in R, ensure stores=False cannot form a region on its own before relying on live[T]&defs. */
+    if (saw_stc && spin_reaches_without(n, reach, is_back, s0, s1, is_stc)) return 0;
+    uint64_t all_defs = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (!inR[i]) continue;
+        uint32_t w = rd32(img, T + (i << 2));
+        if (is_stc[i]) {
+            uses[i] = spin_bit_sp((w >> 5) & 31u) | spin_bit_zr(w & 31u);
+            defs[i] = 0ull;
+            live[i] = 0ull;
+            continue;
+        }
+        if (!spin_decode_rw(w, &uses[i], &defs[i])) return 0;
+        all_defs |= defs[i];
+        live[i] = 0;
+    }
+    if (!all_defs) return 0;
+    if (saw_stc) {
+        /* If any store in R reads a reg written in R, Python bans those stores and retries.
+         * Only reject when banning all varying stores leaves no path to any back-edge. */
+        uint8_t vary[130];
+        int nvary = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            vary[i] = (inR[i] && is_stc[i] && (uses[i] & all_defs)) ? 1 : 0;
+            nvary += vary[i];
+        }
+        if (nvary) return !spin_reaches_without(n, reach, is_back, s0, s1, vary);
+    }
+    int more = 1;
+    while (more) {
+        more = 0;
+        for (int i = (int)n - 1; i >= 0; i--) {
+            if (!inR[i]) continue;
+            uint64_t out = 0;
+            if (s0[i] >= 0 && inR[s0[i]]) out |= live[s0[i]];
+            if (s1[i] >= 0 && inR[s1[i]]) out |= live[s1[i]];
+            uint64_t nw = uses[i] | (out & ~defs[i]);
+            if (nw != live[i]) { live[i] = nw; more = 1; }
+        }
+    }
+    return (live[0] & all_defs) != 0;
+}
+
+static int64_t spin_filter_impl(const uint8_t *img, uint64_t text_end,
                                 const uint32_t *heads, const uint32_t *his, size_t nheads,
                                 const uint64_t *data_starts, const uint64_t *data_ends, size_t ndata,
+                                const uint32_t *touched, size_t ntouched, int use_cfg_live,
                                 uint8_t *out_keep) {
-    if (!img || !out_keep || (nheads && (!heads || !his)) || (ndata && (!data_starts || !data_ends))) return -1;
+    if (!img || !out_keep || (nheads && (!heads || !his)) || (ndata && (!data_starts || !data_ends)) || (ntouched && !touched)) return -1;
     int64_t kept = 0;
     for (size_t i = 0; i < nheads; i++) {
         uint32_t T = heads[i], hi = his[i];
@@ -321,7 +633,7 @@ PNS_API int64_t pns_spin_filter(const uint8_t *img, uint64_t text_end,
         if (hi == T + 12u && (uint64_t)T + 16u <= text_end) {
             uint32_t w0 = rd32(img, T), w1 = rd32(img, T + 4u), w2 = rd32(img, T + 8u), w3 = rd32(img, T + 12u);
             if ((w0 & 0xBFFF7C00u) == 0x885F7C00u &&
-                ((w1 & 0x3FC00000u) == 0x11000000u || (w1 & 0x3F200000u) == 0x0B000000u) &&
+                ((w1 & 0x1F800000u) == 0x11000000u || (w1 & 0x1F200000u) == 0x0B000000u) &&
                 (w2 & 0xBFE07C00u) == 0x88007C00u &&
                 (w3 & 0xFF00001Fu) == (0x35000000u | ((w2 >> 16) & 31u)) &&
                 ((w3 >> 5) & 0x7FFFFu) == 0x7FFFDu) {
@@ -337,12 +649,33 @@ PNS_API int64_t pns_spin_filter(const uint8_t *img, uint64_t text_end,
             }
         }
         if (!spin_quick_c(img, text_end, T, hi)) { out_keep[i] = 0; continue; }
-        /* Sound prefix self-modification check (only runs after spin_quick_c proves T can reach itself). */
-        if (spin_prefix_self_mod(img, T, hi)) { out_keep[i] = 0; continue; }
+        /* Sound CFG live[T] & defs rejection (when caller supplies sorted spin_touched) or prefix fallback. */
+        if (use_cfg_live) {
+            if (spin_cfg_live_defs(img, text_end, T, hi, touched, ntouched)) { out_keep[i] = 0; continue; }
+        } else if (spin_prefix_self_mod(img, T, hi)) {
+            out_keep[i] = 0; continue;
+        }
         out_keep[i] = 1;
         kept++;
     }
     return kept;
+}
+
+/* 3. Fast C filter for spin_cand heads. Sets out_keep[i] = 1 for heads that MUST go through full Python spin_region(),
+ *    0 for heads proven to have no spin region. Returns number of kept heads, or -1 on bad input. */
+PNS_API int64_t pns_spin_filter(const uint8_t *img, uint64_t text_end,
+                                const uint32_t *heads, const uint32_t *his, size_t nheads,
+                                const uint64_t *data_starts, const uint64_t *data_ends, size_t ndata,
+                                uint8_t *out_keep) {
+    return spin_filter_impl(img, text_end, heads, his, nheads, data_starts, data_ends, ndata, NULL, 0, 0, out_keep);
+}
+
+PNS_API int64_t pns_spin_filter_ex(const uint8_t *img, uint64_t text_end,
+                                   const uint32_t *heads, const uint32_t *his, size_t nheads,
+                                   const uint64_t *data_starts, const uint64_t *data_ends, size_t ndata,
+                                   const uint32_t *touched, size_t ntouched,
+                                   uint8_t *out_keep) {
+    return spin_filter_impl(img, text_end, heads, his, nheads, data_starts, data_ends, ndata, touched, ntouched, 1, out_keep);
 }
 
 /* 4. Count words in [s, e) that are unconditionally valid AArch64 instructions (0 false positives verified against
