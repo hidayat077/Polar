@@ -1,0 +1,36 @@
+# Super Meat Boy 3D (base package v327680): Unreal Engine 5, SDK 20 (Ounce), NVN2. See README.md.
+# Profile made from a survey of the user's own .nup (read in place, no extraction of the RomFS); Android bring-up is still open.
+
+# ---- Identity ----
+title_id	040062C02722A000
+program_id	040062C02722A000
+
+# ---- App ----
+name	Super Meat Boy 3D
+ipa	SuperMeatBoy3D.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+# v327680 is the package's title version (5.0.0 encoded), not the display version: the game's own ProjectVersion in SMB/Config/DefaultGame.ini inside SMB-Switch2.pak reads 1.0.0.10 (the version its W_VersionNumber widget shows). The .nup carries no control data.
+build	v327680	1.0.0.10	main=b7b8fddd3e84d572b299db392959f0cc	subsdk0=6f2f30e1495bfd3a4211131835e07ff4	sdk=17352c51577c1179f59981b7824a027b
+package	v327680
+shader_versions	v327680
+
+# ---- Files ----
+# every module main imports from; rtld, subsdk1 and subsdk2 (C runtime libraries) are not loaded, the host supplies them
+modules	main subsdk0 sdk
+romfs_marker	SMB/Content/Paks/SMB-Switch2.utoc
+zip_store	.pak:.ucas:.utoc:.bk2:.bank:.archive:.locres:.txt
+
+# ---- Memory ----
+# Unreal Engine 5: nninitStartup reserves a 62 GB address region and FMallocBinned3 takes 37 GB of it; the rewriter cuts the allocator constructor call and gives the region what the alias region has room for (dm/tools/ue_malloc.py, ue_region.py), so the layout is a 5 GB block with a 4.375 GB alias region and the Switch 2's 9 GB pool, as Yoshi and the Mysterious Book's profile writes it. Survey values, not measured on this game: confirm at bring-up.
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0x240000000
+# the NPDM declares 20 MB of system resource (virtual address memory)
+sys_resource	0x1400000
+
+# ---- Shader split ----
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_note	Super Meat Boy 3D shaders (Unreal Engine 5, NVN2)

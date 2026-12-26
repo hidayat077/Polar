@@ -1,0 +1,28 @@
+# Super Meat Boy 3D (`040062C02722A000`)
+
+Switch 2 base package, Unreal Engine 5, SDK 20 (Ounce), NVN2. The profile was made from a survey of the user's own `.nup`, read in place (no unpack/extraction of the RomFS). Android bring-up is still open: no run on a phone or the Mac host yet.
+
+## Version
+
+The container's package version is **not** the game's version, and neither is its filename (which carries none):
+
+- The `.nup` holds one base package whose title version is `v327680` (0x50000, a 5.0.0 encoding). That is the CNMT-style package version, the same kind of number as MOUSE P.I. For Hire's update `v458752` or Yoshi and the Mysterious Book's `v131072` (display 1.0.2) — written into the container by the packaging, saying nothing about the display version (Yoshi's profile writes its title-screen version in the second `build` field for exactly this reason).
+- The game's own version is in its files: `SMB/Config/DefaultGame.ini` inside `SMB-Switch2.pak` (an Oodle block, decoded here with the `ooz` worker) has `ProjectName=Super Meat Boy 3D` and **`ProjectVersion=1.0.0.10`** — the project version the in-game `SMB/Content/UI/Widgets/Debug/W_VersionNumber.uasset` widget displays. `game.tsv`'s build row therefore reads `build v327680 1.0.0.10 …`: container version first, the game's version second. The `.nup` carries no control data of its own (the original `.nspd` staging's `control.nacp` appears only as a name in the RomFS manifest).
+
+## What the dump holds
+
+- One base package (`v327680`, ExeFS + RomFS), no update or add-on package, and no control data.
+- Modules `main` (`b7b8fddd3e84d572b299db392959f0cc`, 70,424,844 bytes stored, 13.5 MB bss, far, 679 imports), `subsdk0` (NintendoSDK_movie, `6f2f30e1495bfd3a4211131835e07ff4`, 749,851 bytes stored) and `sdk` (`17352c51577c1179f59981b7824a027b`, 7,324,508 bytes stored, 1.9 MB bss, NintendoSDK 20); `rtld` is replaced by the host, and `subsdk1` (41 MB) and `subsdk2` (6.4 MB) are C runtime libraries the survey found `main` takes nothing from that the host does not supply, so they are not loaded.
+- The NPDM declares 20 MB of system resource (virtual address memory). Unreal's `nninitStartup` reserves a 62 GB address region whose `FMallocBinned3` takes 37 GB; the rewriter cuts that constructor call and gives the region what the alias region has room for (`dm/tools/ue_malloc.py`, `ue_region.py`), so `game.tsv` carries the 5 GB block layout (4.375 GB alias, the Switch 2's 9 GB pool) as Yoshi and the Mysterious Book's profile writes it: survey values, not measured on this game; confirm the heap request and alias split at bring-up.
+- RomFS: 132 files, 2,976,854,579 bytes. All of it is the cooked player: `SMB/Content/Paks` (`SMB-Switch2.pak` 1,261,263,948 bytes and the IoStore pair `SMB-Switch2.utoc`/`.ucas`, 1,792,897 / 793,183,200 bytes, plus the small `global` pair), `SMB/Content/Movies/Bink` (14 Bink `.bk2` movies, 524 MB), `SMB/Content/Audio/FMOD/Switch` (8 FMOD `.bank` files, 379 MB; `Master.bank` alone is 112 MB), `SMB/Content/Localization` (42 `.locres` tables and the `SMB.csv` string table), `Engine/Content/Renderer/TessellationTable.bin`, the three `Manifest_*_Switch2.txt` build manifests (the UFS one lists 17,477 packaged files), `UECommandLine.txt` (`-project="../../../SMB/SMB.uproject"`) and `__rom`. `romfs_marker` is `SMB/Content/Paks/SMB-Switch2.utoc`.
+
+## Files and shaders
+
+- The engine is Unreal Engine 5 (pak version 11, IoStore TOC version 8; the binary carries no fuller version string). Its shaders are the two Oodle-compressed shader code archives in the IoStore container — `ShaderArchive-Global-SF_GLSL_SWITCH2-SP_GLSL_SWITCH2` and `ShaderArchive-SMB-SF_GLSL_SWITCH2-SP_GLSL_SWITCH2` — decoded here, on this Linux builder, with the `ooz` worker (`DM_UE_DECODE` + `DM_OODLE_OOZ`, the game's archives decoded into the work folder; no Mac host needed and the pak index is not encrypted). `shader_split.py` skips the `.pak`/`.utoc`/`.ucas` files whole by design (their shaders are in the archives). `shader_groups` names the decoded archives `global` and `game`.
+- The job listed 19,958 shaders in the SMB archive and 4,588 in the Global one; the split's tables hold **16,803 unique stage shaders** in [`shader_map.tsv`](shader_map.tsv): 2,249 vertex, 11,686 pixel, 2,864 compute and 4 geometry, first appearing 12,424 in the game archive and 4,379 in the global one. The 2,249 vertex shaders are single-stage, paired with a cover of one pixel shader, for 2,249 variation pairs in [`shader_pairs.tsv`](shader_pairs.tsv); [`shader_facts.tsv`](shader_facts.tsv) holds the 2,864 compute answers and [`pso_pairs.tsv`](pso_pairs.tsv) is empty. No `[RED]` line in the split.
+- `shader_split.py` run in place on the `.nup` (`<file>.nup:base/romfs`, `<file>.nup:base/exefs/main`, no extraction), with the archives decoded by `DM_UE_DECODE` + `DM_OODLE_OOZ` as above.
+
+## Open
+
+- **Android bring-up is still open** (no run yet): whether the game boots, what its heap request and alias high-water mark are (the memory layout above is the survey guess), whether the not-loaded `subsdk1`/`subsdk2` stay unneeded, and whether the shaders split statically here cover everything the game creates at run time are all unverified. No Android shader library has been built for it yet (no Prepare, so no feature or memory rows in [`readiness.tsv`](readiness.tsv) beyond the status). `depth_mode` is unset; set it to `zero` only if disassembly (or a boot) shows `nvnDeviceSetDepthMode` with near = 0. No `patches.py` cuts have been found to be needed yet.
+- The Mac/iOS path is untested and no IPA has been built.
