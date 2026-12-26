@@ -3691,16 +3691,17 @@ void vka_tex_blwb_done(uint64_t fence) {
     for (int i = 0; i < nd; i++) {
         const blwb_slot *s = &done[i].s;
         const uint8_t *src = s->has_dyn ? (const uint8_t *)s->dptr : g_blbuf.ptr + (size_t)done[i].idx * BLWB_SLOT;
-        if (src && (!s->t.pool || nvn_pool_live(s->t.pool, NULL, NULL) == s->pgen)) {
-            int was_clean = 0;
-            if (s->is_copy) {
-                pthread_mutex_lock(&g_tmu);
-                smap_ent *se = map_get(s->t.serial);
-                vka_img *root = se && se->im ? (se->im->par ? se->im->par : se->im) : NULL;
-                if (root && !root->gpu_owned && !img_pool_dead(root) && root->track && root->span)
-                    was_clean = !nvn_dirty_since_span(root->span, root->mem, root->L.size, root->stamp);
-                pthread_mutex_unlock(&g_tmu);
-            }
+        unsigned pflags = 0;
+        if (src && (!s->t.pool || nvn_pool_live(s->t.pool, &pflags, NULL) == s->pgen)) {
+            int was_clean = 0, live_ser = 0, same_mem = 0;
+            pthread_mutex_lock(&g_tmu);
+            smap_ent *se = map_get(s->t.serial);
+            vka_img *root = se && se->im ? (se->im->par ? se->im->par : se->im) : NULL;
+            live_ser = root != NULL;
+            same_mem = root && root->mem == s->t.mem;
+            if (s->is_copy && root && !root->gpu_owned && !img_pool_dead(root) && root->track && root->span)
+                was_clean = !nvn_dirty_since_span(root->span, root->mem, root->L.size, root->stamp);
+            pthread_mutex_unlock(&g_tmu);
             if (!nvn_tex_mirror_b2t(&s->t, s->lv_tex, s->l0, &s->r, src, s->wb, (size_t)s->wb * s->hb)) {
                 if (s->is_copy) {
                     copy_mirror_land(&s->t, was_clean);
@@ -3710,8 +3711,13 @@ void vka_tex_blwb_done(uint64_t fence) {
                              (unsigned long long)s->t.serial, s->t.d.width, s->t.d.height, s->t.d.depth, s->lv_tex, s->t.d.format);
                 } else {
                     uint64_t cnt = ++g_bl_done_cnt;
-                    if (cnt <= 4) VLOG("block-linear target serial %llu %ux%u lv %u/%u format %#x: GPU content swizzled back into guest storage (DM_VK_RT_WB=0 off)",
-                                       (unsigned long long)s->t.serial, s->t.d.width, s->t.d.height, s->lv_tex, s->t.d.levels, s->t.d.format);
+                    if (cnt <= 16 || !live_ser || !same_mem) {
+                        static _Atomic int nstale;
+                        if (cnt <= 16 || atomic_fetch_add(&nstale, 1) < 16)
+                            VLOG("block-linear target serial %llu %ux%u lv %u/%u format %#x flags %#x mem %p+%#llx pool %p pflags %#x live %d same_mem %d: GPU content swizzled back into guest storage (DM_VK_RT_WB=0 off)",
+                                 (unsigned long long)s->t.serial, s->t.d.width, s->t.d.height, s->lv_tex, s->t.d.levels, s->t.d.format,
+                                 s->t.d.flags, (void *)s->t.mem, (unsigned long long)s->t.L.size, s->t.pool, pflags, live_ser, same_mem);
+                    }
                 }
             }
         }
