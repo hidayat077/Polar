@@ -4,6 +4,10 @@ name: build-apk-experiment
 on:
   push:
     branches: [experimental/fixes]
+    paths-ignore:
+      - '**.md'
+      - 'docs/images/**'
+      - '.github/workflows/android-linux-ci.yml'
   workflow_dispatch:
 
 permissions:
@@ -37,17 +41,36 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/images/
+            !/dm/games/*/
+            /dm/games/*/patches.py
+      - name: Checkout nxGames profiles
+        run: |
+          pats=('/*' '!/docs/images/' '!/dm/games/*/' '/dm/games/*/patches.py')
+          IFS=',' read -ra ids <<< "$nxGames"
+          for id in "${ids[@]}"; do pats+=("/dm/games/$id/"); done
+          git sparse-checkout set --no-cone "${pats[@]}"
       - name: JDK 21
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV" && echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+      - name: Check preinstalled NDK
+        id: ndk-pre
+        run: |
+          if [ -d "$ANDROID_HOME/ndk/28.2.13676358" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
       - name: NDK cache
         id: ndk
+        if: steps.ndk-pre.outputs.present != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /usr/local/lib/android/sdk/ndk/28.2.13676358
           key: ndk-28.2.13676358
       - name: Android SDK and NDK
         run: |
-          if [ "${{ steps.ndk.outputs.cache-hit }}" != true ]; then
+          if [ "${{ steps.ndk-pre.outputs.present }}" != true ] && [ "${{ steps.ndk.outputs.cache-hit }}" != true ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
           fi
@@ -85,7 +108,9 @@ jobs:
           restore-keys: |
             ccache-
       - name: Install ccache
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+        run: |
+          command -v ccache >/dev/null && exit 0
+          sudo apt-get install -y --no-install-recommends -qq ccache || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends -qq ccache)
       - name: Gradle cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
