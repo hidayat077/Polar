@@ -29,6 +29,7 @@ Currently supported games:
 | [Alan Wake Remastered](../dm/games/0100623017A58000/README.md) | 1.0.1 | `0100623017A58000` |
 | [Animal Crossing: New Horizons](../dm/games/01006F8002326000/README.md) | 3.0.3 | `01006F8002326000` |
 | [BRAVELY DEFAULT Ⅱ](../dm/games/01006DC010326000/README.md) | 1.0.0 | `01006DC010326000` |
+| [Bubsy 4D](../dm/games/0400F9E025342000/README.md) | 1.4.1 (Switch 2) | `0400F9E025342000` |
 | [DARK SOULS: REMASTERED](../dm/games/01004AB00A260000/README.md) | 1.0.3 | `01004AB00A260000` |
 | [Divinity: Original Sin 2 - Definitive Edition](../dm/games/010027400CDC6000/README.md) | 1.0.12 | `010027400CDC6000` |
 | [Donkey Kong Bananza](../dm/games/040074A01BF12000/README.md) | v458752 (Switch 2) | `040074A01BF12000` |
@@ -74,12 +75,14 @@ Currently supported games:
 | [Super Mario Galaxy](../dm/games/010099C022B96000/README.md) | 1.3.1 | `010099C022B96000` |
 | [Super Mario Galaxy 2](../dm/games/0100FD8022DAA000/README.md) | 1.4.0 | `0100FD8022DAA000` |
 | [Super Mario Odyssey](../dm/games/0100000000010000/README.md) | 1.4.1 | `0100000000010000` |
+| [Super Meat Boy 3D](../dm/games/040062C02722A000/README.md) | 1.0.0.10 (Switch 2) | `040062C02722A000` |
 | [The Adventures of Elliot: The Millennium Tales](../dm/games/0400B6302227E000/README.md) | v196608 (Switch 2) | `0400B6302227E000` |
 | [The Legend of Zelda: Breath of the Wild](../dm/games/01007EF00011E000/README.md) | 1.9.0 | `01007EF00011E000` |
 | [The Legend of Zelda: Tears of the Kingdom](../dm/games/0100F2C0115B6000/README.md) | 1.4.3 | `0100F2C0115B6000` |
 | [The Plucky Squire](../dm/games/01006BD018B54000/README.md) | 1.0.8 | `01006BD018B54000` |
 | [TRIANGLE STRATEGY](../dm/games/0100CC80140F8000/README.md) | 1.1.1 | `0100CC80140F8000` |
 | [Troublemaker](../dm/games/01001040220E8000/README.md) | 1.0.2 | `01001040220E8000` |
+| [TRUXTON EXTREME](../dm/games/0400E5502720C000/README.md) | 1.0.3 (Switch 2) | `0400E5502720C000` |
 | [Unravel Two](../dm/games/0100E5D00CC0C000/README.md) | 1.0.1 | `0100E5D00CC0C000` |
 | [What Remains of Edith Finch](../dm/games/010038900DFE0000/README.md) | 1.0.0 | `010038900DFE0000` |
 | [The Witcher 3: Wild Hunt](../dm/games/0100E67012924000/README.md) | 4.04b | `0100E67012924000` |
