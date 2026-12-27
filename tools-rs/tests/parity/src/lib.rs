@@ -410,12 +410,8 @@ fn discover_or_build_polar_tool() -> Result<PathBuf, String> {
         "polar-tool"
     };
 
-    if let Some(found) = find_polar_tool_in_target(exe_name) {
-        return Ok(found);
-    }
-
-    // Fallback: build `polar-cli` once via Cargo so `cargo test --test parity_smoke`
-    // works even on a cold target directory.
+    // Always ask Cargo to ensure `polar-tool` is built and up-to-date (runs at
+    // most once per test process thanks to OnceLock).
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("Cargo.toml");

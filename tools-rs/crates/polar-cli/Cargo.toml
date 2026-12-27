@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 polar-core = { path = "../polar-core" }
+serde_json.workspace = true
 
 [lints]
 workspace = true

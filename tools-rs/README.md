@@ -5,7 +5,7 @@ and Android on-device packer tooling.
 
 ## Migration Status
 
-- **Current stage:** Phase 0 foundation (`WU-0.1`, `WU-0.2`, `WU-0.3`).
+- **Current stage:** Phase 1 complete (`WU-0.1`–`WU-0.3`, `WU-1.1`–`WU-1.5`).
 - **Default toolchain:** Existing Python tooling (`dm/tools/`, `dm/gfx/tools/`,
   `scripts/`) and the C/CPython `:pack` runner ([dm_pack.c](../android/ondevice/dm_pack.c))
   remain the active default until parity-verified cutover in later phases.
@@ -22,7 +22,7 @@ tools-rs/
 ├── rustfmt.toml                # Formatting configuration
 ├── clippy.toml                 # Allows unwrap/expect only inside #[cfg(test)]
 ├── crates/
-│   ├── polar-core/             # Error/exit codes, EnvOverlay, LogSink, CancelToken
+│   ├── polar-core/             # Core primitives + Phase 1 parsers (NACP/CNMT/NSP, NUP/nup-meta, RomFS/romfs-image/pack-dump, NSO/nso-syms, game/settings/profile-guess/issue-digest)
 │   ├── polar-cli/              # `polar-tool` Linux CLI binary
 │   └── polar-android-jni/      # `libnxpack.so` JNI skeleton + pin_fast_cores()
 └── tests/

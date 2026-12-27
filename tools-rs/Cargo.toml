@@ -21,15 +21,32 @@ unwrap_used = "deny"
 expect_used = "deny"
 
 [workspace.dependencies]
+flate2 = "1"
 jni = { version = "0.21", default-features = false }
 libc = "0.2"
+libloading = "0.8"
+lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
+memchr = "2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
+zstd = { version = "0.13", default-features = false }
 
 [profile.dev]
 debug = "line-tables-only"
 incremental = true
 lto = false
+
+[profile.dev.package.lz4_flex]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.zstd-safe]
+opt-level = 2
 
 [profile.dev-bench]
 inherits = "release"
