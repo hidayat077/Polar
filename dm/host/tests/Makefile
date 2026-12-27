@@ -151,6 +151,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_nvn_dirty_hold
 	$(B)/t_android_dirty_filter
 	$(B)/t_android_desc_stamp
+	$(B)/t_android_fbsnap
 	$(B)/t_android_tex_lazy
 	$(B)/t_android_unplace_q
 	$(B)/t_android_prepass
@@ -704,6 +705,9 @@ $(B)/t_android_dirty_filter: t_android_dirty_filter.c $(VKA)/vka_dirty_filter.h 
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_dirty_filter.c
 $(B)/t_android_desc_stamp: t_android_desc_stamp.c $(VKA)/vka_desc_stamp.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_desc_stamp.c
+$(B)/t_android_fbsnap: t_android_fbsnap.c $(VKA)/vka_fbsnap.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_fbsnap.c
+run: $(B)/t_android_fbsnap
 $(B)/t_android_tex_lazy: t_android_tex_lazy.c $(VKA)/vka_tex_lazy.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_tex_lazy.c
 # The async give-back queue (dm/gfx/vk_android/vka_unplace_q.h; vka_mem.c DM_VK_UNPLACE_ASYNC): FIFO, byte accounting, caps/backpressure

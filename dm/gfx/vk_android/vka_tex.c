@@ -300,9 +300,9 @@ static uint64_t g_fam_evict_n, g_fam_evict_b;   // resolution-family siblings ev
 
 // The images' memory for the stats line: all of it, and the part whose content the GPU wrote (render targets, copy and storage destinations); the rest was filled from the
 // texture's storage in guest memory, which stays in its memory pool, so those bytes are held twice
-uint64_t vka_tex_mem_nolock(int *n) { if (n) *n = g_nlive; return g_img_bytes + vka_imem_zbytes_nolock(); }   // (zero-shared allocations counted once each)
+uint64_t vka_tex_mem_nolock(int *n) { if (n) *n = g_nlive; return g_img_bytes + vka_imem_zbytes_nolock() + vka_fbsnap_bytes(); }   // (zero-shared allocations counted once each)
 uint64_t vka_tex_mem(int *n, uint64_t *gpu_written) {
-    pthread_mutex_lock(&g_tmu); uint64_t all = g_img_bytes + vka_imem_zbytes(), gw = 0;
+    pthread_mutex_lock(&g_tmu); uint64_t all = g_img_bytes + vka_imem_zbytes() + vka_fbsnap_bytes(), gw = 0;
     for (int i = 0; i < g_nlive; i++) if (g_live[i]->gpu_owned) gw += g_live[i]->bytes;
     if (n) *n = g_nlive; if (gpu_written) *gpu_written = gw;
     pthread_mutex_unlock(&g_tmu); return all;
@@ -4529,6 +4529,14 @@ static _Thread_local uint32_t t_view_orig_l0, t_view_orig_nl;
 static _Thread_local VkImageAspectFlags t_view_asp;
 static _Thread_local uint32_t t_idv_l0, t_idv_nl;   // the sampled view's key, captured by id_view before the pool slots' views
 static _Thread_local VkImageAspectFlags t_idv_asp;
+static VkComponentMapping tex_swizzle_of(const treg_ent *e) {
+    const view_t *v = e->has_v ? &e->v : NULL;
+    VkComponentMapping m = {0};
+    if (v && v->set_swizzle) m = (VkComponentMapping){swz1(v->swz[0]), swz1(v->swz[1]), swz1(v->swz[2]), swz1(v->swz[3])};
+    else if (e->t.set_swz) m = (VkComponentMapping){swz1(e->t.swz & 7), swz1(e->t.swz >> 3 & 7), swz1(e->t.swz >> 6 & 7), swz1(e->t.swz >> 9 & 7)};
+    else { int fmt = v && v->set_format ? v->format : e->t.d.format; if (fmt == 0x37 || fmt == 0x6D || fmt == 0x6E || fmt == 0x6F || fmt == 0x70 || (fmt >= 0x71 && fmt <= 0x78) || fmt == 0x99 || fmt == 0x9B) m.a = VK_COMPONENT_SWIZZLE_ONE; }
+    return m;
+}
 static VkImageView view_of(const treg_ent *e, vka_img *im, int vt_want, int storage, VkFormat ovr) {
     vka_fmt f; const view_t *v = e->has_v ? &e->v : NULL;
     if (!vka_fmt_of(v && v->set_format ? v->format : e->t.d.format, &f)) f = im->f;
@@ -4554,11 +4562,8 @@ static VkImageView view_of(const treg_ent *e, vka_img *im, int vt_want, int stor
         }
     }
     int tgt = v && v->set_target ? v->target : e->t.d.target;
-    VkComponentMapping m = {0};
+    VkComponentMapping m = storage ? (VkComponentMapping){0} : tex_swizzle_of(e);
     if (storage) nl = 1;
-    else if (v && v->set_swizzle) m = (VkComponentMapping){swz1(v->swz[0]), swz1(v->swz[1]), swz1(v->swz[2]), swz1(v->swz[3])};
-    else if (e->t.set_swz) m = (VkComponentMapping){swz1(e->t.swz & 7), swz1(e->t.swz >> 3 & 7), swz1(e->t.swz >> 6 & 7), swz1(e->t.swz >> 9 & 7)};
-    else { int fmt = v && v->set_format ? v->format : e->t.d.format; if (fmt == 0x37 || fmt == 0x6D || fmt == 0x6E || fmt == 0x6F || fmt == 0x70 || (fmt >= 0x71 && fmt <= 0x78) || fmt == 0x99 || fmt == 0x9B) m.a = VK_COMPONENT_SWIZZLE_ONE; }
     VkImageViewType vt = vt_want >= 0 ? (VkImageViewType)vt_want : view_type(tgt, na);
     // What the image's type lets the view be (img_create: 3D for a 3D target, 2D / 2D-array slice views of 3D images via 2D_ARRAY_COMPATIBLE_BIT, cube-compatible for square 2D images of whole cubes)
     if (vt == VK_IMAGE_VIEW_TYPE_1D || vt == VK_IMAGE_VIEW_TYPE_1D_ARRAY ||
@@ -4573,6 +4578,42 @@ static VkImageView view_of(const treg_ent *e, vka_img *im, int vt_want, int stor
     } else if (vt == VK_IMAGE_VIEW_TYPE_1D || vt == VK_IMAGE_VIEW_TYPE_2D) na = 1;
     else if (vt == VK_IMAGE_VIEW_TYPE_3D) { a0 = 0; na = 1; }
     return vka_view(im, ovr ? ovr : e->img || storage ? f.vk : f.view, vt, asp, l0, nl, a0, na, storage ? NULL : &m);
+}
+
+int vka_tex_id_snap_desc(int tid, uint8_t dim, vka_tex_snap_desc *out) {
+    if (out) memset(out, 0, sizeof *out);
+    if (!out || (dim & DMSH_VK_DIM_DEPTH) || (dim & DMSH_VK_DIM_MS) || (dim & DMSH_VK_DIM_MASK) != 1 || (dim & DMSH_VK_DIM_ARRAY) || vka_tex_id_is_buffer(tid)) return 0;
+    int ok = 0;
+    pthread_mutex_lock(&g_tmu);
+    treg_ent *e = treg_ptr(tid);
+    smap_ent *se = e && e->t.serial ? map_get(e->t.serial) : NULL;
+    vka_img *im = se ? se->im : NULL;
+    if (!e || !im || e->img || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT || im->f.kind >= 3 || im->samples != 1 ||
+        im->d.target == NVN_TEXTURE_TARGET_3D || im->d.target == NVN_TEXTURE_TARGET_BUFFER || im->par || im->rs || im->soft ||
+        im->bc_alias || im->bc_has_alias || !(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) goto done;
+    {
+        const view_t *v = e->has_v ? &e->v : NULL;
+        uint32_t l0, nl; VkImageAspectFlags asp;
+        view_key_of(e, im, 0, &l0, &nl, &asp);
+        int vt = v && v->set_target ? v->target : e->t.d.target;
+        uint32_t dmax = im->layers, a0 = v && v->set_layers ? v->min_layer : 0;
+        uint32_t na = v && v->set_layers && v->nlayers ? v->nlayers : a0 < dmax ? dmax - a0 : 1;
+        if (asp != VK_IMAGE_ASPECT_COLOR_BIT || nl != 1 || na != 1 || vt != NVN_TEXTURE_TARGET_2D || l0 >= im->levels || a0 >= dmax) goto done;
+        vka_fmt f;
+        if (!vka_fmt_of(v && v->set_format ? v->format : e->t.d.format, &f)) goto done;
+        VkFormat view_fmt = f.view;
+        int want_kind = (dim & DMSH_VK_DIM_UINT) ? 1 : (dim & DMSH_VK_DIM_SINT) ? 2 : 0;
+        if (f.kind != want_kind) goto done;
+        if (view_fmt != im->f.vk && (!V.has_format_list || im->f.kind > 2 || f.kind > 2 || im->f.bpb != f.bpb || compressed(&im->f) || compressed(&f))) goto done;
+        VkFormatFeatureFlags want = VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        if ((feats(im->f.vk) & want) != want) goto done;
+        uint32_t w = im->w >> l0 ? im->w >> l0 : 1, h = im->h >> l0 ? im->h >> l0 : 1;
+        *out = (vka_tex_snap_desc){im, (uint64_t)(uintptr_t)im->img, im->serial, l0, a0, w, h, im->f.vk, view_fmt, tex_swizzle_of(e)};
+        ok = 1;
+    }
+done:
+    pthread_mutex_unlock(&g_tmu);
+    return ok;
 }
 
 // DM_VK_IMG_UPGRADE=0: no image intent from a binding: made and kept without storage use, the binding reads as unbound (as before); live

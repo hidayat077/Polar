@@ -255,6 +255,9 @@ void vka_mem_grew(uint64_t bytes);
 uint64_t vka_scratch_bytes(uint32_t *blocks);
 uint64_t vka_mem_placed_nolock(void);
 uint64_t vka_tex_mem_nolock(int *n);
+#include "vka_fbsnap.h"
+// Private colour-feedback snapshots (vka_fbsnap.c): only these objects' bytes are included in image-memory stats.
+uint64_t vka_fbsnap_bytes(void);
 void vka_tex_oom_need(uint64_t bytes);   // a device-memory allocation outside the texture cache failed (vka_mem.c placed pools, vka_dev.c scratch): the next prune frees at least this much first (vka_tex.c, DM_VK_OOM_PURGE)
 
 // Sparse residency images (vka_sparse.c): memory only behind the 64 KB tiles a sparse pool's texture has mapped
@@ -402,6 +405,16 @@ vka_img *vka_tex_rt_attach(const tex_t *t, const view_t *vw, int has_vw, int is_
                            int mark_written, int *out_written,
                            VkImageView *out_view, uint32_t *out_lv, uint32_t *out_l0, uint32_t *out_nl);
 int vka_tex_is_in_fb(const vka_img *im);
+// Read-only sampled-view introspection for colour-feedback snapshots. Eligibility is deliberately strict:
+// one 2D non-MSAA level/layer, transfer-copyable formats, no aliases, children, sparse/soft/buffer textures.
+typedef struct {
+    vka_img *im;
+    uint64_t src_image, src_serial;
+    uint32_t level, layer, w, h;
+    VkFormat image_fmt, view_fmt;
+    VkComponentMapping swz;
+} vka_tex_snap_desc;
+int vka_tex_id_snap_desc(int tid, uint8_t dim, vka_tex_snap_desc *out);
 int vka_tex_any_in_fb(vka_img *const *ims, int n);
 void vka_tex_why(const char *why);   // (diagnostic) names the operation in the buffer-texture refusal line ("texture buffers are not images yet")
 uint64_t vka_tex_mem(int *n, uint64_t *gpu_written);   // bytes of image memory now: n images, of which gpu_written bytes the GPU wrote (the rest copies pool storage)
@@ -415,6 +428,26 @@ void vka_tex_drop_pool(const void *pool);            // drop all images belongin
 // The GPU writes im (render target, clear, copy destination, storage image): its content is the GPU's from now on (no re-upload from storage), and a linear texture's level 0
 // is copied back into its storage when the submission ends (vka_tex_writeback), where the CPU reads it as it would on the Switch
 void vka_img_written_at(vka_img *im, const char *file, int line);
+// Private barrier-scoped colour-feedback snapshots (vka_fbsnap.c); all draw-pass calls below are replay-thread local.
+void vka_fbsnap_stats(char *b, size_t n);
+void vka_fbsnap_shutdown(void);
+void vka_fbsnap_note_barrier(uint32_t bits);
+void vka_fbsnap_sub_begin(uint64_t sub_id);
+void vka_fbsnap_pass_end(void);
+void vka_fbsnap_note_clear(unsigned colour_slot);
+int vka_fbsnap_on(void);
+int vka_fbsnap_active(void);
+int vka_fbsnap_rebind_pending(void);
+int vka_fbsnap_prev_substituted(void);
+int vka_fbsnap_has_substitution(void);
+void vka_fbsnap_draw_begin(int pool_reads);
+void vka_fbsnap_pass_begin(void);
+void vka_fbsnap_pass_masks(uint8_t *wmask, uint8_t *rmask);
+void vka_fbsnap_commit_draw(void);
+void vka_fbsnap_record(VkCommandBuffer cb);
+VkImageView vka_fbsnap_view(int tid, uint8_t dim);
+int vka_fbsnap_handled_color_all(void);
+int vka_fbsnap_reopen_preserve(void);
 #define vka_img_written(im) vka_img_written_at(im, __FILE_NAME__, __LINE__)   // (the site is logged for a large image's first write, DM_VK_BIGIMG_MB)
 // Before a write is recorded into im (an attachment, a clear, a copy destination, a storage image): a zero-shared image gets memory of its own, cleared (vka_tex.c img_own).
 // Call it before taking a view of im for the write. Any thread that records (takes the table lock); no render pass may be open in cb unless upload batches are on
@@ -738,6 +771,14 @@ typedef struct {
     // it: the vertex attribute formats and streams, the vertex buffers, each stage's uniform / storage buffers, its texture / sampler / image handles, the pushed constants
     uint64_t s_vfmt, s_vbuf, s_ubo[VKA_NSTAGE], s_ssbo[VKA_NSTAGE], s_tex[VKA_NSTAGE], s_push;
 } vka_dstate;
+typedef struct {
+    unsigned n;
+    vka_img *im[8];
+    uint32_t level[8], layer[8], layers[8];
+} vka_fbsnap_targets;
+// Plans all eligible sampled colour targets for this draw. Bit 0 = split, bit 1 = fresh copies pending.
+int vka_fbsnap_plan(const vka_dstate *d, const vka_shader *fs, const vka_res *r, int nr,
+                    const vka_fbsnap_targets *targets, int pass_open);
 uint64_t vka_stamp(void);   // a new stamp, never 0 and never given twice
 void vka_draw_ub_bump(void);   // bumps the in-submission buffer-write generation for tabpool premake memoization
 void vka_dstate_reset(vka_dstate *d);
