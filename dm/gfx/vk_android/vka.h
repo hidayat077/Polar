@@ -862,6 +862,27 @@ void vka_rw_point(VkCommandBuffer cb, char kind, uint64_t key, uint64_t a, uint6
 void vka_rw_commit(uint64_t fence);          // the submission's copies, logged once fence is done
 void vka_nan_dispatch(VkCommandBuffer cb, uint64_t key, vka_img *const *ims, int n);   // after a dispatch (its writes made visible): its float storage images, as a pass's attachments
 void vka_nan_commit(uint64_t fence);
+int vka_nan_scan_ensure_ready(void);
+int vka_nan_scan_image(VkCommandBuffer cb, vka_img *im, uint32_t lv, uint32_t l0, VkBuffer dst_buf, VkDeviceSize dst_off);
+// Live one-frame graphics dump (vka_framedump.c): zero overhead while IDLE (single relaxed atomic check).
+extern _Atomic int vka_fd_active;
+static inline int vka_fd_on(void) { return atomic_load_explicit(&vka_fd_active, memory_order_relaxed) != 0; }
+void vka_fd_request(int mode, const char *dir, int max_dim);
+void vka_fd_frame_begin(uint64_t f);
+void vka_fd_sub_begin(void);
+void vka_fd_sub_commit(uint64_t fence);
+void vka_fd_pass_begin(uint32_t w, uint32_t h, uint32_t layers, int classic, int area_cut,
+                       uint32_t late_clears, uint32_t ncolor, const VkRenderingAttachmentInfo *ca,
+                       const VkRenderingAttachmentInfo *da, const VkRenderingAttachmentInfo *sa,
+                       vka_img *const *s_im, const uint32_t *s_lv, const uint32_t *s_l0,
+                       const uint32_t *s_nl, const VkFormat *cf, const VkFormat df, const VkFormat sf);
+void vka_fd_draw(uint64_t vs, uint64_t fs, uint64_t gs, uint64_t tcs, uint64_t tes, uint64_t ms,
+                 uint8_t topo, uint8_t cull, uint8_t dt, uint8_t dw, uint8_t dop,
+                 uint8_t blend_mask, uint8_t write_mask);
+void vka_fd_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *clv, const uint32_t *cl0,
+                     const uint8_t *cslot, int nci, uint8_t cwrote_mask, vka_img *dim, uint32_t dlv, uint32_t dl0, int dwrote);
+void vka_fd_dispatch(VkCommandBuffer cb, uint64_t cs_key, uint32_t gx, uint32_t gy, uint32_t gz,
+                     int indirect, int skipped, vka_img *const *ims, int nimg);
 void vka_draw_stats(uint64_t *draws, uint64_t *skipped, uint64_t *dispatches, uint64_t *pipelines);
 void vka_draw_run_break(void);   // an instanced run (DM_VK_INSTANCE) is not extended past this point (an occlusion query boundary)
 void vka_oq_draw(void);          // vka_exec.c Occlusion queries: a draw about to be recorded in the open pass (begins a query while counting)

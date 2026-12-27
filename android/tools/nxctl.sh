@@ -4,6 +4,9 @@
 #   nxctl.sh env DM_VK_DRAW=0       a switch, applied at the next frame boundary ("env KEY=" clears it)
 #   nxctl.sh capture 30             one log line per frame for the next 30 frames
 #   nxctl.sh screenshot [file.png]  the next game frame as a PNG; pulled to file.png (default ./ctl-shot-<frame>.png)
+#   nxctl.sh framedump [dir] [dim]  1-frame passdump + texdump + final.png + anomalies.txt; pulled to dir
+#   nxctl.sh passdump [dir]         1-frame passes.tsv + passes_detail.json + stats (no PNGs); pulled to dir
+#   nxctl.sh texdump [dir] [dim]    1-frame intermediate RT PNGs (default max dim 512); pulled to dir
 #   nxctl.sh stats                  averages of the last 60 frames, the switches set live
 #   nxctl.sh dump                   any other DM_CTL line as it is (key presses "A~0.2", "dump", ...)
 #   nxctl.sh log [n]                the last n (40) lines of the run's log, nothing sent
@@ -21,7 +24,18 @@ if [ "$1" = log ]; then [ -n "$LOG" ] || { echo "no log in $FILES/logs" >&2; exi
 $A shell pidof "$PKG:game" >/dev/null 2>&1 || { echo "the game ($PKG:game) is not running" >&2; exit 1; }
 
 shot_local=
-if [ "$1" = screenshot ] && [ $# -ge 2 ]; then shot_local=$2; set -- screenshot; fi
+fd_cmd=
+fd_local=
+case "$1" in
+    screenshot)
+        if [ $# -ge 2 ]; then shot_local=$2; set -- screenshot; fi
+        ;;
+    framedump|passdump|texdump)
+        fd_cmd=$1
+        if [ $# -ge 2 ]; then fd_local=$2; shift 2; set -- "$fd_cmd" "-" "$@"; fi
+        WAIT=${NX_WAIT:-15}
+        ;;
+esac
 line=$*
 case "$line" in *"'"*) echo "a control line cannot hold a single quote" >&2; exit 2;; esac
 n0=$($A shell "wc -l < '$LOG'" | tr -d '\r ')
@@ -33,7 +47,7 @@ t=0; got=0
 while [ "$t" -lt $((WAIT * 4 + want / 6)) ]; do
     sleep 0.25; t=$((t + 1))
     out=$($A shell "tail -n +$((n0 + 1)) '$LOG'" | tr -d '\r' | grep -E '\[vk\] ctl:|DM_CTL|\[RED\]|new swapchain' || true)
-    got=$(printf '%s' "$out" | grep -c 'ctl: \(env .* applied\|capture done\|stats at\|screenshot of frame\|screenshot:\)\|DM_CTL: press\|DM_CTL: env' || true)
+    got=$(printf '%s' "$out" | grep -c 'ctl: \(env .* applied\|capture done\|stats at\|screenshot of frame\|screenshot:\|framedump done\|passdump done\|texdump done\)\|DM_CTL: press\|DM_CTL: env' || true)
     [ "$got" -ge 1 ] && { [ "$1" != capture ] || printf '%s' "$out" | grep -q 'capture done'; } && break
 done
 printf '%s\n' "${out:-(no answer in the log yet: nxctl.sh log)}"
@@ -41,4 +55,9 @@ if [ "$1" = screenshot ]; then
     remote=$(printf '%s' "$out" | sed -n 's/.*screenshot of frame [0-9]*, [0-9x]* → //p' | tail -1)
     [ -n "$remote" ] || { echo "no screenshot written" >&2; exit 1; }
     $A pull "$remote" "${shot_local:-$(basename "$remote")}" >/dev/null && echo "pulled ${shot_local:-$(basename "$remote")}"
+elif [ -n "$fd_cmd" ]; then
+    remote=$(printf '%s' "$out" | sed -n "s/.*ctl: $fd_cmd done → \([^ ]*\).*/\1/p" | tail -1)
+    [ -n "$remote" ] || { echo "no $fd_cmd written" >&2; exit 1; }
+    dest=${fd_local:-$(basename "$remote")}
+    $A pull "$remote" "$dest" >/dev/null && echo "pulled $dest"
 fi

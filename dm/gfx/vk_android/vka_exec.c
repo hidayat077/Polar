@@ -144,6 +144,7 @@ __attribute__((visibility("default"))) void nxhost_skip_status(char *buf, size_t
 }
 void mtl_set_frame(uint64_t f) {
     atomic_store_explicit(&g_frame, f, memory_order_release); vka_ctl_frame(f);
+    if (vka_fd_on()) vka_fd_frame_begin(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
     skipwarn_frame(f);
     static uint64_t f0, d0, rp0, b0, br0, ub0, s0, sm0, r0, o0, pc0, ch0;
@@ -944,6 +945,7 @@ void vka_rp_sub_begin(void) {
     int cont = g_sub_cont; g_sub_cont = 0; g_sub_tail = 0; g_nmerged = 0;
     uint64_t tb0 = now_ns();
     vka_perf_thread(0); vka_ctl_sub();
+    if (vka_fd_on()) vka_fd_sub_begin();
     atomic_store_explicit(&g_rec_tid, gettid(), memory_order_relaxed); replay_nice();
     uint64_t sf = sub_frame();
     if (atomic_load(&g_fstart_f[sf % 64]) != sf) { atomic_store(&g_fstart[sf % 64], now_ns()); atomic_store(&g_fstart_f[sf % 64], sf); }
@@ -1208,6 +1210,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     g_nmerged = 0;
     g_slot[(g_slot_i - 1) % NSLOT].fence = fence;
     if (vka_nan_on() || vka_texstats_on()) vka_nan_commit(fence);
+    if (vka_fd_on()) vka_fd_sub_commit(fence);
     vka_scratch_retire(fence);
     vka_memu_retire(fence);   // (mesh draws through compute: the submission's arena)
     if (r) {

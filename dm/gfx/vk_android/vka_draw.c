@@ -740,7 +740,8 @@ static VkDescriptorSet set_alloc(VkDescriptorSetLayout l) {
 static struct {
     int on, classic; VkRect2D area; uint32_t full_w, full_h, layers, samples; int area_cut;   // classic: begun as a VkRenderPass (DM_VK_CLASSIC_RP); area_cut: area narrowed by DM_VK_RP_AREA
     uint32_t ncolor; VkFormat cf[8]; uint8_t ckind[8]; VkFormat df, sf;
-    vka_img *cim[8]; uint32_t clv[8], cl0[8], cln[8]; int nci;   // the colour attachments (DM_VK_NANSCAN, BC alias sync)
+    vka_img *cim[8]; uint32_t clv[8], cl0[8], cln[8]; uint8_t cslot[8]; int nci;   // the colour attachments (DM_VK_NANSCAN, BC alias sync, framedump)
+    vka_img *dim; uint32_t dlv, dl0;                                              // depth/stencil attachment (framedump)
     p_set_rt rt; int has_rt;                             // the targets it was opened for: a later SET_RT of the same targets keeps it open
     uint32_t cnl[8], dnl; VkExtent2D cext[8], dext;      // each attachment's layers and level size (clears in the pass must cover what they would outside it)
     int swrite;                                          // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim)
@@ -1111,6 +1112,7 @@ void vka_rp_end(void) {
     ub_flush();          // inline uniform updates deferred during the pass: copied into placed guest RAM
     R.on = 0; vka_tex_feedback(NULL, NULL, NULL, 0);
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
+    if (vka_fd_on()) vka_fd_pass_end(g_cb, R.cim, R.clv, R.cl0, R.cslot, R.nci, R.cwrote_mask, R.dim, R.dlv, R.dl0, R.dwrote);
     g_rp_end_ns += now_ns() - t0; g_rp_end_n++;
 }
 void vka_rp_end_r(int reason) {
@@ -1314,7 +1316,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
             if (!v) continue;
         }
         ca[i].imageView = v; R.cf[i] = f.view; R.ckind[i] = f.kind; samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = (uint8_t)i; s_im[i] = im; s_lv[i] = lv; s_l0[i] = l0; s_nl[i] = nl;
-        R.cim[R.nci] = im; R.clv[R.nci] = lv; R.cl0[R.nci] = l0; R.cln[R.nci++] = nl;
+        R.cim[R.nci] = im; R.clv[R.nci] = lv; R.cl0[R.nci] = l0; R.cslot[R.nci] = (uint8_t)i; R.cln[R.nci++] = nl;
         rt_peek("colour", i, t, im, lv, l0, nl);
         uint32_t lw = im->w >> lv ? im->w >> lv : 1, lh = im->h >> lv ? im->h >> lv : 1;
         R.cnl[i] = nl; R.cext[i] = (VkExtent2D){lw, lh};
@@ -1564,6 +1566,8 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     }
     if (!R.classic) vk.vkCmdBeginRendering(g_cb, &ri);
     R.on = 1; vka_n_rp++; if (g_dyn_filter == 2) vka_dyn_invalidate();   // DM_VK_DYN_FILTER=2: the dynamic state set again at each pass (bisect)
+    R.dim = s_im[8]; R.dlv = s_lv[8]; R.dl0 = s_l0[8];
+    if (vka_fd_on()) vka_fd_pass_begin(w, h, layers, R.classic, R.area_cut, (uint32_t)nlate, (uint32_t)n, ca, dp, sp, s_im, s_lv, s_l0, s_nl, R.cf, R.df, R.sf);
     g_zdir = 0;
     if (dp) { g_zs.npb++; if (dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) g_zs.nlc++; for (int k = 0; k < nlate; k++) if (late[k]->asp & VK_IMAGE_ASPECT_DEPTH_BIT) g_zs.ncl++; }
     g_rtl_pass = rtl_size(w, h); g_rtl_d = 0; g_rtl_skipped = 0;
@@ -5115,6 +5119,13 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         }
     }
     if (vka_nan_on()) vka_nan_draw(mesh ? sh[7]->key : sh[0]->key, fs ? fs->key : 0);
+    if (vka_fd_on()) {
+        uint8_t bm = 0, wm = 0;
+        for (uint32_t ci = 0; ci < k.ncolor && ci < 8; ci++) { if (k.att[ci].en) bm |= (uint8_t)(1u << ci); if (k.att[ci].mask) wm |= (uint8_t)(1u << ci); }
+        int has_d = (R.df != VK_FORMAT_UNDEFINED);
+        vka_fd_draw(sh[0] ? sh[0]->key : 0, fs ? fs->key : 0, sh[2] ? sh[2]->key : 0, sh[3] ? sh[3]->key : 0, sh[4] ? sh[4]->key : 0,
+                    mesh && sh[7] ? sh[7]->key : 0, (uint8_t)k.topo, (uint8_t)d->poly.cull, (uint8_t)(has_d && d->ds.dt), (uint8_t)(has_d && d->ds.dt && d->ds.dw), (uint8_t)d->ds.df, bm, wm);
+    }
     PT(5);
     int istart = 0; uint32_t i_wv = 0, i_wp = 0; int64_t i_d = 0; vka_span i_ta = {0}, i_aa = {0};
     if (V.fb_loop) vka_tex_fb_loop_take();
@@ -5992,7 +6003,10 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
                  sh[5]->e->local[0], sh[5]->e->local[1], sh[5]->e->local[2], sh[5]->e->shared, sh[5]->e->flags, skip ? " SKIPPED" : "");
     if (rtl_frame_ok() && rtl_room()) VLOG("rt log dispatch (f%llu): %016llx groups %d,%d,%d%s vp_ssbo %#llx%s", (unsigned long long)fr, (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z,
                                            dp->ind ? " (indirect)" : "", (unsigned long long)g_vp_cs_active, skip ? " SKIPPED" : "");
-    if (skip) { vka_barrier(g_cb); g_dispatches++; return; }
+    if (skip) {
+        if (vka_fd_on()) vka_fd_dispatch(g_cb, sh[5]->key, (uint32_t)(dp->x > 0 ? dp->x : 0), (uint32_t)(dp->y > 0 ? dp->y : 0), (uint32_t)(dp->z > 0 ? dp->z : 0), dp->ind != 0, 1, NULL, 0);
+        vka_barrier(g_cb); g_dispatches++; return;
+    }
     if (vka_gp_active) vka_gp_note('c', sh[5]->key, 0, dp->ind ? 0 : (uint64_t)(dp->x > 0 ? dp->x : 0) * (uint64_t)(dp->y > 0 ? dp->y : 0) * (uint64_t)(dp->z > 0 ? dp->z : 0));
     vka_rw_pre(g_cb);   // DM_VK_RANGE_WATCH
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
@@ -6046,6 +6060,12 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         vka_img *ims[32]; int m = 0;
         for (int i = 0; i < g_wk.n[5] && m < 32; i++) if (g_wk.r[5][i].what == VKA_R_IMG && g_wk.r[5][i].tid) ims[m++] = vka_tex_id_img(g_wk.r[5][i].tid, g_cb);
         vka_nan_dispatch(g_cb, sh[5]->key, ims, m);
+    }
+    if (vka_fd_on()) {
+        vka_img *ims[8]; int m = 0;
+        for (int i = 0; i < g_wk.n[5] && m < 8; i++) if (g_wk.r[5][i].what == VKA_R_IMG && g_wk.r[5][i].tid) ims[m++] = vka_tex_id_img(g_wk.r[5][i].tid, g_cb);
+        if (m) vka_barrier(g_cb);
+        vka_fd_dispatch(g_cb, sh[5]->key, (uint32_t)(dp->x > 0 ? dp->x : 0), (uint32_t)(dp->y > 0 ? dp->y : 0), (uint32_t)(dp->z > 0 ? dp->z : 0), dp->ind != 0, 0, ims, m);
     }
     g_dispatches++;
     g_ub_op_gen++; g_ub_cpu_gen++;
