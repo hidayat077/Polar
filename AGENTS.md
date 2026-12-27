@@ -21,6 +21,7 @@ Read the relevant guide before modifying a subsystem:
 | Core Vulkan & cache architecture | [ARCHITECTURE_NOTES.md](ARCHITECTURE_NOTES.md) | Sharded GPL cache, mini-shards, Boot #1 SPIR-V retype inference (`DM_VK_BOOT_PRECOMPILE_RETYPE`). |
 | Per-title status & profiles | [dm/games/README.md#games](dm/games/README.md#games) | Checking supported titles, build IDs, or per-title notes. Never hardcode a count of titles here or in docs. |
 | Android shader pipeline | [android/SHADERS.md#versions](android/SHADERS.md#versions) | Modifying shader tools, chains, or Android shader libraries. |
+| Android graphics debugging | [docs/agents/05-debugging.md#on-device-diagnostics-android](docs/agents/05-debugging.md#on-device-diagnostics-android), [android/TESTING.md#live-control](android/TESTING.md#live-control) | Diagnosing visual bugs without long A/B testing (`framedump`, `nxbisect.py`, `DM_VK_AUDIT`, `spv_inspect.py`, `nxreplay --diff-pools`). |
 | Launcher UI & localization | [android/GUI.md](android/GUI.md) | Editing Android UI, layouts, RTL support, or strings (`ui_strings.py --check`, `i18n_xml.py`). |
 | `.nup` inspection | [android/NUP.md](android/NUP.md) | Inspecting `.nup` archives in-place via `dm/tools/nup.py` without unpacking. |
 | Runtime game patches | [docs/agents/game-patches.md](docs/agents/game-patches.md) | Adding or updating patches in `dm/host/loader.c` or `patches.py` (regenerate docs via `docs_patches.py`). |
