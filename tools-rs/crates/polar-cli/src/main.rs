@@ -22,6 +22,8 @@ use polar_shader_split::{
     pipeline::{run_split, SplitArgs},
 };
 
+mod spv_cmd;
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
@@ -76,6 +78,7 @@ fn dispatch(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
         "uepak" => cmd_uepak(&args[1..], env, log),
         "shader-split" => cmd_shader_split(&args[1..], env, log),
         "nro-collect" => cmd_nro_collect(&args[1..], env, log),
+        "spv-pass" => spv_cmd::cmd_spv_pass(&args[1..], log),
         other => Err(PolarError::InvalidInput(format!(
             "unknown subcommand '{other}' (run `polar-tool help`)"
         ))),
@@ -109,6 +112,7 @@ fn print_help(log: &LogSink) -> Result<()> {
         "  polar-tool shader-split <romfs> <main> <pkg_dir> <map.tsv> <facts.tsv> [<pairs.tsv> [<pso_pairs.tsv> [<dlc>]]]",
     )?;
     log.emit_line("  polar-tool nro-collect <romfs> <out_dir> [<nrr_name>] [--exefs <exefs_dir>]")?;
+    log.emit_line("  polar-tool spv-pass <in.spv> <out.spv> [--meta <meta.json>] <pass>...")?;
     log.emit_line("  polar-tool check-env <KEY> [KEY...]")?;
     log.emit_line("  polar-tool smoke-echo --out <DIR> [--env-key <KEY>] [--stage <TEXT>] [--steps <N>] [--red <MSG>] [--exit <CODE>]")?;
     Ok(())

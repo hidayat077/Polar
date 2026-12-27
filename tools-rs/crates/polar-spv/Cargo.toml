@@ -1,0 +1,13 @@
+[package]
+name = "polar-spv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+polar-core = { path = "../polar-core" }
+serde.workspace = true
+
+[lints]
+workspace = true

@@ -426,6 +426,7 @@ dependencies = [
  "polar-containers",
  "polar-core",
  "polar-shader-split",
+ "polar-spv",
  "serde_json",
 ]
 
@@ -476,6 +477,7 @@ dependencies = [
  "polar-containers",
  "polar-core",
  "polar-shader-split",
+ "polar-spv",
  "serde_json",
  "sha2",
  "tempfile",
@@ -503,6 +505,14 @@ dependencies = [
  "sha2",
  "tempfile",
  "zstd",
+]
+
+[[package]]
+name = "polar-spv"
+version = "0.1.0"
+dependencies = [
+ "polar-core",
+ "serde",
 ]
 
 [[package]]
