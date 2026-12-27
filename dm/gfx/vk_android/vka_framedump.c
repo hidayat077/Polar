@@ -21,10 +21,19 @@ _Atomic int vka_fd_active = 0;
 enum {
     FD_STAT_SLOTS = VKA_FD_MAX_EVENTS * 4, // 2048 * 48 bytes = 96 KiB
     FD_STAT_BYTES = FD_STAT_SLOTS * 48,
-    FD_WATCH_SLOTS = 64,                   // 64 * 48 bytes = 3 KiB (lightweight NaN/Inf watch)
+    FD_WATCH_SLOTS = 256,                  // 256 * 48 bytes = 12 KiB (all-submissions NaN/Inf watch)
     FD_WATCH_BYTES = FD_WATCH_SLOTS * 48,
     VKA_FD_WATCH_NAN = 4,
 };
+
+typedef struct {
+    uint64_t serial;
+    uint32_t w, h;
+    uint32_t sub;
+    uint8_t kind;     // 'P' pass, 'C' compute
+    uint8_t slot;
+    uint16_t pad;
+} fd_watch_meta;
 
 typedef struct {
     int valid;
@@ -89,8 +98,16 @@ static int g_blit_inited = 0;
 static VkBuffer g_watch_buf = VK_NULL_HANDLE;
 static VkDeviceMemory g_watch_mem = VK_NULL_HANDLE;
 static uint8_t *g_watch_map = NULL;
+static fd_watch_meta *g_watch_meta = NULL;
 static int g_watch_used = 0;
-static int g_watch_inflight = 0;
+static int g_watch_sub_start = 0;
+static int g_watch_inflight_subs = 0;
+static int g_watch_recording = 0;
+static uint32_t g_watch_sub_idx = 0;
+static int g_watch_hit = 0;
+static uint64_t g_watch_hit_frame = 0;
+static uint32_t g_watch_hit_nan = 0, g_watch_hit_inf = 0;
+static fd_watch_meta g_watch_hit_meta;
 static uint64_t g_watch_frame = 0;
 static char g_watch_dir[1024];
 static int g_watch_dim = VKA_FD_DEFAULT_MAX_DIM;
@@ -452,23 +469,41 @@ static void watch_free_locked(void) {
     if (g_watch_buf) vk.vkDestroyBuffer(V.dev, g_watch_buf, NULL);
     if (g_watch_mem) vk.vkFreeMemory(V.dev, g_watch_mem, NULL);
     g_watch_buf = VK_NULL_HANDLE; g_watch_mem = VK_NULL_HANDLE; g_watch_map = NULL;
-    g_watch_used = 0; g_watch_inflight = 0;
+    free(g_watch_meta); g_watch_meta = NULL;
+    g_watch_used = 0; g_watch_sub_start = 0; g_watch_inflight_subs = 0;
+    g_watch_recording = 0; g_watch_sub_idx = 0; g_watch_hit = 0;
+    g_watch_hit_frame = 0; g_watch_hit_nan = 0; g_watch_hit_inf = 0;
+    memset(&g_watch_hit_meta, 0, sizeof g_watch_hit_meta);
 }
 
-typedef struct { uint64_t frame; int count; } watch_check_arg;
+typedef struct { uint64_t frame; int start; int count; } watch_check_arg;
 static void watch_fence_done(void *arg) {
     watch_check_arg *wa = (watch_check_arg *)arg;
-    int hit = 0; uint32_t h_nan = 0, h_inf = 0;
     pthread_mutex_lock(&g_mu);
-    if (g_state == VKA_FD_WATCH_NAN && g_watch_map) {
-        for (int i = 0; i < wa->count && i < FD_WATCH_SLOTS; i++) {
+    if (g_watch_inflight_subs > 0) g_watch_inflight_subs--;
+    if (g_state == VKA_FD_WATCH_NAN && g_watch_map && !g_watch_hit) {
+        int end = wa->start + wa->count;
+        if (end > FD_WATCH_SLOTS) end = FD_WATCH_SLOTS;
+        for (int i = wa->start; i < end; i++) {
             uint32_t raw[2];
             memcpy(raw, g_watch_map + (size_t)i * 48u, 8);
-            if (raw[0] || raw[1]) { hit = 1; h_nan = raw[0]; h_inf = raw[1]; break; }
+            if (raw[0] || raw[1]) {
+                g_watch_hit = 1;
+                g_watch_hit_frame = wa->frame;
+                g_watch_hit_nan = raw[0];
+                g_watch_hit_inf = raw[1];
+                if (g_watch_meta) g_watch_hit_meta = g_watch_meta[i];
+                else memset(&g_watch_hit_meta, 0, sizeof g_watch_hit_meta);
+                g_watch_recording = 0;
+                break;
+            }
         }
-        g_watch_used = 0;
-        g_watch_inflight = 0;
-        if (hit) {
+    }
+    if (g_watch_inflight_subs == 0) {
+        if (g_state == VKA_FD_WATCH_NAN && g_watch_hit) {
+            uint64_t hf = g_watch_hit_frame;
+            uint32_t hnan = g_watch_hit_nan, hinf = g_watch_hit_inf;
+            fd_watch_meta hm = g_watch_hit_meta;
             watch_free_locked();
             g_mode = VKA_FD_M_FRAME;
             g_max_dim = g_watch_dim;
@@ -478,11 +513,15 @@ static void watch_fence_done(void *arg) {
             snprintf(g_dir, sizeof g_dir, "%s", g_watch_dir);
             g_state = VKA_FD_ARMED;
             atomic_store_explicit(&vka_fd_active, 1, memory_order_release);
-            VLOG("ctl: framedump_on_nan triggered at frame %llu (nan=%u inf=%u) → arming framedump",
-                 (unsigned long long)wa->frame, h_nan, h_inf);
+            VLOG("ctl: framedump_on_nan triggered at frame %llu sub=%u %c slot=%u tex#%llu (%ux%u, nan=%u inf=%u) → arming framedump",
+                 (unsigned long long)hf, hm.sub, hm.kind ? (char)hm.kind : '?', (unsigned)hm.slot,
+                 (unsigned long long)hm.serial, hm.w, hm.h, hnan, hinf);
+        } else if (g_state != VKA_FD_WATCH_NAN) {
+            watch_free_locked();
+        } else if (!g_watch_recording) {
+            g_watch_used = 0;
+            g_watch_sub_start = 0;
         }
-    } else if (g_state != VKA_FD_WATCH_NAN) {
-        watch_free_locked();
     }
     pthread_mutex_unlock(&g_mu);
     free(wa);
@@ -498,17 +537,20 @@ void vka_fd_watch_nan(const char *dir, int max_dim) {
     g_watch_dim = (max_dim >= 0) ? max_dim : VKA_ENV("DM_VK_FD_MAX_DIM", VKA_FD_DEFAULT_MAX_DIM);
     if (dir && *dir) snprintf(g_watch_dir, sizeof g_watch_dir, "%s", dir);
     else g_watch_dir[0] = 0;
-    g_watch_used = 0; g_watch_inflight = 0; g_watch_frame = 0;
+    g_watch_used = 0; g_watch_sub_start = 0; g_watch_inflight_subs = 0;
+    g_watch_recording = 0; g_watch_sub_idx = 0; g_watch_hit = 0; g_watch_frame = 0;
     g_state = VKA_FD_WATCH_NAN;
     atomic_store_explicit(&vka_fd_active, 1, memory_order_release);
     pthread_mutex_unlock(&g_mu);
-    VLOG("ctl: framedump_on_nan armed (watching float RTs; max_dim=%d)", g_watch_dim);
+    VLOG("ctl: framedump_on_nan armed (watching written float RTs & compute images across all submissions; max_dim=%d, slots=%d)",
+         g_watch_dim, FD_WATCH_SLOTS);
 }
 
 void vka_fd_cancel(void) {
     pthread_mutex_lock(&g_mu);
     if (g_state == VKA_FD_WATCH_NAN || g_state == VKA_FD_ARMED) {
-        if (!g_watch_inflight) watch_free_locked();
+        g_watch_recording = 0;
+        if (g_watch_inflight_subs == 0) watch_free_locked();
         g_state = VKA_FD_IDLE;
         atomic_store_explicit(&vka_fd_active, 0, memory_order_release);
         VLOG("ctl: framedump cancelled");
@@ -584,15 +626,33 @@ void vka_fd_frame_begin(uint64_t f) {
         fd_finish_locked();
     } else if (g_state == VKA_FD_ARMED) {
         fd_start_locked(f);
-    } else if (g_state == VKA_FD_WATCH_NAN && !g_watch_inflight) {
-        if (!g_watch_buf) {
-            if (!alloc_host_buf(FD_WATCH_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_watch_buf, &g_watch_mem, &g_watch_map)) {
-                VRED("framedump_on_nan: could not allocate 3 KiB watch buffer; cancelling");
-                g_state = VKA_FD_IDLE;
-                atomic_store_explicit(&vka_fd_active, 0, memory_order_release);
+    } else if (g_state == VKA_FD_WATCH_NAN) {
+        if (g_watch_recording) g_watch_recording = 0;
+        if (g_watch_inflight_subs == 0 && !g_watch_hit) {
+            if (!g_watch_buf || !g_watch_meta) {
+                if (!g_watch_buf && !alloc_host_buf(FD_WATCH_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_watch_buf, &g_watch_mem, &g_watch_map)) {
+                    VRED("framedump_on_nan: could not allocate 12 KiB watch buffer; cancelling");
+                    watch_free_locked();
+                    g_state = VKA_FD_IDLE;
+                    atomic_store_explicit(&vka_fd_active, 0, memory_order_release);
+                } else if (!g_watch_meta) {
+                    g_watch_meta = (fd_watch_meta *)calloc(FD_WATCH_SLOTS, sizeof *g_watch_meta);
+                    if (!g_watch_meta) {
+                        VRED("framedump_on_nan: could not allocate watch metadata; cancelling");
+                        watch_free_locked();
+                        g_state = VKA_FD_IDLE;
+                        atomic_store_explicit(&vka_fd_active, 0, memory_order_release);
+                    }
+                }
+            }
+            if (g_state == VKA_FD_WATCH_NAN) {
+                g_watch_frame = f;
+                g_watch_used = 0;
+                g_watch_sub_start = 0;
+                g_watch_sub_idx = 0;
+                g_watch_recording = 1;
             }
         }
-        if (g_state == VKA_FD_WATCH_NAN) { g_watch_frame = f; g_watch_used = 0; }
     }
     pthread_mutex_unlock(&g_mu);
 }
@@ -601,6 +661,10 @@ void vka_fd_sub_begin(void) {
     if (!vka_fd_on()) return;
     pthread_mutex_lock(&g_mu);
     if (g_state == VKA_FD_RECORDING) g_sub_idx++;
+    else if (g_state == VKA_FD_WATCH_NAN && g_watch_recording) {
+        g_watch_sub_start = g_watch_used;
+        g_watch_sub_idx++;
+    }
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -609,12 +673,14 @@ void vka_fd_sub_commit(uint64_t fence) {
     pthread_mutex_lock(&g_mu);
     if (g_state == VKA_FD_RECORDING && fence) {
         g_last_fence = fence;
-    } else if (g_state == VKA_FD_WATCH_NAN && !g_watch_inflight && g_watch_used > 0 && fence) {
+    } else if (g_state == VKA_FD_WATCH_NAN && g_watch_used > g_watch_sub_start && fence) {
         watch_check_arg *wa = (watch_check_arg *)calloc(1, sizeof *wa);
         if (wa) {
             wa->frame = g_watch_frame;
-            wa->count = g_watch_used;
-            g_watch_inflight = 1;
+            wa->start = g_watch_sub_start;
+            wa->count = g_watch_used - g_watch_sub_start;
+            g_watch_sub_start = g_watch_used;
+            g_watch_inflight_subs++;
             if (fence > vka_done()) vka_after(fence, watch_fence_done, wa);
             else { pthread_mutex_unlock(&g_mu); watch_fence_done(wa); return; }
         }
@@ -791,20 +857,35 @@ void vka_fd_draw(uint64_t vs, uint64_t fs, uint64_t gs, uint64_t tcs, uint64_t t
     pthread_mutex_unlock(&g_mu);
 }
 
+static int watch_record_image_locked(VkCommandBuffer cb, vka_img *im, uint32_t lv, uint32_t l0, uint8_t kind, uint8_t slot) {
+    if (g_watch_used >= FD_WATCH_SLOTS || !g_watch_buf || !g_watch_map || !im) return 0;
+    if (im->f.kind != 0 || im->samples != 1 || im->d.target == NVN_TEXTURE_TARGET_3D) return 0;
+    int ws = g_watch_used;
+    VkDeviceSize off = (VkDeviceSize)ws * 48u;
+    uint32_t zero[12] = {0, 0, 0xffffffffu, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    memcpy(g_watch_map + off, zero, sizeof zero);
+    if (!vka_nan_scan_image(cb, im, lv, l0, g_watch_buf, off)) return 0;
+    if (g_watch_meta) {
+        g_watch_meta[ws] = (fd_watch_meta){
+            .serial = im->serial, .w = im->w, .h = im->h, .sub = g_watch_sub_idx,
+            .kind = kind, .slot = slot, .pad = 0
+        };
+    }
+    g_watch_used++;
+    return 1;
+}
+
 void vka_fd_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *clv, const uint32_t *cl0,
                      const uint8_t *cslot, int nci, uint8_t cwrote_mask, vka_img *dim, uint32_t dlv, uint32_t dl0, int dwrote) {
     if (!vka_fd_on()) return;
     pthread_mutex_lock(&g_mu);
     if (g_state == VKA_FD_WATCH_NAN) {
-        if (!g_watch_inflight && g_watch_buf && vka_nan_scan_ensure_ready()) {
+        if (g_watch_recording && !g_watch_hit && g_watch_buf && vka_nan_scan_ensure_ready()) {
             int any = 0;
             for (int i = 0; i < nci && i < 8 && g_watch_used < FD_WATCH_SLOTS; i++) {
-                vka_img *im = cim[i];
-                if (!im || im->f.kind != 0 || im->samples != 1 || im->d.target == NVN_TEXTURE_TARGET_3D) continue;
-                VkDeviceSize off = (VkDeviceSize)g_watch_used * 48u;
-                uint32_t zero[12] = {0, 0, 0xffffffffu, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-                memcpy(g_watch_map + off, zero, sizeof zero);
-                if (vka_nan_scan_image(cb, im, clv[i], cl0[i], g_watch_buf, off)) { g_watch_used++; any = 1; }
+                int slot = cslot ? (int)cslot[i] : i;
+                if (slot < 0 || slot >= 8 || !((cwrote_mask >> slot) & 1)) continue;
+                any |= watch_record_image_locked(cb, cim[i], clv[i], cl0[i], 'P', (uint8_t)slot);
             }
             if (any) vka_barrier(cb);
         }
@@ -850,6 +931,17 @@ void vka_fd_dispatch(VkCommandBuffer cb, uint64_t cs_key, uint32_t gx, uint32_t 
                      int indirect, int skipped, vka_img *const *ims, int nimg) {
     if (!vka_fd_on()) return;
     pthread_mutex_lock(&g_mu);
+    if (g_state == VKA_FD_WATCH_NAN) {
+        if (!skipped && g_watch_recording && !g_watch_hit && g_watch_buf && vka_nan_scan_ensure_ready()) {
+            int any = 0;
+            for (int i = 0; i < nimg && i < 8 && g_watch_used < FD_WATCH_SLOTS; i++) {
+                any |= watch_record_image_locked(cb, ims[i], 0, 0, 'C', (uint8_t)i);
+            }
+            if (any) vka_barrier(cb);
+        }
+        pthread_mutex_unlock(&g_mu);
+        return;
+    }
     if (g_state != VKA_FD_RECORDING || !g_evs || g_nev >= VKA_FD_MAX_EVENTS) {
         pthread_mutex_unlock(&g_mu);
         return;
