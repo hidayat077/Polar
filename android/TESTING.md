@@ -347,6 +347,27 @@ On the Android emulator the device has no `VK_EXT_map_memory_placed`: the log sa
 
 `DM_VK_SHLIB_CHECK=1` in `env.txt` (step 6's diagnostic runs) makes the first game run, when its library loads, build every shader module of it and every compute pipeline, and log `[vk] shader library check: 22852 shaders, … modules made, … refused, … without a layout, 205 compute pipelines (… failed), … s`. The refused ones are expected (the four NV passthrough geometry shaders; see android/SHADERS.md); a failed compute pipeline or layout is a finding. Remove the line afterwards: the pipelines it built stay in the pipeline cache (`vk_pipelines.bin` in the game's temp folder), the check itself is not needed again.
 
+## On-device hybrid packer (`libnxpack.so` & `dm_pack_cli`)
+
+Since Phase 4, `android/ondevice/build.sh` builds `libnxpack.so` from `tools-rs/crates/polar-android-jni`: `shader_split.py`, `vk_android_build.py`, `shader_layer.py`, `shader_sample.py`, and `shader_seed.py` run natively in Rust without loading CPython, while `scripts/pack_android.py` lazily `dlopen`s `libpython3.14.so`.
+
+To benchmark or verify a single tool directly on a phone without installing an APK, push the staged `lib/`, `python/`, `bin/dm_pack_cli`, and an unpacked `repo/` (from `tools.zip`) into `/data/local/tmp/packer` and run through `adb shell`:
+
+```sh
+adb shell 'cd /data/local/tmp/packer && \
+  DM_GAME=01005270232F2000 XLATE=libdmsh_xlate.so SPIRV_VAL=libSPIRV-Tools-shared.so \
+  ./bin/dm_pack_cli ./python ./repo/dm/gfx/tools/vk_android_build.py --version'
+# Test cooperative Pause cancellation (exit 130 + "[dm_pack] interrupted" within <1 s):
+adb shell 'cd /data/local/tmp/packer && \
+  DM_GAME=01005270232F2000 DM_PACK_INTERRUPT=2 \
+  ./bin/dm_pack_cli ./python ./repo/dm/gfx/tools/shader_split.py <romfs> <main> /data/local/tmp/out/pkg /data/local/tmp/out/map.tsv /data/local/tmp/out/facts.tsv'
+```
+
+When testing an experimental APK (`dev.nxnative.android.exp`) built by `build-apk-experiment.yml` on an 8 GB RAM device (e.g. Snapdragon 870), monitor `:pack` with `adb logcat -v time nxpack:V nxlayer:V DEBUG:V '*:S'` and verify:
+- **Prepare (split + shaders + pack):** `split` and `shaders` complete natively in Rust with `[pack] thread placement:` pinned to the big cores, while `rewrite`/`pack` complete through the lazy CPython fallback.
+- **Pause / Resume:** tapping Pause stops the active tool in `< 1 s` with `[dm_pack] interrupted` and exit `130`, leaving no stale `.tmp` files; Resume continues from the saved scan/shader results.
+- **Live thermal worker cap & Sampled Keep:** verify `DMSH_VK_WORKERS_FILE` updates step worker concurrency down/up without restarting the step, and confirm `shader_sample.py` returns exact verdict codes (`0` accepted, `10` differences, `12`/`130` stopped).
+
 ## Emulator
 
 The arm64 Android emulator on an Apple silicon Mac boots the game's CPU side as far as the phone should: through all eight stages, the title menu's frame loop and, with scripted presses, into the first level. It has no `VK_EXT_map_memory_placed` (SwiftShader), so the GPU sees no memory pool; the host notices that by itself (`placed maps no`, then `[RED] vk: no VK_EXT_map_memory_placed` and one `[RED] vk: memory pool … is not in placed guest RAM` per pool) and goes on, with or without `DM_VK_PLACED=0`. What it cannot show: placed guest memory and its `mprotect` / write-protect faults, the Adreno driver, the phone's speed and memory limits.

@@ -6,14 +6,19 @@ packer tooling.
 
 ## Migration Status
 
-- **Current stage:** Phases 0–3 complete (`WU-0.1`–`WU-0.3`, `WU-1.1`–`WU-1.5`,
-  `WU-2.1`–`WU-2.5`, `WU-3.1`–`WU-3.3`).
-- **Default toolchain:** Existing Python tooling (`dm/tools/`, `dm/gfx/tools/`,
-  `scripts/`) and the C/CPython `:pack` runner ([dm_pack.c](../android/ondevice/dm_pack.c))
-  remain the active Android default until Phase 4 hybrid JNI cutover. On desktop PCs,
+- **Current stage:** Phases 0–4 complete (`WU-0.1`–`WU-0.3`, `WU-1.1`–`WU-1.5`,
+  `WU-2.1`–`WU-2.5`, `WU-3.1`–`WU-3.3`, and Phase 4 hybrid `libnxpack.so` JNI/C-ABI
+  router + APK build/CI integration).
+- **Default toolchain:** On Android, [android/ondevice/build.sh](../android/ondevice/build.sh)
+  now builds `libnxpack.so` from `polar-android-jni`: `shader_split.py`,
+  `vk_android_build.py`, `shader_layer.py`, `shader_sample.py`, and `shader_seed.py`
+  execute natively in Rust without loading CPython, while unported tools
+  (`scripts/pack_android.py`, `dm/tools/patch_nso.py`) lazily `dlopen("libpython3.14.so")`
+  and run via the embedded `_dm_pack.run` fallback (retained with `python.zip` and
+  `tools.zip` until Phase 6 cutover). On desktop PCs,
   [shader_fast_rebuild.py](../scripts/shader_fast_rebuild.py) delegates Vulkan shader
   builds to `polar-tool vk-build` when built, with automatic fallback to
-  `vk_android_win.py`.
+  `vk_android_build.py`.
 - **Byte-identity & chain stability:** `polar-spv` and `polar-vk-build` reproduce
   Python's Android Vulkan shader library byte-for-byte (verified on the full 10,324-shader
   *Octopath Traveler 0* library, SHA-256
@@ -41,9 +46,9 @@ tools-rs/
 │   ├── polar-spv/              # Phase 3 SPIR-V IR, single-pass `SPV_NEED_*` prepass, reusable `SpvScratch`, and full Android Vulkan rewrite passes
 │   ├── polar-vk-build/         # Phase 3 Android Vulkan library builder (`vk_android_build`, `vk_android_delta`, `dmsh_chain`, `xlate_tree`, `tool_lock`, FFI to `libdmsh_xlate.so` & `libSPIRV-Tools-shared.so`, `shader_layer`, `shader_sample`, `shader_seed`, `library_caps`, `test_ondevice_shaders`)
 │   ├── polar-cli/              # `polar-tool` Linux CLI binary exposing all Phase 0–3 subcommands
-│   └── polar-android-jni/      # `libnxpack.so` JNI skeleton + `pin_fast_cores()` (hybrid router in Phase 4)
+│   └── polar-android-jni/      # Phase 4 drop-in `libnxpack.so` hybrid router (JNI + `dm_pack_*` C-ABI, `pin_fast_cores()`, native Rust shader tools + lazy `libpython3.14.so` fallback, dual-path interrupt)
 └── tests/
-    └── parity/                 # Rust-vs-Python parity test suite (`parity_smoke`, `parity_phase1`, `parity_containers`, `parity_shader_split*`, `parity_spv`, `parity_vk_build`, `parity_vk_tools`)
+    └── parity/                 # Rust-vs-Python parity test suite (`parity_smoke`, `parity_phase1`, `parity_containers`, `parity_shader_split*`, `parity_spv`, `parity_vk_build`, `parity_vk_tools`, `parity_jni_router`)
 ```
 
 ## `polar-tool` Subcommands
@@ -63,12 +68,12 @@ tools-rs/
 | `dev-bench` | Local non-LTO benchmarking | `inherits = "release"`, `lto = false`, `codegen-units = 16`, `strip = "debuginfo"` |
 | `release-ci` | CI release & Android `arm64-v8a` builds | `inherits = "release"`, `lto = "thin"`, `codegen-units = 1`, `panic = "unwind"`, `strip = "symbols"` |
 
-Why `panic = "unwind"` in `release-ci`? Every `extern "system"` JNI entrypoint in
-`polar-android-jni` (`init0`, `run0`, `interrupt0`) is wrapped in
-`std::panic::catch_unwind`. If an unexpected panic occurs inside the `:pack` process,
-it is caught at the FFI boundary, logged as `[RED] internal panic: <payload>`, and
-returned cleanly as exit code `1` without unwinding across FFI or crashing `:pack`
-silently.
+Why `panic = "unwind"` in `release-ci`? Every `extern "system"` / `extern "C"` entrypoint
+in `polar-android-jni` (`init0`, `run0`, `interrupt0`, `dm_pack_init`, `dm_pack_run`,
+`dm_pack_interrupt`) is wrapped in `std::panic::catch_unwind`. If an unexpected panic
+occurs inside the `:pack` process, it is caught at the FFI boundary, logged as
+`[RED] internal panic: <payload>`, and returned cleanly as exit code `1` without
+unwinding across FFI or crashing `:pack` silently.
 
 All non-test code enforces `#![deny(clippy::unwrap_used, clippy::expect_used, unsafe_op_in_unsafe_fn)]`.
 
@@ -98,7 +103,12 @@ RUSTFLAGS="-C link-arg=-fuse-ld=lld" CARGO_BUILD_JOBS=2 cargo test --manifest-pa
   `stage:`), and SHA-256 digests of all output files.
 - Linux CI ([android-linux-ci.yml](../.github/workflows/android-linux-ci.yml)) runs
   `fmt`, `clippy`, `test`, parity tests, and cross-compiles `polar-android-jni` for
-  `aarch64-linux-android` with 16 KB ELF page alignment (`-Wl,-z,max-page-size=16384`)
-  and `SONAME=libnxpack.so` verification.
+  `aarch64-linux-android` with 16 KB ELF page alignment (`-Wl,-z,max-page-size=16384`),
+  `SONAME=libnxpack.so`, and 6-symbol JNI + C-ABI export verification.
+- Experimental APK builds ([build-apk-experiment.yml](../.github/workflows/build-apk-experiment.yml))
+  stage the Phase 4 hybrid `libnxpack.so` via [android/ondevice/build.sh](../android/ondevice/build.sh)
+  (`android/ondevice/build.sh <work dir> nxpack` rebuilds only `libnxpack.so` and
+  `dm_pack_cli` into an existing stage) and verify its ELF alignment and exports before
+  packaging the APK.
 - See [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.md) for general
   Polar repository rules.

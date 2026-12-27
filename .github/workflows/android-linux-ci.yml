@@ -247,7 +247,7 @@ jobs:
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
           export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libnxpack.so"
           cargo build --manifest-path tools-rs/Cargo.toml -p polar-android-jni --target aarch64-linux-android --profile release-ci
-      - name: Verify libnxpack.so ELF 16 KB alignment, SONAME, and JNI exports
+      - name: Verify libnxpack.so ELF 16 KB alignment, SONAME, and JNI + C-ABI exports
         run: |
           NDK_BIN="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
           SO="tools-rs/target/aarch64-linux-android/release-ci/libnxpack.so"
@@ -257,12 +257,15 @@ jobs:
           "$NDK_BIN/llvm-readelf" -l "$SO" | awk '/^[[:space:]]*LOAD[[:space:]]/{ if ($NF != "0x4000") { print "BAD LOAD ALIGN:", $0 > "/dev/stderr"; bad=1 } count++ } END { if (count == 0 || bad) exit 1 }'
           echo "== Dynamic section (SONAME must be libnxpack.so) =="
           "$NDK_BIN/llvm-readelf" -d "$SO" | grep -F '(SONAME)' | grep -F '[libnxpack.so]'
-          echo "== Exported JNI symbols =="
+          echo "== Exported JNI and C-ABI symbols =="
           SYMS=$("$NDK_BIN/llvm-nm" -D --defined-only "$SO")
           for sym in \
             Java_dev_nxnative_android_PackNative_init0 \
             Java_dev_nxnative_android_PackNative_run0 \
-            Java_dev_nxnative_android_PackNative_interrupt0; do
-            echo "$SYMS" | grep -Eq "[[:space:]]${sym}$" || { echo "::error::missing JNI symbol $sym"; exit 1; }
+            Java_dev_nxnative_android_PackNative_interrupt0 \
+            dm_pack_init \
+            dm_pack_run \
+            dm_pack_interrupt; do
+            echo "$SYMS" | grep -Eq "[[:space:]]${sym}$" || { echo "::error::missing symbol $sym"; exit 1; }
             echo "OK: $sym"
           done

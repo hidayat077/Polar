@@ -1,20 +1,24 @@
-//! Packer runtime state, cooperative cancellation, and panic-safe FFI wrapper.
+//! Hybrid packer runtime state, dual-path cooperative cancellation, and panic-safe FFI wrapper.
 
 use std::any::Any;
+use std::ffi::c_ulong;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Mutex;
 
-use polar_core::{CancelToken, EnvOverlay, LogSink, EXIT_ERR, EXIT_INTERRUPTED, EXIT_OK};
+use polar_core::{CancelToken, LogSink, EXIT_ERR, EXIT_OK};
 
 use crate::affinity;
+use crate::python::{self, PythonRunHooks};
+use crate::router::{self, RoutedTool};
 
-/// Phase 0 diagnostic emitted by `run0` until hybrid routing lands in Phase 4.
-pub const PHASE0_UNROUTED_MSG: &str =
-    "polar-android-jni: tool routing not enabled yet (Phase 0 skeleton)";
-
-static INIT_STATE: Mutex<bool> = Mutex::new(false);
+static INIT_HOME: Mutex<Option<String>> = Mutex::new(None);
 static RUN_SERIALIZE: Mutex<()> = Mutex::new(());
-static ACTIVE_CANCEL: Mutex<Option<CancelToken>> = Mutex::new(None);
+static ACTIVE_RUN: Mutex<Option<ActiveRun>> = Mutex::new(None);
+
+enum ActiveRun {
+    Rust(CancelToken),
+    Python { tid: c_ulong, interrupted: bool },
+}
 
 /// Extract a human-readable panic payload message formatted for `PackService`'s `[RED]` log line.
 pub fn format_panic_payload(payload: &(dyn Any + Send)) -> String {
@@ -52,24 +56,24 @@ where
     }
 }
 
-/// RAII guard that registers a `CancelToken` as the active run and always clears
-/// it on drop (including during unwind).
-struct ActiveRunGuard;
+/// RAII guard that registers a Rust `CancelToken` as the active run and always
+/// clears it on drop (including during unwind).
+struct ActiveRustGuard;
 
-impl ActiveRunGuard {
+impl ActiveRustGuard {
     fn install(token: CancelToken) -> Self {
-        let mut slot = match ACTIVE_CANCEL.lock() {
+        let mut slot = match ACTIVE_RUN.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        *slot = Some(token);
+        *slot = Some(ActiveRun::Rust(token));
         Self
     }
 }
 
-impl Drop for ActiveRunGuard {
+impl Drop for ActiveRustGuard {
     fn drop(&mut self) {
-        let mut slot = match ACTIVE_CANCEL.lock() {
+        let mut slot = match ACTIVE_RUN.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -77,42 +81,93 @@ impl Drop for ActiveRunGuard {
     }
 }
 
-/// Core implementation of `PackNative.init0(pythonHome)`.
+struct ActivePythonHooks;
+
+impl PythonRunHooks for ActivePythonHooks {
+    fn on_start(&self, tid: c_ulong) {
+        let mut slot = match ACTIVE_RUN.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *slot = Some(ActiveRun::Python {
+            tid,
+            interrupted: false,
+        });
+    }
+
+    fn on_finish(&self) -> bool {
+        let mut slot = match ACTIVE_RUN.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match slot.take() {
+            Some(ActiveRun::Python { interrupted, .. }) => interrupted,
+            _ => false,
+        }
+    }
+}
+
+/// Core implementation of `PackNative.init0(pythonHome)` / `dm_pack_init(python_home)`.
+///
+/// Records `python_home` and pins big cores without eagerly loading or initializing
+/// CPython; CPython is loaded lazily only when a non-Rust tool is invoked.
 pub fn init_packer(python_home: &str) -> i32 {
     affinity::pin_fast_cores();
-    let mut started = match INIT_STATE.lock() {
+    let mut home = match INIT_HOME.lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
     };
-    if *started {
+    if home.is_some() {
         return EXIT_OK;
     }
     if python_home.is_empty() {
         eprintln!("[RED] dm_pack_init: empty python home");
         return -1;
     }
-    *started = true;
+    *home = Some(python_home.to_owned());
     EXIT_OK
 }
 
-/// Core implementation of `PackNative.interrupt0()`.
+/// Core implementation of `PackNative.interrupt0()` / `dm_pack_interrupt()`.
 ///
-/// Signals the currently running tool's `CancelToken` and returns `1` if a tool
-/// is active, or `0` when no tool is running.
+/// Dual-path cooperative cancellation:
+/// - If a native Rust tool is running: cancels its global [`CancelToken`] and returns `1`.
+/// - If a CPython fallback tool is running: delivers an asynchronous `KeyboardInterrupt`
+///   via `PyThreadState_SetAsyncExc` and returns `1` (or `0` if the tool finished first).
+/// - If idle: returns `0`.
 pub fn interrupt_packer() -> i32 {
-    let slot = match ACTIVE_CANCEL.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
+    let py_tid = {
+        let slot = match ACTIVE_RUN.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match slot.as_ref() {
+            Some(ActiveRun::Rust(token)) => {
+                token.cancel();
+                return 1;
+            }
+            Some(ActiveRun::Python { tid, .. }) => *tid,
+            None => return 0,
+        }
     };
-    if let Some(token) = slot.as_ref() {
-        token.cancel();
-        1
-    } else {
-        0
-    }
+
+    let sent = python::interrupt_python_thread(py_tid, || {
+        let mut slot = match ACTIVE_RUN.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match slot.as_mut() {
+            Some(ActiveRun::Python { tid, interrupted }) if *tid == py_tid => {
+                *interrupted = true;
+                true
+            }
+            _ => false,
+        }
+    });
+    i32::from(sent)
 }
 
-/// Core implementation of `PackNative.run0(tool, args, env, logPath)` (Phase 0 skeleton).
+/// Core implementation of `PackNative.run0(tool, args, env, logPath)` / `dm_pack_run(...)`.
 pub fn run_packer(
     tool: &str,
     args: &[String],
@@ -123,55 +178,64 @@ pub fn run_packer(
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
     };
-    affinity::pin_fast_cores();
 
-    let log_sink = match log_path.filter(|p| !p.is_empty()) {
-        Some(path) => match LogSink::open(path) {
-            Ok(sink) => Some(sink),
-            Err(err) => {
-                eprintln!("[RED] {err}");
-                return EXIT_ERR;
-            }
-        },
-        None => None,
+    let python_home = {
+        let home = match INIT_HOME.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        home.clone()
     };
 
-    let cancel = CancelToken::new();
-    let _active_guard = ActiveRunGuard::install(cancel.clone());
-
-    catch_ffi(log_sink.as_ref(), EXIT_ERR, || {
-        // Parse per-run environment overlay without mutating process env.
-        let _env = EnvOverlay::from_process_with_pairs(env_pairs);
-
-        if cancel.is_cancelled() {
-            if let Some(sink) = log_sink.as_ref() {
-                let _ = sink.emit_interrupted();
-            } else {
-                eprintln!("[dm_pack] interrupted");
+    let Some(python_home) = python_home else {
+        if let Some(p) = log_path.filter(|s| !s.is_empty()) {
+            if let Ok(sink) = LogSink::open(p) {
+                let _ = sink.emit_red("dm_pack_run before dm_pack_init");
             }
-            return EXIT_INTERRUPTED;
         }
+        eprintln!("[RED] dm_pack_run before dm_pack_init");
+        return -1;
+    };
 
-        let note = format!(
-            "[polar-android-jni] phase 0 skeleton received tool={tool:?} argc={} envc={}",
-            args.len(),
-            env_pairs.len()
-        );
-        if let Some(sink) = log_sink.as_ref() {
-            let _ = sink.emit_line(&note);
-            let _ = sink.emit_red(PHASE0_UNROUTED_MSG);
-        } else {
-            eprintln!("{note}");
-            eprintln!("[RED] {PHASE0_UNROUTED_MSG}");
-        }
+    affinity::pin_fast_cores();
 
-        EXIT_ERR
-    })
+    let kind = router::classify_tool(tool);
+    if kind.is_native_rust() {
+        let log_sink = match log_path.filter(|p| !p.is_empty()) {
+            Some(path) => match LogSink::open(path) {
+                Ok(sink) => sink,
+                Err(err) => {
+                    eprintln!("[RED] {err}");
+                    return EXIT_ERR;
+                }
+            },
+            None => LogSink::stdout(),
+        };
+        let cancel = CancelToken::new();
+        let _active_guard = ActiveRustGuard::install(cancel.clone());
+        catch_ffi(Some(&log_sink), EXIT_ERR, || {
+            router::run_rust_tool(kind, tool, args, env_pairs, &log_sink, &cancel)
+        })
+    } else {
+        let err_sink = log_path
+            .filter(|p| !p.is_empty())
+            .and_then(|p| LogSink::open(p).ok());
+        catch_ffi(err_sink.as_ref(), EXIT_ERR, || {
+            let hooks = ActivePythonHooks;
+            python::run_python_tool(&python_home, tool, args, env_pairs, log_path, &hooks)
+        })
+    }
+}
+
+/// Expose `RoutedTool` classification helper for tests and callers.
+pub fn classify(tool: &str) -> RoutedTool {
+    router::classify_tool(tool)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn catch_ffi_captures_str_and_string_panics_into_red_log() {
@@ -207,14 +271,13 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_returns_zero_when_idle_and_one_when_active() {
-        // Hold RUN_SERIALIZE so parallel tests cannot collide on ACTIVE_CANCEL.
+    fn interrupt_returns_zero_when_idle_and_one_when_rust_active() {
         let _run_guard = RUN_SERIALIZE.lock().unwrap();
         assert_eq!(interrupt_packer(), 0);
 
         let tok = CancelToken::new();
         {
-            let _active = ActiveRunGuard::install(tok.clone());
+            let _active = ActiveRustGuard::install(tok.clone());
             assert!(!tok.is_cancelled());
             assert_eq!(interrupt_packer(), 1);
             assert!(tok.is_cancelled());
@@ -223,27 +286,47 @@ mod tests {
     }
 
     #[test]
-    fn phase0_run_packer_writes_red_message_and_returns_exit_err() {
-        let log_file = std::env::temp_dir().join(format!(
-            "polar_jni_run0_test_{}_{}.log",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+    fn rust_routed_tool_runs_without_loading_cpython() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let tool = repo.join("dm/gfx/tools/vk_android_build.py");
+        let tmp = tempfile::tempdir().unwrap();
+        let log_file = tmp.path().join("vk.log");
+
+        // Ensure init_packer accepts a dummy home without trying to open libpython.
+        assert_eq!(init_packer("/nonexistent/python/home"), EXIT_OK);
+        let rc = run_packer(
+            tool.to_str().unwrap(),
+            &["--version".to_owned()],
+            &[],
+            Some(log_file.to_str().unwrap()),
+        );
+        assert_eq!(rc, EXIT_OK);
+        let out = std::fs::read_to_string(&log_file).unwrap();
+        assert_eq!(
+            out.trim().len(),
+            12,
+            "expected 12-hex DMSH_VK_CHAIN: {out:?}"
+        );
+        assert!(
+            out.trim().chars().all(|c| c.is_ascii_hexdigit()),
+            "expected hex chain version: {out:?}"
+        );
+    }
+
+    #[test]
+    fn rust_routed_shader_split_reports_red_error_on_bad_args() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_file = tmp.path().join("split.log");
+        assert_eq!(init_packer("/nonexistent/python/home"), EXIT_OK);
 
         let rc = run_packer(
             "dm/gfx/tools/shader_split.py",
-            &["--help".to_owned()],
+            &["only_one_arg".to_owned()],
             &["DM_GAME=01005270232F2000".to_owned()],
             Some(log_file.to_str().unwrap()),
         );
         assert_eq!(rc, EXIT_ERR);
-
-        let logged = std::fs::read_to_string(&log_file).unwrap();
-        assert!(logged.contains(&format!("[RED] {PHASE0_UNROUTED_MSG}")));
-
-        let _ = std::fs::remove_file(&log_file);
+        let out = std::fs::read_to_string(&log_file).unwrap();
+        assert!(out.contains("[RED] "), "expected [RED] error line: {out:?}");
     }
 }

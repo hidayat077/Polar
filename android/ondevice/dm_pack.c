@@ -1,5 +1,7 @@
-// The on-device packer's Python start-up and tool runner (dm_pack.h, android/ONDEVICE.md): CPython 3.14 embedded, each tool run by runpy.run_path with its sys.argv.
-// Build: android/ondevice/build.sh (NDK clang, linked against the official CPython Android build's libpython3.14.so)
+// Legacy CPython 3.14 on-device packer reference (dm_pack.h, android/ONDEVICE.md).
+// Since Phase 4, android/ondevice/build.sh builds libnxpack.so from tools-rs/crates/polar-android-jni
+// (hybrid Rust router + lazy dlopen("libpython3.14.so")); this file is retained through Phase 5 as the
+// reference contract for RUNNER (tested by dm/tools/tests/test_android_packrunner.py).
 #define _GNU_SOURCE   // cpu_set_t and sched_setaffinity (thread placement)
 #include "dm_pack.h"
 #include <Python.h>

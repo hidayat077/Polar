@@ -416,7 +416,11 @@ version = "0.1.0"
 dependencies = [
  "jni",
  "libc",
+ "libloading",
  "polar-core",
+ "polar-shader-split",
+ "polar-vk-build",
+ "tempfile",
 ]
 
 [[package]]
@@ -474,7 +478,10 @@ dependencies = [
  "base64",
  "crc32fast",
  "flate2",
+ "libc",
+ "libloading",
  "lz4_flex",
+ "polar-android-jni",
  "polar-containers",
  "polar-core",
  "polar-shader-split",

@@ -13,7 +13,10 @@ tempfile.workspace = true
 base64.workspace = true
 crc32fast.workspace = true
 flate2.workspace = true
+libc.workspace = true
+libloading.workspace = true
 lz4_flex.workspace = true
+polar-android-jni = { path = "../../crates/polar-android-jni" }
 polar-containers = { path = "../../crates/polar-containers" }
 polar-core = { path = "../../crates/polar-core" }
 polar-shader-split = { path = "../../crates/polar-shader-split" }

@@ -1,4 +1,5 @@
-// Test runner for libnxpack.so in `adb shell` (android/ONDEVICE.md): the app's entry (dm_pack_init + dm_pack_run) from a plain process, so a tool's run on the phone can be
+// Test runner for libnxpack.so in `adb shell` (android/ONDEVICE.md): exercises the app's entry (dm_pack_init + dm_pack_run,
+// Phase 4 hybrid Rust router + lazy CPython 3.14 fallback) from a plain process, so a tool's run on the phone can be
 // timed and compared without the app. Prints the tool's output, then one line: exit code, wall time, CPU time, peak RSS.
 // Usage: dm_pack_cli <python home> <tool.py> [args...]   (the process environment is the tool's: DM_GAME=..., DM_REWRITE_J=1, J=1 ...)
 // DM_PACK_INTERRUPT=<seconds>: dm_pack_interrupt from another thread after that long (the app's Pause), to test the stop (exit 130)

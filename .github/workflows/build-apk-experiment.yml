@@ -87,18 +87,46 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools-rs
       - name: Packer stage cache
         id: pack
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pack/stage
-          key: packer-${{ hashFiles('android/ondevice/**', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/*.cs', 'dm/gfx/tools/cra_unscramble.c', 'dm/gfx/tools/dmsh_spv.c', 'dm/gfx/tools/ue_aes.c', 'dm/tools/patchnso_accel.c', 'dm/third_party/ryujinx/**', 'dm/third_party/zstd-zbic/**', 'dm/tools/arm32_xlate.c', 'dm/host/arm32.h') }}
+          key: packer-${{ hashFiles('android/ondevice/**', 'tools-rs/**', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/*.cs', 'dm/gfx/tools/cra_unscramble.c', 'dm/gfx/tools/dmsh_spv.c', 'dm/gfx/tools/ue_aes.c', 'dm/tools/patchnso_accel.c', 'dm/third_party/ryujinx/**', 'dm/third_party/zstd-zbic/**', 'dm/tools/arm32_xlate.c', 'dm/host/arm32.h') }}
       - name: Packer stage
         if: steps.pack.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq zsh ninja-build cmake clang zlib1g-dev
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           android/ondevice/build.sh "$RUNNER_TEMP/pack" all
+      - name: Verify staged libnxpack.so ELF 16 KB alignment, SONAME, and exports
+        run: |
+          NDK_BIN="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SO="$RUNNER_TEMP/pack/stage/lib/libnxpack.so"
+          test -f "$SO"
+          echo "== Program headers (LOAD alignment must be 0x4000) =="
+          "$NDK_BIN/llvm-readelf" -l "$SO"
+          "$NDK_BIN/llvm-readelf" -l "$SO" | awk '/^[[:space:]]*LOAD[[:space:]]/{ if ($NF != "0x4000") { print "BAD LOAD ALIGN:", $0 > "/dev/stderr"; bad=1 } count++ } END { if (count == 0 || bad) exit 1 }'
+          echo "== Dynamic section (SONAME must be libnxpack.so) =="
+          "$NDK_BIN/llvm-readelf" -d "$SO" | grep -F '(SONAME)' | grep -F '[libnxpack.so]'
+          echo "== Exported JNI and C-ABI symbols =="
+          SYMS=$("$NDK_BIN/llvm-nm" -D --defined-only "$SO")
+          for sym in \
+            Java_dev_nxnative_android_PackNative_init0 \
+            Java_dev_nxnative_android_PackNative_run0 \
+            Java_dev_nxnative_android_PackNative_interrupt0 \
+            dm_pack_init \
+            dm_pack_run \
+            dm_pack_interrupt; do
+            echo "$SYMS" | grep -Eq "[[:space:]]${sym}$" || { echo "::error::missing symbol $sym"; exit 1; }
+            echo "OK: $sym"
+          done
       - run: echo "NX_PACK_STAGE=$RUNNER_TEMP/pack/stage" >> "$GITHUB_ENV"
       - name: ccache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

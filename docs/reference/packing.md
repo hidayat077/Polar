@@ -458,6 +458,11 @@
 - **Check:** `CopyOnExfat` in `dm/tools/tests/test_pack_android.py` makes `shutil.copystat`, `os.utime` and `os.chmod` raise `PermissionError`. Not run on a phone or on real exFAT.
 - **Found on:** Forgejo issue 360 (`/mnt/media_rw`, exFAT). Applies to every game.
 
+### Hybrid Rust/CPython on-device packer (`libnxpack.so`, Phase 4)
+
+- **Mechanism:** `android/ondevice/build.sh` builds `libnxpack.so` from `tools-rs/crates/polar-android-jni` (16 KB ELF page-aligned `aarch64-linux-android` `cdylib` with `SONAME=libnxpack.so`, exporting `PackNative.{init0,run0,interrupt0}` and `dm_pack_{init,run,interrupt}`). Calls to `shader_split.py`, `vk_android_build.py`, `shader_layer.py`, `shader_sample.py`, and `shader_seed.py` execute natively in-process via `polar-shader-split` and `polar-vk-build` without loading CPython, keeping `pin_fast_cores()`, `EnvOverlay` + process-env restoration for native FFI libraries, `LogSink` (`/dev/stdout` without closing fd 1), and cooperative `CancelToken` cancellation (`[dm_pack] interrupted`, exit `130`). Unported tools (`scripts/pack_android.py`, `patch_nso.py`) lazily `dlopen("libpython3.14.so", RTLD_NOW | RTLD_GLOBAL)` and initialize an isolated CPython 3.14 runtime via PEP 741 `PyInitConfig`, preserving the exact `_dm_pack.run` contract and `PyThreadState_SetAsyncExc` interruption from `android/ondevice/dm_pack.c`.
+- **Check:** `cargo test --manifest-path tools-rs/Cargo.toml --test parity_jni_router` exercises pre-init guards, all 5 Rust-routed tools without initializing CPython, lazy CPython fallback, `[RED]` exception lines, and dual-path `dm_pack_interrupt()` -> exit `130`. `android-linux-ci.yml` and `build-apk-experiment.yml` verify 16 KB `LOAD` alignment, `SONAME`, and all 6 exported symbols on the cross-compiled arm64 `libnxpack.so`.
+
 ## In-app updates (Android)
 
 ### The app says up to date though a newer release is on git.eden-emu.dev

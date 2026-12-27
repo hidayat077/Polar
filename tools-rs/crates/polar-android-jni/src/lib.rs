@@ -1,18 +1,26 @@
-//! Android `:pack` JNI entrypoints (`libnxpack.so`).
+//! Android `:pack` JNI and C-ABI entrypoints (`libnxpack.so`).
 //!
-//! Exports the exact JNI contract expected by `dev.nxnative.android.PackNative`
-//! (`android/ondevice/dm_pack.h`):
+//! Exports both the JNI contract expected by `dev.nxnative.android.PackNative` and
+//! the C-ABI contract declared in `android/ondevice/dm_pack.h` (for `dm_pack_cli`):
 //! - `Java_dev_nxnative_android_PackNative_init0`
 //! - `Java_dev_nxnative_android_PackNative_run0`
 //! - `Java_dev_nxnative_android_PackNative_interrupt0`
+//! - `dm_pack_init`
+//! - `dm_pack_run`
+//! - `dm_pack_interrupt`
 //!
-//! Every `extern "system"` entrypoint is wrapped in `std::panic::catch_unwind`
-//! (`runtime::catch_ffi`) so no Rust panic can ever unwind across FFI.
+//! Every `extern "C"` / `extern "system"` entrypoint is wrapped in
+//! `std::panic::catch_unwind` (`runtime::catch_ffi`) so no Rust panic can ever
+//! unwind across FFI.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, unsafe_op_in_unsafe_fn)]
 
 pub mod affinity;
+pub mod python;
+pub mod router;
 pub mod runtime;
+
+use std::ffi::{c_char, c_int, CStr};
 
 use jni::objects::{JClass, JObjectArray, JString};
 use jni::sys::jint;
@@ -63,6 +71,121 @@ fn jstring_array_to_vec(
     }
     Ok(out)
 }
+
+unsafe fn cstr_to_option(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: Caller passes a valid NUL-terminated C string or NULL.
+    let s = unsafe { CStr::from_ptr(ptr) };
+    Some(s.to_string_lossy().into_owned())
+}
+
+unsafe fn c_argv_to_vec(argc: c_int, argv: *const *const c_char) -> Result<Vec<String>, String> {
+    if argc <= 0 || argv.is_null() {
+        return Ok(Vec::new());
+    }
+    let len = usize::try_from(argc).map_err(|_| format!("invalid negative argc: {argc}"))?;
+    let mut out = Vec::with_capacity(len);
+    for idx in 0..len {
+        // SAFETY: `argv` holds `argc` pointers per the C-ABI contract.
+        let p = unsafe { *argv.add(idx) };
+        if let Some(s) = unsafe { cstr_to_option(p) } {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+unsafe fn c_null_terminated_to_vec(list: *const *const c_char) -> Vec<String> {
+    if list.is_null() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut idx = 0usize;
+    loop {
+        // SAFETY: `list` is NULL-terminated per `dm_pack.h`.
+        let p = unsafe { *list.add(idx) };
+        if p.is_null() {
+            break;
+        }
+        if let Some(s) = unsafe { cstr_to_option(p) } {
+            out.push(s);
+        }
+        idx += 1;
+    }
+    out
+}
+
+// ---- C-ABI entrypoints (`android/ondevice/dm_pack.h`, used by `dm_pack_cli`) ----
+
+/// C-ABI `int dm_pack_init(const char *python_home)`.
+///
+/// # Safety
+/// `python_home` must be NULL or a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn dm_pack_init(python_home: *const c_char) -> c_int {
+    runtime::catch_ffi(None, -1, || {
+        let home = unsafe { cstr_to_option(python_home) }.unwrap_or_default();
+        runtime::init_packer(&home)
+    })
+}
+
+/// C-ABI `int dm_pack_run(const char *tool, int argc, char **argv, const char *const *env, const char *log_path)`.
+///
+/// # Safety
+/// `tool` and `log_path` must be NULL or valid NUL-terminated C strings.
+/// `argv` must point to at least `argc` valid C string pointers when `argc > 0`.
+/// `env` must be NULL or a NULL-terminated array of valid C string pointers.
+#[no_mangle]
+pub unsafe extern "C" fn dm_pack_run(
+    tool: *const c_char,
+    argc: c_int,
+    argv: *const *const c_char,
+    env: *const *const c_char,
+    log_path: *const c_char,
+) -> c_int {
+    runtime::catch_ffi(None, EXIT_ERR, || {
+        let log_opt = unsafe { cstr_to_option(log_path) };
+        let log_for_errors = log_opt
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .and_then(|p| LogSink::open(p).ok());
+
+        runtime::catch_ffi(log_for_errors.as_ref(), EXIT_ERR, || {
+            let Some(tool_str) = unsafe { cstr_to_option(tool) }.filter(|s| !s.is_empty()) else {
+                let msg = "dm_pack_run: tool path is null or empty";
+                if let Some(sink) = log_for_errors.as_ref() {
+                    let _ = sink.emit_red(msg);
+                } else {
+                    eprintln!("[RED] {msg}");
+                }
+                return EXIT_ERR;
+            };
+            let args_vec = match unsafe { c_argv_to_vec(argc, argv) } {
+                Ok(v) => v,
+                Err(msg) => {
+                    if let Some(sink) = log_for_errors.as_ref() {
+                        let _ = sink.emit_red(&format!("dm_pack_run: {msg}"));
+                    } else {
+                        eprintln!("[RED] dm_pack_run: {msg}");
+                    }
+                    return EXIT_ERR;
+                }
+            };
+            let env_vec = unsafe { c_null_terminated_to_vec(env) };
+            runtime::run_packer(&tool_str, &args_vec, &env_vec, log_opt.as_deref())
+        })
+    })
+}
+
+/// C-ABI `int dm_pack_interrupt(void)`.
+#[no_mangle]
+pub extern "C" fn dm_pack_interrupt() -> c_int {
+    runtime::catch_ffi(None, 0, runtime::interrupt_packer)
+}
+
+// ---- JNI entrypoints (`dev.nxnative.android.PackNative`) ----
 
 /// JNI `dev.nxnative.android.PackNative.init0(String pythonHome) -> int`.
 #[no_mangle]
