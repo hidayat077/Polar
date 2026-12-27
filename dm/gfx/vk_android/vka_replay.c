@@ -10,6 +10,7 @@
 // Exit status: 0 the frame equals the live one (within --max-pixels), 1 it differs, 2 the capture cannot be replayed by this build ([RED] line)
 #if defined(__ANDROID__)
 #include "vka_capture.h"
+#include "vka_cap_slim.h"
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/nvn_dirty.h"
 #include "../nvn/nvn_hmap.h"
@@ -195,9 +196,9 @@ static uint64_t mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &
 extern uint64_t vka_n_rp;
 
 __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) {
-    const char *path = NULL, *png = NULL, *maxpx_arg = "0", *dump = NULL, *outdir = NULL; int repeat = 1, warm = 1, index = 1, nopng = 0, list = 0, dump_rt = 0, dump_gpu = 0, flip = -1, sync = 0;
+    const char *path = NULL, *png = NULL, *maxpx_arg = "0", *dump = NULL, *outdir = NULL, *diff_pools = NULL; int repeat = 1, warm = 1, index = 1, nopng = 0, list = 0, dump_rt = 0, dump_gpu = 0, flip = -1, sync = 0;
     setvbuf(stdout, NULL, _IOLBF, 0); crash_install();
-#define USAGE "usage: %s <capture> [--warm n] [--repeat n] [--max-pixels n] [--png path | --no-png] [--list] [--dump serial,...] [--dump-rt] [--dump-gpu] [--out dir] [--no-flip] [--sync]\n"
+#define USAGE "usage: %s <capture> [--warm n] [--repeat n] [--max-pixels n] [--png path | --no-png] [--list] [--dump serial,...] [--dump-rt] [--dump-gpu] [--diff-pools file.tsv] [--out dir] [--no-flip] [--sync]\n"
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--repeat") && i + 1 < argc) { repeat = atoi(argv[++i]); if (repeat < 1) repeat = 1; }
         else if (!strcmp(argv[i], "--warm") && i + 1 < argc) { warm = atoi(argv[++i]); if (warm < 1) warm = 1; }
@@ -208,6 +209,7 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
         else if (!strcmp(argv[i], "--dump-rt")) dump_rt = 1;
         else if (!strcmp(argv[i], "--dump-gpu")) dump_gpu = 1;
+        else if (!strcmp(argv[i], "--diff-pools") && i + 1 < argc) diff_pools = argv[++i];
         else if (!strcmp(argv[i], "--list")) list = 1;
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) outdir = argv[++i];
         else if (!strcmp(argv[i], "--no-flip")) flip = 0;
@@ -249,9 +251,17 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
         memcpy(&c, fm + pos, sizeof c); pos += sizeof c;
         if (c.tag == CAP_END_) break;
         if (c.stored > fn - pos) RFAIL("%s: corrupt chunk at byte %zu", path, pos);
-        if (c.codec != CAP_RAW || c.stored != c.raw) RFAIL("%s: a compressed chunk (a Mac capture?): this replayer reads Android captures", path);
         uint8_t *d = fm + pos;
-        if (c.raw <= (16u << 20)) { uint8_t *k = malloc(c.raw ? (size_t)c.raw : 1); memcpy(k, d, (size_t)c.raw); d = k; }
+        if (c.codec == CAP_ZLIB) {
+            uint8_t *dec = malloc(c.raw ? (size_t)c.raw : 1);
+            if (!dec || !vka_cap_slim_decompress(d, (size_t)c.stored, dec, (size_t)c.raw)) { free(dec); RFAIL("%s: bad zlib chunk at byte %zu", path, pos); }
+            d = dec;
+            c.codec = CAP_RAW; c.stored = c.raw;
+        } else if (c.codec != CAP_RAW || c.stored != c.raw) {
+            RFAIL("%s: a compressed chunk (codec %u): this replayer reads CAP_RAW and CAP_ZLIB captures", path, c.codec);
+        } else if (c.raw <= (16u << 20)) {
+            uint8_t *k = malloc(c.raw ? (size_t)c.raw : 1); memcpy(k, d, (size_t)c.raw); d = k;
+        }
         rp_ch = realloc(rp_ch, (rp_nch + 1) * sizeof *rp_ch); rp_ch[rp_nch++] = (chunk){c, d};
         pos += c.stored;
     }
@@ -426,6 +436,8 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
         if (rep || warm == 1) { best_cpu = MIN(best_cpu, cpu); if (gpu >= 0) best_gpu = MIN(best_gpu, gpu); best_wall = MIN(best_wall, wall); }
         if (rep == 0) {   // pool blocks after the frame against the live run's
             uint64_t live_only = 0, rep_only = 0, both = 0, blocks = 0;
+            vka_cap_diff_run *druns = diff_pools ? (vka_cap_diff_run *)calloc(VKA_CAP_DIFF_MAX_RUNS, sizeof *druns) : NULL;
+            int ndruns = 0;
             for (size_t i = 0; i < rp_nch; i++) { if (rp_ch[i].c.tag != CAP_PHSH) continue; const uint8_t *d = rp_ch[i].d;
                 for (size_t o = 0; o + 8 <= rp_ch[i].c.raw;) { uint32_t r, nb; memcpy(&r, d + o, 4); memcpy(&nb, d + o + 4, 4); o += 8;
                     for (uint32_t k = 0; k < nb && o + 8 <= rp_ch[i].c.raw; k++, o += 8) {
@@ -434,9 +446,49 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
                         for (; q + 8 <= len; q += 8) { memcpy(&vv, a + q, 8); h0 = (h0 ^ vv) * 0xff51afd7ed558ccdull; h0 ^= h0 >> 32; memcpy(&vv, b + q, 8); h1 = (h1 ^ vv) * 0xff51afd7ed558ccdull; h1 ^= h1 >> 32; }
                         for (; q < len; q++) { h0 = (h0 ^ a[q]) * 0x100000001b3ull; h1 = (h1 ^ b[q]) * 0x100000001b3ull; }
                         blocks++; if (h1 == lh) continue;
-                        if (lh != h0 && h1 == h0) live_only++; else if (lh == h0) rep_only++; else both++; } } }
+                        uint32_t dk = 0;
+                        if (lh != h0 && h1 == h0) { live_only++; dk = VKA_CAP_DIFF_LIVE_ONLY; }
+                        else if (lh == h0) { rep_only++; dk = VKA_CAP_DIFF_REP_ONLY; }
+                        else { both++; dk = VKA_CAP_DIFF_BOTH; }
+                        if (druns) vka_cap_diff_push(druns, &ndruns, VKA_CAP_DIFF_MAX_RUNS, r, rp_rg[r].old_lo + off, len, dk); } } }
             printf("pool blocks after the frame: %llu of %llu differ from the live run (%llu written only live, %llu only in the replay, %llu in both with other bytes)\n",
                    (unsigned long long)(live_only + rep_only + both), (unsigned long long)blocks, (unsigned long long)live_only, (unsigned long long)rep_only, (unsigned long long)both);
+            if (druns) {
+                for (int ri = 0; ri < ndruns; ri++) {
+                    vka_cap_diff_run *dr = &druns[ri];
+                    uint64_t rlo = (uint64_t)(uintptr_t)rp_rg[dr->region].mem + (dr->addr_lo - rp_rg[dr->region].old_lo);
+                    uint64_t rhi = rlo + (dr->addr_hi - dr->addr_lo);
+                    for (uint32_t ti = 0; ti < rp_nto; ti++) {
+                        const tex_t *t = &rp_to[ti];
+                        if (!t->serial || !t->mem || !t->L.size) continue;
+                        uint64_t tlo = (uint64_t)(uintptr_t)t->mem, thi = tlo + t->L.size;
+                        if (tlo < rhi && rlo < thi) {
+                            snprintf(dr->owner, sizeof dr->owner, "ser=%llu %ux%u nvn=%#x",
+                                     (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format);
+                            break;
+                        }
+                    }
+                }
+                vka_cap_diff_sort_desc(druns, ndruns);
+                printf("top diverging pool runs (%d total):\n", ndruns);
+                for (int ri = 0; ri < ndruns && ri < 12; ri++) {
+                    const vka_cap_diff_run *dr = &druns[ri];
+                    printf("  r%u 0x%llx-0x%llx (%llu B) %s %s\n", dr->region,
+                           (unsigned long long)dr->addr_lo, (unsigned long long)dr->addr_hi,
+                           (unsigned long long)(dr->addr_hi - dr->addr_lo),
+                           vka_cap_diff_kind_name(dr->kind), dr->owner[0] ? dr->owner : "pool");
+                }
+                size_t tcap = (size_t)(ndruns + 1) * 160u + 128u;
+                char *tbuf = (char *)malloc(tcap);
+                if (tbuf) {
+                    size_t tn = vka_cap_diff_format_tsv(druns, ndruns, tbuf, tcap);
+                    FILE *df = fopen(diff_pools, "wb");
+                    if (df) { fwrite(tbuf, 1, tn, df); fclose(df); printf("pool diff TSV → %s\n", diff_pools); }
+                    else printf("[RED] nxreplay: cannot write %s\n", diff_pools);
+                    free(tbuf);
+                }
+                free(druns);
+            }
         }
         if (rep == warm - 1 && (list || dump || dump_rt)) {   // the textures the records name, after the last replay
             nvn_hmap seen = {.klen = 8};

@@ -9,6 +9,8 @@
 // The path's folder is made when missing. A capture is game data: it stays on the phone or in the game's work folder, never in the repository
 #if defined(__ANDROID__)
 #include "vka_capture.h"
+#include "vka_cap_slim.h"
+static void cap_put_slim(uint32_t tag, uint32_t submit, const void *data, uint64_t n);
 #include "../nvn/nvn_hmap.h"
 #include "../../host/plat/plat.h"
 #include <errno.h>
@@ -426,7 +428,7 @@ static void cap_tex_read(const tex_t *t, int rec) {
     cap_tex_enc(&h.t, "texture contents");
     cap_buf c = {0}; cap_buf_put(&c, &h, sizeof h); cap_buf_put(&c, subs, nsub * sizeof *subs);
     VkDeviceSize off = 0; for (uint32_t i = 0; i < nsub; i++) { cap_buf_put(&c, hb.p + off, (size_t)subs[i].bytes); off += (subs[i].bytes + 15) & ~15ull; }
-    cap_put(&g_cap_w, CAP_TPIX, g_cap_cur_submit, c.p, c.n, 0);
+    cap_put_slim(CAP_TPIX, g_cap_cur_submit, c.p, c.n);
     g_cap_tex_bytes += total; g_cap_tex_n++;
     cap_buf_free(&c); free(subs); vcap_hbuf_free(&hb); vka_tex_drop(im);
 }
@@ -508,8 +510,43 @@ static void cap_pools(uint32_t submit) {
 }
 // A region's bytes go straight from guest memory to the file, after their hashes are taken: a write after the hash shows as a change at the next submit (no copy of up to
 // a whole pool in memory, which a phone running the game cannot spare)
+static int cap_slim_on(void) {
+    const char *e = getenv("DM_NVN_CAPTURE_SLIM");
+    return e && atoi(e) > 0;
+}
+static void cap_put_slim(uint32_t tag, uint32_t submit, const void *data, uint64_t n) {
+    if (cap_slim_on()) {
+        size_t zn = 0;
+        uint8_t *z = vka_cap_slim_compress(data, (size_t)n, &zn);
+        if (z) {
+            cap_chunk c = {tag, CAP_ZLIB, n, zn, submit, 0};
+            if (fwrite(&c, sizeof c, 1, g_cap_w.f) != 1 || fwrite(z, 1, zn, g_cap_w.f) != zn) g_cap_w.err = 1;
+            g_cap_w.raw += c.raw; g_cap_w.stored += c.stored + sizeof c;
+            free(z);
+            return;
+        }
+    }
+    cap_put(&g_cap_w, tag, submit, data, n, 0);
+}
 static void cap_put_region(uint32_t submit, const cap_regn *hh, const void *bytes) {
     cap_chunk c = {CAP_REGN, CAP_RAW, sizeof *hh + hh->size, sizeof *hh + hh->size, submit, 0};
+    if (cap_slim_on() && c.raw <= VKA_CAP_SLIM_MAX_BYTES) {
+        uint8_t *tmp = (uint8_t *)malloc((size_t)c.raw);
+        if (tmp) {
+            memcpy(tmp, hh, sizeof *hh);
+            memcpy(tmp + sizeof *hh, bytes, (size_t)hh->size);
+            size_t zn = 0;
+            uint8_t *z = vka_cap_slim_compress(tmp, (size_t)c.raw, &zn);
+            free(tmp);
+            if (z) {
+                c.codec = CAP_ZLIB; c.stored = zn;
+                if (fwrite(&c, sizeof c, 1, g_cap_w.f) != 1 || fwrite(z, 1, zn, g_cap_w.f) != zn) g_cap_w.err = 1;
+                g_cap_w.raw += c.raw; g_cap_w.stored += c.stored + sizeof c;
+                free(z);
+                return;
+            }
+        }
+    }
     if (fwrite(&c, sizeof c, 1, g_cap_w.f) != 1 || fwrite(hh, sizeof *hh, 1, g_cap_w.f) != 1 || fwrite(bytes, 1, (size_t)hh->size, g_cap_w.f) != hh->size) g_cap_w.err = 1;
     g_cap_w.raw += c.raw; g_cap_w.stored += c.stored + sizeof c;
 }
