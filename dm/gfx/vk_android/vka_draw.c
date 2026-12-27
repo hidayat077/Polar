@@ -676,10 +676,18 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
           g_ub_peek_on = vka_env_str("DM_VK_UB_PEEK", b, sizeof b) ? 1 : 0;
           g_tex_peek_on = vka_env_str("DM_VK_TEX_PEEK", b, sizeof b) ? 1 : 0; } }
     g_prof_all = VKA_ENV("DM_VK_PROF", 0) != 0; g_prof = g_prof_all; g_prof_every = VKA_ENV("DM_VK_PACE_LOG", 5000) > 0 ? VKA_ENV("DM_VK_PACE_PROF", 16) : 0; g_dyn_filter = VKA_ENV("DM_VK_DYN_FILTER", 1); g_pass_keep = VKA_ENV("DM_VK_PASS_KEEP", 1); g_vb_filter = VKA_ENV("DM_VK_VB_FILTER", 1); g_inst_on = VKA_ENV("DM_VK_INSTANCE", 0) && inst_device_ok();   // live: from this submission
-    g_vin_skip = VKA_ENV("DM_VK_VIN_SKIP", 1);
+    int safe = vka_safe_render();
+    if (safe) {
+        static int s_safe_logged;
+        if (!s_safe_logged) {
+            s_safe_logged = 1;
+            VLOG("DM_VK_SAFE_RENDER=1: conservative render mode active (BAR_KEEP=0 DISPATCH_ORDER=1 TBDR_OPT=0 ENC=0 UBWC=0 PUSH_DELTA=0 DRV_MEMO=0 VIN_SKIP=0)");
+        }
+    }
+    g_vin_skip = safe ? 0 : VKA_ENV("DM_VK_VIN_SKIP", 1);
     g_vattr_clear = VKA_ENV("DM_VK_VATTR_CLEAR", 1);
     g_push_dedup = VKA_ENV("DM_VK_PUSH_DEDUP", 1);
-    g_push_delta = VKA_ENV("DM_VK_PUSH_DELTA", 1);
+    g_push_delta = safe ? 0 : VKA_ENV("DM_VK_PUSH_DELTA", 1);
     g_tex_retype = VKA_ENV("DM_VK_TEX_RETYPE", 1);
     g_fout_retype = VKA_ENV("DM_VK_FOUT_RETYPE", 1);
     g_table_premake = VKA_ENV("DM_VK_TABLE_PREMAKE", 1) != 0;   // latched per submission (make_images, per draw)
@@ -688,7 +696,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_bc_rt = VKA_ENV("DM_VK_BC_RT", 1);
     g_rp_area = VKA_ENV("DM_VK_RP_AREA", 1);
     g_lrz_touch = VKA_ENV("DM_VK_LRZ_TOUCH", 0);
-    g_bar_keep = VKA_ENV("DM_VK_BAR_KEEP", 1);
+    g_bar_keep = safe ? 0 : VKA_ENV("DM_VK_BAR_KEEP", 1);
     g_bar_swrite_keep = VKA_ENV("DM_VK_BAR_SWRITE_KEEP", 0) != 0;
     g_xp_scissor = VKA_ENV("DM_VK_XP_SCISSOR", 0);
     g_img_retype = VKA_ENV("DM_VK_IMG_RETYPE", 1);
@@ -701,10 +709,10 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_walk_memo = VKA_ENV("DM_VK_WALK_MEMO", 1);
     g_write_memo = VKA_ENV("DM_VK_WRITE_MEMO", 1);
     g_ubo_split = VKA_ENV("DM_VK_UBO_SPLIT", 1);
-    g_discard_ops = VKA_ENV("DM_VK_DISCARD_OPS", 1);
-    g_ds_store_none = VKA_ENV("DM_VK_DS_STORE_NONE", 1);
-    g_tbdr_load_dc_en = VKA_ENV("DM_VK_TBDR_LOAD_DC", 1);
-    g_tbdr_store_dc_en = VKA_ENV("DM_VK_TBDR_STORE_DC", 1);
+    g_discard_ops = safe ? 0 : VKA_ENV("DM_VK_DISCARD_OPS", 1);
+    g_ds_store_none = safe ? 0 : VKA_ENV("DM_VK_DS_STORE_NONE", 1);
+    g_tbdr_load_dc_en = safe ? 0 : VKA_ENV("DM_VK_TBDR_LOAD_DC", 1);
+    g_tbdr_store_dc_en = safe ? 0 : VKA_ENV("DM_VK_TBDR_STORE_DC", 1);
     g_tbdr_clear_promote = VKA_ENV("DM_VK_TBDR_CLEAR_PROMOTE", 1);
     g_rd_gw = VKA_ENV("DM_VK_RD_GW", 1);
     { int e = VKA_ENV("DM_VK_DRAW", -1); g_draws_env = e > 0 ? 1 : e; }
@@ -1483,7 +1491,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
                 if (late[k]->asp & VK_IMAGE_ASPECT_STENCIL_BIT) late_s = 1;
             }
         }
-        if (!R.area_cut && (!vka_classic_rp() || VKA_ENV("DM_VK_CLASSIC_RP_TBDR", 1))) {
+        if (!R.area_cut && (!vka_classic_rp() || (!vka_safe_render() && VKA_ENV("DM_VK_CLASSIC_RP_TBDR", 1)))) {
             for (int i = 0; i < n; i++) {
                 if (!ca[i].imageView || !s_im[i] || s_im[i]->samples != 1 || s_im[i]->bc_alias || s_im[i]->bc_has_alias) continue;
                 if (R.cext[i].width != R.area.extent.width || R.cext[i].height != R.area.extent.height || R.cnl[i] != R.layers) continue;
@@ -2486,7 +2494,7 @@ static uint8_t g_dm_buf[VKA_NSTAGE][3][DMSH_DRV_SIZE];
 static struct { int valid; uint64_t gen; vka_span s; } g_gm;
 static struct { int valid; uint32_t ref; vka_span s; } g_sm_ref;   // the support buffer with the alpha test's reference (stage_writes)
 static int g_drv_memo = 1, g_drv_stamp = 1; static uint64_t g_dm_hit, g_dm_miss, g_dm_stamp;
-static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm_meta[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1); }
+static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm_meta[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; int safe = vka_safe_render(); g_drv_memo = safe ? 0 : VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = safe ? 0 : VKA_ENV("DM_VK_DRV_STAMP", 1); }
 // What a graphics stage's segment is filled from (vka_bind.c vka_drv_fill), as stamps and values: c0 from the stage's storage buffers, the base instance and the sample
 // count; c2 from the stage's texture, sampler and image handles (and the pools' bases when the shader reads the pools); the push bank from the pushed constants. The same
 // key as the memo's: the same bytes, so the draw binds the memo's span without filling the segment and comparing it (DM_VK_DRV_STAMP, live from the next submission,
@@ -6211,7 +6219,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     // Anvil's indirect culling initializer (31f233eeb98fea35) clears instance counts through an R32F buffer image
     // before c221fd01f1212d68 atomically adds visible instances through R32UI without an NVN barrier between them
     // (upstream nxnative anvil_indirect_count_barrier); order it here so a late clear cannot zero the indirect counts.
-    if (sb || vka_nan_on() || VKA_ENV("DM_VK_DISPATCH_ORDER", 0) || sh[5]->key == 0x31f233eeb98fea35ull) {
+    if (sb || vka_nan_on() || vka_safe_render() || VKA_ENV("DM_VK_DISPATCH_ORDER", 0) || sh[5]->key == 0x31f233eeb98fea35ull) {
         vka_barrier(g_cb);   // (a spill: frees the shared memory spill buffer for the next dispatch)
         if (vka_bb_on()) vka_bb_add_dispatch(0);
     } else {   // "Dispatch order": recorded before the next GPU work that is not a dispatch, unless a barrier comes first

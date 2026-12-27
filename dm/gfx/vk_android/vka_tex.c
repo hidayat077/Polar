@@ -748,7 +748,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     //               VK_KHR_image_format_list / Vulkan 1.2+ is available and DM_VK_UBWC_FMTLIST=1) attach
     //               VkImageFormatListCreateInfo for Turnip-safe sRGB/UNORM twins (RGBA8/BGRA8).
     // Selective UBWC (2) by default on Turnip (driver_id 18): GPU-only colour targets use single-format or VK_KHR_image_format_list twins.
-    int ubwc = VKA_ENV("DM_VK_UBWC", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 2 : 1);   // live: images made from now on
+    int ubwc = vka_safe_render() ? 0 : VKA_ENV("DM_VK_UBWC", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 2 : 1);   // live: images made from now on
     VkFormat alt = f->kind == 0 && srgb_twin(f->vk) != f->vk ? srgb_twin(f->vk) :
                    f->kind == 0 && raw_unorm_twin(f->vk) != f->vk ? raw_unorm_twin(f->vk) : VK_FORMAT_UNDEFINED;
     im->fl = (vkfl){0};

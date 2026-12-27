@@ -889,6 +889,8 @@ void vka_fd_dispatch(VkCommandBuffer cb, uint64_t cs_key, uint32_t gx, uint32_t 
                      int indirect, int skipped, vka_img *const *ims, int nimg);
 // One-shot deduplicated graphics audit (vka_audit.c, DM_VK_AUDIT=1)
 static inline int vka_audit_on(void) { return VKA_ENV("DM_VK_AUDIT", 0) != 0; }
+// Conservative 1-switch render triage preset (DM_VK_SAFE_RENDER=1, live; UBWC=0 applies to new images / best after restart)
+static inline int vka_safe_render(void) { return VKA_ENV("DM_VK_SAFE_RENDER", 0) != 0; }
 void vka_audit_log(int cat, uint64_t key, uint32_t binding, uint32_t fmt_a, uint32_t fmt_b, const char *fmt, ...);
 void vka_audit_bump_barrier(void);
 void vka_audit_note_discard(uint64_t serial, uint8_t kind);
