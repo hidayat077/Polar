@@ -131,6 +131,9 @@ impl Drop for Transport {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn connect_abstract_unix(sock_name: &str) -> std::io::Result<UnixStream> {
+    #[cfg(target_os = "android")]
+    use std::os::android::net::SocketAddrExt;
+    #[cfg(target_os = "linux")]
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::SocketAddr;
     let addr = SocketAddr::from_abstract_name(sock_name.as_bytes())?;
