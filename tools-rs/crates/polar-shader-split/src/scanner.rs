@@ -469,6 +469,7 @@ pub enum FileScanExtra {
     Trees(unityfs::TypeTreeMap),
     DeferUnity,
     Unreadable(String),
+    UnreadableMany(String, usize),
 }
 
 /// Result of scanning a single RomFS file.
@@ -681,29 +682,48 @@ fn scan_whole(
 
 /// Dispatch one loose RomFS file by its header magic (port of `shader_split.py::scan_file`).
 pub fn scan_single_file(ctx: &ScanContext, romfs: &RomFs, rel: &str) -> FileScanResult {
+    scan_single_file_labeled(ctx, romfs, rel, rel)
+}
+
+/// Dispatch one loose RomFS file at `rel_in_romfs` inside `romfs`, recording labels and
+/// results under `out_rel` (supports version `v327680/...` and DLC `aoc/...` prefixes).
+pub fn scan_single_file_labeled(
+    ctx: &ScanContext,
+    romfs: &RomFs,
+    rel_in_romfs: &str,
+    out_rel: &str,
+) -> FileScanResult {
     let mut out = Shaders::new(ctx.key_skip, ctx.keep.clone());
-    match scan_single_file_inner(ctx, romfs, rel, &mut out) {
+    match scan_single_file_inner(ctx, romfs, rel_in_romfs, out_rel, &mut out) {
         Ok((pairs, extra)) => FileScanResult {
-            rel: rel.to_owned(),
+            rel: out_rel.to_owned(),
             shaders: out,
             pairs,
             extra,
         },
         Err(e) => {
+            if e.is_interrupted() {
+                return FileScanResult {
+                    rel: out_rel.to_owned(),
+                    shaders: Shaders::new(ctx.key_skip, ctx.keep.clone()),
+                    pairs: BTreeSet::new(),
+                    extra: FileScanExtra::Unreadable("__interrupted__".to_owned()),
+                };
+            }
             let msg = e.to_string();
             let why = if msg
                 .trim_start_matches('/')
-                .starts_with(rel.trim_start_matches('/'))
+                .starts_with(out_rel.trim_start_matches('/'))
             {
                 msg
             } else {
-                format!("{rel}: {msg}")
+                format!("{out_rel}: {msg}")
             };
             let _ = ctx
                 .log
                 .emit_red(&format!("{why} (its shaders are left out)"));
             FileScanResult {
-                rel: rel.to_owned(),
+                rel: out_rel.to_owned(),
                 shaders: Shaders::new(ctx.key_skip, ctx.keep.clone()),
                 pairs: BTreeSet::new(),
                 extra: FileScanExtra::Unreadable(why),
@@ -715,12 +735,13 @@ pub fn scan_single_file(ctx: &ScanContext, romfs: &RomFs, rel: &str) -> FileScan
 fn scan_single_file_inner(
     ctx: &ScanContext,
     romfs: &RomFs,
-    rel: &str,
+    rel_in_romfs: &str,
+    out_rel: &str,
     out: &mut Shaders,
 ) -> Result<(BTreeSet<PairKind>, FileScanExtra)> {
     // Skip NLG companion files handled via `.dict`
     for ext in [".data", ".patch", ".debug", ".nxpc"] {
-        if let Some(stem) = rel.strip_suffix(ext) {
+        if let Some(stem) = rel_in_romfs.strip_suffix(ext) {
             if romfs.exists(&format!("{stem}.dict")) {
                 return Ok((
                     BTreeSet::new(),
@@ -730,10 +751,10 @@ fn scan_single_file_inner(
         }
     }
 
-    let fh = romfs.open_file(rel)?;
+    let fh = romfs.open_file(rel_in_romfs)?;
     let head = fh.read_prefix_at(0, 16)?;
-    let label = format!("/{rel}");
-    let lower = rel.to_ascii_lowercase();
+    let label = format!("/{out_rel}");
+    let lower = out_rel.to_ascii_lowercase();
 
     if head.get(..12) == Some(GPUCODEONLY) {
         let d = fh.read_all()?;
@@ -744,7 +765,7 @@ fn scan_single_file_inner(
         ));
     }
     if head.get(..4) == Some(&NLG_DICT) {
-        nlg_shaders(romfs, rel, &label, out)?;
+        nlg_shaders(romfs, rel_in_romfs, &label, out)?;
         return Ok((
             var_pairs(&out.seen, &out.bahs_var),
             FileScanExtra::Trees(unityfs::TypeTreeMap::new()),
@@ -758,7 +779,7 @@ fn scan_single_file_inner(
         ));
     }
     if head.get(..8) == Some(HGPAK) {
-        hgpak_shaders(ctx, &fh, rel, out)?;
+        hgpak_shaders(ctx, &fh, out_rel, out)?;
         return Ok((
             var_pairs(&out.seen, &out.bahs_var),
             FileScanExtra::Trees(unityfs::TypeTreeMap::new()),
@@ -773,7 +794,7 @@ fn scan_single_file_inner(
         ));
     }
     if head.get(..4) == Some(IGA) {
-        iga_shaders(ctx, &fh, rel, out)?;
+        iga_shaders(ctx, &fh, out_rel, out)?;
         return Ok((
             var_pairs(&out.seen, &out.bahs_var),
             FileScanExtra::Trees(unityfs::TypeTreeMap::new()),
@@ -794,7 +815,8 @@ fn scan_single_file_inner(
             ));
         }
     }
-    if head.get(..4) == Some(SPKG) || (head.get(..4) == Some(&[0, 0, 1, 0]) && rel.ends_with(".gz"))
+    if head.get(..4) == Some(SPKG)
+        || (head.get(..4) == Some(&[0, 0, 1, 0]) && out_rel.ends_with(".gz"))
     {
         let d = fh.read_all()?;
         kt_shaders(ctx, &d, &label, out)?;
@@ -805,8 +827,8 @@ fn scan_single_file_inner(
     }
     if head.get(..4) == Some(&UE3_TAG) && lower.ends_with(".tfc") {
         let _ = ctx.log.emit_line(&format!(
-            "skipped /{rel}: {} bytes, an Unreal texture file cache (texture data, no shader code)",
-            fh.len()
+            "skipped /{out_rel}: {} bytes, an Unreal texture file cache (texture data, no shader code)",
+            polar_core::cnmt::format_commas(fh.len())
         ));
         return Ok((
             BTreeSet::new(),
@@ -833,7 +855,7 @@ fn scan_single_file_inner(
                 FileScanExtra::Trees(unityfs::TypeTreeMap::new()),
             ));
         }
-        let base_name = rel.rsplit('/').next().unwrap_or(rel);
+        let base_name = out_rel.rsplit('/').next().unwrap_or(out_rel);
         if tail.len() >= 8
             && &tail[tail.len() - 8..tail.len() - 4] == RDHS
             && (head.get(8) == Some(&1) || base_name == "shadernx.cache")
@@ -944,10 +966,10 @@ fn scan_single_file_inner(
             FileScanExtra::Trees(unityfs::TypeTreeMap::new()),
         ));
     }
-    if ue_modern_pack(romfs, rel) {
+    if ue_modern_pack(romfs, rel_in_romfs) {
         let _ = ctx.log.emit_line(&format!(
-            "skipped /{rel}: {} bytes, an Unreal modern pak or an IoStore container (the shaders are in the shader code archives)",
-            fh.len()
+            "skipped /{out_rel}: {} bytes, an Unreal modern pak or an IoStore container (the shaders are in the shader code archives)",
+            polar_core::cnmt::format_commas(fh.len())
         ));
         return Ok((
             BTreeSet::new(),
@@ -965,14 +987,14 @@ fn scan_single_file_inner(
             Err(e) => {
                 if uepak::magic_in_tail(&fh, 2048) {
                     return Err(PolarError::InvalidInput(format!(
-                        "/{rel}: an Unreal pak whose footer this reader does not read ({e})"
+                        "/{out_rel}: an Unreal pak whose footer this reader does not read ({e})"
                     )));
                 }
             }
         }
     }
 
-    scan_whole(ctx, &fh, rel, &head, out)
+    scan_whole(ctx, &fh, out_rel, &head, out)
 }
 
 /// Scan a decompressed `main` NSO image (mirrors `shader_split.py::main()`'s program scan).

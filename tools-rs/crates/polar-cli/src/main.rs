@@ -14,8 +14,12 @@ use std::process::ExitCode;
 use polar_containers::{oodle_bridge, ue_ondevice, uepak};
 use polar_core::{
     cnmt, game, issue_digest, nacp, nso, nso_syms, nsp, nup, nup_meta, pack_dump, profile_guess,
-    romfs, romfs_image, settings, EnvOverlay, LogSink, PolarError, Result, EXIT_ERR,
+    romfs, romfs_image, settings, CancelToken, EnvOverlay, LogSink, PolarError, Result, EXIT_ERR,
     EXIT_INTERRUPTED, EXIT_OK,
+};
+use polar_shader_split::{
+    nro_collect,
+    pipeline::{run_split, SplitArgs},
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -70,6 +74,8 @@ fn dispatch(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
         "profile-guess" => cmd_profile_guess(&args[1..], env, log),
         "issue-digest" => cmd_issue_digest(&args[1..], log),
         "uepak" => cmd_uepak(&args[1..], env, log),
+        "shader-split" => cmd_shader_split(&args[1..], env, log),
+        "nro-collect" => cmd_nro_collect(&args[1..], env, log),
         other => Err(PolarError::InvalidInput(format!(
             "unknown subcommand '{other}' (run `polar-tool help`)"
         ))),
@@ -99,6 +105,10 @@ fn print_help(log: &LogSink) -> Result<()> {
     log.emit_line(
         "  polar-tool uepak (list <pak> <main> <out.tsv> | job <romfs> <main> <work_dir> | finish <work_dir> <out_dir> | decode <romfs> <main> <out_dir>)",
     )?;
+    log.emit_line(
+        "  polar-tool shader-split <romfs> <main> <pkg_dir> <map.tsv> <facts.tsv> [<pairs.tsv> [<pso_pairs.tsv> [<dlc>]]]",
+    )?;
+    log.emit_line("  polar-tool nro-collect <romfs> <out_dir> [<nrr_name>] [--exefs <exefs_dir>]")?;
     log.emit_line("  polar-tool check-env <KEY> [KEY...]")?;
     log.emit_line("  polar-tool smoke-echo --out <DIR> [--env-key <KEY>] [--stage <TEXT>] [--steps <N>] [--red <MSG>] [--exit <CODE>]")?;
     Ok(())
@@ -796,6 +806,61 @@ fn cmd_uepak(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
                 .to_owned(),
         )),
     }
+}
+
+fn cmd_shader_split(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    if args.len() < 5 || args.len() > 8 {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool shader-split <romfs> <main> <pkg_dir> <map.tsv> <facts.tsv> [<pairs.tsv> [<pso_pairs.tsv> [<dlc>]]]"
+                .to_owned(),
+        ));
+    }
+    let split_args = SplitArgs {
+        romfs_list: args[0].clone(),
+        main_list: args[1].clone(),
+        pkg_dir: PathBuf::from(&args[2]),
+        map_out: PathBuf::from(&args[3]),
+        facts_out: PathBuf::from(&args[4]),
+        pairs_out: args.get(5).filter(|s| !s.is_empty()).map(PathBuf::from),
+        pso_out: args.get(6).filter(|s| !s.is_empty()).map(PathBuf::from),
+        dlc_list: args.get(7).filter(|s| !s.is_empty()).cloned(),
+    };
+    let cancel = CancelToken::new();
+    run_split(&split_args, env, log, &cancel)?;
+    Ok(EXIT_OK)
+}
+
+fn cmd_nro_collect(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    let mut positional: Vec<&str> = Vec::new();
+    let mut exefs: Option<&str> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        if args[i] == "--exefs" {
+            i += 1;
+            let Some(val) = args.get(i) else {
+                return Err(PolarError::InvalidInput(
+                    "nro-collect: --exefs requires a directory argument".to_owned(),
+                ));
+            };
+            exefs = Some(val.as_str());
+        } else {
+            positional.push(args[i].as_str());
+        }
+        i += 1;
+    }
+    if positional.len() < 2 || positional.len() > 3 {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool nro-collect <romfs> <out_dir> [<nrr_name>] [--exefs <exefs_dir>]"
+                .to_owned(),
+        ));
+    }
+    let romfs_path = nup::default_romfs(positional[0], env)?;
+    let out_dir = Path::new(positional[1]);
+    let only_nrr = positional.get(2).copied();
+    let cancel = CancelToken::new();
+    let _summary =
+        nro_collect::collect_nros(&romfs_path, out_dir, only_nrr, exefs, env, log, &cancel)?;
+    Ok(EXIT_OK)
 }
 
 #[cfg(test)]

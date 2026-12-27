@@ -13,11 +13,13 @@ base64.workspace = true
 crc32fast.workspace = true
 encoding_rs.workspace = true
 flate2.workspace = true
+libc.workspace = true
 lz4_flex.workspace = true
 lzma-rs.workspace = true
 memchr.workspace = true
 polar-containers = { path = "../polar-containers" }
 polar-core = { path = "../polar-core" }
+rayon.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

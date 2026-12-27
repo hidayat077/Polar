@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 polar-containers = { path = "../polar-containers" }
 polar-core = { path = "../polar-core" }
+polar-shader-split = { path = "../polar-shader-split" }
 serde_json.workspace = true
 
 [lints]
