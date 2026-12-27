@@ -669,9 +669,11 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
         g_wk_rsig0[i] = g_wk_rsig1[i] = 0; g_wk_rsig_ok[i] = 0;
         g_wk_tm_um[i] = g_wk_tm_sm[i] = 0;
     }
-    if (g_sb_peek_on < 0) { const char *e = getenv("DM_VK_SB_PEEK"); g_sb_peek_on = e && *e ? 1 : 0; }
-    if (g_ub_peek_on < 0) { const char *e = getenv("DM_VK_UB_PEEK"); g_ub_peek_on = e && *e ? 1 : 0; }
-    if (g_tex_peek_on < 0) { const char *e = getenv("DM_VK_TEX_PEEK"); g_tex_peek_on = e && *e ? 1 : 0; }
+    { static uint32_t pgen = ~0u; uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+      if (g != pgen) { pgen = g; char b[64];
+          g_sb_peek_on = vka_env_str("DM_VK_SB_PEEK", b, sizeof b) ? 1 : 0;
+          g_ub_peek_on = vka_env_str("DM_VK_UB_PEEK", b, sizeof b) ? 1 : 0;
+          g_tex_peek_on = vka_env_str("DM_VK_TEX_PEEK", b, sizeof b) ? 1 : 0; } }
     g_prof_all = VKA_ENV("DM_VK_PROF", 0) != 0; g_prof = g_prof_all; g_prof_every = VKA_ENV("DM_VK_PACE_LOG", 5000) > 0 ? VKA_ENV("DM_VK_PACE_PROF", 16) : 0; g_dyn_filter = VKA_ENV("DM_VK_DYN_FILTER", 1); g_pass_keep = VKA_ENV("DM_VK_PASS_KEEP", 1); g_vb_filter = VKA_ENV("DM_VK_VB_FILTER", 1); g_inst_on = VKA_ENV("DM_VK_INSTANCE", 0) && inst_device_ok();   // live: from this submission
     g_vin_skip = VKA_ENV("DM_VK_VIN_SKIP", 1);
     g_vattr_clear = VKA_ENV("DM_VK_VATTR_CLEAR", 1);
@@ -2203,8 +2205,17 @@ static void gmem_reach(uint64_t key, const sb_peek *p) {
     #undef SEG
 }
 static void sb_peek_note(uint64_t key, int st, const vka_res *r) {
-    static uint64_t keys[64]; static int nk = -1;
-    if (nk < 0) { nk = 0; for (const char *q = getenv("DM_VK_SB_PEEK"); q && *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; } }
+    static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk;
+    static uint64_t prev[64]; static int nprev = -1;
+    uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+    if (g != gen) {
+        gen = g; nk = 0; char b[1280];
+        if (vka_env_str("DM_VK_SB_PEEK", b, sizeof b))
+            for (const char *q = b; *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; }
+        int changed = nk != nprev;
+        for (int i = 0; !changed && i < nk; i++) changed = prev[i] != keys[i];
+        if (changed) { memcpy(prev, keys, sizeof prev); nprev = nk; atomic_store(&g_peek_lines, 0); }
+    }
     int hit = 0; for (int i = 0; i < nk && !hit; i++) hit = keys[i] == key;
     if (hit) sb_watch_add(key, r);
     if (!hit || atomic_load(&g_peek_lines) >= VKA_ENV("DM_VK_SB_PEEK_LINES", 200)) return;
@@ -2234,8 +2245,17 @@ static void sb_peek_note(uint64_t key, int st, const vka_res *r) {
 // DM_VK_UB_PEEK=<hex key>[,…] (diagnostic): the uniform buffers (constant buffers) those shaders' draws and dispatches bind from guest memory, as the CPU sees them when
 // recorded: 16 words from word DM_VK_UB_PEEK_AT (default 0) as hex and float, to check a pass's parameters (a tone map's curve, a colour matrix). Shares DM_VK_SB_PEEK_FROM / _LINES
 static void ub_peek_note(uint64_t key, int st, const vka_res *r) {
-    static uint64_t keys[64]; static int nk = -1;
-    if (nk < 0) { nk = 0; for (const char *q = getenv("DM_VK_UB_PEEK"); q && *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; } }
+    static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk;
+    static uint64_t prev[64]; static int nprev = -1;
+    uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+    if (g != gen) {
+        gen = g; nk = 0; char b[1280];
+        if (vka_env_str("DM_VK_UB_PEEK", b, sizeof b))
+            for (const char *q = b; *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; }
+        int changed = nk != nprev;
+        for (int i = 0; !changed && i < nk; i++) changed = prev[i] != keys[i];
+        if (changed) { memcpy(prev, keys, sizeof prev); nprev = nk; atomic_store(&g_peek_lines, 0); }
+    }
     int hit = 0; for (int i = 0; i < nk && !hit; i++) hit = keys[i] == key;
     uint64_t vka_frame(void);
     if (!hit || vka_frame() < (uint64_t)VKA_ENV("DM_VK_SB_PEEK_FROM", 0) || !peek_room()) return;
@@ -2256,20 +2276,32 @@ static void ub_peek_note(uint64_t key, int st, const vka_res *r) {
 // image, the view made or none), and the render targets of every pass that opens (rt_peek), to follow which textures share an image (a cube probe's faces and the lighting
 // that samples it). The first DM_VK_TEX_PEEK_LINES (default 400) lines from frame DM_VK_TEX_PEEK_FROM (default 0)
 static _Atomic int g_tpeek_lines;
+static _Atomic uint32_t g_tpeek_epoch;
 static int tex_peek_on(uint64_t key) {
-    static uint64_t keys[64]; static int nk = -1, all;
-    if (nk < 0) { int n = 0; const char *q = getenv("DM_VK_TEX_PEEK");
-        if (q && !strcmp(q, "all")) all = 1;
-        else for (; q && *q && n < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[n++] = k; q = *e == ',' ? e + 1 : e; }
-        nk = n; }
+    static uint32_t gen = ~0u; static uint64_t keys[64], prev[64]; static int nk, nprev = -1, all, prev_all = -1;
+    uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+    if (g != gen) {
+        gen = g; int n = 0, a = 0; char b[1280];
+        if (vka_env_str("DM_VK_TEX_PEEK", b, sizeof b)) {
+            if (!strcmp(b, "all")) a = 1;
+            else for (const char *q = b; *q && n < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[n++] = k; q = *e == ',' ? e + 1 : e; }
+        }
+        int changed = (a != prev_all) || (n != nprev);
+        for (int i = 0; !changed && i < n; i++) changed = prev[i] != keys[i];
+        if (changed) { memcpy(prev, keys, sizeof prev); nprev = n; prev_all = a; atomic_store(&g_tpeek_lines, 0); atomic_fetch_add(&g_tpeek_epoch, 1); }
+        nk = n; all = a;
+    }
     if (!all && !nk) return 0;
     int hit = all || !key; for (int i = 0; i < nk && !hit; i++) hit = keys[i] == key;
     uint64_t vka_frame(void);
     return hit && vka_frame() >= (uint64_t)VKA_ENV("DM_VK_TEX_PEEK_FROM", 0) && atomic_load(&g_tpeek_lines) < VKA_ENV("DM_VK_TEX_PEEK_LINES", 400);
 }
 static int tex_peek_room(void) { return atomic_fetch_add(&g_tpeek_lines, 1) < VKA_ENV("DM_VK_TEX_PEEK_LINES", 400); }
-static int tex_peek_new(uint64_t h) {   // a line not logged yet (each binding, texture ID and outcome, each target and range: once a run)
-    static _Atomic uint64_t seen[8192]; h |= 1;
+static int tex_peek_new(uint64_t h) {   // a line not logged yet (each binding, texture ID and outcome, each target and range: once per DM_VK_TEX_PEEK value)
+    static _Atomic uint64_t seen[8192]; static uint32_t seen_ep;
+    uint32_t ep = atomic_load_explicit(&g_tpeek_epoch, memory_order_relaxed);
+    if (ep != seen_ep) { seen_ep = ep; memset(seen, 0, sizeof seen); }
+    h |= 1;
     for (uint32_t i = (uint32_t)(h ^ h >> 29) & 8191, n = 0; n < 8192; i = (i + 1) & 8191, n++) {
         uint64_t o = 0; if (atomic_compare_exchange_strong(&seen[i], &o, h)) return 1;
         if (o == h) return 0;
@@ -4353,15 +4385,41 @@ static int bind_log_hit(uint64_t a, uint64_t b) {
     return 0;
 }
 
-// DM_VK_BISECT=<stage>:<mask hex>:<value hex> (live): drops the draws (stages 0-4) or dispatches (stage 5) whose shader of that stage has
-// key & mask == value; a draw without a shader in that stage is kept, and so is one with a geometry shader unless the stage is 2. To find a shader by halving: mask 0 drops every draw that has the stage at all
+// DM_VK_BISECT=<stage>:<mask hex>:<value hex> or <stage>:list:<hex key>[,...] (live): drops the draws (stages 0-4) or dispatches (stage 5)
+// whose shader of that stage matches. A draw without a shader in that stage is kept, and so is one with a geometry shader unless the stage is 2.
 static int bisect_drop(vka_shader *const *sh) {
-    static uint32_t gen = ~0u; static int stage = -1; static uint64_t mask, val; static _Atomic unsigned long long n;
+    static uint32_t gen = ~0u; static int stage = -1, list_mode = 0, nlist = 0;
+    static uint64_t mask, val, list[64]; static _Atomic unsigned long long n;
     uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
-    if (g != gen) { gen = g; stage = -1; const char *e = getenv("DM_VK_BISECT"); unsigned long long m = 0, v = 0; int st = -1;
-        if (e && sscanf(e, "%d:%llx:%llx", &st, &m, &v) == 3 && st >= 0 && st < VKA_NSTAGE) { stage = st; mask = m; val = v; VLOG("bisect: dropping stage %d shaders with key & %llx == %llx", st, m, v); } }
-    if (stage < 0 || !sh[stage] || (sh[stage]->key & mask) != val) return 0;
+    if (g != gen) {
+        gen = g; stage = -1; list_mode = 0; nlist = 0;
+        char b[1280];
+        if (vka_env_str("DM_VK_BISECT", b, sizeof b)) {
+            int st = -1; unsigned long long m = 0, v = 0;
+            if (sscanf(b, "%d:list:", &st) == 1 && st >= 0 && st < VKA_NSTAGE) {
+                const char *p = strstr(b, ":list:");
+                if (p) {
+                    p += 6;
+                    while (*p && nlist < 64) {
+                        char *e; unsigned long long k = strtoull(p, &e, 16);
+                        if (e == p) break;
+                        list[nlist++] = k;
+                        p = *e == ',' ? e + 1 : e;
+                    }
+                    if (nlist > 0) { stage = st; list_mode = 1; VLOG("bisect: dropping stage %d shaders in exact list (%d keys, first %016llx)", st, nlist, (unsigned long long)list[0]); }
+                }
+            } else if (sscanf(b, "%d:%llx:%llx", &st, &m, &v) == 3 && st >= 0 && st < VKA_NSTAGE) {
+                stage = st; mask = m; val = v;
+                VLOG("bisect: dropping stage %d shaders with key & %llx == %llx", st, m, v);
+            }
+        }
+    }
+    if (stage < 0 || !sh[stage]) return 0;
     if (stage != 2 && stage < 5 && sh[2]) return 0;   // a draw with a geometry shader is dropped only by a geometry stage bisect
+    int hit = 0;
+    if (list_mode) { for (int i = 0; i < nlist; i++) if (list[i] == sh[stage]->key) { hit = 1; break; } }
+    else hit = (sh[stage]->key & mask) == val;
+    if (!hit) return 0;
     if (atomic_fetch_add(&n, 1) % 100000 == 0) VLOG("bisect: dropped %llu so far (last %016llx)", (unsigned long long)n + 1, (unsigned long long)sh[stage]->key);
     return 1;
 }
@@ -4824,9 +4882,13 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (!sh[0]) SKIP("draw with no vertex shader bound: skipped");
         if (sh[1] && (sh[1]->e->flags & DMSH_VK_F_MESH_PRIM)) SKIP("pixel shader %016llx reads per-primitive mesh outputs and is drawn with a vertex shader: skipped", (unsigned long long)sh[1]->key);
     }
-    // DM_VK_DRAW_SKIP_KEY=<pixel shader key>,... (diagnostic): the draws of those pixel shaders are not drawn (their pass still opens and clears), to see a pass's share of the picture
-    { static char sk[1024]; static int got; if (!got) { const char *e = getenv("DM_VK_DRAW_SKIP_KEY"); snprintf(sk, sizeof sk, "%s", e ? e : ""); got = 1; }
-      if (sk[0] && sh[1]) { char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[1]->key); if (strstr(sk, hex)) { g_skipped++; return; } } }
+    // DM_VK_DRAW_SKIP_KEY=<pixel shader key>,... (live): the draws of those pixel shaders are not drawn (their pass still opens and clears), to see a pass's share of the picture
+    { static uint32_t gen = ~0u; static uint64_t keys[32]; static int nk;
+      uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+      if (g != gen) { gen = g; nk = 0; char b[1024];
+          if (vka_env_str("DM_VK_DRAW_SKIP_KEY", b, sizeof b))
+              for (const char *q = b; *q && nk < 32;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; } }
+      if (nk && sh[1]) for (int i = 0; i < nk; i++) if (keys[i] == sh[1]->key) { g_skipped++; return; } }
     if (has_rt && rt->n > 0 && rt->color[0]) {
         uint64_t c0s = rt->color[0]->serial;
         if (sh[1]) pth_learn(sh[1]->key, c0s);
@@ -5992,13 +6054,23 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     // DM_VK_DISPATCH_LOG=1: one line per dispatch (its index in the submission's run of dispatches since the last log reset, key, groups, workgroup, shared memory, flags);
     // DM_VK_DISPATCH_SKIP=<from>[,<to>]: dispatches from..to (default: to the end) are recorded without their vkCmdDispatch, to find the one that writes a wrong picture
     uint64_t vka_frame(void); static unsigned long long nd; static uint64_t fr = ~0ull; static int lg; if (vka_frame() != fr) { fr = vka_frame(); lg = (int)VKA_ENV("DM_VK_DISPATCH_LOG", 0); nd = 0; }
-    unsigned long long di = nd++; const char *sk = getenv("DM_VK_DISPATCH_SKIP"); int skip = 0;
-    if (sk && *sk) { char *e; unsigned long long a = strtoull(sk, &e, 10), b = *e == ',' ? strtoull(e + 1, NULL, 10) : ~0ull; skip = di >= a && di <= b; }
+    // DM_VK_DISPATCH_SKIP=<from>[,<to>] and DM_VK_DISPATCH_SKIP_KEY=<hex key>[,…] (live, cached per vka_env_gen)
+    static uint32_t dsk_gen = ~0u; static int dsk_range_on = 0, dsk_nk = 0;
+    static unsigned long long dsk_a = 0, dsk_b = 0; static uint64_t dsk_keys[32];
+    uint32_t eg = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+    if (eg != dsk_gen) {
+        dsk_gen = eg; dsk_range_on = 0; dsk_nk = 0; char b[1024];
+        if (vka_env_str("DM_VK_DISPATCH_SKIP", b, sizeof b)) {
+            char *e; dsk_a = strtoull(b, &e, 10); dsk_b = *e == ',' ? strtoull(e + 1, NULL, 10) : ~0ull; dsk_range_on = 1;
+        }
+        if (vka_env_str("DM_VK_DISPATCH_SKIP_KEY", b, sizeof b)) {
+            for (const char *p = b; *p && dsk_nk < 32;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; dsk_keys[dsk_nk++] = k; p = *e == ',' ? e + 1 : e; }
+        }
+    }
+    unsigned long long di = nd++; int skip = dsk_range_on && di >= dsk_a && di <= dsk_b;
     if (!skip && VKA_ENV("DM_VK_SKIP_NDVE", 1) && vka_is_ndve_key(sh[5]->key)) skip = 1;
     if (!skip && bisect_drop(sh)) skip = 1;
-    // DM_VK_DISPATCH_SKIP_KEY=<hex key>[,…]: the dispatches of those compute shaders are recorded without their vkCmdDispatch (by shader instead of by index)
-    const char *sks = getenv("DM_VK_DISPATCH_SKIP_KEY");
-    for (const char *p = sks; !skip && p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; skip = k == sh[5]->key; p = *e == ',' ? e + 1 : e; }
+    for (int i = 0; !skip && i < dsk_nk; i++) if (dsk_keys[i] == sh[5]->key) skip = 1;
     if (lg) VLOG("dispatch %llu: %016llx groups %d,%d,%d%s local %u,%u,%u shared %u flags %#x%s", di, (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z, dp->ind ? " (indirect)" : "",
                  sh[5]->e->local[0], sh[5]->e->local[1], sh[5]->e->local[2], sh[5]->e->shared, sh[5]->e->flags, skip ? " SKIPPED" : "");
     if (rtl_frame_ok() && rtl_room()) VLOG("rt log dispatch (f%llu): %016llx groups %d,%d,%d%s vp_ssbo %#llx%s", (unsigned long long)fr, (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z,
