@@ -157,8 +157,10 @@ const dmsh_vk_module *vka_shlib_module(const vka_shlib *L, const dmsh_vk_entry *
     return NULL;
 }
 
-// DM_VK_SPV_OVERRIDE=<original.spv>:<patched.spv>[,...] (read once at the first module): a library module whose SPIR-V is byte for byte the original file is replaced by the
-// patched one, on every path that unpacks it (the base module and every variant made from it), to test a hand-made fix of one shader's translation
+// DM_VK_SPV_OVERRIDE=<original.spv>:<patched.spv>[,...] OR key=<16hex>[:post]:<patched.spv>[,...]
+// (read once at the first module): replaces a library module's SPIR-V either by exact byte match
+// or by 64-bit shader key (raw before vka_spvpatch.c, or post right before vkCreateShaderModule).
+// DM_VK_SPV_DUMP=<16hex>[,...]: dumps raw + post-patch SPIR-V into $DM_TEMP/spv_dump/.
 static uint8_t *ov_read(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb"); if (!f) return NULL;
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
@@ -166,24 +168,103 @@ static uint8_t *ov_read(const char *path, size_t *n) {
     if (b && fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); b = NULL; }
     fclose(f); *n = b ? (size_t)sz : 0; return b;
 }
-static uint32_t *spv_override(uint32_t *w, size_t *nb) {   // DM_VK_SPV_OVERRIDE=<orig>:<patched>[,<orig>:<patched>...] (up to 4 pairs)
-    static int ready, n; static uint8_t *orig[4], *patched[4]; static size_t no[4], np[4];
-    if (!ready) { ready = 1; const char *e = getenv("DM_VK_SPV_OVERRIDE"); char a[2048];
-        if (e && strlen(e) < sizeof a) { strcpy(a, e); char *save = NULL;
-            for (char *t = strtok_r(a, ",", &save); t && n < 4; t = strtok_r(NULL, ",", &save)) { char *c = strchr(t, ':'); if (!c) continue; *c = 0;
-                orig[n] = ov_read(t, &no[n]); patched[n] = ov_read(c + 1, &np[n]);
-                if (orig[n] && patched[n]) fprintf(stderr, "[dm] spv override %d: on (original %zu bytes, patched %zu bytes)\n", n, no[n], np[n]); else fprintf(stderr, "[dm] [RED] spv override %d: files not read (original %zu bytes, patched %zu bytes)\n", n, no[n], np[n]); n++; } } }
-    for (int i = 0; i < n; i++) {
-        if (!orig[i] || !patched[i] || *nb != no[i] || memcmp(w, orig[i], no[i])) continue;
-        uint32_t *o = malloc(np[i]); if (!o) return w;
-        memcpy(o, patched[i], np[i]); free(w); *nb = np[i];
-        static int nlog; if (nlog++ < 8) fprintf(stderr, "[dm] spv override: a module replaced by patched file %d (%zu -> %zu bytes)\n", i, no[i], np[i]);
-        return o;
+typedef struct { uint8_t *orig, *patched; size_t no, np; uint64_t key; int by_key, post; } spv_ov_ent;
+static spv_ov_ent g_ov[8];
+static int g_ov_ready, g_ov_n;
+static void ov_init(void) {
+    if (g_ov_ready) return;
+    g_ov_ready = 1;
+    const char *e = getenv("DM_VK_SPV_OVERRIDE");
+    char a[2048];
+    if (!e || !*e || strlen(e) >= sizeof a) return;
+    strcpy(a, e);
+    char *save = NULL;
+    for (char *t = strtok_r(a, ",", &save); t && g_ov_n < 8; t = strtok_r(NULL, ",", &save)) {
+        spv_ov_ent *o = &g_ov[g_ov_n];
+        if (!strncmp(t, "key=", 4)) {
+            char *p = t + 4;
+            char *c1 = strchr(p, ':'); if (!c1) continue;
+            *c1 = 0;
+            o->key = strtoull(p, NULL, 16);
+            o->by_key = 1;
+            char *path = c1 + 1;
+            if (!strncmp(path, "post:", 5)) { o->post = 1; path += 5; }
+            o->patched = ov_read(path, &o->np);
+            if (o->key && o->patched) fprintf(stderr, "[dm] spv override %d: key=%016llx%s (%zu bytes)\n", g_ov_n, (unsigned long long)o->key, o->post ? ":post" : "", o->np);
+            else fprintf(stderr, "[dm] [RED] spv override %d: key=%016llx file not read (%s)\n", g_ov_n, (unsigned long long)o->key, path);
+            g_ov_n++;
+        } else {
+            char *c = strchr(t, ':'); if (!c) continue; *c = 0;
+            o->orig = ov_read(t, &o->no);
+            o->patched = ov_read(c + 1, &o->np);
+            if (o->orig && o->patched) fprintf(stderr, "[dm] spv override %d: on (original %zu bytes, patched %zu bytes)\n", g_ov_n, o->no, o->np);
+            else fprintf(stderr, "[dm] [RED] spv override %d: files not read (original %zu bytes, patched %zu bytes)\n", g_ov_n, o->no, o->np);
+            g_ov_n++;
+        }
+    }
+}
+static uint32_t *spv_override_raw(uint64_t key, uint32_t *w, size_t *nb) {
+    ov_init();
+    for (int i = 0; i < g_ov_n; i++) {
+        const spv_ov_ent *o = &g_ov[i];
+        if (!o->patched || o->post) continue;
+        if (o->by_key) {
+            if (!key || o->key != key) continue;
+        } else {
+            if (!o->orig || *nb != o->no || memcmp(w, o->orig, o->no)) continue;
+        }
+        uint32_t *out = malloc(o->np); if (!out) return w;
+        memcpy(out, o->patched, o->np); free(w); *nb = o->np;
+        static int nlog; if (nlog++ < 8) fprintf(stderr, "[dm] spv override: module %016llx replaced raw (%zu bytes)\n", (unsigned long long)key, o->np);
+        return out;
     }
     return w;
 }
+uint32_t *vka_spv_override_post(uint64_t key, const uint32_t *words, size_t *nbytes) {
+    ov_init();
+    if (!key) return NULL;
+    for (int i = 0; i < g_ov_n; i++) {
+        const spv_ov_ent *o = &g_ov[i];
+        if (!o->by_key || !o->post || !o->patched || o->key != key) continue;
+        uint32_t *out = malloc(o->np); if (!out) return NULL;
+        memcpy(out, o->patched, o->np);
+        if (nbytes) *nbytes = o->np;
+        static int nlog; if (nlog++ < 8) fprintf(stderr, "[dm] spv override: module %016llx replaced post-patch (%zu bytes)\n", (unsigned long long)key, o->np);
+        return out;
+    }
+    (void)words;
+    return NULL;
+}
+int vka_spv_key_dumped(uint64_t key) {
+    if (!key) return 0;
+    const char *e = getenv("DM_VK_SPV_DUMP");
+    if (!e || !*e) return 0;
+    for (const char *p = e; *p;) {
+        char *end = NULL;
+        unsigned long long k = strtoull(p, &end, 16);
+        if (end == p) break;
+        if (k == key) return 1;
+        p = (*end == ',') ? end + 1 : end;
+    }
+    return 0;
+}
+void vka_spv_dump_bytes(uint64_t key, int stage, int variant, const char *tag, const uint32_t *words, size_t nbytes) {
+    if (!key || !words || nbytes < 20) return;
+    const char *tmp = getenv("DM_TEMP");
+    if (!tmp || !*tmp) tmp = "/data/local/tmp";
+    char dir[512], path[768];
+    snprintf(dir, sizeof dir, "%s/spv_dump", tmp);
+    mkdir(dir, 0755);
+    snprintf(path, sizeof path, "%s/%016llx_s%d_v%d_%s.spv", dir, (unsigned long long)key, stage, variant, tag ? tag : "raw");
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(words, 1, nbytes, f);
+    fclose(f);
+    chmod(path, 0644);
+    fprintf(stderr, "[dm] spv dump: %016llx (%zu bytes) -> %s\n", (unsigned long long)key, nbytes, path);
+}
 
-uint32_t *vka_shlib_spirv(const vka_shlib *L, const dmsh_vk_module *m, size_t *nbytes, char *err, size_t errn) {
+uint32_t *vka_shlib_spirv_ex(const vka_shlib *L, const dmsh_vk_module *m, uint64_t key, int stage, int variant, size_t *nbytes, char *err, size_t errn) {
     uint32_t *w = malloc(m->size);
     if (!w) { fail(err, errn, "%u bytes for a module", m->size); return NULL; }
     const uint8_t *src = L->blob + vka_shlib_mod_off(m);
@@ -193,7 +274,13 @@ uint32_t *vka_shlib_spirv(const vka_shlib *L, const dmsh_vk_module *m, size_t *n
         if (ZSTD_isError(r) || r != m->size) { fail(err, errn, "zstd: %s (%zu of %u bytes)", ZSTD_isError(r) ? ZSTD_getErrorName(r) : "short frame", ZSTD_isError(r) ? 0 : r, m->size); free(w); return NULL; }
     }
     if (w[0] != 0x07230203u) { fail(err, errn, "not SPIR-V (first word %#x)", w[0]); free(w); return NULL; }
-    size_t nb = m->size; w = spv_override(w, &nb);
+    size_t nb = m->size;
+    if (key && vka_spv_key_dumped(key)) vka_spv_dump_bytes(key, stage, variant, "raw", w, nb);
+    w = spv_override_raw(key, w, &nb);
     if (nbytes) *nbytes = nb;
     return w;
+}
+
+uint32_t *vka_shlib_spirv(const vka_shlib *L, const dmsh_vk_module *m, size_t *nbytes, char *err, size_t errn) {
+    return vka_shlib_spirv_ex(L, m, 0, -1, m ? m->variant : 0, nbytes, err, errn);
 }

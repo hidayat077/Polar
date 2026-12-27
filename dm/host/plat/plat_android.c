@@ -24,6 +24,21 @@
 
 #define RED_ONCE(...) do { static _Atomic int once_; if (!atomic_exchange(&once_, 1)) LOG("[RED] " __VA_ARGS__); } while (0)
 
+// Fast-path skip for LOG(...) when the per-game "Debugging & Logging" toggle is off (NX_NO_LOG=1).
+// Does not latch until DM_BUILD_COMMIT is present (after Native.start finishes applying env vars).
+static _Atomic int g_log_off_latched;
+static int g_log_off_val;
+int dm_log_is_off(void) {
+    if (__builtin_expect(atomic_load_explicit(&g_log_off_latched, memory_order_relaxed), 1)) return g_log_off_val;
+    const char *e = getenv("NX_NO_LOG");
+    int v = (e && e[0] == '1') ? 1 : 0;
+    if (getenv("DM_BUILD_COMMIT")) {
+        g_log_off_val = v;
+        atomic_store_explicit(&g_log_off_latched, 1, memory_order_release);
+    }
+    return v;
+}
+
 // ---- Object file conventions ----
 // The tables are ELF sections; the linker bounds each by __start_<name> / __stop_<name>. Weak: an image without the section has none
 #define TABLE(n) extern const char __start_##n[] __attribute__((weak, visibility("hidden"))), __stop_##n[] __attribute__((weak, visibility("hidden")));

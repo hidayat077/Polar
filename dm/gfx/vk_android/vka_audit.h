@@ -1,0 +1,89 @@
+// One-shot deduplicated graphics audit for NVN -> Vulkan (Milestone 3: DM_VK_AUDIT=1).
+// Pure-C hash-table core so Linux host tests (dm/host/tests/t_android_audit.c) exercise
+// signature hashing, deduplication, and overflow bounds directly under ASan/UBSan.
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <stdatomic.h>
+
+enum {
+    VKA_AUDIT_CLASS_MISMATCH = 0,
+    VKA_AUDIT_UNWRITTEN_SAMPLE = 1,
+    VKA_AUDIT_NULL_BINDING = 2,
+    VKA_AUDIT_FOUT_MASK_MISMATCH = 3,
+    VKA_AUDIT_FEEDBACK_HAZARD = 4,
+    VKA_AUDIT_SHADER_FALLBACK = 5,
+    VKA_AUDIT_DEPTH_STATE_ODD = 6,
+    VKA_AUDIT_BARRIER_SUSPECT = 7,
+    VKA_AUDIT_TBDR_DISCARD_HAZARD = 8,
+    VKA_AUDIT_SYNC_RAW_SUSPECT = 9,
+    VKA_AUDIT_ALIAS_HAZARD = 10,
+    VKA_AUDIT_INFLIGHT_CPU_WRITE = 11,
+    VKA_AUDIT_CAT_COUNT = 12,
+};
+
+enum {
+    VKA_AUDIT_SLOTS = 4096, // 4096 * 8 bytes = 32 KiB (lazy-allocated only when DM_VK_AUDIT=1)
+};
+
+static inline const char *vka_audit_cat_name(int cat) {
+    static const char *const names[VKA_AUDIT_CAT_COUNT] = {
+        "CLASS_MISMATCH",
+        "UNWRITTEN_SAMPLE",
+        "NULL_BINDING",
+        "FOUT_MASK_MISMATCH",
+        "FEEDBACK_HAZARD",
+        "SHADER_FALLBACK",
+        "DEPTH_STATE_ODD",
+        "BARRIER_SUSPECT",
+        "TBDR_DISCARD_HAZARD",
+        "SYNC_RAW_SUSPECT",
+        "ALIAS_HAZARD",
+        "INFLIGHT_CPU_WRITE",
+    };
+    return (cat >= 0 && cat < VKA_AUDIT_CAT_COUNT) ? names[cat] : "UNKNOWN";
+}
+
+// Pure-C range-overlap check for ALIAS_HAZARD (shared with host unit tests).
+static inline int vka_audit_ranges_overlap(uint64_t a_lo, uint64_t a_hi, uint64_t b_lo, uint64_t b_hi) {
+    if (a_hi <= a_lo || b_hi <= b_lo) return 0;
+    return (a_lo < b_hi) && (b_lo < a_hi);
+}
+
+static inline uint64_t vka_audit_mix(uint64_t x) {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ull;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebull;
+    x ^= x >> 31;
+    return x;
+}
+
+static inline uint64_t vka_audit_sig(int cat, uint64_t key, uint32_t binding, uint32_t fmt_a, uint32_t fmt_b) {
+    uint64_t h = vka_audit_mix((uint64_t)(uint32_t)cat * 0x9e3779b97f4a7c15ull);
+    h = vka_audit_mix(h ^ key);
+    h = vka_audit_mix(h ^ (((uint64_t)binding << 32) | fmt_a));
+    h = vka_audit_mix(h ^ (uint64_t)fmt_b);
+    return h ? h : 1ull; // 0 reserved for empty slot
+}
+
+// Lock-free open-addressing insert into a power-of-two table.
+// Returns 1 if sig was newly inserted (caller should log once), 0 if duplicate or table full.
+static inline int vka_audit_insert(_Atomic uint64_t *slots, size_t nslots, uint64_t sig) {
+    if (!slots || !nslots || (nslots & (nslots - 1)) != 0) return 0;
+    if (!sig) sig = 1ull;
+    size_t mask = nslots - 1;
+    size_t idx = (size_t)sig & mask;
+    for (size_t step = 0; step < nslots; step++) {
+        size_t s = (idx + step) & mask;
+        uint64_t cur = atomic_load_explicit(&slots[s], memory_order_relaxed);
+        if (cur == sig) return 0;
+        if (cur == 0) {
+            uint64_t expect = 0;
+            if (atomic_compare_exchange_strong_explicit(&slots[s], &expect, sig, memory_order_relaxed, memory_order_relaxed))
+                return 1;
+            if (expect == sig) return 0;
+        }
+    }
+    return 0;
+}

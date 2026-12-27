@@ -27,7 +27,8 @@
     X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceFormatProperties) X(vkGetPhysicalDeviceImageFormatProperties) X(vkGetPhysicalDeviceSparseImageFormatProperties) \
     X(vkEnumerateDeviceExtensionProperties) X(vkGetPhysicalDeviceExternalBufferProperties) X(vkCreateDevice) X(vkGetDeviceProcAddr) \
     X(vkCreateAndroidSurfaceKHR) X(vkDestroySurfaceKHR) X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
-    X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR) X(vkCreateDebugUtilsMessengerEXT) X(vkDestroyDebugUtilsMessengerEXT)
+    X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR) X(vkCreateDebugUtilsMessengerEXT) X(vkDestroyDebugUtilsMessengerEXT) \
+    X(vkCmdBeginDebugUtilsLabelEXT) X(vkCmdEndDebugUtilsLabelEXT) X(vkCmdInsertDebugUtilsLabelEXT) X(vkSetDebugUtilsObjectNameEXT)
 #define VKA_DEVICE_FNS(X) \
     X(vkGetDeviceQueue) X(vkDeviceWaitIdle) X(vkQueueSubmit) X(vkQueueWaitIdle) X(vkQueueBindSparse) X(vkGetImageSparseMemoryRequirements) \
     X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkUnmapMemory) X(vkMapMemory2KHR) X(vkUnmapMemory2KHR) X(vkGetMemoryFdKHR) \
@@ -110,6 +111,7 @@ typedef struct {
     VkPhysicalDeviceProperties props; VkPhysicalDeviceMemoryProperties memp;
     int placed, placed_range, unmap_reserve, fd_alias, bda, uab, display_timing, has_android_surface;
     int mem_budget;                                 // VK_EXT_memory_budget: the texture cache's limit reads the image heap's budget and usage (vka_tex.c, vka_texlimit.h)
+    int debug_labels;                               // VK_EXT_debug_utils object names / command labels (DM_VK_LABELS=1 or DM_VK_VALIDATE=1)
     int cal_ts;                                     // VK_KHR / EXT_calibrated_timestamps: GPU timestamps can be put on the host clock (vka_exec.c DM_VK_TSCAL)
     int has_store_op_none;                          // VK_KHR_load_store_op_none or VK_EXT_load_store_op_none: VK_ATTACHMENT_STORE_OP_NONE for read-only depth/stencil
     int has_format_list;                            // Vulkan 1.2+ core or VK_KHR_image_format_list: VkImageFormatListCreateInfo supported
@@ -862,6 +864,95 @@ void vka_rw_point(VkCommandBuffer cb, char kind, uint64_t key, uint64_t a, uint6
 void vka_rw_commit(uint64_t fence);          // the submission's copies, logged once fence is done
 void vka_nan_dispatch(VkCommandBuffer cb, uint64_t key, vka_img *const *ims, int n);   // after a dispatch (its writes made visible): its float storage images, as a pass's attachments
 void vka_nan_commit(uint64_t fence);
+int vka_nan_scan_ensure_ready(void);
+int vka_nan_scan_image(VkCommandBuffer cb, vka_img *im, uint32_t lv, uint32_t l0, VkBuffer dst_buf, VkDeviceSize dst_off);
+// Live one-frame graphics dump (vka_framedump.c): zero overhead while IDLE (single relaxed atomic check).
+extern _Atomic int vka_fd_active;
+static inline int vka_fd_on(void) { return atomic_load_explicit(&vka_fd_active, memory_order_relaxed) != 0; }
+void vka_fd_request(int mode, const char *dir, int max_dim);
+void vka_fd_watch_nan(const char *dir, int max_dim);
+void vka_fd_cancel(void);
+void vka_fd_frame_begin(uint64_t f);
+void vka_fd_sub_begin(void);
+void vka_fd_sub_commit(uint64_t fence);
+void vka_fd_pass_begin(uint32_t w, uint32_t h, uint32_t layers, int classic, int area_cut,
+                       uint32_t late_clears, uint32_t ncolor, const VkRenderingAttachmentInfo *ca,
+                       const VkRenderingAttachmentInfo *da, const VkRenderingAttachmentInfo *sa,
+                       vka_img *const *s_im, const uint32_t *s_lv, const uint32_t *s_l0,
+                       const uint32_t *s_nl, const VkFormat *cf, const VkFormat df, const VkFormat sf);
+void vka_fd_draw(uint64_t vs, uint64_t fs, uint64_t gs, uint64_t tcs, uint64_t tes, uint64_t ms,
+                 uint8_t topo, uint8_t cull, uint8_t dt, uint8_t dw, uint8_t dop,
+                 uint8_t blend_mask, uint8_t write_mask);
+void vka_fd_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *clv, const uint32_t *cl0,
+                     const uint8_t *cslot, int nci, uint8_t cwrote_mask, vka_img *dim, uint32_t dlv, uint32_t dl0, int dwrote);
+void vka_fd_dispatch(VkCommandBuffer cb, uint64_t cs_key, uint32_t gx, uint32_t gy, uint32_t gz,
+                     int indirect, int skipped, vka_img *const *ims, int nimg);
+// One-shot deduplicated graphics audit (vka_audit.c, DM_VK_AUDIT=1)
+static inline int vka_audit_on(void) { return VKA_ENV("DM_VK_AUDIT", 0) != 0; }
+// Conservative 1-switch render triage preset (DM_VK_SAFE_RENDER=1, live; UBWC=0 applies to new images / best after restart)
+static inline int vka_safe_render(void) { return VKA_ENV("DM_VK_SAFE_RENDER", 0) != 0; }
+void vka_audit_log(int cat, uint64_t key, uint32_t binding, uint32_t fmt_a, uint32_t fmt_b, const char *fmt, ...);
+void vka_audit_bump_barrier(void);
+void vka_audit_note_discard(uint64_t serial, uint8_t kind);
+void vka_audit_clear_discard(uint64_t serial);
+void vka_audit_note_write(uint64_t serial, uint8_t src);
+void vka_audit_check_read(uint64_t serial, uint64_t sh_key, uint32_t binding, uint32_t w, uint32_t h, int32_t vk_fmt);
+void vka_audit_check_alias(uint64_t frame, uint64_t lo, uint64_t hi, uint64_t serial,
+                           uint32_t w, uint32_t h, uint8_t ubwc, int32_t vk_fmt);
+// Present-thread Temporal Glitch Watch ("A -> X -> A", vka_glitchwatch.c) & Blackbox Flight Recorder (vka_blackbox.c)
+extern _Atomic int vka_gw_active;
+static inline int vka_gw_on(void) { return atomic_load_explicit(&vka_gw_active, memory_order_relaxed) != 0; }
+void vka_gwatch_init(void);
+void vka_gwatch_start(const char *dir, int max_events, int sens);
+void vka_gwatch_stop(void);
+void vka_gwatch_mark(const char *note);
+void vka_gwatch_consume(int k);
+void vka_gwatch_record(VkCommandBuffer cb, int k, vka_img *im, VkFormat fmt,
+                       int cx, int cy, int cw, int ch, uint64_t frame);
+enum {
+    VKA_BB_EV_NEW_IMG = 0,
+    VKA_BB_EV_EVICT = 1,
+    VKA_BB_EV_ZERO_PROMOTE = 2,
+    VKA_BB_EV_UBWC_FB = 3,
+    VKA_BB_EV_FIRST_UP = 4,
+    VKA_BB_EV_REUP = 5,
+    VKA_BB_EV_WP_FAULT = 6,
+    VKA_BB_EV_COPYBACK_WAIT = 7,
+};
+static inline int vka_bb_on(void) { return vka_gw_on() || vka_audit_on(); }
+void vka_bb_frame_begin(uint64_t f);
+void vka_bb_add_pass(uint32_t w, uint32_t h, uint32_t load_dc, uint32_t store_dc, uint32_t ds_none);
+void vka_bb_add_draw(int is_hybrid);
+void vka_bb_add_dispatch(int bar_skipped);
+void vka_bb_add_barrier(int kind);
+void vka_bb_add_tex_event(int kind, uint32_t count, uint64_t serial);
+void vka_bb_add_pso(uint64_t fs_key);
+size_t vka_bb_snapshot_report(uint64_t center_frame, char *out, size_t cap);
+uint64_t vka_frame(void);
+// Optional VK_EXT_debug_utils naming & pass labels (enabled only when DM_VK_LABELS=1 or DM_VK_VALIDATE=1)
+static inline void vka_dbg_name_obj(VkObjectType type, uint64_t handle, const char *name) {
+    if (!V.debug_labels || !vk.vkSetDebugUtilsObjectNameEXT || !handle || !name) return;
+    VkDebugUtilsObjectNameInfoEXT ni = {VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT, .objectType = type, .objectHandle = handle, .pObjectName = name};
+    vk.vkSetDebugUtilsObjectNameEXT(V.dev, &ni);
+}
+static inline void vka_dbg_label_begin(VkCommandBuffer cb, const char *name) {
+    if (!V.debug_labels || !vk.vkCmdBeginDebugUtilsLabelEXT || !cb || !name) return;
+    VkDebugUtilsLabelEXT lb = {VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT, .pLabelName = name, .color = {0.2f, 0.7f, 1.0f, 1.0f}};
+    vk.vkCmdBeginDebugUtilsLabelEXT(cb, &lb);
+}
+static inline void vka_dbg_label_end(VkCommandBuffer cb) {
+    if (!V.debug_labels || !vk.vkCmdEndDebugUtilsLabelEXT || !cb) return;
+    vk.vkCmdEndDebugUtilsLabelEXT(cb);
+}
+static inline void vka_dbg_label_insert(VkCommandBuffer cb, const char *name) {
+    if (!V.debug_labels || !vk.vkCmdInsertDebugUtilsLabelEXT || !cb || !name) return;
+    VkDebugUtilsLabelEXT lb = {VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT, .pLabelName = name, .color = {1.0f, 0.7f, 0.2f, 1.0f}};
+    vk.vkCmdInsertDebugUtilsLabelEXT(cb, &lb);
+}
+// Key-based SPIR-V dump & post-patch override helpers (vka_shlib.c)
+int vka_spv_key_dumped(uint64_t key);
+void vka_spv_dump_bytes(uint64_t key, int stage, int variant, const char *tag, const uint32_t *words, size_t nbytes);
+uint32_t *vka_spv_override_post(uint64_t key, const uint32_t *words, size_t *nbytes);
 void vka_draw_stats(uint64_t *draws, uint64_t *skipped, uint64_t *dispatches, uint64_t *pipelines);
 void vka_draw_run_break(void);   // an instanced run (DM_VK_INSTANCE) is not extended past this point (an occlusion query boundary)
 void vka_oq_draw(void);          // vka_exec.c Occlusion queries: a draw about to be recorded in the open pass (begins a query while counting)

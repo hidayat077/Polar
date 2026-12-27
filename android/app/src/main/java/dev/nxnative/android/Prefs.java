@@ -615,6 +615,8 @@ final class Prefs {
     /** Game page › Lock shader version: keep the game's current playable shader library across compatible APK updates instead of auto-updating or prompting for shader updates. */
     static boolean shaderLocked(Context c, String titleId) { return of(c).getBoolean(gameKey("shader_lock", titleId), false); }
     static void shaderLocked(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("shader_lock", titleId), on).commit(); }
+    static boolean debugLogging(Context c, String titleId) { return of(c).getBoolean(gameKey("debug_logging", titleId), false); }
+    static void debugLogging(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("debug_logging", titleId), on).commit(); }
 
     static String gameEnv(Context c, String titleId) { return of(c).getString(gameKey("env", titleId), ""); }
 

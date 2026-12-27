@@ -40,7 +40,7 @@ enum {
     CAP_LPIX = CAP_TAG('L', 'P', 'I', 'X'),   // the presented frame's pixels as the live run read them (level 0, rows packed, the format and size of cap_pres), for a pixel comparison; optional
     CAP_END_ = CAP_TAG('E', 'N', 'D', ' '),
 };
-enum { CAP_RAW = 0, CAP_LZFSE = 1 };
+enum { CAP_RAW = 0, CAP_LZFSE = 1, CAP_ZLIB = 2 };
 typedef struct { uint32_t tag, codec; uint64_t raw, stored; uint32_t submit, pad; } cap_chunk;
 
 // Field encodings. Host addresses stay below 2^48, so a set top byte marks an encoded value; anything else (0, an address outside every region) is left as it is

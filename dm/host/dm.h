@@ -28,8 +28,14 @@ static inline int dm_host_thread_join(pthread_t thread, void **result) {
     return r;
 }
 
-// The message and its newline under one stream lock: written apart, another thread's line could land between them and two messages share a log line
+// The message and its newline under one stream lock: written apart, another thread's line could land between them and two messages share a log line.
+// On Android, when the per-game "Debugging & Logging" switch is off (NX_NO_LOG=1), dm_log_is_off() returns 1 and skips formatting/I/O entirely.
+#if defined(__ANDROID__)
+extern int dm_log_is_off(void) __attribute__((weak));
+#define LOG(...) do { if (dm_log_is_off && dm_log_is_off()) break; flockfile(stderr); fprintf(stderr, "[dm] " __VA_ARGS__); fputc('\n', stderr); funlockfile(stderr); } while (0)
+#else
 #define LOG(...) do { flockfile(stderr); fprintf(stderr, "[dm] " __VA_ARGS__); fputc('\n', stderr); funlockfile(stderr); } while (0)
+#endif
 #define die(...) do { LOG("FATAL " __VA_ARGS__); abort(); } while (0)
 #include "plat/plat.h"   // the services whose system interface differs between Apple and Android (time, thread slots, thread suspension, memory copies, ...)
 

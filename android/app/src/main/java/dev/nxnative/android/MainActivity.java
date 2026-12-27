@@ -1683,6 +1683,9 @@ public final class MainActivity extends Activity {
         if (noProfile == null && Shortcuts.supported(this))
             more.addView(new Ui.Setting(this, "🏠", Tx.s(R.string.home_add_to_home_screen), v -> Shortcuts.pin(this, g)).value(Tx.s(R.string.home_a_shortcut_that_starts_this)).chevron(this).view);
         more.addView(new Ui.Setting(this, "📨", Tx.s(R.string.common_share_log), v -> shareLog(g.titleId)).value(Tx.s(R.string.home_this_game_s_newest_log)).chevron(this).view);
+        more.addView(new Ui.Setting(this, "🐞", Tx.s(R.string.home_debug_logging), null)
+                .toggle(this, Prefs.debugLogging(this, g.titleId), (b, on) -> { Prefs.debugLogging(this, g.titleId, on); refresh(); })
+                .says(Tx.s(R.string.home_debug_logging_on), Tx.s(R.string.home_debug_logging_off)).view);
         String lp = Pack.libraryProblem(new File(g.packDir), g.titleId);
         File save = Folders.save(this, g);
         Ui.Details info = Ui.details(this, Tx.s(R.string.home_game_details, g.titleId,

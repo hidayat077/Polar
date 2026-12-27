@@ -91,6 +91,25 @@ static int ready(void) {
     for (int i = 0; i < NBATCH; i++) { g_b[i].res = (res_t *)(g_res.ptr + (size_t)i * MAXR * sizeof(res_t)); g_b[i].off = g_res.off + (VkDeviceSize)i * MAXR * sizeof(res_t); }
     st = 1; return 1;
 }
+int vka_nan_scan_ensure_ready(void) { return V.push_desc && ready(); }
+int vka_nan_scan_image(VkCommandBuffer cb, vka_img *im, uint32_t lv, uint32_t l0, VkBuffer dst_buf, VkDeviceSize dst_off) {
+    if (!im || !dst_buf || im->f.kind != 0 || im->samples > 1 || !(im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return 0;
+    if (!vka_nan_scan_ensure_ready()) return 0;
+    int v3 = im->d.target == NVN_TEXTURE_TARGET_3D;
+    VkImageView v = vka_view(im, im->f.view, v3 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, v3 ? 0 : l0, 1, NULL);
+    if (!v) return 0;
+    uint32_t w = im->w >> lv ? im->w >> lv : 1, h = im->h >> lv ? im->h >> lv : 1, dz = v3 ? (im->depth >> lv ? im->depth >> lv : 1) : 1;
+    VkDescriptorImageInfo ii = {vka_samp_default(), v, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorBufferInfo bi = {dst_buf, dst_off, sizeof(res_t)};
+    VkWriteDescriptorSet wr[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi}};
+    uint32_t pc[4] = {w, h, v3 ? dz : 0, 0};
+    vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, v3 ? g_pipe3 : g_pipe);
+    vk.vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_lay, 0, 2, wr); vka_dyn_invalidate();
+    vk.vkCmdPushConstants(cb, g_lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+    vk.vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, dz);
+    return 1;
+}
 void vka_nan_draw(uint64_t vs, uint64_t fs) {
     g_pdraws++;   // counted before the draw records: a draw skipped after this still has its index
     for (uint32_t i = 0; i < g_pn; i++) if (g_pvs[i] == vs && g_pfs[i] == fs) return;

@@ -6,6 +6,7 @@
 // one object and a present through another meet. Every image stays in VK_IMAGE_LAYOUT_GENERAL after its first use: no layout tracking until the draw path needs it
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_audit.h"
 #include "vka_aff.h"
 #include "vka_poolslot.h"
 #include "../nvn/nvn_mtl.h"
@@ -169,6 +170,7 @@ void vka_xp_ts(VkCommandBuffer cb, int site) {
 void vka_barrier_at(VkCommandBuffer cb, const char *file, int line) {
     vka_clear_settle_by_barrier(cb);   // DM_VK_CLEAR_BAR_COALESCE: this full barrier itself orders any clears deferred into cb — forget them, record nothing extra
     vka_n_bar++;
+    if (vka_audit_on()) vka_audit_bump_barrier();
     { extern uint64_t vka_disp_cleared; VkCommandBuffer p = cb; if (cb && atomic_compare_exchange_strong(&vka_disp_pend, &p, VK_NULL_HANDLE)) vka_disp_cleared++; }   // this barrier also orders the dispatches before it (vka_disp_settle)
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
     vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
@@ -656,6 +658,7 @@ static vka_img *img_create(const tex_t *t, const vka_fmt *f, uint32_t base) {
         int why = 0; vka_img *im = img_create_(t, f, b, 1, &why, &need); wlast = why;
         if (im) {
             im->bfloor = b > base ? b : 0; im->bneed = need;   // (0: nothing left out; a later rebase may go finer)
+            if (vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_NEW_IMG, 1, im->serial);
             if (b > base) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) { char st[256]; vks_stats(st, sizeof st);
                 VRED("sparse texture serial %llu %ux%u layers %u format %#x: levels %u-%u left out, the sparse address space is full (%s)", (unsigned long long)t->serial, t->d.width, t->d.height,
                      im->layers, t->d.format, base, b - 1, st); } }
@@ -669,6 +672,7 @@ static vka_img *img_create(const tex_t *t, const vka_fmt *f, uint32_t base) {
              (unsigned long long)t->serial, t->d.width, t->d.height, t->L.layers, t->d.format, bd, b, bd - 1, dense_bytes(&t->d, &t->L, b) / 1048576.0, b, dense_bytes(&t->d, &t->L, bd) / 1048576.0, bd); }
     int capped = bd > b; b = bd;
     vka_img *im = img_create_(t, f, b, 0, NULL, NULL);
+    if (im && vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_NEW_IMG, 1, im->serial);
     // dcap only when residency is not to be tried again (a transient refusal, 2, retries it at the next finer start: sparse_refresh does not clamp it)
     if (im) { im->bfloor = b > base ? b : 0; im->bneed = need; im->dcap = (uint8_t)(capped && wlast != 2); }
     if (im && b > base && !capped) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16)
@@ -744,7 +748,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     //               VK_KHR_image_format_list / Vulkan 1.2+ is available and DM_VK_UBWC_FMTLIST=1) attach
     //               VkImageFormatListCreateInfo for Turnip-safe sRGB/UNORM twins (RGBA8/BGRA8).
     // Selective UBWC (2) by default on Turnip (driver_id 18): GPU-only colour targets use single-format or VK_KHR_image_format_list twins.
-    int ubwc = VKA_ENV("DM_VK_UBWC", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 2 : 1);   // live: images made from now on
+    int ubwc = vka_safe_render() ? 0 : VKA_ENV("DM_VK_UBWC", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 2 : 1);   // live: images made from now on
     VkFormat alt = f->kind == 0 && srgb_twin(f->vk) != f->vk ? srgb_twin(f->vk) :
                    f->kind == 0 && raw_unorm_twin(f->vk) != f->vk ? raw_unorm_twin(f->vk) : VK_FORMAT_UNDEFINED;
     im->fl = (vkfl){0};
@@ -844,6 +848,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = nfl ? &fli : NULL, .flags = fl, .imageType = it, .format = f->vk, .extent = {im->w, im->h, im->depth}, .mipLevels = im->levels,
         .arrayLayers = im->layers, .samples = (VkSampleCountFlagBits)im->samples, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = u, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &im->img);
+    if (!r && V.debug_labels) { char nm[64]; snprintf(nm, sizeof nm, "tex#%llu %ux%u nvn=%#x", (unsigned long long)t->serial, im->w, im->h, d->format); vka_dbg_name_obj(VK_OBJECT_TYPE_IMAGE, (uint64_t)im->img, nm); }
     if (r && res) { VRED_ONCE("sparse residency image of serial %llu: vkCreateImage %d: dense images instead", (unsigned long long)t->serial, r); *why = 2; free(im); return NULL; }
     if (r) { VRED("texture serial %llu %ux%ux%u format %#x (VkFormat %d) levels %u layers %u samples %u: vkCreateImage %d", (unsigned long long)t->serial, im->w, im->h, im->depth, d->format, f->vk, im->levels, im->layers, im->samples, r); free(im); return NULL; }
     VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev, im->img, &mr);
@@ -1692,6 +1697,15 @@ static void upload_tracked_ex(vka_img *im, const tex_t *t, VkCommandBuffer cb, c
     hot_protect_outside(im);
     img_edges_take(im);
     if (vka_nan_on()) im->hash = mem_hash(t->mem, t->L.size);
+    if (vka_audit_on() && im->last_fence > 0) {
+        uint64_t done = vka_done();
+        if (im->last_fence > done)
+            vka_audit_log(VKA_AUDIT_INFLIGHT_CPU_WRITE, im->serial, (uint32_t)(im->last_fence - done),
+                          (uint32_t)im->f.vk, (uint32_t)im->d.format,
+                          "tex#%llu (%ux%u nvn=%#x) CPU-modified while last_fence=%llu > done=%llu",
+                          (unsigned long long)im->serial, im->w, im->h, im->d.format,
+                          (unsigned long long)im->last_fence, (unsigned long long)done);
+    }
     uint8_t *c = im->vpool ? NULL : gw_content(t->mem, t->L.size, &im->gw_seen);   // (a sparse pool's storage is read through its page table: upload_)
     if (!c && !im->vpool) c = unmapped_content(t);
     int from_override = (c != NULL);
@@ -2281,6 +2295,7 @@ static int img_own(vka_img *im, VkCommandBuffer cb) {   // caller holds g_tmu; 1
     atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
     unsigned nid = redirty_ids(im);
     vka_imem_zowned();
+    if (vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_ZERO_PROMOTE, 1, im->serial);
     if (g_zown++ < 16) VLOG("zero-shared image serial %llu %ux%u layers %u format %#x: memory of its own at its first write (%.1f MiB, frame %llu, %u texture IDs written again)", (unsigned long long)im->serial,
                             im->w, im->h, im->layers, im->d.format, im->bytes / 1048576.0, (unsigned long long)vka_frame(), nid);
     return 1;
@@ -2531,6 +2546,7 @@ static void fam_evict_locked(vka_img *im, uint64_t cur_frame) {
         evicted++; freed_bytes += b;
         g_img_evict_n++; g_img_evict_b += b;
         g_fam_evict_n++; g_fam_evict_b += b;
+        if (vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_EVICT, 1, 0);
     }
     if (evicted) {
         static _Atomic uint64_t nl; uint64_t k = atomic_fetch_add(&nl, 1) + 1;
@@ -3538,6 +3554,9 @@ void vka_img_written_at(vka_img *im, const char *file, int line) {
     int new_write_frame = im->write_frame != cur_frame;
     im->gpu_owned = 1;
     im->cpu_lazy = 0;
+    if (vka_audit_on() && im->mem && im->bytes && !im->par)
+        vka_audit_check_alias(cur_frame, (uint64_t)(uintptr_t)im->mem, (uint64_t)(uintptr_t)im->mem + im->bytes,
+                              im->serial, im->w, im->h, (im->cflags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ? 0 : 1, (int32_t)im->f.vk);
     img_hot_drop_protect_locked(im);   // a hot span was left writable: re-protect before dropping, or CPU writes after the next copy-back are missed
     img_unchanged_invalidate(im);
     im->write_frame = cur_frame;
@@ -4639,6 +4658,7 @@ static int img_mutable_fallback_locked(vka_img *im, VkCommandBuffer cb, VkFormat
     unsigned named = redirty_ids(im);
     atomic_fetch_add_explicit(&g_ubwc2_fallback, 1, memory_order_relaxed);
     static _Atomic int k;
+    if (vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_UBWC_FB, 1, im->serial);
     if (atomic_fetch_add(&k, 1) < 8)
         VLOG("DM_VK_UBWC=2 fallback: serial %llu %ux%u VkFormat %d asked for unlisted view VkFormat %d -> remade mutable (content copied, %u IDs rewritten)",
              (unsigned long long)im->serial, im->w, im->h, im->f.vk, need, named);
@@ -6324,6 +6344,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                         continue;
                     }
                     g_wbf_wait = 1; im->wbf_waiting = 1; g_wbf_waits++;
+                    if (vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_COPYBACK_WAIT, 1, im->serial);
                 }
                 continue;
             }

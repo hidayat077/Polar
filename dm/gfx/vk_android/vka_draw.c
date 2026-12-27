@@ -6,6 +6,7 @@
 // tessellation's patch size, texel buffers, viewport swizzles other than a y flip
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_audit.h"
 #include "vka_rpopt.h"
 static void fbl_pass_begin(void);
 #include "vka_skipwarn.h"
@@ -669,14 +670,24 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
         g_wk_rsig0[i] = g_wk_rsig1[i] = 0; g_wk_rsig_ok[i] = 0;
         g_wk_tm_um[i] = g_wk_tm_sm[i] = 0;
     }
-    if (g_sb_peek_on < 0) { const char *e = getenv("DM_VK_SB_PEEK"); g_sb_peek_on = e && *e ? 1 : 0; }
-    if (g_ub_peek_on < 0) { const char *e = getenv("DM_VK_UB_PEEK"); g_ub_peek_on = e && *e ? 1 : 0; }
-    if (g_tex_peek_on < 0) { const char *e = getenv("DM_VK_TEX_PEEK"); g_tex_peek_on = e && *e ? 1 : 0; }
+    { static uint32_t pgen = ~0u; uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+      if (g != pgen) { pgen = g; char b[64];
+          g_sb_peek_on = vka_env_str("DM_VK_SB_PEEK", b, sizeof b) ? 1 : 0;
+          g_ub_peek_on = vka_env_str("DM_VK_UB_PEEK", b, sizeof b) ? 1 : 0;
+          g_tex_peek_on = vka_env_str("DM_VK_TEX_PEEK", b, sizeof b) ? 1 : 0; } }
     g_prof_all = VKA_ENV("DM_VK_PROF", 0) != 0; g_prof = g_prof_all; g_prof_every = VKA_ENV("DM_VK_PACE_LOG", 5000) > 0 ? VKA_ENV("DM_VK_PACE_PROF", 16) : 0; g_dyn_filter = VKA_ENV("DM_VK_DYN_FILTER", 1); g_pass_keep = VKA_ENV("DM_VK_PASS_KEEP", 1); g_vb_filter = VKA_ENV("DM_VK_VB_FILTER", 1); g_inst_on = VKA_ENV("DM_VK_INSTANCE", 0) && inst_device_ok();   // live: from this submission
-    g_vin_skip = VKA_ENV("DM_VK_VIN_SKIP", 1);
+    int safe = vka_safe_render();
+    if (safe) {
+        static int s_safe_logged;
+        if (!s_safe_logged) {
+            s_safe_logged = 1;
+            VLOG("DM_VK_SAFE_RENDER=1: conservative render mode active (BAR_KEEP=0 DISPATCH_ORDER=1 TBDR_OPT=0 ENC=0 UBWC=0 PUSH_DELTA=0 DRV_MEMO=0 VIN_SKIP=0)");
+        }
+    }
+    g_vin_skip = safe ? 0 : VKA_ENV("DM_VK_VIN_SKIP", 1);
     g_vattr_clear = VKA_ENV("DM_VK_VATTR_CLEAR", 1);
     g_push_dedup = VKA_ENV("DM_VK_PUSH_DEDUP", 1);
-    g_push_delta = VKA_ENV("DM_VK_PUSH_DELTA", 1);
+    g_push_delta = safe ? 0 : VKA_ENV("DM_VK_PUSH_DELTA", 1);
     g_tex_retype = VKA_ENV("DM_VK_TEX_RETYPE", 1);
     g_fout_retype = VKA_ENV("DM_VK_FOUT_RETYPE", 1);
     g_table_premake = VKA_ENV("DM_VK_TABLE_PREMAKE", 1) != 0;   // latched per submission (make_images, per draw)
@@ -685,7 +696,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_bc_rt = VKA_ENV("DM_VK_BC_RT", 1);
     g_rp_area = VKA_ENV("DM_VK_RP_AREA", 1);
     g_lrz_touch = VKA_ENV("DM_VK_LRZ_TOUCH", 0);
-    g_bar_keep = VKA_ENV("DM_VK_BAR_KEEP", 1);
+    g_bar_keep = safe ? 0 : VKA_ENV("DM_VK_BAR_KEEP", 1);
     g_bar_swrite_keep = VKA_ENV("DM_VK_BAR_SWRITE_KEEP", 0) != 0;
     g_xp_scissor = VKA_ENV("DM_VK_XP_SCISSOR", 0);
     g_img_retype = VKA_ENV("DM_VK_IMG_RETYPE", 1);
@@ -698,10 +709,10 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_walk_memo = VKA_ENV("DM_VK_WALK_MEMO", 1);
     g_write_memo = VKA_ENV("DM_VK_WRITE_MEMO", 1);
     g_ubo_split = VKA_ENV("DM_VK_UBO_SPLIT", 1);
-    g_discard_ops = VKA_ENV("DM_VK_DISCARD_OPS", 1);
-    g_ds_store_none = VKA_ENV("DM_VK_DS_STORE_NONE", 1);
-    g_tbdr_load_dc_en = VKA_ENV("DM_VK_TBDR_LOAD_DC", 1);
-    g_tbdr_store_dc_en = VKA_ENV("DM_VK_TBDR_STORE_DC", 1);
+    g_discard_ops = safe ? 0 : VKA_ENV("DM_VK_DISCARD_OPS", 1);
+    g_ds_store_none = safe ? 0 : VKA_ENV("DM_VK_DS_STORE_NONE", 1);
+    g_tbdr_load_dc_en = safe ? 0 : VKA_ENV("DM_VK_TBDR_LOAD_DC", 1);
+    g_tbdr_store_dc_en = safe ? 0 : VKA_ENV("DM_VK_TBDR_STORE_DC", 1);
     g_tbdr_clear_promote = VKA_ENV("DM_VK_TBDR_CLEAR_PROMOTE", 1);
     g_rd_gw = VKA_ENV("DM_VK_RD_GW", 1);
     { int e = VKA_ENV("DM_VK_DRAW", -1); g_draws_env = e > 0 ? 1 : e; }
@@ -740,7 +751,8 @@ static VkDescriptorSet set_alloc(VkDescriptorSetLayout l) {
 static struct {
     int on, classic; VkRect2D area; uint32_t full_w, full_h, layers, samples; int area_cut;   // classic: begun as a VkRenderPass (DM_VK_CLASSIC_RP); area_cut: area narrowed by DM_VK_RP_AREA
     uint32_t ncolor; VkFormat cf[8]; uint8_t ckind[8]; VkFormat df, sf;
-    vka_img *cim[8]; uint32_t clv[8], cl0[8], cln[8]; int nci;   // the colour attachments (DM_VK_NANSCAN, BC alias sync)
+    vka_img *cim[8]; uint32_t clv[8], cl0[8], cln[8]; uint8_t cslot[8]; int nci;   // the colour attachments (DM_VK_NANSCAN, BC alias sync, framedump)
+    vka_img *dim; uint32_t dlv, dl0;                                              // depth/stencil attachment (framedump)
     p_set_rt rt; int has_rt;                             // the targets it was opened for: a later SET_RT of the same targets keeps it open
     uint32_t cnl[8], dnl; VkExtent2D cext[8], dext;      // each attachment's layers and level size (clears in the pass must cover what they would outside it)
     int swrite;                                          // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim)
@@ -1079,6 +1091,7 @@ static uint64_t g_sw_rp_cnt[VKA_SWC_COUNT], g_sw_wr_cnt[VKA_SWC_COUNT];
 static uint64_t g_bar_nokeep_sw, g_bar_sw_kept;
 static uint32_t g_bar_nokeep_bits;
 int vka_rp_on(void) { return R.on; }
+static uint16_t g_audit_store_none, g_audit_store_dc;
 void vka_rp_end(void) {
     uint64_t t0 = now_ns();
     memset(&g_pass_hints, 0, sizeof g_pass_hints);
@@ -1092,6 +1105,7 @@ void vka_rp_end(void) {
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     vka_cr_pass_end();   // GPU conditional rendering must close before ending the pass
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
+    if (V.debug_labels) vka_dbg_label_end(g_cb);
     {
         int has_c = R.nci > 0, has_ds = R.df != VK_FORMAT_UNDEFINED || R.sf != VK_FORMAT_UNDEFINED;
         if (g_rp_bar_narrow) {
@@ -1109,8 +1123,36 @@ void vka_rp_end(void) {
             vka_tex_img_bc_mark(R.cim[i], R.cim[i]->base + R.clv[i], R.cl0[i], R.cln[i], 0, 0, 0, 0);
     if (UB.n) { g_ub_op_gen++; g_ub_cpu_gen++; }
     ub_flush();          // inline uniform updates deferred during the pass: copied into placed guest RAM
+    if (vka_audit_on()) {
+        for (int i = 0; i < R.nci; i++) {
+            vka_img *im = R.cim[i];
+            int slot = R.cslot[i];
+            if (!im || slot < 0 || slot >= 8) continue;
+            int wrote = (R.cwrote_mask >> slot) & 1;
+            if (wrote) {
+                vka_audit_clear_discard(im->serial);
+                if (((g_audit_store_none | g_audit_store_dc) >> slot) & 1u)
+                    vka_audit_log(VKA_AUDIT_TBDR_DISCARD_HAZARD, im->serial, (uint32_t)slot, (uint32_t)im->f.vk,
+                                  (uint32_t)((g_audit_store_none >> slot) & 1u),
+                                  "tex#%llu slot=%d (%ux%u vk=%d) written despite %s",
+                                  (unsigned long long)im->serial, slot, im->w, im->h, im->f.vk,
+                                  ((g_audit_store_none >> slot) & 1u) ? "STORE_OP_NONE" : "STORE_OP_DONT_CARE");
+            }
+        }
+        if (R.dim && R.dwrote) {
+            vka_audit_clear_discard(R.dim->serial);
+            if ((g_audit_store_none | g_audit_store_dc) & (1u << 8))
+                vka_audit_log(VKA_AUDIT_TBDR_DISCARD_HAZARD, R.dim->serial, 8, (uint32_t)R.df,
+                              (uint32_t)((g_audit_store_none >> 8) & 1u),
+                              "depth tex#%llu (%ux%u vk=%d) written despite %s",
+                              (unsigned long long)R.dim->serial, R.dim->w, R.dim->h, R.df,
+                              ((g_audit_store_none >> 8) & 1u) ? "STORE_OP_NONE" : "STORE_OP_DONT_CARE");
+        }
+        g_audit_store_none = g_audit_store_dc = 0;
+    }
     R.on = 0; vka_tex_feedback(NULL, NULL, NULL, 0);
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
+    if (vka_fd_on()) vka_fd_pass_end(g_cb, R.cim, R.clv, R.cl0, R.cslot, R.nci, R.cwrote_mask, R.dim, R.dlv, R.dl0, R.dwrote);
     g_rp_end_ns += now_ns() - t0; g_rp_end_n++;
 }
 void vka_rp_end_r(int reason) {
@@ -1314,7 +1356,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
             if (!v) continue;
         }
         ca[i].imageView = v; R.cf[i] = f.view; R.ckind[i] = f.kind; samples = im->samples; fb_im[nfb] = im; fb_lv[nfb] = lv; fb_slot[nfb++] = (uint8_t)i; s_im[i] = im; s_lv[i] = lv; s_l0[i] = l0; s_nl[i] = nl;
-        R.cim[R.nci] = im; R.clv[R.nci] = lv; R.cl0[R.nci] = l0; R.cln[R.nci++] = nl;
+        R.cim[R.nci] = im; R.clv[R.nci] = lv; R.cl0[R.nci] = l0; R.cslot[R.nci] = (uint8_t)i; R.cln[R.nci++] = nl;
         rt_peek("colour", i, t, im, lv, l0, nl);
         uint32_t lw = im->w >> lv ? im->w >> lv : 1, lh = im->h >> lv ? im->h >> lv : 1;
         R.cnl[i] = nl; R.cext[i] = (VkExtent2D){lw, lh};
@@ -1449,7 +1491,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
                 if (late[k]->asp & VK_IMAGE_ASPECT_STENCIL_BIT) late_s = 1;
             }
         }
-        if (!R.area_cut && (!vka_classic_rp() || VKA_ENV("DM_VK_CLASSIC_RP_TBDR", 1))) {
+        if (!R.area_cut && (!vka_classic_rp() || (!vka_safe_render() && VKA_ENV("DM_VK_CLASSIC_RP_TBDR", 1)))) {
             for (int i = 0; i < n; i++) {
                 if (!ca[i].imageView || !s_im[i] || s_im[i]->samples != 1 || s_im[i]->bc_alias || s_im[i]->bc_has_alias) continue;
                 if (R.cext[i].width != R.area.extent.width || R.cext[i].height != R.area.extent.height || R.cnl[i] != R.layers) continue;
@@ -1556,6 +1598,20 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     g_tbdr_store_dc += vka_rpopt_popcount(applied.store_dc);
     g_tbdr_color_none += vka_rpopt_popcount(applied.store_none & 0xff);
     g_tbdr_ds_none += vka_rpopt_popcount(applied.store_none & 0x300);
+    if (vka_audit_on()) {
+        g_audit_store_none = applied.store_none;
+        g_audit_store_dc = applied.store_dc;
+        for (int i = 0; i < n && i < 8; i++) {
+            if (!s_im[i]) continue;
+            if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) vka_audit_clear_discard(s_im[i]->serial);
+            else if ((applied.load_dc >> i) & 1u) vka_audit_note_discard(s_im[i]->serial, 'L');
+        }
+        if (dp && s_im[8]) {
+            if (dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) vka_audit_clear_discard(s_im[8]->serial);
+            else if (applied.load_dc & (1u << 8)) vka_audit_note_discard(s_im[8]->serial, 'L');
+        }
+    }
+    if (vka_bb_on()) vka_bb_add_pass(w, h, vka_rpopt_popcount(applied.load_dc), vka_rpopt_popcount(applied.store_dc), vka_rpopt_popcount(applied.store_none & 0x300));
     if (dp) {   // DM_VK_XP_TS bit 4, narrowed by DM_VK_XP_TS_SEL (experiment): 1 only when the depth image differs from the last depth pass's, 2 only with a depth clear
                 // at the begin, 4 only after a depth pass of at least 8192 pixels a side (each set bit must hold)
         static const vka_img *last; static uint32_t lastw; int sel = VKA_ENV("DM_VK_XP_TS_SEL", 0); const vka_img *cur = s_im[8];
@@ -1563,7 +1619,10 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         last = cur; lastw = w;
     }
     if (!R.classic) vk.vkCmdBeginRendering(g_cb, &ri);
+    if (V.debug_labels) { char lb[80]; snprintf(lb, sizeof lb, "RP#%llu %ux%u c=%d d=%llu", (unsigned long long)vka_n_rp + 1, w, h, n, has_rt && rt->depth ? (unsigned long long)rt->depth->serial : 0ull); vka_dbg_label_begin(g_cb, lb); }
     R.on = 1; vka_n_rp++; if (g_dyn_filter == 2) vka_dyn_invalidate();   // DM_VK_DYN_FILTER=2: the dynamic state set again at each pass (bisect)
+    R.dim = s_im[8]; R.dlv = s_lv[8]; R.dl0 = s_l0[8];
+    if (vka_fd_on()) vka_fd_pass_begin(w, h, layers, R.classic, R.area_cut, (uint32_t)nlate, (uint32_t)n, ca, dp, sp, s_im, s_lv, s_l0, s_nl, R.cf, R.df, R.sf);
     g_zdir = 0;
     if (dp) { g_zs.npb++; if (dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) g_zs.nlc++; for (int k = 0; k < nlate; k++) if (late[k]->asp & VK_IMAGE_ASPECT_DEPTH_BIT) g_zs.ncl++; }
     g_rtl_pass = rtl_size(w, h); g_rtl_d = 0; g_rtl_skipped = 0;
@@ -1623,6 +1682,10 @@ int vka_rp_game_barrier(uint32_t bits) {
         // Opt-in (DM_VK_BAR_SWRITE_KEEP=1): keep barriers carrying ONLY descriptor/zcull invalidations (0x40 | 0x80),
         // which do not order shader/memory writes. Never emits a barrier inside dynamic rendering.
         if (g_bar_swrite_keep && !(bits & ~0xC0u)) {
+            if (vka_audit_on())
+                vka_audit_log(VKA_AUDIT_BARRIER_SUSPECT, 0, bits, R.df, R.cf[0],
+                              "game barrier %#x kept inside pass %llu while R.swrite=1 (DM_VK_BAR_SWRITE_KEEP)",
+                              bits, (unsigned long long)vka_n_rp);
             g_bar_kept++; g_bar_sw_kept++;
             if (R.df) g_zs.nbk++;
             return 1;
@@ -1632,6 +1695,11 @@ int vka_rp_game_barrier(uint32_t bits) {
         return 0;
     }
     R.bar_pending = 1; g_bar_kept++;
+    if (vka_audit_on()) {
+        for (int i = 0; i < R.nci; i++) if (R.cim[i]) vka_audit_note_write(R.cim[i]->serial, 'B');
+        if (R.dim) vka_audit_note_write(R.dim->serial, 'B');
+    }
+    if (vka_bb_on()) vka_bb_add_barrier(1);
     if (R.df) g_zs.nbk++;
     if (g_zlog_pass && zlog_room()) VLOG("zlog game barrier %#x kept inside pass %llu", bits, (unsigned long long)vka_n_rp);
     return 1;
@@ -2199,8 +2267,17 @@ static void gmem_reach(uint64_t key, const sb_peek *p) {
     #undef SEG
 }
 static void sb_peek_note(uint64_t key, int st, const vka_res *r) {
-    static uint64_t keys[64]; static int nk = -1;
-    if (nk < 0) { nk = 0; for (const char *q = getenv("DM_VK_SB_PEEK"); q && *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; } }
+    static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk;
+    static uint64_t prev[64]; static int nprev = -1;
+    uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+    if (g != gen) {
+        gen = g; nk = 0; char b[1280];
+        if (vka_env_str("DM_VK_SB_PEEK", b, sizeof b))
+            for (const char *q = b; *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; }
+        int changed = nk != nprev;
+        for (int i = 0; !changed && i < nk; i++) changed = prev[i] != keys[i];
+        if (changed) { memcpy(prev, keys, sizeof prev); nprev = nk; atomic_store(&g_peek_lines, 0); }
+    }
     int hit = 0; for (int i = 0; i < nk && !hit; i++) hit = keys[i] == key;
     if (hit) sb_watch_add(key, r);
     if (!hit || atomic_load(&g_peek_lines) >= VKA_ENV("DM_VK_SB_PEEK_LINES", 200)) return;
@@ -2230,8 +2307,17 @@ static void sb_peek_note(uint64_t key, int st, const vka_res *r) {
 // DM_VK_UB_PEEK=<hex key>[,…] (diagnostic): the uniform buffers (constant buffers) those shaders' draws and dispatches bind from guest memory, as the CPU sees them when
 // recorded: 16 words from word DM_VK_UB_PEEK_AT (default 0) as hex and float, to check a pass's parameters (a tone map's curve, a colour matrix). Shares DM_VK_SB_PEEK_FROM / _LINES
 static void ub_peek_note(uint64_t key, int st, const vka_res *r) {
-    static uint64_t keys[64]; static int nk = -1;
-    if (nk < 0) { nk = 0; for (const char *q = getenv("DM_VK_UB_PEEK"); q && *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; } }
+    static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk;
+    static uint64_t prev[64]; static int nprev = -1;
+    uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+    if (g != gen) {
+        gen = g; nk = 0; char b[1280];
+        if (vka_env_str("DM_VK_UB_PEEK", b, sizeof b))
+            for (const char *q = b; *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; }
+        int changed = nk != nprev;
+        for (int i = 0; !changed && i < nk; i++) changed = prev[i] != keys[i];
+        if (changed) { memcpy(prev, keys, sizeof prev); nprev = nk; atomic_store(&g_peek_lines, 0); }
+    }
     int hit = 0; for (int i = 0; i < nk && !hit; i++) hit = keys[i] == key;
     uint64_t vka_frame(void);
     if (!hit || vka_frame() < (uint64_t)VKA_ENV("DM_VK_SB_PEEK_FROM", 0) || !peek_room()) return;
@@ -2252,20 +2338,32 @@ static void ub_peek_note(uint64_t key, int st, const vka_res *r) {
 // image, the view made or none), and the render targets of every pass that opens (rt_peek), to follow which textures share an image (a cube probe's faces and the lighting
 // that samples it). The first DM_VK_TEX_PEEK_LINES (default 400) lines from frame DM_VK_TEX_PEEK_FROM (default 0)
 static _Atomic int g_tpeek_lines;
+static _Atomic uint32_t g_tpeek_epoch;
 static int tex_peek_on(uint64_t key) {
-    static uint64_t keys[64]; static int nk = -1, all;
-    if (nk < 0) { int n = 0; const char *q = getenv("DM_VK_TEX_PEEK");
-        if (q && !strcmp(q, "all")) all = 1;
-        else for (; q && *q && n < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[n++] = k; q = *e == ',' ? e + 1 : e; }
-        nk = n; }
+    static uint32_t gen = ~0u; static uint64_t keys[64], prev[64]; static int nk, nprev = -1, all, prev_all = -1;
+    uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+    if (g != gen) {
+        gen = g; int n = 0, a = 0; char b[1280];
+        if (vka_env_str("DM_VK_TEX_PEEK", b, sizeof b)) {
+            if (!strcmp(b, "all")) a = 1;
+            else for (const char *q = b; *q && n < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[n++] = k; q = *e == ',' ? e + 1 : e; }
+        }
+        int changed = (a != prev_all) || (n != nprev);
+        for (int i = 0; !changed && i < n; i++) changed = prev[i] != keys[i];
+        if (changed) { memcpy(prev, keys, sizeof prev); nprev = n; prev_all = a; atomic_store(&g_tpeek_lines, 0); atomic_fetch_add(&g_tpeek_epoch, 1); }
+        nk = n; all = a;
+    }
     if (!all && !nk) return 0;
     int hit = all || !key; for (int i = 0; i < nk && !hit; i++) hit = keys[i] == key;
     uint64_t vka_frame(void);
     return hit && vka_frame() >= (uint64_t)VKA_ENV("DM_VK_TEX_PEEK_FROM", 0) && atomic_load(&g_tpeek_lines) < VKA_ENV("DM_VK_TEX_PEEK_LINES", 400);
 }
 static int tex_peek_room(void) { return atomic_fetch_add(&g_tpeek_lines, 1) < VKA_ENV("DM_VK_TEX_PEEK_LINES", 400); }
-static int tex_peek_new(uint64_t h) {   // a line not logged yet (each binding, texture ID and outcome, each target and range: once a run)
-    static _Atomic uint64_t seen[8192]; h |= 1;
+static int tex_peek_new(uint64_t h) {   // a line not logged yet (each binding, texture ID and outcome, each target and range: once per DM_VK_TEX_PEEK value)
+    static _Atomic uint64_t seen[8192]; static uint32_t seen_ep;
+    uint32_t ep = atomic_load_explicit(&g_tpeek_epoch, memory_order_relaxed);
+    if (ep != seen_ep) { seen_ep = ep; memset(seen, 0, sizeof seen); }
+    h |= 1;
     for (uint32_t i = (uint32_t)(h ^ h >> 29) & 8191, n = 0; n < 8192; i = (i + 1) & 8191, n++) {
         uint64_t o = 0; if (atomic_compare_exchange_strong(&seen[i], &o, h)) return 1;
         if (o == h) return 0;
@@ -2396,7 +2494,7 @@ static uint8_t g_dm_buf[VKA_NSTAGE][3][DMSH_DRV_SIZE];
 static struct { int valid; uint64_t gen; vka_span s; } g_gm;
 static struct { int valid; uint32_t ref; vka_span s; } g_sm_ref;   // the support buffer with the alpha test's reference (stage_writes)
 static int g_drv_memo = 1, g_drv_stamp = 1; static uint64_t g_dm_hit, g_dm_miss, g_dm_stamp;
-static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm_meta[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1); }
+static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm_meta[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; int safe = vka_safe_render(); g_drv_memo = safe ? 0 : VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = safe ? 0 : VKA_ENV("DM_VK_DRV_STAMP", 1); }
 // What a graphics stage's segment is filled from (vka_bind.c vka_drv_fill), as stamps and values: c0 from the stage's storage buffers, the base instance and the sample
 // count; c2 from the stage's texture, sampler and image handles (and the pools' bases when the shader reads the pools); the push bank from the pushed constants. The same
 // key as the memo's: the same bytes, so the draw binds the memo's span without filling the segment and comparing it (DM_VK_DRV_STAMP, live from the next submission,
@@ -2541,7 +2639,11 @@ static void class_note(const vka_shader *sh, int st, const vka_res *r, int tid, 
     if (have == want) return;
     nlog++;
     static const char *cn[3] = {"float", "uint", "sint"}; char why[320]; vka_tex_id_desc(tid, why, sizeof why);
-    VLOG("class: shader %016llx stage %d binding %u declares a %s %s, texture ID %d is %s (%s)", (unsigned long long)sh->key, st, r->binding, cn[want], storage ? "image" : "texture", tid, cn[have], why);
+    if (vka_audit_on())
+        vka_audit_log(VKA_AUDIT_CLASS_MISMATCH, sh->key, r->binding, (uint32_t)want, (uint32_t)have,
+                      "shader %016llx st=%d b=%u wants %s %s, tid=%d is %s (%s)",
+                      (unsigned long long)sh->key, st, r->binding, cn[want], storage ? "image" : "texture", tid, cn[have], why);
+    if (g_class_log) VLOG("class: shader %016llx stage %d binding %u declares a %s %s, texture ID %d is %s (%s)", (unsigned long long)sh->key, st, r->binding, cn[want], storage ? "image" : "texture", tid, cn[have], why);
 }
 static vka_res g_res[VKA_MAX_DESCS];   // the NaN scan's own walk (DM_VK_NANSCAN_FS)
 // Each stage's bindings, walked once a draw or dispatch (walk_all): the images first used are made from them (make_images), then set 0 is written from them (bind_sets)
@@ -2801,7 +2903,13 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                     tid = 0;
                 } else if (tid) {
                     vka_img *bound_im = NULL;
-                    v = vka_tex_id_view_samp_rec_im(tid, r[i].sid, g_cb, r[i].dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &lay, cacheable ? &bound_im : NULL);   // (a shader image only read: not a GPU write)
+                    v = vka_tex_id_view_samp_rec_im(tid, r[i].sid, g_cb, r[i].dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &lay, (cacheable || vka_audit_on()) ? &bound_im : NULL);   // (a shader image only read: not a GPU write)
+                    if (vka_audit_on() && !storage && v && bound_im && bound_im->mode == 0 && !bound_im->gpu_owned)
+                        vka_audit_log(VKA_AUDIT_UNWRITTEN_SAMPLE, sh->key, r[i].binding, (uint32_t)bound_im->f.vk, (uint32_t)bound_im->d.format,
+                                      "shader %016llx st=%d b=%u samples zero-initialized unwritten tex#%llu (%ux%u nvn=%#x)",
+                                      (unsigned long long)sh->key, st, r[i].binding, (unsigned long long)bound_im->serial, bound_im->w, bound_im->h, bound_im->d.format);
+                    if (vka_audit_on() && !storage && v && bound_im)
+                        vka_audit_check_read(bound_im->serial, sh->key, r[i].binding, bound_im->w, bound_im->h, (int32_t)bound_im->f.vk);
                     if (cacheable && bound_im) {
                         if (!swm_in_fb && vka_tex_is_in_fb(bound_im)) swm_in_fb = 1;
                         int dup = 0;
@@ -2813,7 +2921,7 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                     }
                     if (storage && (r[i].flags & DMSH_VK_BF_RW)) vka_tex_id_bc_mark(tid);
                 }
-                if (g_class_log && tid && v) class_note(sh, st, &r[i], tid, storage);
+                if ((g_class_log || vka_audit_on()) && tid && v) class_note(sh, st, &r[i], tid, storage);
                 if (tid && g_tex_peek_on) tex_peek(sh->key, st, &r[i], v, storage);
                 if (tid && g_tex_peek_on) tex_peek_vol_guest(sh->key, st, &r[i]);   // (diagnostic: a 3D RGBA8_UINT volume's storage bytes, once per (serial, addr))
                 // A 2D texture in a 3D or cube slot, or a 3D texture sitting in an unrelated c2 slot scanned by a TEX_C2A cube array:
@@ -2823,7 +2931,12 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                                   ((r[i].flags & VKA_RF_C2A) && dd == 3 && tt == NVN_TEXTURE_TARGET_3D))) {
                     static _Atomic int noted; if (!atomic_exchange(&noted, 1)) { char why[320]; vka_tex_id_desc(tid, why, sizeof why);
                         VLOG("%s binding fallback: shader %016llx binding %u, texture ID %d is a %s texture (%s): it reads as zeros (the shader may leave it unused)", dd == 2 ? "3D" : "cube", (unsigned long long)sh->key, r[i].binding, tid, tt == NVN_TEXTURE_TARGET_3D ? "3D" : "2D", why); }
-                } else if (tid && !v) { static _Atomic int nm; if (atomic_fetch_add(&nm, 1) < 8) { char why[320]; vka_tex_id_desc(tid, why, sizeof why);
+                } else if (tid && !v) {
+                    if (vka_audit_on())
+                        vka_audit_log(VKA_AUDIT_NULL_BINDING, sh->key, r[i].binding, (uint32_t)r[i].dim, (uint32_t)storage,
+                                      "shader %016llx st=%d b=%u tid=%d has no view (dim=%#x%s)",
+                                      (unsigned long long)sh->key, st, r[i].binding, tid, r[i].dim, storage ? " storage" : "");
+                    static _Atomic int nm; if (atomic_fetch_add(&nm, 1) < 8) { char why[320]; vka_tex_id_desc(tid, why, sizeof why);
                     VRED("shader %016llx binding %u: texture ID %d has no view of shape %#x%s: it reads as unbound (%s)", (unsigned long long)sh->key, r[i].binding, tid, r[i].dim, storage ? " (storage)" : "", why); } }
                 if (!v && !V.null_desc) v = placeholder(r[i].dim, storage);
                 if (!v && !V.null_desc) { VRED_ONCE("an unbound image of shape %#x and no null descriptors: the draw is skipped", r[i].dim); g_skip_dev[VKS_FEATURE]++; return 0; }
@@ -4349,15 +4462,41 @@ static int bind_log_hit(uint64_t a, uint64_t b) {
     return 0;
 }
 
-// DM_VK_BISECT=<stage>:<mask hex>:<value hex> (live): drops the draws (stages 0-4) or dispatches (stage 5) whose shader of that stage has
-// key & mask == value; a draw without a shader in that stage is kept, and so is one with a geometry shader unless the stage is 2. To find a shader by halving: mask 0 drops every draw that has the stage at all
+// DM_VK_BISECT=<stage>:<mask hex>:<value hex> or <stage>:list:<hex key>[,...] (live): drops the draws (stages 0-4) or dispatches (stage 5)
+// whose shader of that stage matches. A draw without a shader in that stage is kept, and so is one with a geometry shader unless the stage is 2.
 static int bisect_drop(vka_shader *const *sh) {
-    static uint32_t gen = ~0u; static int stage = -1; static uint64_t mask, val; static _Atomic unsigned long long n;
+    static uint32_t gen = ~0u; static int stage = -1, list_mode = 0, nlist = 0;
+    static uint64_t mask, val, list[64]; static _Atomic unsigned long long n;
     uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
-    if (g != gen) { gen = g; stage = -1; const char *e = getenv("DM_VK_BISECT"); unsigned long long m = 0, v = 0; int st = -1;
-        if (e && sscanf(e, "%d:%llx:%llx", &st, &m, &v) == 3 && st >= 0 && st < VKA_NSTAGE) { stage = st; mask = m; val = v; VLOG("bisect: dropping stage %d shaders with key & %llx == %llx", st, m, v); } }
-    if (stage < 0 || !sh[stage] || (sh[stage]->key & mask) != val) return 0;
+    if (g != gen) {
+        gen = g; stage = -1; list_mode = 0; nlist = 0;
+        char b[1280];
+        if (vka_env_str("DM_VK_BISECT", b, sizeof b)) {
+            int st = -1; unsigned long long m = 0, v = 0;
+            if (sscanf(b, "%d:list:", &st) == 1 && st >= 0 && st < VKA_NSTAGE) {
+                const char *p = strstr(b, ":list:");
+                if (p) {
+                    p += 6;
+                    while (*p && nlist < 64) {
+                        char *e; unsigned long long k = strtoull(p, &e, 16);
+                        if (e == p) break;
+                        list[nlist++] = k;
+                        p = *e == ',' ? e + 1 : e;
+                    }
+                    if (nlist > 0) { stage = st; list_mode = 1; VLOG("bisect: dropping stage %d shaders in exact list (%d keys, first %016llx)", st, nlist, (unsigned long long)list[0]); }
+                }
+            } else if (sscanf(b, "%d:%llx:%llx", &st, &m, &v) == 3 && st >= 0 && st < VKA_NSTAGE) {
+                stage = st; mask = m; val = v;
+                VLOG("bisect: dropping stage %d shaders with key & %llx == %llx", st, m, v);
+            }
+        }
+    }
+    if (stage < 0 || !sh[stage]) return 0;
     if (stage != 2 && stage < 5 && sh[2]) return 0;   // a draw with a geometry shader is dropped only by a geometry stage bisect
+    int hit = 0;
+    if (list_mode) { for (int i = 0; i < nlist; i++) if (list[i] == sh[stage]->key) { hit = 1; break; } }
+    else hit = (sh[stage]->key & mask) == val;
+    if (!hit) return 0;
     if (atomic_fetch_add(&n, 1) % 100000 == 0) VLOG("bisect: dropped %llu so far (last %016llx)", (unsigned long long)n + 1, (unsigned long long)sh[stage]->key);
     return 1;
 }
@@ -4820,9 +4959,13 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (!sh[0]) SKIP("draw with no vertex shader bound: skipped");
         if (sh[1] && (sh[1]->e->flags & DMSH_VK_F_MESH_PRIM)) SKIP("pixel shader %016llx reads per-primitive mesh outputs and is drawn with a vertex shader: skipped", (unsigned long long)sh[1]->key);
     }
-    // DM_VK_DRAW_SKIP_KEY=<pixel shader key>,... (diagnostic): the draws of those pixel shaders are not drawn (their pass still opens and clears), to see a pass's share of the picture
-    { static char sk[1024]; static int got; if (!got) { const char *e = getenv("DM_VK_DRAW_SKIP_KEY"); snprintf(sk, sizeof sk, "%s", e ? e : ""); got = 1; }
-      if (sk[0] && sh[1]) { char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[1]->key); if (strstr(sk, hex)) { g_skipped++; return; } } }
+    // DM_VK_DRAW_SKIP_KEY=<pixel shader key>,... (live): the draws of those pixel shaders are not drawn (their pass still opens and clears), to see a pass's share of the picture
+    { static uint32_t gen = ~0u; static uint64_t keys[32]; static int nk;
+      uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+      if (g != gen) { gen = g; nk = 0; char b[1024];
+          if (vka_env_str("DM_VK_DRAW_SKIP_KEY", b, sizeof b))
+              for (const char *q = b; *q && nk < 32;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; } }
+      if (nk && sh[1]) for (int i = 0; i < nk; i++) if (keys[i] == sh[1]->key) { g_skipped++; return; } }
     if (has_rt && rt->n > 0 && rt->color[0]) {
         uint64_t c0s = rt->color[0]->serial;
         if (sh[1]) pth_learn(sh[1]->key, c0s);
@@ -4936,7 +5079,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (vpool_ib_need_range(di->ibuf, ibneed)) { vka_rp_end(); vpool_ib_sync(di->ibuf, ibneed); } }
     if (g_prof) { uint64_t ipk_n_ = cntvct(); g_ipk[1] += ipk_n_ - ipk_t_; ipk_t_ = ipk_n_; }   // make bucket ends (bind-log check + make_images dry/split + vpool_ib)
     int bh = (R.on && R.bar_pending) ? bar_hazard(sh, d) : 0;   // 1 = pool-read hazard, 2 = other (Batch 2 reason accounting; same evaluation as before)
-    if (R.on && R.bar_pending && (bh || (dw && (dw->ind || dw->mdi_cnt)) || (di && (di->ind || di->mdi_cnt)))) { g_bar_late++; if (bh == 1) g_rpe_bar_pool++; else { g_rpe_bar_other++; switch (bh) { case 2: g_bar_wr++; sw_count_mask(g_sw_wr_cnt, draw_writes_mask(sh, d)); break; case 3: g_bar_unres++; break; case 4: g_bar_gmem++; break; case 5: g_bar_inpass++; break; default: g_bar_ind++; break; } } vka_rp_end(); }   // the game barrier taken inside the pass is needed here (or this draw reads indirect arguments): the pass ends (its full barrier) first (bar_pool + bar_other == g_bar_late: an indirect-draw end with no hazard counts as bar_other/ind)
+    if (R.on && R.bar_pending && (bh || (dw && (dw->ind || dw->mdi_cnt)) || (di && (di->ind || di->mdi_cnt)))) { g_bar_late++; if (vka_bb_on()) vka_bb_add_barrier(2); if (bh == 1) g_rpe_bar_pool++; else { g_rpe_bar_other++; switch (bh) { case 2: g_bar_wr++; sw_count_mask(g_sw_wr_cnt, draw_writes_mask(sh, d)); break; case 3: g_bar_unres++; break; case 4: g_bar_gmem++; break; case 5: g_bar_inpass++; break; default: g_bar_ind++; break; } } vka_rp_end(); }   // the game barrier taken inside the pass is needed here (or this draw reads indirect arguments): the pass ends (its full barrier) first (bar_pool + bar_other == g_bar_late: an indirect-draw end with no hazard counts as bar_other/ind)
     if (R.on && UB.n && ub_hazard(d, sh, mesh, dw, di)) { g_rpe_ub++; vka_rp_end(); }
     uint32_t ds_mask = 0;
     int ds_checked = 0;
@@ -5115,6 +5258,14 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         }
     }
     if (vka_nan_on()) vka_nan_draw(mesh ? sh[7]->key : sh[0]->key, fs ? fs->key : 0);
+    if (vka_bb_on()) vka_bb_add_draw(is_hybrid);
+    if (vka_fd_on()) {
+        uint8_t bm = 0, wm = 0;
+        for (uint32_t ci = 0; ci < k.ncolor && ci < 8; ci++) { if (k.att[ci].en) bm |= (uint8_t)(1u << ci); if (k.att[ci].mask) wm |= (uint8_t)(1u << ci); }
+        int has_d = (R.df != VK_FORMAT_UNDEFINED);
+        vka_fd_draw(sh[0] ? sh[0]->key : 0, fs ? fs->key : 0, sh[2] ? sh[2]->key : 0, sh[3] ? sh[3]->key : 0, sh[4] ? sh[4]->key : 0,
+                    mesh && sh[7] ? sh[7]->key : 0, (uint8_t)k.topo, (uint8_t)d->poly.cull, (uint8_t)(has_d && d->ds.dt), (uint8_t)(has_d && d->ds.dt && d->ds.dw), (uint8_t)d->ds.df, bm, wm);
+    }
     PT(5);
     int istart = 0; uint32_t i_wv = 0, i_wp = 0; int64_t i_d = 0; vka_span i_ta = {0}, i_aa = {0};
     if (V.fb_loop) vka_tex_fb_loop_take();
@@ -5235,6 +5386,24 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                                                           (unsigned long long)key, fm & VK_IMAGE_ASPECT_COLOR_BIT ? (fm & VK_IMAGE_ASPECT_DEPTH_BIT ? "colour and depth" : "colour") : "depth", R.area.extent.width, R.area.extent.height, ns); }
         }
         DY_SET1(VKA_DYN_FBL, fbl, fm, vk.vkCmdSetAttachmentFeedbackLoopEnableEXT(g_cb, DY.fbl));
+    } else if (fbl_seen && vka_audit_on()) {
+        vka_audit_log(VKA_AUDIT_FEEDBACK_HAZARD, fs ? fs->key : 0, (uint32_t)fbl_seen, R.cf[0], R.df,
+                      "fs=%016llx samples active attachment (aspect=%#x) without feedback loop enabled (%ux%u)",
+                      (unsigned long long)(fs ? fs->key : 0), fbl_seen, R.area.extent.width, R.area.extent.height);
+    }
+    if (vka_audit_on()) {
+        if (hd && d->ds.dw && !d->ds.dt)
+            vka_audit_log(VKA_AUDIT_DEPTH_STATE_ODD, fs ? fs->key : 0, 0, R.df, d->ds.df,
+                          "fs=%016llx has depthWrite=1 with depthTest=0 (%ux%u)",
+                          (unsigned long long)(fs ? fs->key : 0), R.area.extent.width, R.area.extent.height);
+        if (fs) {
+            for (uint32_t ci = 0; ci < k.ncolor && ci < 8; ci++) {
+                if (R.cf[ci] && k.att[ci].mask && !fs->fcomp[ci])
+                    vka_audit_log(VKA_AUDIT_FOUT_MASK_MISMATCH, fs->key, ci, R.cf[ci], k.att[ci].mask,
+                                  "fs=%016llx color slot %u (VkFormat %d) has writeMask=%#x but shader writes 0 components",
+                                  (unsigned long long)fs->key, ci, R.cf[ci], k.att[ci].mask);
+            }
+        }
     }
     if ((is_hybrid || !V.gpl_indep) && V.eds_mask) {
         uint32_t eds = V.eds_mask;
@@ -5981,19 +6150,33 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     // DM_VK_DISPATCH_LOG=1: one line per dispatch (its index in the submission's run of dispatches since the last log reset, key, groups, workgroup, shared memory, flags);
     // DM_VK_DISPATCH_SKIP=<from>[,<to>]: dispatches from..to (default: to the end) are recorded without their vkCmdDispatch, to find the one that writes a wrong picture
     uint64_t vka_frame(void); static unsigned long long nd; static uint64_t fr = ~0ull; static int lg; if (vka_frame() != fr) { fr = vka_frame(); lg = (int)VKA_ENV("DM_VK_DISPATCH_LOG", 0); nd = 0; }
-    unsigned long long di = nd++; const char *sk = getenv("DM_VK_DISPATCH_SKIP"); int skip = 0;
-    if (sk && *sk) { char *e; unsigned long long a = strtoull(sk, &e, 10), b = *e == ',' ? strtoull(e + 1, NULL, 10) : ~0ull; skip = di >= a && di <= b; }
+    // DM_VK_DISPATCH_SKIP=<from>[,<to>] and DM_VK_DISPATCH_SKIP_KEY=<hex key>[,…] (live, cached per vka_env_gen)
+    static uint32_t dsk_gen = ~0u; static int dsk_range_on = 0, dsk_nk = 0;
+    static unsigned long long dsk_a = 0, dsk_b = 0; static uint64_t dsk_keys[32];
+    uint32_t eg = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+    if (eg != dsk_gen) {
+        dsk_gen = eg; dsk_range_on = 0; dsk_nk = 0; char b[1024];
+        if (vka_env_str("DM_VK_DISPATCH_SKIP", b, sizeof b)) {
+            char *e; dsk_a = strtoull(b, &e, 10); dsk_b = *e == ',' ? strtoull(e + 1, NULL, 10) : ~0ull; dsk_range_on = 1;
+        }
+        if (vka_env_str("DM_VK_DISPATCH_SKIP_KEY", b, sizeof b)) {
+            for (const char *p = b; *p && dsk_nk < 32;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; dsk_keys[dsk_nk++] = k; p = *e == ',' ? e + 1 : e; }
+        }
+    }
+    unsigned long long di = nd++; int skip = dsk_range_on && di >= dsk_a && di <= dsk_b;
     if (!skip && VKA_ENV("DM_VK_SKIP_NDVE", 1) && vka_is_ndve_key(sh[5]->key)) skip = 1;
     if (!skip && bisect_drop(sh)) skip = 1;
-    // DM_VK_DISPATCH_SKIP_KEY=<hex key>[,…]: the dispatches of those compute shaders are recorded without their vkCmdDispatch (by shader instead of by index)
-    const char *sks = getenv("DM_VK_DISPATCH_SKIP_KEY");
-    for (const char *p = sks; !skip && p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; skip = k == sh[5]->key; p = *e == ',' ? e + 1 : e; }
+    for (int i = 0; !skip && i < dsk_nk; i++) if (dsk_keys[i] == sh[5]->key) skip = 1;
     if (lg) VLOG("dispatch %llu: %016llx groups %d,%d,%d%s local %u,%u,%u shared %u flags %#x%s", di, (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z, dp->ind ? " (indirect)" : "",
                  sh[5]->e->local[0], sh[5]->e->local[1], sh[5]->e->local[2], sh[5]->e->shared, sh[5]->e->flags, skip ? " SKIPPED" : "");
     if (rtl_frame_ok() && rtl_room()) VLOG("rt log dispatch (f%llu): %016llx groups %d,%d,%d%s vp_ssbo %#llx%s", (unsigned long long)fr, (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z,
                                            dp->ind ? " (indirect)" : "", (unsigned long long)g_vp_cs_active, skip ? " SKIPPED" : "");
-    if (skip) { vka_barrier(g_cb); g_dispatches++; return; }
+    if (skip) {
+        if (vka_fd_on()) vka_fd_dispatch(g_cb, sh[5]->key, (uint32_t)(dp->x > 0 ? dp->x : 0), (uint32_t)(dp->y > 0 ? dp->y : 0), (uint32_t)(dp->z > 0 ? dp->z : 0), dp->ind != 0, 1, NULL, 0);
+        vka_barrier(g_cb); g_dispatches++; return;
+    }
     if (vka_gp_active) vka_gp_note('c', sh[5]->key, 0, dp->ind ? 0 : (uint64_t)(dp->x > 0 ? dp->x : 0) * (uint64_t)(dp->y > 0 ? dp->y : 0) * (uint64_t)(dp->z > 0 ? dp->z : 0));
+    if (V.debug_labels) { char lb[64]; snprintf(lb, sizeof lb, "CS %016llx %dx%dx%d%s", (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z, dp->ind ? " ind" : ""); vka_dbg_label_insert(g_cb, lb); }
     vka_rw_pre(g_cb);   // DM_VK_RANGE_WATCH
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);
@@ -6036,16 +6219,32 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     // Anvil's indirect culling initializer (31f233eeb98fea35) clears instance counts through an R32F buffer image
     // before c221fd01f1212d68 atomically adds visible instances through R32UI without an NVN barrier between them
     // (upstream nxnative anvil_indirect_count_barrier); order it here so a late clear cannot zero the indirect counts.
-    if (sb || vka_nan_on() || VKA_ENV("DM_VK_DISPATCH_ORDER", 0) || sh[5]->key == 0x31f233eeb98fea35ull) vka_barrier(g_cb);   // (a spill: frees the shared memory spill buffer for the next dispatch)
-    else {   // "Dispatch order": recorded before the next GPU work that is not a dispatch, unless a barrier comes first
+    if (sb || vka_nan_on() || vka_safe_render() || VKA_ENV("DM_VK_DISPATCH_ORDER", 0) || sh[5]->key == 0x31f233eeb98fea35ull) {
+        vka_barrier(g_cb);   // (a spill: frees the shared memory spill buffer for the next dispatch)
+        if (vka_bb_on()) vka_bb_add_dispatch(0);
+    } else {   // "Dispatch order": recorded before the next GPU work that is not a dispatch, unless a barrier comes first
         VkCommandBuffer was = atomic_exchange(&vka_disp_pend, g_cb);
         if (was == g_cb) g_disp_saved++;   // the one the dispatch before this one left: never recorded
+        if (vka_bb_on()) vka_bb_add_dispatch(was == g_cb);
+        if (vka_audit_on()) {
+            for (int i = 0; i < g_wk.n[5]; i++)
+                if (g_wk.r[5][i].what == VKA_R_IMG && g_wk.r[5][i].tid) {
+                    vka_img *dim = vka_tex_id_img(g_wk.r[5][i].tid, g_cb);
+                    if (dim) vka_audit_note_write(dim->serial, 'C');
+                }
+        }
     }
     vka_rw_point(g_cb, 'd', sh[5]->key, 0, 0);
     if (vka_nan_on()) {   // DM_VK_NANSCAN: the storage images this dispatch wrote
         vka_img *ims[32]; int m = 0;
         for (int i = 0; i < g_wk.n[5] && m < 32; i++) if (g_wk.r[5][i].what == VKA_R_IMG && g_wk.r[5][i].tid) ims[m++] = vka_tex_id_img(g_wk.r[5][i].tid, g_cb);
         vka_nan_dispatch(g_cb, sh[5]->key, ims, m);
+    }
+    if (vka_fd_on()) {
+        vka_img *ims[8]; int m = 0;
+        for (int i = 0; i < g_wk.n[5] && m < 8; i++) if (g_wk.r[5][i].what == VKA_R_IMG && g_wk.r[5][i].tid) ims[m++] = vka_tex_id_img(g_wk.r[5][i].tid, g_cb);
+        if (m) vka_barrier(g_cb);
+        vka_fd_dispatch(g_cb, sh[5]->key, (uint32_t)(dp->x > 0 ? dp->x : 0), (uint32_t)(dp->y > 0 ? dp->y : 0), (uint32_t)(dp->z > 0 ? dp->z : 0), dp->ind != 0, 0, ims, m);
     }
     g_dispatches++;
     g_ub_op_gen++; g_ub_cpu_gen++;
