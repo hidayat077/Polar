@@ -27,7 +27,8 @@
     X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceFormatProperties) X(vkGetPhysicalDeviceImageFormatProperties) X(vkGetPhysicalDeviceSparseImageFormatProperties) \
     X(vkEnumerateDeviceExtensionProperties) X(vkGetPhysicalDeviceExternalBufferProperties) X(vkCreateDevice) X(vkGetDeviceProcAddr) \
     X(vkCreateAndroidSurfaceKHR) X(vkDestroySurfaceKHR) X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
-    X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR) X(vkCreateDebugUtilsMessengerEXT) X(vkDestroyDebugUtilsMessengerEXT)
+    X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR) X(vkCreateDebugUtilsMessengerEXT) X(vkDestroyDebugUtilsMessengerEXT) \
+    X(vkCmdBeginDebugUtilsLabelEXT) X(vkCmdEndDebugUtilsLabelEXT) X(vkCmdInsertDebugUtilsLabelEXT) X(vkSetDebugUtilsObjectNameEXT)
 #define VKA_DEVICE_FNS(X) \
     X(vkGetDeviceQueue) X(vkDeviceWaitIdle) X(vkQueueSubmit) X(vkQueueWaitIdle) X(vkQueueBindSparse) X(vkGetImageSparseMemoryRequirements) \
     X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkUnmapMemory) X(vkMapMemory2KHR) X(vkUnmapMemory2KHR) X(vkGetMemoryFdKHR) \
@@ -110,6 +111,7 @@ typedef struct {
     VkPhysicalDeviceProperties props; VkPhysicalDeviceMemoryProperties memp;
     int placed, placed_range, unmap_reserve, fd_alias, bda, uab, display_timing, has_android_surface;
     int mem_budget;                                 // VK_EXT_memory_budget: the texture cache's limit reads the image heap's budget and usage (vka_tex.c, vka_texlimit.h)
+    int debug_labels;                               // VK_EXT_debug_utils object names / command labels (DM_VK_LABELS=1 or DM_VK_VALIDATE=1)
     int cal_ts;                                     // VK_KHR / EXT_calibrated_timestamps: GPU timestamps can be put on the host clock (vka_exec.c DM_VK_TSCAL)
     int has_store_op_none;                          // VK_KHR_load_store_op_none or VK_EXT_load_store_op_none: VK_ATTACHMENT_STORE_OP_NONE for read-only depth/stencil
     int has_format_list;                            // Vulkan 1.2+ core or VK_KHR_image_format_list: VkImageFormatListCreateInfo supported
@@ -883,6 +885,33 @@ void vka_fd_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *cl
                      const uint8_t *cslot, int nci, uint8_t cwrote_mask, vka_img *dim, uint32_t dlv, uint32_t dl0, int dwrote);
 void vka_fd_dispatch(VkCommandBuffer cb, uint64_t cs_key, uint32_t gx, uint32_t gy, uint32_t gz,
                      int indirect, int skipped, vka_img *const *ims, int nimg);
+// One-shot deduplicated graphics audit (vka_audit.c, DM_VK_AUDIT=1)
+static inline int vka_audit_on(void) { return VKA_ENV("DM_VK_AUDIT", 0) != 0; }
+void vka_audit_log(int cat, uint64_t key, uint32_t binding, uint32_t fmt_a, uint32_t fmt_b, const char *fmt, ...);
+// Optional VK_EXT_debug_utils naming & pass labels (enabled only when DM_VK_LABELS=1 or DM_VK_VALIDATE=1)
+static inline void vka_dbg_name_obj(VkObjectType type, uint64_t handle, const char *name) {
+    if (!V.debug_labels || !vk.vkSetDebugUtilsObjectNameEXT || !handle || !name) return;
+    VkDebugUtilsObjectNameInfoEXT ni = {VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT, .objectType = type, .objectHandle = handle, .pObjectName = name};
+    vk.vkSetDebugUtilsObjectNameEXT(V.dev, &ni);
+}
+static inline void vka_dbg_label_begin(VkCommandBuffer cb, const char *name) {
+    if (!V.debug_labels || !vk.vkCmdBeginDebugUtilsLabelEXT || !cb || !name) return;
+    VkDebugUtilsLabelEXT lb = {VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT, .pLabelName = name, .color = {0.2f, 0.7f, 1.0f, 1.0f}};
+    vk.vkCmdBeginDebugUtilsLabelEXT(cb, &lb);
+}
+static inline void vka_dbg_label_end(VkCommandBuffer cb) {
+    if (!V.debug_labels || !vk.vkCmdEndDebugUtilsLabelEXT || !cb) return;
+    vk.vkCmdEndDebugUtilsLabelEXT(cb);
+}
+static inline void vka_dbg_label_insert(VkCommandBuffer cb, const char *name) {
+    if (!V.debug_labels || !vk.vkCmdInsertDebugUtilsLabelEXT || !cb || !name) return;
+    VkDebugUtilsLabelEXT lb = {VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT, .pLabelName = name, .color = {1.0f, 0.7f, 0.2f, 1.0f}};
+    vk.vkCmdInsertDebugUtilsLabelEXT(cb, &lb);
+}
+// Key-based SPIR-V dump & post-patch override helpers (vka_shlib.c)
+int vka_spv_key_dumped(uint64_t key);
+void vka_spv_dump_bytes(uint64_t key, int stage, int variant, const char *tag, const uint32_t *words, size_t nbytes);
+uint32_t *vka_spv_override_post(uint64_t key, const uint32_t *words, size_t *nbytes);
 void vka_draw_stats(uint64_t *draws, uint64_t *skipped, uint64_t *dispatches, uint64_t *pipelines);
 void vka_draw_run_break(void);   // an instanced run (DM_VK_INSTANCE) is not extended past this point (an occlusion query boundary)
 void vka_oq_draw(void);          // vka_exec.c Occlusion queries: a draw about to be recorded in the open pass (begins a query while counting)

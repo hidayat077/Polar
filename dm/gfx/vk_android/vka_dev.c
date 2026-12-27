@@ -168,6 +168,9 @@ static int init_once(void) {
         if (!mr) VLOG("device-lost reason messenger: on (driver submit/fault messages print here; DM_VK_FAULT_DUMP=0 off)");
         else VRED("device-lost reason messenger: vkCreateDebugUtilsMessengerEXT %d", mr);
     } else if (!x_dbg) VLOG("device-lost reason messenger: off (no VK_EXT_debug_utils, or DM_VK_FAULT_DUMP=0)");
+    { const char *le = getenv("DM_VK_LABELS");
+      V.debug_labels = x_dbg && vk.vkSetDebugUtilsObjectNameEXT && vk.vkCmdBeginDebugUtilsLabelEXT && ((le && atoi(le)) || (ve && atoi(ve)));
+      if (V.debug_labels) VLOG("VK_EXT_debug_utils labels/object names: on (DM_VK_LABELS / DM_VK_VALIDATE)"); }
     uint32_t npd = 1; VkPhysicalDevice pd[1];
     if (vk.vkEnumeratePhysicalDevices(V.inst, &npd, pd) < 0 || !npd) { VRED("no Vulkan physical device"); return 0; }
     V.pd = pd[0];

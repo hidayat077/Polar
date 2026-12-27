@@ -259,24 +259,40 @@ int vka_static(VkDeviceSize n, VkDeviceSize align, vka_span *out) {
 static PFN_vkCreateShaderModule g_csm_next; static PFN_vkDestroyShaderModule g_dsm_next;
 static _Thread_local int g_remap_stage = -1;
 static _Thread_local int g_no_remap;
+static _Thread_local uint64_t g_mod_key;
+static _Thread_local int g_mod_stage = -1;
 void vka_shader_mono_scope(int on) { g_no_remap = on != 0; }
 typedef struct { VkShaderModule early, late; int kind; } pfb_twin;
 static pfb_twin *g_tw; static size_t g_ntw, g_twcap; static pthread_mutex_t g_twmu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_pfb_mods, g_pfb_sites, g_pfb_early, g_pfb_blind;
 static VkResult csm_emit(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
-    if (g_remap_stage >= 0 && ci && ci->pCode && ci->codeSize >= 20) {
+    uint32_t *rm = NULL;
+    const uint32_t *code = ci ? ci->pCode : NULL;
+    size_t cbytes = ci ? ci->codeSize : 0;
+    if (g_remap_stage >= 0 && code && cbytes >= 20) {
         static const uint32_t map_fs[4] = {1, 2, 3, 3};
         static const uint32_t map_pre[4] = {0, 2, 3, 3};
         int ch = 0;
-        uint32_t *rm = vka_spv_remap_sets(ci->pCode, ci->codeSize / 4, g_remap_stage == DMSH_VK_STAGE_FS ? map_fs : map_pre, &ch);
-        if (rm) {
-            VkShaderModuleCreateInfo c2 = *ci; c2.pCode = rm;
-            VkResult r = g_csm_next(d, &c2, a, m);
-            free(rm);
-            return r;
-        }
+        rm = vka_spv_remap_sets(code, cbytes / 4, g_remap_stage == DMSH_VK_STAGE_FS ? map_fs : map_pre, &ch);
+        if (rm) { code = rm; cbytes = ci->codeSize; }
     }
-    return g_csm_next(d, ci, a, m);
+    uint32_t *ov = NULL;
+    if (g_mod_key && code && cbytes >= 20) {
+        if (vka_spv_key_dumped(g_mod_key)) vka_spv_dump_bytes(g_mod_key, g_mod_stage, 0, "patched", code, cbytes);
+        size_t ob = 0;
+        ov = vka_spv_override_post(g_mod_key, code, &ob);
+        if (ov) { code = ov; cbytes = ob; }
+    }
+    VkShaderModuleCreateInfo c2 = *ci; c2.pCode = code; c2.codeSize = cbytes;
+    VkResult r = g_csm_next(d, &c2, a, m);
+    if (!r && V.debug_labels && g_mod_key) {
+        char nm[48];
+        snprintf(nm, sizeof nm, "sh_s%d_%016llx", g_mod_stage, (unsigned long long)g_mod_key);
+        vka_dbg_name_obj(VK_OBJECT_TYPE_SHADER_MODULE, (uint64_t)*m, nm);
+    }
+    free(ov);
+    free(rm);
+    return r;
 }
 static VkResult create_stage_module(int stage, const VkShaderModuleCreateInfo *ci, VkShaderModule *mod) {
     int prev = g_remap_stage;
@@ -683,7 +699,9 @@ static const tp_ent *tabpool_of(const vka_shlib *L, const dmsh_vk_entry *e) {
 // A library module's words. With the mesh draws drawn through compute (V.memu, vka_memu.c), a pixel shader of per-primitive inputs is only ever drawn behind the generated
 // vertex shader: every module of it is made from its words with those inputs flat (vka_memu_fs_flat), so the variants and retypes made from them are too
 static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
-    uint32_t *w = vka_shlib_spirv(L, m, nb, err, errn);
+    g_mod_key = e ? e->key : 0;
+    g_mod_stage = e ? e->stage : -1;
+    uint32_t *w = vka_shlib_spirv_ex(L, m, g_mod_key, g_mod_stage, m ? m->variant : 0, nb, err, errn);
     const tp_ent *tp = w ? tabpool_of(L, e) : NULL;   // its arrays over tables of handles read through the pool (above)
     if (tp) { size_t on = 0; int s = 0; char e2[200]; uint32_t *o = vka_spv_table_pool(w, *nb / 4, tp->t, tp->nt, DMSH_VK_SET_POOL, DMSH_VK_POOL_TEX_BINDING, vka_bindless_tex_slots() - 1, &on, &s, e2, sizeof e2);
               if (o) { free(w); w = o; *nb = on * 4; } }

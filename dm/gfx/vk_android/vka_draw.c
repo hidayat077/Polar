@@ -6,6 +6,7 @@
 // tessellation's patch size, texel buffers, viewport swizzles other than a y flip
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_audit.h"
 #include "vka_rpopt.h"
 static void fbl_pass_begin(void);
 #include "vka_skipwarn.h"
@@ -1095,6 +1096,7 @@ void vka_rp_end(void) {
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     vka_cr_pass_end();   // GPU conditional rendering must close before ending the pass
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
+    if (V.debug_labels) vka_dbg_label_end(g_cb);
     {
         int has_c = R.nci > 0, has_ds = R.df != VK_FORMAT_UNDEFINED || R.sf != VK_FORMAT_UNDEFINED;
         if (g_rp_bar_narrow) {
@@ -1567,6 +1569,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         last = cur; lastw = w;
     }
     if (!R.classic) vk.vkCmdBeginRendering(g_cb, &ri);
+    if (V.debug_labels) { char lb[80]; snprintf(lb, sizeof lb, "RP#%llu %ux%u c=%d d=%llu", (unsigned long long)vka_n_rp + 1, w, h, n, has_rt && rt->depth ? (unsigned long long)rt->depth->serial : 0ull); vka_dbg_label_begin(g_cb, lb); }
     R.on = 1; vka_n_rp++; if (g_dyn_filter == 2) vka_dyn_invalidate();   // DM_VK_DYN_FILTER=2: the dynamic state set again at each pass (bisect)
     R.dim = s_im[8]; R.dlv = s_lv[8]; R.dl0 = s_l0[8];
     if (vka_fd_on()) vka_fd_pass_begin(w, h, layers, R.classic, R.area_cut, (uint32_t)nlate, (uint32_t)n, ca, dp, sp, s_im, s_lv, s_l0, s_nl, R.cf, R.df, R.sf);
@@ -5308,6 +5311,24 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                                                           (unsigned long long)key, fm & VK_IMAGE_ASPECT_COLOR_BIT ? (fm & VK_IMAGE_ASPECT_DEPTH_BIT ? "colour and depth" : "colour") : "depth", R.area.extent.width, R.area.extent.height, ns); }
         }
         DY_SET1(VKA_DYN_FBL, fbl, fm, vk.vkCmdSetAttachmentFeedbackLoopEnableEXT(g_cb, DY.fbl));
+    } else if (fbl_seen && vka_audit_on()) {
+        vka_audit_log(VKA_AUDIT_FEEDBACK_HAZARD, fs ? fs->key : 0, (uint32_t)fbl_seen, R.cf[0], R.df,
+                      "fs=%016llx samples active attachment (aspect=%#x) without feedback loop enabled (%ux%u)",
+                      (unsigned long long)(fs ? fs->key : 0), fbl_seen, R.area.extent.width, R.area.extent.height);
+    }
+    if (vka_audit_on()) {
+        if (hd && d->ds.dw && !d->ds.dt)
+            vka_audit_log(VKA_AUDIT_DEPTH_STATE_ODD, fs ? fs->key : 0, 0, R.df, d->ds.df,
+                          "fs=%016llx has depthWrite=1 with depthTest=0 (%ux%u)",
+                          (unsigned long long)(fs ? fs->key : 0), R.area.extent.width, R.area.extent.height);
+        if (fs) {
+            for (uint32_t ci = 0; ci < k.ncolor && ci < 8; ci++) {
+                if (R.cf[ci] && k.att[ci].mask && !fs->fcomp[ci])
+                    vka_audit_log(VKA_AUDIT_FOUT_MASK_MISMATCH, fs->key, ci, R.cf[ci], k.att[ci].mask,
+                                  "fs=%016llx color slot %u (VkFormat %d) has writeMask=%#x but shader writes 0 components",
+                                  (unsigned long long)fs->key, ci, R.cf[ci], k.att[ci].mask);
+            }
+        }
     }
     if ((is_hybrid || !V.gpl_indep) && V.eds_mask) {
         uint32_t eds = V.eds_mask;
@@ -6080,6 +6101,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         vka_barrier(g_cb); g_dispatches++; return;
     }
     if (vka_gp_active) vka_gp_note('c', sh[5]->key, 0, dp->ind ? 0 : (uint64_t)(dp->x > 0 ? dp->x : 0) * (uint64_t)(dp->y > 0 ? dp->y : 0) * (uint64_t)(dp->z > 0 ? dp->z : 0));
+    if (V.debug_labels) { char lb[64]; snprintf(lb, sizeof lb, "CS %016llx %dx%dx%d%s", (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z, dp->ind ? " ind" : ""); vka_dbg_label_insert(g_cb, lb); }
     vka_rw_pre(g_cb);   // DM_VK_RANGE_WATCH
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);

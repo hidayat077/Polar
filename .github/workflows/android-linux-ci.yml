@@ -111,7 +111,7 @@ jobs:
         run: |
           cd dm/host/tests
           tests=(
-            t_android_aff t_android_av t_android_desc_stamp t_android_dirty_filter
+            t_android_aff t_android_audit t_android_av t_android_desc_stamp t_android_dirty_filter
             t_android_driverpath t_android_eds t_android_famshare t_android_fmtlist
             t_android_fpenv t_android_framedump t_android_gbar t_android_gmem t_android_gpl_cache
             t_android_gw_opt t_android_hangparts t_android_hot t_android_imgmem
