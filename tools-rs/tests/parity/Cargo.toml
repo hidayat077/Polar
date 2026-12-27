@@ -9,5 +9,9 @@ publish.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 
+[dev-dependencies]
+polar-containers = { path = "../../crates/polar-containers" }
+polar-core = { path = "../../crates/polar-core" }
+
 [lints]
 workspace = true

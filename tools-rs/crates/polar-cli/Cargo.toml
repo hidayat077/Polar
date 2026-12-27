@@ -10,6 +10,7 @@ name = "polar-tool"
 path = "src/main.rs"
 
 [dependencies]
+polar-containers = { path = "../polar-containers" }
 polar-core = { path = "../polar-core" }
 serde_json.workspace = true
 

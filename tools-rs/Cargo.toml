@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/polar-core",
+    "crates/polar-containers",
     "crates/polar-cli",
     "crates/polar-android-jni",
     "tests/parity",
@@ -21,11 +22,14 @@ unwrap_used = "deny"
 expect_used = "deny"
 
 [workspace.dependencies]
+aes = "0.8"
+crc32fast = "1"
 flate2 = "1"
 jni = { version = "0.21", default-features = false }
 libc = "0.2"
 libloading = "0.8"
 lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
+lzma-rs = "0.3"
 memchr = "2"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
@@ -43,6 +47,9 @@ lto = false
 opt-level = 2
 
 [profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.aes]
 opt-level = 2
 
 [profile.dev.package.zstd-safe]

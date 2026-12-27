@@ -101,6 +101,18 @@ impl Game {
         Ok(val.split_whitespace().map(str::to_owned).collect())
     }
 
+    /// Key=value pairs parsed from whitespace-separated words (matching `game.py::Game.pairs`).
+    pub fn pairs(&self, key: &str) -> Result<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        for w in self.words(key, Some(""))? {
+            let (k, v) = w.split_once('=').ok_or_else(|| {
+                PolarError::InvalidInput(format!("{}: {key} entry {w:?} has no '='", self.id))
+            })?;
+            out.push((k.to_owned(), v.to_owned()));
+        }
+        Ok(out)
+    }
+
     /// Parse an integer key with Python `int(v, 0)` radix rules (`0x`, `0o`, `0b`, or decimal).
     pub fn get_u64(&self, key: &str) -> Result<u64> {
         let raw = self.get(key)?;

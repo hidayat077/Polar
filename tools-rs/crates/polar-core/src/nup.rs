@@ -1069,6 +1069,27 @@ impl Nup {
         Ok(result)
     }
 
+    /// File record for a file node, plus a duplicated non-owning OS file descriptor.
+    pub fn raw_file_handle(&self, node: Node) -> Result<(FileRecord, OwnedFd)> {
+        let k = match node {
+            Node::Entry(k) if k >= self.nd => k,
+            _ => {
+                return Err(PolarError::io(
+                    format!("{} is a directory", self.path.display()),
+                    io::Error::from_raw_os_error(libc::EISDIR),
+                ));
+            }
+        };
+        let rec = self.file_record(k)?;
+        let fd = open_dup_fd(&self.path, &self.env)?;
+        Ok((rec, fd))
+    }
+
+    /// Underlying container stat `(size, mtime_ns)`.
+    pub fn container_stat(&self) -> NupStat {
+        self.stat
+    }
+
     /// Read all bytes of file node `node`.
     pub fn read_node(&self, node: Node) -> Result<Vec<u8>> {
         let k = match node {

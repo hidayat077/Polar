@@ -3,13 +3,231 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::env::EnvOverlay;
 use crate::error::{PolarError, Result};
 use crate::nsp;
 use crate::nup::{self, Node, Nup};
+
+/// Thread-safe random-access byte reader over plain OS files, `DMROMFS1` image entries,
+/// `.nup` RAW extents (via non-owning `dup` + `pread`), or in-memory slices.
+pub trait ReadAt: Send + Sync {
+    /// Total logical byte length.
+    fn len(&self) -> u64;
+
+    /// True if total byte length is zero.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Human-readable label used in error messages.
+    fn label(&self) -> &str;
+
+    /// Read exact bytes at `offset` into `buf`.
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> Result<()>;
+
+    /// Allocate and read `len` bytes starting at `offset` (bounds-checked before allocation).
+    fn read_range(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        let end = offset.checked_add(len as u64).ok_or_else(|| {
+            PolarError::InvalidInput(format!(
+                "{}: offset overflow at {offset:#x}+{len:#x}",
+                self.label()
+            ))
+        })?;
+        if end > self.len() {
+            return Err(PolarError::InvalidInput(format!(
+                "{}: range {offset:#x}+{len:#x} exceeds {:#x} bytes",
+                self.label(),
+                self.len()
+            )));
+        }
+        let mut buf = vec![0u8; len];
+        if len > 0 {
+            self.read_exact_at(offset, &mut buf)?;
+        }
+        Ok(buf)
+    }
+
+    /// Read up to `max_len` bytes starting at `offset`.
+    fn read_prefix_at(&self, offset: u64, max_len: usize) -> Result<Vec<u8>> {
+        if offset >= self.len() {
+            return Ok(Vec::new());
+        }
+        let avail = self.len() - offset;
+        let want = usize::try_from(avail.min(max_len as u64)).unwrap_or(max_len);
+        self.read_range(offset, want)
+    }
+
+    /// Read entire contents into memory.
+    fn read_all(&self) -> Result<Vec<u8>> {
+        let len = usize::try_from(self.len()).map_err(|_| {
+            PolarError::InvalidInput(format!("{}: file too large to read whole", self.label()))
+        })?;
+        self.read_range(0, len)
+    }
+}
+
+impl ReadAt for [u8] {
+    fn len(&self) -> u64 {
+        self.len() as u64
+    }
+
+    fn label(&self) -> &str {
+        "<memory>"
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let off = usize::try_from(offset)
+            .map_err(|_| PolarError::InvalidInput("memory offset overflow".to_owned()))?;
+        let end = off
+            .checked_add(buf.len())
+            .ok_or_else(|| PolarError::InvalidInput("memory range overflow".to_owned()))?;
+        let slice = self.get(off..end).ok_or_else(|| {
+            PolarError::InvalidInput(format!(
+                "<memory>: range {offset:#x}+{:#x} exceeds {:#x} bytes",
+                buf.len(),
+                self.len()
+            ))
+        })?;
+        buf.copy_from_slice(slice);
+        Ok(())
+    }
+}
+
+impl ReadAt for Vec<u8> {
+    fn len(&self) -> u64 {
+        self.len() as u64
+    }
+
+    fn label(&self) -> &str {
+        "<memory>"
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.as_slice().read_exact_at(offset, buf)
+    }
+}
+
+/// Random-access handle to a single RomFS file (plain file, `DMROMFS1` entry,
+/// `.nup` RAW extent via `pread`, or in-memory decompressed buffer).
+#[derive(Clone)]
+pub enum RomFile {
+    FdSlice {
+        fd: Arc<OwnedFd>,
+        base: u64,
+        len: u64,
+        label: Arc<str>,
+    },
+    Bytes {
+        data: Arc<[u8]>,
+        label: Arc<str>,
+    },
+}
+
+impl RomFile {
+    /// Wrap an in-memory buffer as a `RomFile`.
+    pub fn from_bytes(data: Vec<u8>, label: impl Into<Arc<str>>) -> Self {
+        Self::Bytes {
+            data: Arc::from(data),
+            label: label.into(),
+        }
+    }
+
+    /// Open an arbitrary path (plain OS file, `DMROMFS1` `.img/...`, or `.nup:...`) as a `RomFile`.
+    pub fn open_path(path: &str, env: &EnvOverlay) -> Result<Self> {
+        if let Some((file, rest)) = nup::split_virtual(path) {
+            let n = Nup::open_with_env(&file, env)?;
+            let node = n.node(&rest)?;
+            let (rec, fd) = n.raw_file_handle(node)?;
+            if rec.codec == nup::RAW {
+                return Ok(Self::FdSlice {
+                    fd: Arc::new(fd),
+                    base: rec.offset,
+                    len: rec.size,
+                    label: Arc::from(path),
+                });
+            }
+            drop(fd);
+            let bytes = n.read_node(node)?;
+            return Ok(Self::from_bytes(bytes, path));
+        }
+        if let Some((img_path, rel)) = split_img_path(path) {
+            if Image::is_image(&img_path) {
+                let image = Image::open(&img_path)?;
+                let k = image.find(&rel)?;
+                return image.open_file_entry(k, path);
+            }
+        }
+        let f = File::open(path).map_err(|e| PolarError::io(format!("opening {path}"), e))?;
+        let len = f
+            .metadata()
+            .map_err(|e| PolarError::io(format!("stating {path}"), e))?
+            .len();
+        Ok(Self::FdSlice {
+            fd: Arc::new(OwnedFd::from(f)),
+            base: 0,
+            len,
+            label: Arc::from(path),
+        })
+    }
+
+    /// If backed directly by an in-memory slice, return it without copying.
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Bytes { data, .. } => Some(data),
+            Self::FdSlice { .. } => None,
+        }
+    }
+}
+
+impl ReadAt for RomFile {
+    fn len(&self) -> u64 {
+        match self {
+            Self::FdSlice { len, .. } => *len,
+            Self::Bytes { data, .. } => data.len() as u64,
+        }
+    }
+
+    fn label(&self) -> &str {
+        match self {
+            Self::FdSlice { label, .. } | Self::Bytes { label, .. } => label,
+        }
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let end = offset.checked_add(buf.len() as u64).ok_or_else(|| {
+            PolarError::InvalidInput(format!(
+                "{}: offset overflow at {offset:#x}+{:#x}",
+                self.label(),
+                buf.len()
+            ))
+        })?;
+        if end > self.len() {
+            return Err(PolarError::InvalidInput(format!(
+                "{}: range {offset:#x}+{:#x} exceeds {:#x} bytes",
+                self.label(),
+                buf.len(),
+                self.len()
+            )));
+        }
+        if buf.is_empty() {
+            return Ok(());
+        }
+        match self {
+            Self::FdSlice {
+                fd, base, label, ..
+            } => nsp::pread_exact(fd.as_raw_fd(), buf, base + offset, label),
+            Self::Bytes { data, .. } => {
+                let off = offset as usize;
+                buf.copy_from_slice(&data[off..off + buf.len()]);
+                Ok(())
+            }
+        }
+    }
+}
 
 pub const MAGIC: &[u8; 8] = b"DMROMFS1";
 pub const HEAD_SIZE: usize = 32;
@@ -271,6 +489,25 @@ impl Image {
         Ok(out)
     }
 
+    /// Open file entry `k` as a random-access `RomFile` backed by `pread`.
+    pub fn open_file_entry(&self, k: usize, label: &str) -> Result<RomFile> {
+        let e = self.entry(k)?;
+        if e.is_dir() {
+            return Err(PolarError::io(
+                "cannot open directory entry".to_owned(),
+                io::Error::from_raw_os_error(libc::EISDIR),
+            ));
+        }
+        let f = File::open(&self.path)
+            .map_err(|err| PolarError::io(format!("opening {}", self.path.display()), err))?;
+        Ok(RomFile::FdSlice {
+            fd: Arc::new(OwnedFd::from(f)),
+            base: e.a,
+            len: e.b,
+            label: Arc::from(label),
+        })
+    }
+
     /// Read full bytes of file entry `k`.
     pub fn read_entry(&self, k: usize) -> Result<Vec<u8>> {
         let e = self.entry(k)?;
@@ -482,6 +719,98 @@ impl RomFs {
                 let node = nup.find(&clean, *base_node)?;
                 let kids = nup.children(node)?;
                 Ok(kids.into_iter().map(|(n, c)| (n, nup.is_dir(c))).collect())
+            }
+        }
+    }
+
+    /// Open relative file `rel` as a thread-safe random-access `RomFile` handle.
+    pub fn open_file(&self, rel: &str) -> Result<RomFile> {
+        let clean = Self::check_rel(rel)?;
+        match self {
+            Self::Dir(root) => {
+                let full = if clean.is_empty() {
+                    root.clone()
+                } else {
+                    root.join(&clean)
+                };
+                let label = full.display().to_string();
+                let f =
+                    File::open(&full).map_err(|e| PolarError::io(format!("opening {label}"), e))?;
+                let len = f
+                    .metadata()
+                    .map_err(|e| PolarError::io(format!("stating {label}"), e))?
+                    .len();
+                Ok(RomFile::FdSlice {
+                    fd: Arc::new(OwnedFd::from(f)),
+                    base: 0,
+                    len,
+                    label: Arc::from(label),
+                })
+            }
+            Self::Img { image, base_rel } => {
+                let target = Self::join_rel(base_rel, &clean);
+                let k = image.find(&target)?;
+                let label = format!("{}/{target}", image.path.display());
+                image.open_file_entry(k, &label)
+            }
+            Self::Nup { nup, base_node } => {
+                let node = nup.find(&clean, *base_node)?;
+                let (rec, fd) = nup.raw_file_handle(node)?;
+                let label = format!("{}:{clean}", nup.path.display());
+                if rec.codec == nup::RAW {
+                    return Ok(RomFile::FdSlice {
+                        fd: Arc::new(fd),
+                        base: rec.offset,
+                        len: rec.size,
+                        label: Arc::from(label),
+                    });
+                }
+                drop(fd);
+                let bytes = nup.read_node(node)?;
+                Ok(RomFile::from_bytes(bytes, label))
+            }
+        }
+    }
+
+    /// Return `(size, mtime_ns)` for a relative file (used for scan digests and UE stamps).
+    pub fn stat_sig(&self, rel: &str) -> Result<(u64, i64)> {
+        let clean = Self::check_rel(rel)?;
+        match self {
+            Self::Dir(root) => {
+                let full = if clean.is_empty() {
+                    root.clone()
+                } else {
+                    root.join(&clean)
+                };
+                let meta = fs::metadata(&full)
+                    .map_err(|e| PolarError::io(format!("stating {}", full.display()), e))?;
+                let mtime_ns = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as i64)
+                    .unwrap_or(0);
+                Ok((meta.len(), mtime_ns))
+            }
+            Self::Img { image, base_rel } => {
+                let target = Self::join_rel(base_rel, &clean);
+                let k = image.find(&target)?;
+                let e = image.entry(k)?;
+                let meta = fs::metadata(&image.path).map_err(|er| {
+                    PolarError::io(format!("stating {}", image.path.display()), er)
+                })?;
+                let mtime_ns = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as i64)
+                    .unwrap_or(0);
+                Ok((e.b, mtime_ns))
+            }
+            Self::Nup { nup, base_node } => {
+                let node = nup.find(&clean, *base_node)?;
+                let sz = nup.file_size(node)?;
+                Ok((sz, nup.container_stat().mtime_ns))
             }
         }
     }

@@ -11,10 +11,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use polar_containers::{oodle_bridge, ue_ondevice, uepak};
 use polar_core::{
     cnmt, game, issue_digest, nacp, nso, nso_syms, nsp, nup, nup_meta, pack_dump, profile_guess,
-    romfs_image, settings, EnvOverlay, LogSink, PolarError, Result, EXIT_ERR, EXIT_INTERRUPTED,
-    EXIT_OK,
+    romfs, romfs_image, settings, EnvOverlay, LogSink, PolarError, Result, EXIT_ERR,
+    EXIT_INTERRUPTED, EXIT_OK,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -68,6 +69,7 @@ fn dispatch(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
         "settings" => cmd_settings(&args[1..], env, log),
         "profile-guess" => cmd_profile_guess(&args[1..], env, log),
         "issue-digest" => cmd_issue_digest(&args[1..], log),
+        "uepak" => cmd_uepak(&args[1..], env, log),
         other => Err(PolarError::InvalidInput(format!(
             "unknown subcommand '{other}' (run `polar-tool help`)"
         ))),
@@ -94,6 +96,9 @@ fn print_help(log: &LogSink) -> Result<()> {
     log.emit_line("  polar-tool settings <game_id> <patched_dir> <control.nacp> <out.json>")?;
     log.emit_line("  polar-tool profile-guess <exefs_dir> <romfs_or_manifest>")?;
     log.emit_line("  polar-tool issue-digest --split-body <file> --out <dir>")?;
+    log.emit_line(
+        "  polar-tool uepak (list <pak> <main> <out.tsv> | job <romfs> <main> <work_dir> | finish <work_dir> <out_dir> | decode <romfs> <main> <out_dir>)",
+    )?;
     log.emit_line("  polar-tool check-env <KEY> [KEY...]")?;
     log.emit_line("  polar-tool smoke-echo --out <DIR> [--env-key <KEY>] [--stage <TEXT>] [--steps <N>] [--red <MSG>] [--exit <CODE>]")?;
     Ok(())
@@ -707,6 +712,90 @@ fn cmd_smoke_echo(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i3
     }
 
     Ok(opts.exit_code)
+}
+
+fn cmd_uepak(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    match args.first().map(String::as_str) {
+        Some("list") if args.len() == 4 => {
+            let pak_path = &args[1];
+            let main_path = &args[2];
+            let out_tsv = &args[3];
+            let f = romfs::RomFile::open_path(pak_path, env)?;
+            let mut ks = uepak::KeyStore::new(vec![main_path.clone()], env.clone());
+            let key = ks.key_for_pak(&f)?;
+            let p = uepak::Pak::open(f, key)?;
+            let mut out = String::from("path\traw\tstored\tmethod\tencrypted\tblocks\n");
+            let mut used = std::collections::BTreeSet::new();
+            let names = p.file_names();
+            for path in &names {
+                let e = p.entry(path)?;
+                let method_disp = if e.method.is_empty() {
+                    "none"
+                } else {
+                    used.insert(e.method.clone());
+                    e.method.as_str()
+                };
+                let enc_num = u8::from(e.encrypted);
+                out.push_str(&format!(
+                    "{path}\t{}\t{}\t{method_disp}\t{enc_num}\t{}\n",
+                    e.raw,
+                    e.size,
+                    e.blocks.len()
+                ));
+            }
+            fs::write(out_tsv, out)
+                .map_err(|e| PolarError::io(format!("writing {out_tsv}"), e))?;
+            let used_vec: Vec<String> = used.into_iter().map(|s| format!("'{s}'")).collect();
+            log.emit_line(&format!(
+                "pak version {}, mount {}, {} files, compression [{}]",
+                p.version,
+                p.mount,
+                names.len(),
+                used_vec.join(", ")
+            ))?;
+            Ok(EXIT_OK)
+        }
+        Some("job") if args.len() == 4 => {
+            let romfs_path = nup::default_romfs(&args[1], env)?;
+            let rfs = romfs::RomFs::open(&romfs_path, env)?;
+            let main_path = &args[2];
+            let work = Path::new(&args[3]);
+            let bridge = oodle_bridge::OodleBridge::new(env.clone());
+            let (listing, n) = if bridge.has_any_oodle() {
+                let mut dec = |c: &[u8], raw: usize| bridge.decode(c, raw);
+                uepak::job(&rfs, main_path, work, env, Some(&mut dec))?
+            } else {
+                uepak::job::<fn(&[u8], usize) -> Result<Vec<u8>>>(&rfs, main_path, work, env, None)?
+            };
+            for x in &listing {
+                log.emit_line(&format!(
+                    "{}: {} shaders, {} compressed",
+                    x.name, x.shaders, x.compressed
+                ))?;
+            }
+            log.emit_line(&format!(
+                "{n} records in {}",
+                work.join("oodle.job").display()
+            ))?;
+            Ok(EXIT_OK)
+        }
+        Some("finish") if args.len() == 3 => {
+            let names = uepak::finish(Path::new(&args[1]), Path::new(&args[2]))?;
+            log.emit_line(&format!("decoded: {}", names.join(", ")))?;
+            Ok(EXIT_OK)
+        }
+        Some("decode") if args.len() == 4 => {
+            let romfs_path = nup::default_romfs(&args[1], env)?;
+            let rfs = romfs::RomFs::open(&romfs_path, env)?;
+            let bridge = oodle_bridge::OodleBridge::new(env.clone());
+            let _ = ue_ondevice::decode(&rfs, &args[2], Path::new(&args[3]), &bridge, env, log)?;
+            Ok(EXIT_OK)
+        }
+        _ => Err(PolarError::InvalidInput(
+            "usage: polar-tool uepak (list <pak> <main> <out.tsv> | job <romfs> <main> <work_dir> | finish <work_dir> <out_dir> | decode <romfs> <main> <out_dir>)"
+                .to_owned(),
+        )),
+    }
 }
 
 #[cfg(test)]
