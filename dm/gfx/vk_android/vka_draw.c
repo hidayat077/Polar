@@ -1562,6 +1562,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     g_tbdr_store_dc += vka_rpopt_popcount(applied.store_dc);
     g_tbdr_color_none += vka_rpopt_popcount(applied.store_none & 0xff);
     g_tbdr_ds_none += vka_rpopt_popcount(applied.store_none & 0x300);
+    if (vka_bb_on()) vka_bb_add_pass(w, h, vka_rpopt_popcount(applied.load_dc), vka_rpopt_popcount(applied.store_dc), vka_rpopt_popcount(applied.store_none & 0x300));
     if (dp) {   // DM_VK_XP_TS bit 4, narrowed by DM_VK_XP_TS_SEL (experiment): 1 only when the depth image differs from the last depth pass's, 2 only with a depth clear
                 // at the begin, 4 only after a depth pass of at least 8192 pixels a side (each set bit must hold)
         static const vka_img *last; static uint32_t lastw; int sel = VKA_ENV("DM_VK_XP_TS_SEL", 0); const vka_img *cur = s_im[8];
@@ -1645,6 +1646,7 @@ int vka_rp_game_barrier(uint32_t bits) {
         return 0;
     }
     R.bar_pending = 1; g_bar_kept++;
+    if (vka_bb_on()) vka_bb_add_barrier(1);
     if (R.df) g_zs.nbk++;
     if (g_zlog_pass && zlog_room()) VLOG("zlog game barrier %#x kept inside pass %llu", bits, (unsigned long long)vka_n_rp);
     return 1;
@@ -5022,7 +5024,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (vpool_ib_need_range(di->ibuf, ibneed)) { vka_rp_end(); vpool_ib_sync(di->ibuf, ibneed); } }
     if (g_prof) { uint64_t ipk_n_ = cntvct(); g_ipk[1] += ipk_n_ - ipk_t_; ipk_t_ = ipk_n_; }   // make bucket ends (bind-log check + make_images dry/split + vpool_ib)
     int bh = (R.on && R.bar_pending) ? bar_hazard(sh, d) : 0;   // 1 = pool-read hazard, 2 = other (Batch 2 reason accounting; same evaluation as before)
-    if (R.on && R.bar_pending && (bh || (dw && (dw->ind || dw->mdi_cnt)) || (di && (di->ind || di->mdi_cnt)))) { g_bar_late++; if (bh == 1) g_rpe_bar_pool++; else { g_rpe_bar_other++; switch (bh) { case 2: g_bar_wr++; sw_count_mask(g_sw_wr_cnt, draw_writes_mask(sh, d)); break; case 3: g_bar_unres++; break; case 4: g_bar_gmem++; break; case 5: g_bar_inpass++; break; default: g_bar_ind++; break; } } vka_rp_end(); }   // the game barrier taken inside the pass is needed here (or this draw reads indirect arguments): the pass ends (its full barrier) first (bar_pool + bar_other == g_bar_late: an indirect-draw end with no hazard counts as bar_other/ind)
+    if (R.on && R.bar_pending && (bh || (dw && (dw->ind || dw->mdi_cnt)) || (di && (di->ind || di->mdi_cnt)))) { g_bar_late++; if (vka_bb_on()) vka_bb_add_barrier(2); if (bh == 1) g_rpe_bar_pool++; else { g_rpe_bar_other++; switch (bh) { case 2: g_bar_wr++; sw_count_mask(g_sw_wr_cnt, draw_writes_mask(sh, d)); break; case 3: g_bar_unres++; break; case 4: g_bar_gmem++; break; case 5: g_bar_inpass++; break; default: g_bar_ind++; break; } } vka_rp_end(); }   // the game barrier taken inside the pass is needed here (or this draw reads indirect arguments): the pass ends (its full barrier) first (bar_pool + bar_other == g_bar_late: an indirect-draw end with no hazard counts as bar_other/ind)
     if (R.on && UB.n && ub_hazard(d, sh, mesh, dw, di)) { g_rpe_ub++; vka_rp_end(); }
     uint32_t ds_mask = 0;
     int ds_checked = 0;
@@ -5201,6 +5203,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         }
     }
     if (vka_nan_on()) vka_nan_draw(mesh ? sh[7]->key : sh[0]->key, fs ? fs->key : 0);
+    if (vka_bb_on()) vka_bb_add_draw(is_hybrid);
     if (vka_fd_on()) {
         uint8_t bm = 0, wm = 0;
         for (uint32_t ci = 0; ci < k.ncolor && ci < 8; ci++) { if (k.att[ci].en) bm |= (uint8_t)(1u << ci); if (k.att[ci].mask) wm |= (uint8_t)(1u << ci); }
@@ -6161,10 +6164,13 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     // Anvil's indirect culling initializer (31f233eeb98fea35) clears instance counts through an R32F buffer image
     // before c221fd01f1212d68 atomically adds visible instances through R32UI without an NVN barrier between them
     // (upstream nxnative anvil_indirect_count_barrier); order it here so a late clear cannot zero the indirect counts.
-    if (sb || vka_nan_on() || VKA_ENV("DM_VK_DISPATCH_ORDER", 0) || sh[5]->key == 0x31f233eeb98fea35ull) vka_barrier(g_cb);   // (a spill: frees the shared memory spill buffer for the next dispatch)
-    else {   // "Dispatch order": recorded before the next GPU work that is not a dispatch, unless a barrier comes first
+    if (sb || vka_nan_on() || VKA_ENV("DM_VK_DISPATCH_ORDER", 0) || sh[5]->key == 0x31f233eeb98fea35ull) {
+        vka_barrier(g_cb);   // (a spill: frees the shared memory spill buffer for the next dispatch)
+        if (vka_bb_on()) vka_bb_add_dispatch(0);
+    } else {   // "Dispatch order": recorded before the next GPU work that is not a dispatch, unless a barrier comes first
         VkCommandBuffer was = atomic_exchange(&vka_disp_pend, g_cb);
         if (was == g_cb) g_disp_saved++;   // the one the dispatch before this one left: never recorded
+        if (vka_bb_on()) vka_bb_add_dispatch(was == g_cb);
     }
     vka_rw_point(g_cb, 'd', sh[5]->key, 0, 0);
     if (vka_nan_on()) {   // DM_VK_NANSCAN: the storage images this dispatch wrote

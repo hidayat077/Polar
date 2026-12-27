@@ -71,7 +71,7 @@ static const char *const g_live[] = {"DM_VK_TABLE_PREMAKE", "DM_VK_DRAW", "DM_VK
                                      "DM_VK_CLASS_LOG", "DM_VK_WALK_MEMO", "DM_VK_WRITE_MEMO", "DM_VK_UBO_SPLIT", "DM_VK_DISCARD_OPS", "DM_VK_DS_STORE_NONE", "DM_VK_FB_PIN",
                                      "DM_VK_NANSCAN_DUMP", "DM_VK_DEPTHOVR", "DM_VK_TEX_STATS", "DM_VK_TEX_STATS_LINES", "DM_VK_TEX_STATS_DRAWS", "DM_VK_TEX_STATS_TABLE", "DM_VK_RT_LOG", "DM_VK_RT_LOG_LINES", "DM_VK_VB_FILTER", "DM_VK_ENC_BATCH", "DM_VK_ENC_CSPIN", "DM_VK_ENC_SPIN", "DM_VK_BAR_KEEP", "DM_VK_BAR_SWRITE_KEEP", "DM_VK_RP_BAR_NARROW", "DM_VK_DRV_MEMO", "DM_VK_PUSH_DELTA", "DM_VK_UPLOAD_MT", "DM_VK_UPLOAD_MT_MIN",
                                      "DM_LSFG", "DM_LSFG_MULT", "DM_LSFG_TARGET", "DM_LSFG_FLOW", "DM_VK_DISPATCH_ORDER",
-                                     "DM_VK_NDSR", "DM_VK_NDSR_SHARP", "DM_VK_NDSR_INPUT", "DM_VK_PRESENT_NEAREST", "DM_VK_PRESENT_SCALE", "DM_VK_TBUF_HASH_MAX_KB", "DM_VK_TBUF_HASH_DIRTY", "DM_VK_TBUF_BATCH", "DM_VK_TBUF_BUDGET_MB", "DM_VK_TBUF_HASH_ADAPT", "DM_VK_TBUF_ALIGN64", "DM_VK_TBUF_LINEAR", "DM_VK_TBUF_POOL_SYNC", "DM_VK_TBUF_POOL_NARROW", "DM_VK_TBUF_RECYCLE_MB", "DM_VK_POOL_TBUF_FLOAT",                                      "DM_VK_GW_UNCHANGED_SKIP", "DM_VK_GW_PENDING_OPAQUE_SKIP", "DM_VK_GW_LAZY_IDLE", "DM_VK_BANDS_MIN_KB", "DM_VK_TEX_LAZY_IDLE", "DM_VK_CLEAR_BAR_COALESCE", "DM_VK_UNPLACE_ASYNC", "DM_VK_CLEAR_DEFER", "DM_VK_CLASSIC_RP_TBDR", "DM_VK_RP_AREA", "DM_VK_RP_AREA_MIN_PX", "DM_VK_FD_MAX_SNAPS", "DM_VK_FD_MAX_DIM", "DM_VK_BISECT", "DM_VK_SKIP_FS", "DM_VK_DRAW_SKIP_KEY", "DM_VK_DISPATCH_SKIP", "DM_VK_DISPATCH_SKIP_KEY", "DM_VK_TEX_PEEK", "DM_VK_UB_PEEK", "DM_VK_SB_PEEK", "DM_VK_SHADER_STATS", "DM_VK_AUDIT", "DM_VK_SPV_DUMP", NULL};   // (the Upscaler: the in-game panel sends the first, second and fourth; Screen scaling the last; Batch 1's, Batch 2's and Batch 3's live switches last)
+                                     "DM_VK_NDSR", "DM_VK_NDSR_SHARP", "DM_VK_NDSR_INPUT", "DM_VK_PRESENT_NEAREST", "DM_VK_PRESENT_SCALE", "DM_VK_TBUF_HASH_MAX_KB", "DM_VK_TBUF_HASH_DIRTY", "DM_VK_TBUF_BATCH", "DM_VK_TBUF_BUDGET_MB", "DM_VK_TBUF_HASH_ADAPT", "DM_VK_TBUF_ALIGN64", "DM_VK_TBUF_LINEAR", "DM_VK_TBUF_POOL_SYNC", "DM_VK_TBUF_POOL_NARROW", "DM_VK_TBUF_RECYCLE_MB", "DM_VK_POOL_TBUF_FLOAT",                                      "DM_VK_GW_UNCHANGED_SKIP", "DM_VK_GW_PENDING_OPAQUE_SKIP", "DM_VK_GW_LAZY_IDLE", "DM_VK_BANDS_MIN_KB", "DM_VK_TEX_LAZY_IDLE", "DM_VK_CLEAR_BAR_COALESCE", "DM_VK_UNPLACE_ASYNC", "DM_VK_CLEAR_DEFER", "DM_VK_CLASSIC_RP_TBDR", "DM_VK_RP_AREA", "DM_VK_RP_AREA_MIN_PX", "DM_VK_FD_MAX_SNAPS", "DM_VK_FD_MAX_DIM", "DM_VK_BISECT", "DM_VK_SKIP_FS", "DM_VK_DRAW_SKIP_KEY", "DM_VK_DISPATCH_SKIP", "DM_VK_DISPATCH_SKIP_KEY", "DM_VK_TEX_PEEK", "DM_VK_UB_PEEK", "DM_VK_SB_PEEK", "DM_VK_SHADER_STATS", "DM_VK_AUDIT", "DM_VK_SPV_DUMP", "DM_VK_GWATCH", "DM_VK_GWATCH_SENS", NULL};   // (the Upscaler: the in-game panel sends the first, second and fourth; Screen scaling the last; Batch 1's, Batch 2's and Batch 3's live switches last)
 static int in(const char *const *t, const char *k) { for (; *t; t++) if (!strcmp(*t, k)) return 1; return 0; }
 
 void dm_gfx_ctl_env(const char *key, const char *val) {   // the control thread
@@ -328,6 +328,25 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
         return 1;
     }
     if (!strcmp(line, "framedump_cancel")) { vka_fd_cancel(); return 1; }
+    if (!strncmp(line, "glitch_watch", 12) && (!line[12] || line[12] == ' ')) {
+        char dir[512] = ""; int max_ev = -1, sens = -1;
+        const char *p = line + 12; while (*p == ' ') p++;
+        if (*p) {
+            int n = 0; while (p[n] && p[n] != ' ' && n < (int)sizeof dir - 1) { dir[n] = p[n]; n++; } dir[n] = 0;
+            if (!strcmp(dir, "-")) dir[0] = 0;
+            p += n; while (*p == ' ') p++;
+            if (*p) { max_ev = atoi(p); while (*p && *p != ' ') p++; while (*p == ' ') p++; }
+            if (*p) sens = atoi(p);
+        }
+        vka_gwatch_start(dir[0] ? dir : NULL, max_ev, sens);
+        return 1;
+    }
+    if (!strcmp(line, "glitch_watch_stop")) { vka_gwatch_stop(); return 1; }
+    if (!strncmp(line, "glitch_mark", 11) && (!line[11] || line[11] == ' ')) {
+        const char *p = line[11] ? line + 12 : ""; while (*p == ' ') p++;
+        vka_gwatch_mark(p);
+        return 1;
+    }
     if (!strncmp(line, "framedump", 9) && (!line[9] || line[9] == ' ')) {
         char dir[512] = ""; int max_dim = -1;
         const char *p = line + 9; while (*p == ' ') p++;

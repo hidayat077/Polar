@@ -890,6 +890,36 @@ void vka_fd_dispatch(VkCommandBuffer cb, uint64_t cs_key, uint32_t gx, uint32_t 
 // One-shot deduplicated graphics audit (vka_audit.c, DM_VK_AUDIT=1)
 static inline int vka_audit_on(void) { return VKA_ENV("DM_VK_AUDIT", 0) != 0; }
 void vka_audit_log(int cat, uint64_t key, uint32_t binding, uint32_t fmt_a, uint32_t fmt_b, const char *fmt, ...);
+// Present-thread Temporal Glitch Watch ("A -> X -> A", vka_glitchwatch.c) & Blackbox Flight Recorder (vka_blackbox.c)
+extern _Atomic int vka_gw_active;
+static inline int vka_gw_on(void) { return atomic_load_explicit(&vka_gw_active, memory_order_relaxed) != 0; }
+void vka_gwatch_init(void);
+void vka_gwatch_start(const char *dir, int max_events, int sens);
+void vka_gwatch_stop(void);
+void vka_gwatch_mark(const char *note);
+void vka_gwatch_consume(int k);
+void vka_gwatch_record(VkCommandBuffer cb, int k, vka_img *im, VkFormat fmt,
+                       int cx, int cy, int cw, int ch, uint64_t frame);
+enum {
+    VKA_BB_EV_NEW_IMG = 0,
+    VKA_BB_EV_EVICT = 1,
+    VKA_BB_EV_ZERO_PROMOTE = 2,
+    VKA_BB_EV_UBWC_FB = 3,
+    VKA_BB_EV_FIRST_UP = 4,
+    VKA_BB_EV_REUP = 5,
+    VKA_BB_EV_WP_FAULT = 6,
+    VKA_BB_EV_COPYBACK_WAIT = 7,
+};
+static inline int vka_bb_on(void) { return vka_gw_on() || vka_audit_on(); }
+void vka_bb_frame_begin(uint64_t f);
+void vka_bb_add_pass(uint32_t w, uint32_t h, uint32_t load_dc, uint32_t store_dc, uint32_t ds_none);
+void vka_bb_add_draw(int is_hybrid);
+void vka_bb_add_dispatch(int bar_skipped);
+void vka_bb_add_barrier(int kind);
+void vka_bb_add_tex_event(int kind, uint32_t count, uint64_t serial);
+void vka_bb_add_pso(uint64_t fs_key);
+size_t vka_bb_snapshot_report(uint64_t center_frame, char *out, size_t cap);
+uint64_t vka_frame(void);
 // Optional VK_EXT_debug_utils naming & pass labels (enabled only when DM_VK_LABELS=1 or DM_VK_VALIDATE=1)
 static inline void vka_dbg_name_obj(VkObjectType type, uint64_t handle, const char *name) {
     if (!V.debug_labels || !vk.vkSetDebugUtilsObjectNameEXT || !handle || !name) return;

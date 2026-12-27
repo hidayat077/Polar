@@ -116,6 +116,8 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_eds
 	$(B)/t_android_gpl_cache
 	$(B)/t_android_framedump
+	$(B)/t_android_glitchwatch
+	$(B)/t_android_blackbox
 	$(B)/t_android_audit
 	$(B)/t_android_cap_slim
 	$(B)/t_android_aff
@@ -594,6 +596,10 @@ $(B)/t_android_gpl_cache: t_android_gpl_cache.c $(VKA)/vka_gpl_cache.h $(VKA)/vk
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_gpl_cache.c
 $(B)/t_android_framedump: t_android_framedump.c $(VKA)/vka_framedump.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_framedump.c -lm
+$(B)/t_android_glitchwatch: t_android_glitchwatch.c $(VKA)/vka_glitchwatch.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_glitchwatch.c
+$(B)/t_android_blackbox: t_android_blackbox.c $(VKA)/vka_blackbox.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_blackbox.c
 $(B)/t_android_audit: t_android_audit.c $(VKA)/vka_audit.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_audit.c
 $(B)/t_android_cap_slim: t_android_cap_slim.c $(VKA)/vka_cap_slim.h | $(B)

@@ -656,6 +656,7 @@ static vka_img *img_create(const tex_t *t, const vka_fmt *f, uint32_t base) {
         int why = 0; vka_img *im = img_create_(t, f, b, 1, &why, &need); wlast = why;
         if (im) {
             im->bfloor = b > base ? b : 0; im->bneed = need;   // (0: nothing left out; a later rebase may go finer)
+            if (vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_NEW_IMG, 1, im->serial);
             if (b > base) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) { char st[256]; vks_stats(st, sizeof st);
                 VRED("sparse texture serial %llu %ux%u layers %u format %#x: levels %u-%u left out, the sparse address space is full (%s)", (unsigned long long)t->serial, t->d.width, t->d.height,
                      im->layers, t->d.format, base, b - 1, st); } }
@@ -669,6 +670,7 @@ static vka_img *img_create(const tex_t *t, const vka_fmt *f, uint32_t base) {
              (unsigned long long)t->serial, t->d.width, t->d.height, t->L.layers, t->d.format, bd, b, bd - 1, dense_bytes(&t->d, &t->L, b) / 1048576.0, b, dense_bytes(&t->d, &t->L, bd) / 1048576.0, bd); }
     int capped = bd > b; b = bd;
     vka_img *im = img_create_(t, f, b, 0, NULL, NULL);
+    if (im && vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_NEW_IMG, 1, im->serial);
     // dcap only when residency is not to be tried again (a transient refusal, 2, retries it at the next finer start: sparse_refresh does not clamp it)
     if (im) { im->bfloor = b > base ? b : 0; im->bneed = need; im->dcap = (uint8_t)(capped && wlast != 2); }
     if (im && b > base && !capped) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16)
@@ -2282,6 +2284,7 @@ static int img_own(vka_img *im, VkCommandBuffer cb) {   // caller holds g_tmu; 1
     atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
     unsigned nid = redirty_ids(im);
     vka_imem_zowned();
+    if (vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_ZERO_PROMOTE, 1, im->serial);
     if (g_zown++ < 16) VLOG("zero-shared image serial %llu %ux%u layers %u format %#x: memory of its own at its first write (%.1f MiB, frame %llu, %u texture IDs written again)", (unsigned long long)im->serial,
                             im->w, im->h, im->layers, im->d.format, im->bytes / 1048576.0, (unsigned long long)vka_frame(), nid);
     return 1;
@@ -2532,6 +2535,7 @@ static void fam_evict_locked(vka_img *im, uint64_t cur_frame) {
         evicted++; freed_bytes += b;
         g_img_evict_n++; g_img_evict_b += b;
         g_fam_evict_n++; g_fam_evict_b += b;
+        if (vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_EVICT, 1, 0);
     }
     if (evicted) {
         static _Atomic uint64_t nl; uint64_t k = atomic_fetch_add(&nl, 1) + 1;
@@ -4640,6 +4644,7 @@ static int img_mutable_fallback_locked(vka_img *im, VkCommandBuffer cb, VkFormat
     unsigned named = redirty_ids(im);
     atomic_fetch_add_explicit(&g_ubwc2_fallback, 1, memory_order_relaxed);
     static _Atomic int k;
+    if (vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_UBWC_FB, 1, im->serial);
     if (atomic_fetch_add(&k, 1) < 8)
         VLOG("DM_VK_UBWC=2 fallback: serial %llu %ux%u VkFormat %d asked for unlisted view VkFormat %d -> remade mutable (content copied, %u IDs rewritten)",
              (unsigned long long)im->serial, im->w, im->h, im->f.vk, need, named);
@@ -6325,6 +6330,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                         continue;
                     }
                     g_wbf_wait = 1; im->wbf_waiting = 1; g_wbf_waits++;
+                    if (vka_bb_on()) vka_bb_add_tex_event(VKA_BB_EV_COPYBACK_WAIT, 1, im->serial);
                 }
                 continue;
             }

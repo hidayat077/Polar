@@ -5,6 +5,7 @@
 // until the shader side lands. Every transfer op is followed by a full memory barrier: correct, not fast
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "../nvn/nvn_dirty.h"
 #include "vka_hangparts.h"
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/nvn_timestamp.h"
@@ -145,6 +146,19 @@ __attribute__((visibility("default"))) void nxhost_skip_status(char *buf, size_t
 void mtl_set_frame(uint64_t f) {
     atomic_store_explicit(&g_frame, f, memory_order_release); vka_ctl_frame(f);
     if (vka_fd_on()) vka_fd_frame_begin(f);
+    if (vka_bb_on()) {
+        static uint64_t prev_up, prev_re, prev_flt;
+        uint64_t up = 0, re = 0, flt = 0, prp = 0;
+        mtl_pkg_stats(&up, &re);
+        nvn_dirty_stats(&flt, &prp);
+        if (prev_up || prev_re || prev_flt) {
+            if (up > prev_up) vka_bb_add_tex_event(VKA_BB_EV_FIRST_UP, (uint32_t)(up - prev_up), 0);
+            if (re > prev_re) vka_bb_add_tex_event(VKA_BB_EV_REUP, (uint32_t)(re - prev_re), 0);
+            if (flt > prev_flt) vka_bb_add_tex_event(VKA_BB_EV_WP_FAULT, (uint32_t)(flt - prev_flt), 0);
+        }
+        prev_up = up; prev_re = re; prev_flt = flt;
+        vka_bb_frame_begin(f);
+    }
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
     skipwarn_frame(f);
     static uint64_t f0, d0, rp0, b0, br0, ub0, s0, sm0, r0, o0, pc0, ch0;

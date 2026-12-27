@@ -7,6 +7,10 @@
 #   nxctl.sh framedump [dir] [dim]  1-frame passdump + texdump + final.png + anomalies.txt; pulled to dir
 #   nxctl.sh framedump_on_nan [dir] [dim]  watch float RTs (3 KiB); auto-framedump on first NaN/Inf frame
 #   nxctl.sh framedump_cancel       cancel an armed framedump / framedump_on_nan watch
+#   nxctl.sh glitch_watch [dir] [max] [sens]  arm A->X->A 320x180 temporal glitch watch + blackbox
+#   nxctl.sh glitch_mark [note]     force-save last 3 frames + blackbox ring while watch is active
+#   nxctl.sh glitch_stop            stop glitch_watch
+#   nxctl.sh glitch_pull <dir>      pull all glitchwatch-* event folders from the phone
 #   nxctl.sh passdump [dir]         1-frame passes.tsv + passes_detail.json + stats (no PNGs); pulled to dir
 #   nxctl.sh texdump [dir] [dim]    1-frame intermediate RT PNGs (default max dim 512); pulled to dir
 #   nxctl.sh stats                  averages of the last 60 frames, the switches set live
@@ -23,6 +27,14 @@ A="adb${NX_SERIAL:+ -s $NX_SERIAL}"
 newest_log() { $A shell "ls -t $FILES/logs/*.log 2>/dev/null | head -1" | tr -d '\r'; }
 LOG=$(newest_log)
 if [ "$1" = log ]; then [ -n "$LOG" ] || { echo "no log in $FILES/logs" >&2; exit 1; }; $A shell "tail -n ${2:-40} '$LOG'"; exit 0; fi
+if [ "$1" = glitch_pull ]; then
+    dest=${2:-glitchwatch}
+    remote=$($A shell "ls -td $FILES/glitchwatch-* 2>/dev/null | head -1" | tr -d '\r')
+    [ -n "$remote" ] || { echo "no glitchwatch-* dir in $FILES" >&2; exit 1; }
+    $A pull "$remote" "$dest" >/dev/null && echo "pulled $remote → $dest"
+    exit 0
+fi
+if [ "$1" = glitch_stop ]; then set -- glitch_watch_stop; fi
 $A shell pidof "$PKG:game" >/dev/null 2>&1 || { echo "the game ($PKG:game) is not running" >&2; exit 1; }
 
 shot_local=
@@ -54,7 +66,7 @@ t=0; got=0
 while [ "$t" -lt $((WAIT * 4 + want / 6)) ]; do
     sleep 0.25; t=$((t + 1))
     out=$($A shell "tail -n +$((n0 + 1)) '$LOG'" | tr -d '\r' | grep -E '\[vk\] ctl:|DM_CTL|\[RED\]|new swapchain' || true)
-    got=$(printf '%s' "$out" | grep -c 'ctl: \(env .* applied\|capture done\|stats at\|screenshot of frame\|screenshot:\|framedump done\|passdump done\|texdump done\)\|DM_CTL: press\|DM_CTL: env' || true)
+    got=$(printf '%s' "$out" | grep -c 'ctl: \(env .* applied\|capture done\|stats at\|screenshot of frame\|screenshot:\|framedump done\|passdump done\|texdump done\|glitch_watch armed\|glitch_watch stopped\|glitch_mark\)\|DM_CTL: press\|DM_CTL: env' || true)
     [ "$got" -ge 1 ] && { [ "$1" != capture ] || printf '%s' "$out" | grep -q 'capture done'; } && break
 done
 printf '%s\n' "${out:-(no answer in the log yet: nxctl.sh log)}"
