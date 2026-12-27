@@ -10,8 +10,15 @@ sha2.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+lz4_flex.workspace = true
 polar-containers = { path = "../../crates/polar-containers" }
 polar-core = { path = "../../crates/polar-core" }
+polar-shader-split = { path = "../../crates/polar-shader-split" }
+serde_json.workspace = true
+zstd.workspace = true
 
 [lints]
 workspace = true

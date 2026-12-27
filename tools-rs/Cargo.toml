@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/polar-core",
     "crates/polar-containers",
+    "crates/polar-shader-split",
     "crates/polar-cli",
     "crates/polar-android-jni",
     "tests/parity",
@@ -23,7 +24,9 @@ expect_used = "deny"
 
 [workspace.dependencies]
 aes = "0.8"
+base64 = "0.22"
 crc32fast = "1"
+encoding_rs = "0.8"
 flate2 = "1"
 jni = { version = "0.21", default-features = false }
 libc = "0.2"
