@@ -949,9 +949,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // every link failed there and no game saw its DLC (docs/reference/packing.md "DLC links in shared storage"). Their targets stay where they are
             File aoc = aocLinks(mkdirs(new File(getFilesDir(), "aoc/" + id)), id, game, pack, nupFd);
             Pack.removeDir(new File(files, "aoc/" + id));   // the folder earlier builds used (empty, or links on a device that took them)
-            log = new File(LogProvider.dir(this), id + "-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()) + ".log");
-            pruneLogs(id);
-            ExitWatch.log(log);
+            boolean debugLog = Prefs.debugLogging(this, id);
+            if (debugLog) {
+                log = new File(LogProvider.dir(this), id + "-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()) + ".log");
+                pruneLogs(id);
+                ExitWatch.log(log);
+            } else {
+                log = null;
+            }
             List<String> env = new ArrayList<>(List.of(
                     "DM_ROMFS=" + romfs, "DM_SAVE=" + save, "DM_TEMP=" + temp, "DM_ROOT=" + root, "DM_AOC_DIR=" + aoc,
                     "HOME=" + files, "TMPDIR=" + getCacheDir(), "DM_BUILD_COMMIT=" + BuildConfig.NX_COMMIT,
@@ -1021,6 +1026,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // DM_TEST_CRASH (a test crash, ExitWatch): the test app only
             if (!testApp() && user.removeIf(kv -> kv.startsWith("DM_TEST_CRASH="))) unknownNotes.add("[nxlaunch] DM_TEST_CRASH not taken: the test app only");
             env.addAll(user);
+            if (!debugLog) {
+                // Keep DM_CTL alive so SidePanel live controls still work; disable all logging and diagnostic overhead.
+                env.addAll(List.of(
+                        "NX_NO_LOG=1",
+                        "DM_VK_STATS=0", "DM_LONGFRAME=0", "DM_MEM_RSSLOG=0", "DM_VK_FAULT_DUMP=0",
+                        "DM_VK_AUDIT=0", "DM_VK_LABELS=0", "DM_VK_VALIDATE=0", "DM_VK_NANSCAN=0",
+                        "DM_VK_SHADER_STATS=0", "DM_VK_FD_MAX_SNAPS=0",
+                        "DM_VK_BISECT=", "DM_VK_SPV_DUMP=", "DM_VK_TEX_PEEK=", "DM_VK_UB_PEEK=",
+                        "DM_VK_SB_PEEK=", "DM_VK_DRAW_SKIP_KEY=", "DM_VK_DISPATCH_SKIP=",
+                        "DM_VK_DISPATCH_SKIP_KEY=", "DM_VK_RT_LOG="));
+            }
             for (String k : Readiness.unknownSwitches(user, KNOWN_SWITCHES)) unknownNotes.add(Readiness.unknownLine(k, switchFrom(k, files, id), KNOWN_SWITCHES));
             boolean stretch = false;
             String testCrash = null;
@@ -1044,7 +1060,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             controls.setAspect(picAspect);
             controls.setPicture(runStretch = stretch, runPictureSize = picSize);
             String[] args = {"nxhost", packDir.getPath()};
-            int r = Native.start(args, env.toArray(new String[0]), log.getPath(), files.getPath());
+            int r = Native.start(args, env.toArray(new String[0]), log != null ? log.getPath() : "", files.getPath());
             if (r != 0) throw new IOException("the host did not start (" + r + (r == -1 ? ": a start was already tried in this process" : "") + ")");
             // Rumble (Game settings, Settings) once the host has its environment and the log (Native.start): its DM_RUMBLE / DM_RUMBLE_GAIN are read then, and the
             // setup lines reach the game's log. Pads registered before get their vibrator now
@@ -1086,8 +1102,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             input = Native.hasInput();
             started = true;
             hostSetup();
-            overlay.setText(Tx.s(R.string.game_name_starting_log, name, log));
-            ui.postDelayed(this::tail, 500);
+            if (log != null) {
+                overlay.setText(Tx.s(R.string.game_name_starting_log, name, log));
+                ui.postDelayed(this::tail, 500);
+            } else {
+                overlay.setVisibility(View.GONE);
+            }
             ui.postDelayed(this::fpsTick, 500);
         } catch (IOException | RuntimeException e) {
             fail(String.valueOf(e.getMessage()));

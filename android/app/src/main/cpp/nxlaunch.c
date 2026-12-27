@@ -80,6 +80,7 @@ void nxhost_fps_hold60_set(int on);   // hle_fpslock.c: a steps framework held a
 // At the end of the file the thread sleeps until the file is written (inotify IN_MODIFY), not on a 20 ms timer: the timer woke it 50 times a second for the whole game,
 // though the host writes a few lines a second once a level runs (power: every wakeup of an idle core costs). Without inotify it falls back to the timer
 static int g_log_fd = -1;
+static int g_log_off = 0;
 static char g_log_path[1024];
 static void log_wait(int in) {
     if (in >= 0) { char ev[512]; if (read(in, ev, sizeof ev) > 0 || errno == EINTR) return; }   // blocks until a write (several events in one read)
@@ -110,6 +111,14 @@ static void *logcat_tail(void *p) {
 }
 static int log_open(const char *path) {
     if (g_log_fd >= 0) return 0;   // one log per process
+    if (!path || !*path) {
+        g_log_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (g_log_fd < 0) return -1;
+        g_log_off = 1;
+        fflush(stdout); fflush(stderr);
+        dup2(g_log_fd, 1); dup2(g_log_fd, 2);
+        return 0;   // no log file and no nxlog logcat tail thread
+    }
     snprintf(g_log_path, sizeof g_log_path, "%s", path);
     g_log_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
     if (g_log_fd < 0) { __android_log_print(ANDROID_LOG_ERROR, TAG, "cannot open the log %s: %s", path, strerror(errno)); return -1; }
@@ -314,12 +323,12 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclas
     if (lr) return -2;
     for (jsize i = 0, n = (*env)->GetArrayLength(env, envs); i < n; i++) {   // the build first: every log says which build it came from
         char *kv = jstr(env, (jstring)(*env)->GetObjectArrayElement(env, envs, i));
-        if (!strncmp(kv, "NX_BUILD_TAG=", 13)) fprintf(stderr, "[nxlaunch] build %s\n", kv + 13);
+        if (!g_log_off && !strncmp(kv, "NX_BUILD_TAG=", 13)) fprintf(stderr, "[nxlaunch] build %s\n", kv + 13);
         free(kv);
     }
     for (jsize i = 0, n = (*env)->GetArrayLength(env, envs); i < n; i++) {
         char *kv = jstr(env, (jstring)(*env)->GetObjectArrayElement(env, envs, i)); char *eq = strchr(kv, '=');
-        if (eq) { *eq = 0; setenv(kv, eq + 1, 1); fprintf(stderr, "[nxlaunch] env %s=%s\n", kv, eq + 1); }
+        if (eq) { *eq = 0; setenv(kv, eq + 1, 1); if (!g_log_off) fprintf(stderr, "[nxlaunch] env %s=%s\n", kv, eq + 1); }
         free(kv);
     }
     pthread_mutex_lock(&g_win_mu);
@@ -345,7 +354,8 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclas
     return 0;
 }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_note(JNIEnv *env, jclass cls, jstring line) {   // a launcher line into the same log
-    (void)cls; char *s = jstr(env, line); fprintf(stderr, "[nxlaunch] %s\n", s); free(s);
+    (void)cls; if (g_log_off) return;
+    char *s = jstr(env, line); fprintf(stderr, "[nxlaunch] %s\n", s); free(s);
 }
 
 // ---- Surface, input and lifecycle, forwarded when the host has the entry points ----
