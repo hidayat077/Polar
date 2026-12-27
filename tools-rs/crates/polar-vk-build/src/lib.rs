@@ -7,12 +7,17 @@ pub mod abi;
 pub mod ampere;
 pub mod borrowed;
 pub mod build;
+pub mod caps;
 pub mod chain;
 pub mod delta;
 pub mod facts;
 pub mod ffi;
+pub mod layer;
+pub mod ondevice_audit;
 pub mod reflect;
 pub mod results;
+pub mod sample;
+pub mod seed;
 pub mod tool_lock;
 pub mod xlate_tree;
 

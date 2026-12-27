@@ -1,14 +1,27 @@
 # `tools-rs` — Polar Rust Tooling Workspace
 
-`tools-rs/` is the incremental Rust workspace for Polar's bring-up, shader preparation,
-and Android on-device packer tooling.
+`tools-rs/` is the incremental Rust workspace for Polar's bring-up, container parsing,
+shader splitting, SPIR-V rewriting, Android Vulkan shader preparation, and on-device
+packer tooling.
 
 ## Migration Status
 
-- **Current stage:** Phase 1 complete (`WU-0.1`–`WU-0.3`, `WU-1.1`–`WU-1.5`).
+- **Current stage:** Phases 0–3 complete (`WU-0.1`–`WU-0.3`, `WU-1.1`–`WU-1.5`,
+  `WU-2.1`–`WU-2.5`, `WU-3.1`–`WU-3.3`).
 - **Default toolchain:** Existing Python tooling (`dm/tools/`, `dm/gfx/tools/`,
   `scripts/`) and the C/CPython `:pack` runner ([dm_pack.c](../android/ondevice/dm_pack.c))
-  remain the active default until parity-verified cutover in later phases.
+  remain the active Android default until Phase 4 hybrid JNI cutover. On desktop PCs,
+  [shader_fast_rebuild.py](../scripts/shader_fast_rebuild.py) delegates Vulkan shader
+  builds to `polar-tool vk-build` when built, with automatic fallback to
+  `vk_android_win.py`.
+- **Byte-identity & chain stability:** `polar-spv` and `polar-vk-build` reproduce
+  Python's Android Vulkan shader library byte-for-byte (verified on the full 10,324-shader
+  *Octopath Traveler 0* library, SHA-256
+  `f89cce7ee07794c212425efbd970b77ce004fd0e34c0f303b4b19eeae11a7fa9`). Both Python and
+  Rust `tools_digest()` hash `RUST_VK_FILES` (`polar-spv/src/**/*.rs` and
+  `polar-vk-build/src/**/*.rs`) when `tools-rs/` is present and map to `DMSH_VK_CHAIN`
+  via [vk_android_same.tsv](../dm/gfx/tools/vk_android_same.tsv) so player shader
+  libraries remain valid without forcing rebuilds.
 - **Deferred crates:** `polar-nso-rewrite` (and `capstone` / `capstone-sys`) are
   intentionally omitted from `[workspace].members` during Phases 0–4 to keep local
   builds lightweight on 8 GB RAM machines.
@@ -22,12 +35,25 @@ tools-rs/
 ├── rustfmt.toml                # Formatting configuration
 ├── clippy.toml                 # Allows unwrap/expect only inside #[cfg(test)]
 ├── crates/
-│   ├── polar-core/             # Core primitives + Phase 1 parsers (NACP/CNMT/NSP, NUP/nup-meta, RomFS/romfs-image/pack-dump, NSO/nso-syms, game/settings/profile-guess/issue-digest)
-│   ├── polar-cli/              # `polar-tool` Linux CLI binary
-│   └── polar-android-jni/      # `libnxpack.so` JNI skeleton + pin_fast_cores()
+│   ├── polar-core/             # Core primitives (EnvOverlay, LogSink, CancelToken) + Phase 1 parsers (NACP/CNMT/NSP, NUP/nup-meta, RomFS/romfs-image/pack-dump, NSO/nso-syms, game/settings/profile-guess/issue-digest)
+│   ├── polar-containers/       # Phase 2 container parsers (CRA, CPK, Forge, Frostbite, Kit, LSPK, Smash ARC, TTDat, UnityFS, VFS3, UEPak/IoStore + AES-256 ECB + Oodle bridge)
+│   ├── polar-shader-split/     # Phase 2 shader splitter (`skey`, scanner, `nro_collect`, bounded parallel pipeline, resumable scan cache, targeted/selected split)
+│   ├── polar-spv/              # Phase 3 SPIR-V IR, single-pass `SPV_NEED_*` prepass, reusable `SpvScratch`, and full Android Vulkan rewrite passes
+│   ├── polar-vk-build/         # Phase 3 Android Vulkan library builder (`vk_android_build`, `vk_android_delta`, `dmsh_chain`, `xlate_tree`, `tool_lock`, FFI to `libdmsh_xlate.so` & `libSPIRV-Tools-shared.so`, `shader_layer`, `shader_sample`, `shader_seed`, `library_caps`, `test_ondevice_shaders`)
+│   ├── polar-cli/              # `polar-tool` Linux CLI binary exposing all Phase 0–3 subcommands
+│   └── polar-android-jni/      # `libnxpack.so` JNI skeleton + `pin_fast_cores()` (hybrid router in Phase 4)
 └── tests/
-    └── parity/                 # Rust-vs-Python parity test harness (`polar-parity`)
+    └── parity/                 # Rust-vs-Python parity test suite (`parity_smoke`, `parity_phase1`, `parity_containers`, `parity_shader_split*`, `parity_spv`, `parity_vk_build`, `parity_vk_tools`)
 ```
+
+## `polar-tool` Subcommands
+
+| Group | Subcommands |
+|---|---|
+| Bring-up & dump inspection (Phase 1) | `nacp`, `cnmt`, `nsp`, `nup`, `nup-meta`, `romfs-image`, `pack-dump`, `nso`, `game`, `settings`, `profile-guess`, `issue-digest` |
+| Container & shader extraction (Phase 2) | `uepak`, `shader-split`, `nro-collect` |
+| SPIR-V & Vulkan shader libraries (Phase 3) | `spv-pass`, `vk-build`, `shader-layer`, `shader-sample`, `shader-seed`, `library-caps`, `test-ondevice-shaders`, `xlate-tree`, `dmsh-chain` |
+| Diagnostics (Phase 0) | `--version`, `help`, `check-env`, `smoke-echo` |
 
 ## Cargo Profiles & Safety Guardrails
 
@@ -55,7 +81,6 @@ running `release-ci` (LTO) locally:
 CARGO_BUILD_JOBS=2 cargo fmt --manifest-path tools-rs/Cargo.toml --check
 CARGO_BUILD_JOBS=2 cargo clippy --manifest-path tools-rs/Cargo.toml --workspace --all-targets -- -D warnings
 CARGO_BUILD_JOBS=2 cargo test --manifest-path tools-rs/Cargo.toml --workspace
-CARGO_BUILD_JOBS=2 cargo test --manifest-path tools-rs/Cargo.toml --test parity_smoke
 ```
 
 If `lld` is installed locally, you can reduce local link memory usage via your shell

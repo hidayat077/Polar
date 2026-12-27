@@ -441,6 +441,41 @@ impl VkLibrary {
         })
     }
 
+    pub fn read_entry_raw(&self, i: usize) -> Result<[u8; 64]> {
+        if i >= self.ne {
+            return Err(PolarError::InvalidInput(format!(
+                "{}: entry index {i} out of range",
+                self.path.display()
+            )));
+        }
+        let mut e = [0u8; 64];
+        self.file
+            .read_exact_at(&mut e, self.eo + (i as u64) * 64)
+            .map_err(|err| {
+                PolarError::io(format!("reading entry {i} of {}", self.path.display()), err)
+            })?;
+        Ok(e)
+    }
+
+    pub fn read_mod_raw(&self, j: usize) -> Result<[u8; 16]> {
+        if j >= self.nm {
+            return Err(PolarError::InvalidInput(format!(
+                "{}: module index {j} out of range",
+                self.path.display()
+            )));
+        }
+        let mut m = [0u8; 16];
+        self.file
+            .read_exact_at(&mut m, self.mo + (j as u64) * 16)
+            .map_err(|err| {
+                PolarError::io(
+                    format!("reading module {j} of {}", self.path.display()),
+                    err,
+                )
+            })?;
+        Ok(m)
+    }
+
     pub fn entry(&self, i: usize) -> Result<LibEntry> {
         if i >= self.ne {
             return Err(PolarError::InvalidInput(format!(

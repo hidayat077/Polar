@@ -248,8 +248,25 @@ def current_vk_version() -> str:
     return m.group(1)
 
 
+def find_polar_tool() -> Path | None:
+    """Locate the Rust `polar-tool` binary in `tools-rs/target/{dev-bench,release,debug}` or on PATH."""
+    exe = 'polar-tool.exe' if WINDOWS else 'polar-tool'
+    for profile in ('dev-bench', 'release', 'debug'):
+        cand = REPO / 'tools-rs' / 'target' / profile / exe
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return cand
+    found = shutil.which(exe)
+    return Path(found) if found else None
+
+
 def current_vk_tools_digest() -> str:
-    """Tools digest that vk_android_build.py stamps into <key>.r files (may differ from DMSH_VK_CHAIN when mapped via vk_android_same.tsv)."""
+    """Tools digest that vk_android_build / polar-tool vk-build stamps into <key>.r files (may differ from DMSH_VK_CHAIN when mapped via vk_android_same.tsv)."""
+    pt = find_polar_tool()
+    if pt is not None:
+        r = subprocess.run([str(pt), 'vk-build', '--digest'], capture_output=True, text=True)
+        d = r.stdout.strip()
+        if r.returncode == 0 and re.fullmatch(r'[0-9a-f]{12}', d):
+            return d
     r = subprocess.run([sys.executable, str(REPO / 'dm/gfx/tools/vk_android_build.py'), '--digest'], capture_output=True, text=True)
     d = r.stdout.strip()
     return d if r.returncode == 0 and re.fullmatch(r'[0-9a-f]{12}', d) else current_vk_version()
@@ -664,7 +681,7 @@ def sync_to_pack_manual(work_dir: Path, pack_dir: Path, title_id: str, target_vk
 
 
 def build_vk_command(ctx: GameContext, threads: int, require_all: bool = True) -> tuple[list[str], dict[str, str]]:
-    """Build command and environment for vk_android_win.py (cross-platform dotnet/spirv-val)."""
+    """Build command and environment for `polar-tool vk-build` (falling back to `vk_android_win.py` when `polar-tool` is not built)."""
     polar_env.apply()
     env = os.environ.copy()
     env.setdefault('DMSH_VK_BATCH', '256')
@@ -674,11 +691,14 @@ def build_vk_command(ctx: GameContext, threads: int, require_all: bool = True) -
     swork.mkdir(parents=True, exist_ok=True)
     env['WORK'] = str(swork)
     env['DMSH_VK_REQUIRE_ALL'] = '1' if require_all else '0'
-    env.setdefault('DMSH_VK_BATCH', '256')
+    ctx.lib_dir.mkdir(parents=True, exist_ok=True)
+    pt = find_polar_tool()
+    if pt is not None:
+        cmd = [str(pt), 'vk-build', '--target', 'vulkan', str(ctx.pkg_dir), str(ctx.lib_dir)]
+        return cmd, env
     if 'DMSH_SPV_LIB' not in env:
         import pack_android
         env.update(pack_android.accel_env(ctx.work_dir / 'tools', 'DMSH_SPV_LIB'))
-    ctx.lib_dir.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, str(VK_BUILD_WIN), '--target', 'vulkan', str(ctx.pkg_dir), str(ctx.lib_dir)]
     return cmd, env
 

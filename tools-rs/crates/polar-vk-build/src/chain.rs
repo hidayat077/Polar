@@ -220,6 +220,54 @@ pub fn dmsh_chain_header_text(v: &str) -> String {
     )
 }
 
+/// Rust crate source roots hashed into `tools_digest()` (`RUST_VK_FILES`) when present.
+pub const RUST_VK_ROOTS: &[&str] = &[
+    "tools-rs/crates/polar-spv/src",
+    "tools-rs/crates/polar-vk-build/src",
+];
+
+fn collect_rs_files(repo: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
+    let entries =
+        fs::read_dir(dir).map_err(|e| PolarError::io(format!("reading {}", dir.display()), e))?;
+    for ent in entries {
+        let ent = ent.map_err(|e| PolarError::io(format!("iterating {}", dir.display()), e))?;
+        let p = ent.path();
+        let meta =
+            fs::metadata(&p).map_err(|e| PolarError::io(format!("stating {}", p.display()), e))?;
+        if meta.is_dir() {
+            collect_rs_files(repo, &p, out)?;
+        } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+            let rel = p
+                .strip_prefix(repo)
+                .map_err(|_| {
+                    PolarError::InvalidInput(format!(
+                        "{} is not under {}",
+                        p.display(),
+                        repo.display()
+                    ))
+                })?
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(rel);
+        }
+    }
+    Ok(())
+}
+
+/// Lexicographically sorted list of Rust Vulkan chain source files (`RUST_VK_FILES`) relative to
+/// `repo`. Returns an empty list when `tools-rs/` is absent (e.g. Android `tools.zip`).
+pub fn rust_vk_files(repo: &Path) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for root in RUST_VK_ROOTS {
+        let base = repo.join(root);
+        if base.is_dir() {
+            collect_rs_files(repo, &base, &mut out)?;
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Compute `tools_digest()` (`vk_android_build.py::tools_digest()`, 12 hex chars).
 pub fn tools_digest(gfx_dir: &Path, env: &EnvOverlay) -> Result<String> {
     let chain = dmsh_chain_version(gfx_dir, env)?;
@@ -235,6 +283,17 @@ pub fn tools_digest(gfx_dir: &Path, env: &EnvOverlay) -> Result<String> {
         h.update(b"\0");
         h.update(&data);
         h.update(b"\0");
+    }
+    if let Some(repo) = gfx_dir.parent().and_then(Path::parent) {
+        for f in rust_vk_files(repo)? {
+            let p = repo.join(&f);
+            let data =
+                fs::read(&p).map_err(|e| PolarError::io(format!("reading {}", p.display()), e))?;
+            h.update(f.as_bytes());
+            h.update(b"\0");
+            h.update(&data);
+            h.update(b"\0");
+        }
     }
     let digest = h.finalize();
     Ok(hex_lower(&digest[..6]))

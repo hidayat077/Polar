@@ -80,6 +80,11 @@ fn dispatch(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
         "nro-collect" => cmd_nro_collect(&args[1..], env, log),
         "spv-pass" => spv_cmd::cmd_spv_pass(&args[1..], log),
         "vk-build" => cmd_vk_build(&args[1..], env, log),
+        "shader-layer" => cmd_shader_layer(&args[1..], env, log),
+        "shader-sample" => cmd_shader_sample(&args[1..], env, log),
+        "shader-seed" => cmd_shader_seed(&args[1..], env, log),
+        "library-caps" => cmd_library_caps(&args[1..], log),
+        "test-ondevice-shaders" => cmd_test_ondevice_shaders(&args[1..], env, log),
         "xlate-tree" => cmd_xlate_tree(&args[1..], log),
         "dmsh-chain" => cmd_dmsh_chain(&args[1..], env, log),
         other => Err(PolarError::InvalidInput(format!(
@@ -89,7 +94,9 @@ fn dispatch(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
 }
 
 fn print_help(log: &LogSink) -> Result<()> {
-    log.emit_line(&format!("polar-tool {VERSION} (Phase 1 bring-up CLI)"))?;
+    log.emit_line(&format!(
+        "polar-tool {VERSION} (Phase 0-3 bring-up & shader CLI)"
+    ))?;
     log.emit_line("Usage:")?;
     log.emit_line("  polar-tool --version | help")?;
     log.emit_line("  polar-tool nacp [--version | --publisher | --languages] <control.nacp>")?;
@@ -117,6 +124,11 @@ fn print_help(log: &LogSink) -> Result<()> {
     log.emit_line("  polar-tool nro-collect <romfs> <out_dir> [<nrr_name>] [--exefs <exefs_dir>]")?;
     log.emit_line("  polar-tool spv-pass <in.spv> <out.spv> [--meta <meta.json>] <pass>...")?;
     log.emit_line("  polar-tool vk-build (--target vulkan <pkg> <cache> [key...] | --check <lib> | --version | --digest | --abi | --header | --publish-delta <dir> [old...])")?;
+    log.emit_line("  polar-tool shader-layer --game <id> --root <dir> [--work <dir>] [--build] [--batch N] [--kept <dir>] [--verify] [--verify-batch N] [--max-bytes N]")?;
+    log.emit_line("  polar-tool shader-sample --game <id> --pack <dir> --old <ver> --abi <hex> --inputs <hex> --work <dir> --romfs <spec> [--main <spec>] [--n N] [--first F] [--seed S] [--jobs J]")?;
+    log.emit_line("  polar-tool shader-seed --game <id> --root <dir> --first <tsv> --romfs <spec> [--main <spec>] [--limit N] [--dry-run] [--jobs J]")?;
+    log.emit_line("  polar-tool library-caps <library_dir_v-chain>")?;
+    log.emit_line("  polar-tool test-ondevice-shaders [--mode audit|aot-check|smoke|full] --game <id> [<path>] [--split --dump <nup>]")?;
     log.emit_line("  polar-tool xlate-tree [--check-lib <libdmsh_xlate.so>]")?;
     log.emit_line("  polar-tool dmsh-chain [--inputs | --header]")?;
     log.emit_line("  polar-tool check-env <KEY> [KEY...]")?;
@@ -876,6 +888,30 @@ fn cmd_nro_collect(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i
 fn cmd_vk_build(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
     let cancel = CancelToken::new();
     polar_vk_build::run_cli(args, env, log, &cancel)
+}
+
+fn cmd_shader_layer(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    let cancel = CancelToken::new();
+    polar_vk_build::layer::run_cli(args, env, log, &cancel)
+}
+
+fn cmd_shader_sample(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    let cancel = CancelToken::new();
+    polar_vk_build::sample::run_cli(args, env, log, &cancel)
+}
+
+fn cmd_shader_seed(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    let cancel = CancelToken::new();
+    polar_vk_build::seed::run_cli(args, env, log, &cancel)
+}
+
+fn cmd_library_caps(args: &[String], log: &LogSink) -> Result<i32> {
+    polar_vk_build::caps::run_cli(args, log)
+}
+
+fn cmd_test_ondevice_shaders(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    let cancel = CancelToken::new();
+    polar_vk_build::ondevice_audit::run_cli(args, env, log, &cancel)
 }
 
 fn cmd_xlate_tree(args: &[String], log: &LogSink) -> Result<i32> {

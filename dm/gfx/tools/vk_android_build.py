@@ -51,10 +51,29 @@ vk_values = delta.vk_values
 VK = vk_values()
 
 
+RUST_VK_ROOTS = ('tools-rs/crates/polar-spv/src', 'tools-rs/crates/polar-vk-build/src')
+
+
+def rust_vk_files():
+    """Lexicographically sorted Rust Vulkan chain sources relative to repo root, or [] when tools-rs/ is absent (e.g. Android tools.zip)."""
+    repo = os.path.dirname(os.path.dirname(GFX))
+    out = []
+    for root in RUST_VK_ROOTS:
+        base = os.path.join(repo, root)
+        if not os.path.isdir(base): continue
+        for dp, _, fs in os.walk(base):
+            for fn in fs:
+                if fn.endswith('.rs'): out.append(os.path.relpath(os.path.join(dp, fn), repo).replace(os.sep, '/'))
+    out.sort()
+    return out
+
+
 def tools_digest():
-    """The hash of the files that make the library: DMSH_CHAIN and VK_FILES. A library version is a tools digest; see vk_version"""
+    """The hash of the files that make the library: DMSH_CHAIN, VK_FILES, and (when present) RUST_VK_FILES. A library version is a tools digest; see vk_version"""
     h = hashlib.sha256(b'dmsh_chain\0' + dmsh_chain.version().encode() + b'\0')
     for f in VK_FILES: h.update(f.encode() + b'\0' + open(os.path.join(GFX, f), 'rb').read() + b'\0')
+    repo = os.path.dirname(os.path.dirname(GFX))
+    for f in rust_vk_files(): h.update(f.encode() + b'\0' + open(os.path.join(repo, f), 'rb').read() + b'\0')
     return h.hexdigest()[:12]
 
 
