@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/polar-core",
+    "crates/polar-cli",
+    "crates/polar-android-jni",
+    "tests/parity",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[workspace.dependencies]
+jni = { version = "0.21", default-features = false }
+libc = "0.2"
+sha2 = "0.10"
+tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+lto = false
+
+[profile.dev-bench]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = "debuginfo"
+
+[profile.release-ci]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"

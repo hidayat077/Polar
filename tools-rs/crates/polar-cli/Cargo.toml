@@ -1,0 +1,16 @@
+[package]
+name = "polar-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "polar-tool"
+path = "src/main.rs"
+
+[dependencies]
+polar-core = { path = "../polar-core" }
+
+[lints]
+workspace = true
