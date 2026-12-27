@@ -5,7 +5,7 @@
 #   nxctl.sh capture 30             one log line per frame for the next 30 frames
 #   nxctl.sh screenshot [file.png]  the next game frame as a PNG; pulled to file.png (default ./ctl-shot-<frame>.png)
 #   nxctl.sh framedump [dir] [dim]  1-frame passdump + texdump + final.png + anomalies.txt; pulled to dir
-#   nxctl.sh framedump_on_nan [dir] [dim]  watch float RTs (3 KiB); auto-framedump on first NaN/Inf frame
+#   nxctl.sh framedump_on_nan [dir] [dim]  watch written float RTs & compute images across all submissions (12 KiB); auto-framedump on first NaN/Inf frame
 #   nxctl.sh framedump_cancel       cancel an armed framedump / framedump_on_nan watch
 #   nxctl.sh glitch_watch [dir] [max] [sens]  arm A->X->A 320x180 temporal glitch watch + blackbox
 #   nxctl.sh glitch_mark [note]     force-save last 3 frames + blackbox ring while watch is active
