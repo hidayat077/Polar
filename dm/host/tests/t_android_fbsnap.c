@@ -143,12 +143,88 @@ static void test_residual_audit(void) {
     assert(a.unhandled == VKA_FBSNAP_COLOR_BIT && a.audit_hit);
     a = vka_fbs_audit_gate(VKA_FBSNAP_COLOR_BIT, 0, 0, 1, 0);
     assert(a.unhandled == VKA_FBSNAP_COLOR_BIT && !a.audit_hit);
+    // handled_any == 0 or non-FS colour feedback keeps COLOR_BIT unhandled
+    int planned = 1, handled_any = 0, residual = 0, non_fs_fbl_color = 0;
+    int gate = planned && handled_any && !residual && !non_fs_fbl_color;
+    a = vka_fbs_audit_gate(VKA_FBSNAP_COLOR_BIT, gate, 0, 0, 1);
+    assert(a.unhandled == VKA_FBSNAP_COLOR_BIT && a.audit_hit);
+    handled_any = 1; non_fs_fbl_color = 1;
+    gate = planned && handled_any && !residual && !non_fs_fbl_color;
+    a = vka_fbs_audit_gate(VKA_FBSNAP_COLOR_BIT, gate, 0, 0, 1);
+    assert(a.unhandled == VKA_FBSNAP_COLOR_BIT && a.audit_hit);
+    non_fs_fbl_color = 0;
+    gate = planned && handled_any && !residual && !non_fs_fbl_color;
+    a = vka_fbs_audit_gate(VKA_FBSNAP_COLOR_BIT, gate, 0, 0, 1);
+    assert(a.unhandled == 0 && !a.audit_hit);
+}
+static void test_pass_sig(void) {
+    int32_t cf0[8] = {37, 0, 0, 0, 0, 0, 0, 0};
+    int32_t cf1[8] = {43, 0, 0, 0, 0, 0, 0, 0};
+    int32_t cf2[8] = {37, 97, 0, 0, 0, 0, 0, 0};
+    uint64_t base = vka_fbs_pass_sig(1, 1280, 720, 126, 0, cf0);
+    assert(base != 0);
+    assert(base == vka_fbs_pass_sig(1, 1280, 720, 126, 0, cf0));
+    assert(base != vka_fbs_pass_sig(1, 1920, 720, 126, 0, cf0));
+    assert(base != vka_fbs_pass_sig(1, 1280, 1080, 126, 0, cf0));
+    assert(base != vka_fbs_pass_sig(1, 1280, 720, 129, 0, cf0));
+    assert(base != vka_fbs_pass_sig(1, 1280, 720, 126, 130, cf0));
+    assert(base != vka_fbs_pass_sig(1, 1280, 720, 126, 0, cf1));
+    assert(base != vka_fbs_pass_sig(2, 1280, 720, 126, 0, cf2));
+    // Swapping w/h or formats produces distinct signatures
+    assert(vka_fbs_pass_sig(1, 1, 65536, 0, 0, cf0) != vka_fbs_pass_sig(1, 2, 0, 0, 0, cf0));
+    assert(vka_fbs_pass_sig(0, 0, 0, 0, 0, NULL) != 0);
+}
+static void test_no_store_dc_ring(void) {
+    vka_fbs_state st; vka_fbs_init(&st, 1);
+    assert(st.no_store_dc_n == 0 && st.no_store_dc_next == 0);
+    assert(!vka_fbs_no_store_dc_has(&st, 0x1234));
+    assert(!vka_fbs_no_store_dc_has(&st, 0));
+    vka_fbs_no_store_dc_add(&st, 0);
+    assert(st.no_store_dc_n == 0);
+    vka_fbs_no_store_dc_add(&st, 100);
+    assert(st.no_store_dc_n == 1 && st.no_store_dc_next == 1);
+    assert(vka_fbs_no_store_dc_has(&st, 100));
+    assert(!vka_fbs_no_store_dc_has(&st, 101));
+    // Deduplicated insert leaves count and cursor unchanged
+    vka_fbs_no_store_dc_add(&st, 100);
+    assert(st.no_store_dc_n == 1 && st.no_store_dc_next == 1);
+    // Fill to 64 entries and wrap around, evicting oldest (100)
+    for (uint64_t i = 101; i < 164; i++) vka_fbs_no_store_dc_add(&st, i);
+    assert(st.no_store_dc_n == VKA_FBSNAP_NO_SDC_CAP && st.no_store_dc_next == 0);
+    assert(vka_fbs_no_store_dc_has(&st, 100));
+    assert(vka_fbs_no_store_dc_has(&st, 163));
+    vka_fbs_no_store_dc_add(&st, 200);
+    assert(st.no_store_dc_n == VKA_FBSNAP_NO_SDC_CAP && st.no_store_dc_next == 1);
+    assert(!vka_fbs_no_store_dc_has(&st, 100));
+    assert(vka_fbs_no_store_dc_has(&st, 101));
+    assert(vka_fbs_no_store_dc_has(&st, 200));
+}
+static void test_fast_path_and_skipped_restore(void) {
+    vka_fbs_state st; vka_fbs_init(&st, 1);
+    // Non-feedback draw commits write mask directly without disturbing prev_substituted
+    vka_fbs_note_write(&st, 0x3);
+    assert(st.pass_wmask == 0x3 && st.pass_rmask == 0 && !st.prev_substituted);
+    // Snapshot draw reaches bind_sets() -> bind_ack arms prev_substituted
+    assert(vka_fbs_rebind(&st, 1));
+    assert(st.prev_substituted == 1);
+    // Next draw has no substitution (substituted == 0) but is skipped before bind_sets():
+    // bind_ack is NOT called, so restoration stays armed.
+    int substituted = 0;
+    assert(substituted || st.prev_substituted);
+    // Next draw reaches bind_sets(): sees active == 1, invalidates caches, calls bind_ack.
+    assert(vka_fbs_rebind(&st, substituted));
+    assert(st.prev_substituted == 0);
+    // Subsequent steady-state non-feedback draws see active == 0.
+    assert(!(substituted || st.prev_substituted));
+    vka_fbs_note_write(&st, 0x4);
+    assert(st.pass_wmask == 0x7 && !st.prev_substituted);
 }
 int main(void) {
     test_modes(); test_direct_and_reuse(); test_war(); test_clear_and_chmask();
     test_barrier_and_submission(); test_pass_cache(); test_all(); test_ring_budget_replacement();
     test_rebind(); test_residual_audit();
     test_split_commit_and_off_steady_state(); test_cap_underflow();
+    test_pass_sig(); test_no_store_dc_ring(); test_fast_path_and_skipped_restore();
     puts("android fbsnap policy: OK");
     return 0;
 }

@@ -28,7 +28,7 @@ typedef struct fbs_retire {
 } fbs_retire;
 typedef struct {
     vka_fbs_state st;
-    int mode, planned, residual, substituted, rebind, preserve, pool_reads, saw_reuse;
+    int mode, planned, residual, substituted, rebind, preserve, pool_reads, saw_reuse, handled_any;
     uint8_t draw_wmask, draw_rmask, fresh_slots_mask;
     int draw_commit_pending;
     uint64_t fs_key;
@@ -47,6 +47,7 @@ static int swz_eq(VkComponentMapping a, VkComponentMapping b) {
     return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
 }
 static void fbs_retire_sync(void) {
+    if (!atomic_load_explicit(&g_fbs_retire_done, memory_order_relaxed)) return;
     uint64_t b = atomic_exchange_explicit(&g_fbs_retire_done, 0, memory_order_acq_rel);
     if (b) vka_fbs_retired(&g_fbs.st, b);
 }
@@ -134,35 +135,60 @@ int vka_fbsnap_on(void) {
     }
     return g_fbs.mode;
 }
-int vka_fbsnap_active(void) { return g_fbs.substituted || g_fbs.rebind; }
+int vka_fbsnap_active(void) { return g_fbs.substituted || g_fbs.st.prev_substituted; }
 int vka_fbsnap_rebind_pending(void) { return g_fbs.rebind; }
 int vka_fbsnap_prev_substituted(void) { return g_fbs.st.prev_substituted; }
 int vka_fbsnap_has_substitution(void) { return g_fbs.substituted; }
 void vka_fbsnap_note_barrier(uint32_t bits) { vka_fbs_note_barrier(&g_fbs.st, bits); }
+int vka_fbsnap_pass_needs_store(uint64_t pass_sig) { return vka_fbs_no_store_dc_has(&g_fbs.st, pass_sig); }
+void vka_fbsnap_note_pass_needs_store(uint64_t pass_sig) { vka_fbs_no_store_dc_add(&g_fbs.st, pass_sig); }
 void vka_fbsnap_sub_begin(uint64_t sub_id) {
     fbs_retire_sync();
     vka_fbs_submission(&g_fbs.st, sub_id);
-    g_fbs.planned = g_fbs.substituted = g_fbs.rebind = 0;
+    g_fbs.planned = g_fbs.substituted = g_fbs.rebind = g_fbs.handled_any = 0;
     g_fbs.nsub = g_fbs.ncopies = 0;
+    g_fbs.fresh_slots_mask = 0;
 }
 void vka_fbsnap_pass_begin(void) { vka_fbs_pass_begin(&g_fbs.st); }
 void vka_fbsnap_pass_end(void) { vka_fbs_pass_end(&g_fbs.st); }
 void vka_fbsnap_note_clear(unsigned k) { if (k < 8) g_fbs.st.pass_wmask |= (uint8_t)(1u << k); }
 void vka_fbsnap_pass_masks(uint8_t *w, uint8_t *r) { if (w) *w = g_fbs.st.pass_wmask; if (r) *r = g_fbs.st.pass_rmask; }
 void vka_fbsnap_draw_begin(int pool_reads) {
-    int mode = vka_fbsnap_on();
+    (void)vka_fbsnap_on();
     fbs_retire_sync();
-    g_fbs.planned = g_fbs.substituted = g_fbs.rebind = g_fbs.preserve = 0;
+    g_fbs.planned = g_fbs.substituted = g_fbs.rebind = g_fbs.preserve = g_fbs.handled_any = g_fbs.saw_reuse = 0;
     g_fbs.residual = pool_reads != 0; g_fbs.pool_reads = pool_reads;
     g_fbs.nsub = g_fbs.ncopies = 0;
     g_fbs.draw_wmask = g_fbs.draw_rmask = g_fbs.fresh_slots_mask = 0;
     g_fbs.draw_commit_pending = 0;
-    if (!mode) g_fbs.rebind = vka_fbs_rebind(&g_fbs.st, 0);
+}
+void vka_fbsnap_note_nonfb_draw(uint8_t draw_wmask) {
+    vka_fbs_note_write(&g_fbs.st, draw_wmask);
+    g_fbs.planned = g_fbs.substituted = g_fbs.handled_any = 0;
+    g_fbs.draw_wmask = g_fbs.draw_rmask = 0;
+    g_fbs.draw_commit_pending = 0;
+}
+void vka_fbsnap_cancel_to_fallback(uint8_t draw_wmask) {
+    if (g_fbs.fresh_slots_mask) {
+        for (int s = 0; s < VKA_FBSNAP_SLOTS; s++)
+            if (g_fbs.fresh_slots_mask & (uint8_t)(1u << s))
+                g_fbs.st.slot[s].bar_gen = 0; // copy cancelled; force refresh before reuse
+        g_fbs.fresh_slots_mask = 0;
+    }
+    g_fbs.nsub = g_fbs.ncopies = 0;
+    g_fbs.substituted = g_fbs.preserve = g_fbs.handled_any = g_fbs.saw_reuse = 0;
+    g_fbs.draw_wmask = g_fbs.draw_rmask = 0;
+    g_fbs.draw_commit_pending = 0;
+    g_fbs.residual = 1;
+    g_fbs.fallbacks++;
+    vka_fbs_note_write(&g_fbs.st, draw_wmask);
+}
+void vka_fbsnap_bind_ack(void) {
+    g_fbs.rebind = vka_fbs_rebind(&g_fbs.st, g_fbs.substituted);
 }
 void vka_fbsnap_commit_draw(void) {
     if (!g_fbs.draw_commit_pending) return;
     vka_fbs_draw_commit(&g_fbs.st, g_fbs.draw_wmask, g_fbs.draw_rmask);
-    g_fbs.rebind = vka_fbs_rebind(&g_fbs.st, g_fbs.substituted);
     g_fbs.draw_commit_pending = 0;
 }
 static uint8_t fbs_write_mask(const vka_dstate *d, const vka_shader *fs, const vka_fbsnap_targets *t) {
@@ -170,11 +196,6 @@ static uint8_t fbs_write_mask(const vka_dstate *d, const vka_shader *fs, const v
     for (unsigned k = 0; k < t->n && k < 8; k++)
         if (t->im[k] && !d->rast_discard && ((d->chmask.mask >> (4 * k)) & 0xFu) && fs && ((fs->e->fout_mask >> k) & 1) && fs->fcomp[k]) wm |= (uint8_t)(1u << k);
     return wm;
-}
-static int fbs_is_attached(int tid, const vka_fbsnap_targets *t) {
-    vka_img *im = vka_tex_id_img(tid, vka_rp_cb());
-    for (unsigned k = 0; k < t->n && k < 8; k++) if (im && t->im[k] == im) return 1;
-    return 0;
 }
 int vka_fbsnap_plan(const vka_dstate *d, const vka_shader *fs, const vka_res *r, int nr,
                     const vka_fbsnap_targets *t, int pass_open) {
@@ -195,10 +216,11 @@ int vka_fbsnap_plan(const vka_dstate *d, const vka_shader *fs, const vka_res *r,
         if (r[i].desc != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && r[i].desc != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) continue;
         int tid = r[i].tid;
         if (!tid || (r[i].what != VKA_R_TEX && r[i].what != VKA_R_IMG)) continue;
-        if (pass_open) { uint32_t ip = vka_tex_id_in_pass_rec(tid, r[i].dim); if (!(ip & VKA_IP_COLOR_MASK)) continue; }
+        uint32_t ip = vka_tex_id_in_pass_rec(tid, r[i].dim);
+        if (!(ip & VKA_IP_COLOR_MASK)) continue;
         vka_tex_snap_desc desc;
         if (!vka_tex_id_snap_desc(tid, r[i].dim, &desc)) {
-            if (fbs_is_attached(tid, t)) g_fbs.residual = 1;
+            g_fbs.residual = 1;
             continue;
         }
         for (unsigned k = 0; k < t->n && k < 8; k++) {
@@ -208,6 +230,7 @@ int vka_fbsnap_plan(const vka_dstate *d, const vka_shader *fs, const vka_res *r,
             if (mode == VKA_FBS_REUSE && !((wm | g_fbs.st.pass_wmask) & bit)) {
                 g_fbs.draw_rmask |= bit;
                 if (!fbs_sub_add(tid, r[i].dim, VKA_FBS_DIRECT, VK_NULL_HANDLE)) g_fbs.residual = 1;
+                else g_fbs.handled_any = 1;
                 continue;
             }
             vka_fbs_key key = {desc.src_serial, desc.src_image, desc.level, desc.layer, desc.w, desc.h, desc.image_fmt};
@@ -251,7 +274,7 @@ int vka_fbsnap_plan(const vka_dstate *d, const vka_shader *fs, const vka_res *r,
                 if (g_fbs.ncopies < 8) g_fbs.copies[g_fbs.ncopies++] = (typeof(g_fbs.copies[0])){p.slot, desc.im, desc.level, desc.layer, desc.w, desc.h};
             } else if (p.kind == VKA_FBS_REUSED && !(g_fbs.fresh_slots_mask & slot_bit)) { g_fbs.saw_reuse = 1; war_split |= p.split != 0; }
             if (!fbs_sub_add(tid, r[i].dim, p.kind, view)) g_fbs.residual = 1;
-            else if (view) g_fbs.substituted = 1;
+            else if (view) { g_fbs.substituted = 1; g_fbs.handled_any = 1; }
         }
     }
     g_fbs.preserve = split;
@@ -291,7 +314,7 @@ VkImageView vka_fbsnap_view(int tid, uint8_t dim) {
     for (int i = 0; i < g_fbs.nsub; i++) if (g_fbs.sub[i].tid == tid && g_fbs.sub[i].dim == dim) return g_fbs.sub[i].view;
     return VK_NULL_HANDLE;
 }
-int vka_fbsnap_handled_color_all(void) { return g_fbs.planned && !g_fbs.residual; }
+int vka_fbsnap_handled_color_all(void) { return g_fbs.planned && g_fbs.handled_any && !g_fbs.residual; }
 int vka_fbsnap_reopen_preserve(void) { int p = g_fbs.preserve; g_fbs.preserve = 0; return p; }
 uint64_t vka_fbsnap_bytes(void) {
     return atomic_load_explicit(&g_fbs_live, memory_order_acquire) + atomic_load_explicit(&g_fbs_retired, memory_order_acquire);
@@ -313,7 +336,11 @@ void vka_fbsnap_shutdown(void) {
     g_fbs.st.live_bytes = 0;
     for (int i = 0; i < VKA_FBSNAP_SLOTS; i++) { g_fbs.st.slot[i].valid = 0; g_fbs.st.slot[i].bytes = 0; }
     g_fbs.st.next_slot = 0; g_fbs.st.prev_substituted = 0;
-    g_fbs.planned = g_fbs.substituted = g_fbs.rebind = g_fbs.preserve = 0;
+    memset(g_fbs.st.no_store_dc, 0, sizeof g_fbs.st.no_store_dc);
+    g_fbs.st.no_store_dc_n = g_fbs.st.no_store_dc_next = 0;
+    g_fbs.planned = g_fbs.substituted = g_fbs.rebind = g_fbs.preserve = g_fbs.handled_any = g_fbs.saw_reuse = 0;
     g_fbs.nsub = g_fbs.ncopies = 0;
+    g_fbs.fresh_slots_mask = 0;
+    g_fbs.draw_commit_pending = 0;
 }
 #endif

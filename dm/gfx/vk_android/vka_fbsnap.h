@@ -6,6 +6,7 @@
 #include <string.h>
 
 #define VKA_FBSNAP_SLOTS 8
+#define VKA_FBSNAP_NO_SDC_CAP 64
 #define VKA_FBSNAP_COLOR_BIT 1u
 #define VKA_FBSNAP_DEPTH_BIT 2u
 
@@ -33,6 +34,8 @@ typedef struct {
     uint32_t next_slot;
     uint64_t live_bytes, retired_bytes;
     vka_fbs_slot slot[VKA_FBSNAP_SLOTS];
+    uint64_t no_store_dc[VKA_FBSNAP_NO_SDC_CAP];
+    uint32_t no_store_dc_n, no_store_dc_next;
 } vka_fbs_state;
 
 typedef struct {
@@ -135,6 +138,35 @@ static inline int vka_fbs_rebind(vka_fbs_state *st, int substituted_this_draw) {
     int r = st->prev_substituted || substituted_this_draw;
     st->prev_substituted = substituted_this_draw != 0;
     return r;
+}
+static inline uint64_t vka_fbs_mix64(uint64_t x) {
+    x += 0x9e3779b97f4a7c15ull;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return x ^ (x >> 31);
+}
+static inline uint64_t vka_fbs_pass_sig(uint32_t ncolor, uint32_t w, uint32_t h,
+                                        int32_t df, int32_t sf, const int32_t cf[8]) {
+    uint64_t h0 = vka_fbs_mix64(((uint64_t)w << 32) | (uint64_t)h);
+    h0 = vka_fbs_mix64(h0 ^ (uint64_t)ncolor);
+    h0 = vka_fbs_mix64(h0 ^ (((uint64_t)(uint32_t)df << 32) | (uint64_t)(uint32_t)sf));
+    uint32_t lim = ncolor < 8 ? ncolor : 8;
+    if (cf) for (uint32_t i = 0; i < lim; i++)
+        h0 = vka_fbs_mix64(h0 ^ ((uint64_t)(uint32_t)cf[i] + ((uint64_t)i << 32)));
+    return h0 ? h0 : 1;
+}
+static inline int vka_fbs_no_store_dc_has(const vka_fbs_state *st, uint64_t sig) {
+    if (!st->no_store_dc_n || !sig) return 0;
+    for (uint32_t i = 0; i < st->no_store_dc_n && i < VKA_FBSNAP_NO_SDC_CAP; i++)
+        if (st->no_store_dc[i] == sig) return 1;
+    return 0;
+}
+static inline void vka_fbs_no_store_dc_add(vka_fbs_state *st, uint64_t sig) {
+    if (!sig || vka_fbs_no_store_dc_has(st, sig)) return;
+    uint32_t idx = st->no_store_dc_next % VKA_FBSNAP_NO_SDC_CAP;
+    st->no_store_dc[idx] = sig;
+    st->no_store_dc_next = (idx + 1u) % VKA_FBSNAP_NO_SDC_CAP;
+    if (st->no_store_dc_n < VKA_FBSNAP_NO_SDC_CAP) st->no_store_dc_n++;
 }
 // Remaining aspects for the dynamic feedback-loop state / audit. Colour is cleared only when every
 // colour binding was handled and no pool read, allocation/view error or other residual feedback remains.

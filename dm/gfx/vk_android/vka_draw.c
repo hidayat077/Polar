@@ -762,6 +762,8 @@ static struct {
     uint8_t dread, sread;                                 // a draw of the pass sampled its depth / stencil attachment (tracked separately)
     uint8_t dwrote, swrote, cwrote_mask;                  // Batch 9B: exact live writes of the pass: depth aspect, stencil aspect, colour slot bits 0..7
     uint8_t fb_wmask, fb_rmask;                            // barrier-scoped colour feedback snapshot policy (vka_fbsnap.c)
+    uint16_t store_dc_mask;                                // attachments opened with STORE_OP_DONT_CARE (never split mid-pass)
+    uint64_t fbs_pass_sig;                                 // pass attachment signature for adaptive store_dc protection
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, w, h; } ms[8]; int nms;      // 1x colour targets drawn through MSAA shadows (msrt_upgrade) and resolved at pass end
 } R;
@@ -1308,9 +1310,30 @@ static int rp_area_fits(const p_scissor *sc, int has_sc, const vka_dstate *d, co
 }
 static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE]; uint8_t has_write[VKA_NSTAGE], hw_mask[VKA_NSTAGE], has_img_or_gmem[VKA_NSTAGE]; char why[VKA_NSTAGE][200]; vka_res *r[VKA_NSTAGE]; } g_wk;
 static vka_shader *g_fbs_fs;
+static int g_non_fs_fbl_color;
+static uint8_t fbs_draw_wmask(const vka_dstate *d, const vka_shader *fs) {
+    if (!fs || d->rast_discard || !R.ncolor) return 0;
+    uint8_t wm = 0;
+    for (unsigned k = 0; k < R.ncolor && k < 8; k++)
+        if (R.cf[k] && ((d->chmask.mask >> (4u * k)) & 0xFu) && ((fs->e->fout_mask >> k) & 1) && fs->fcomp[k])
+            wm |= (uint8_t)(1u << k);
+    return wm;
+}
+static void fbs_targets_open(vka_fbsnap_targets *t) {
+    memset(t, 0, sizeof *t); t->n = R.ncolor;
+    for (int i = 0; i < R.nci; i++) {
+        unsigned k = R.cslot[i]; if (k >= 8) continue;
+        t->im[k] = R.cim[i]; t->level[k] = R.clv[i]; t->layer[k] = R.cl0[i]; t->layers[k] = R.cln[i];
+    }
+}
 static int fbs_prepare(const vka_dstate *d, const vka_fbsnap_targets *t, int pass_open) {
     int nr = g_wk.n[1] > 0 ? g_wk.n[1] : 0;
     int q = vka_fbsnap_plan(d, g_fbs_fs, g_wk.r[1], nr, t, pass_open);
+    if (pass_open && q && R.store_dc_mask) {
+        vka_fbsnap_note_pass_needs_store(R.fbs_pass_sig);
+        vka_fbsnap_cancel_to_fallback(fbs_draw_wmask(d, g_fbs_fs));
+        return 0;
+    }
     if (q || vka_fbsnap_has_substitution()) inst_close();
     if (!q) return 0;
     if (pass_open) vka_rp_end();
@@ -1321,12 +1344,49 @@ static int fbs_prepare(const vka_dstate *d, const vka_fbsnap_targets *t, int pas
     if (q & 2) vka_fbsnap_record(g_cb);
     return 1;
 }
-static void fbs_targets_open(vka_fbsnap_targets *t) {
-    memset(t, 0, sizeof *t); t->n = R.ncolor;
-    for (int i = 0; i < R.nci; i++) {
-        unsigned k = R.cslot[i]; if (k >= 8) continue;
-        t->im[k] = R.cim[i]; t->level[k] = R.clv[i]; t->layer[k] = R.cl0[i]; t->layers[k] = R.cln[i];
+// Returns 1 if the open pass was split (caller must reopen via rp_begin), 0 if it stays open.
+static int fbs_open_pass_check(const vka_dstate *d, const vka_shader *fs) {
+    if (!R.ncolor) {
+        vka_fbsnap_note_nonfb_draw(0);
+        return 0;
     }
+    uint8_t wm = fbs_draw_wmask(d, fs);
+    int war = (wm & R.fb_rmask) != 0;
+    int any_in_fb_color = 0;
+    if (!war && fs && !d->rast_discard && g_wk.n[1] > 0) {
+        const vka_res *r = g_wk.r[1];
+        int nr = g_wk.n[1];
+        for (int i = 0; i < nr; i++) {
+            if (r[i].desc != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && r[i].desc != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) continue;
+            int tid = r[i].tid;
+            if (!tid || (r[i].what != VKA_R_TEX && r[i].what != VKA_R_IMG)) continue;
+            if (vka_tex_id_in_pass_rec(tid, r[i].dim) & VKA_IP_COLOR_MASK) { any_in_fb_color = 1; break; }
+        }
+    }
+    if (!war && !any_in_fb_color) {
+        vka_fbsnap_note_nonfb_draw(wm);
+        R.fb_wmask |= wm;
+        return 0;
+    }
+    vka_fbsnap_targets t;
+    fbs_targets_open(&t);
+    int nr = g_wk.n[1] > 0 ? g_wk.n[1] : 0;
+    int q = vka_fbsnap_plan(d, fs, g_wk.r[1], nr, &t, 1);
+    if (q && R.store_dc_mask) {
+        vka_fbsnap_note_pass_needs_store(R.fbs_pass_sig);
+        vka_fbsnap_cancel_to_fallback(wm);
+        vka_fbsnap_pass_masks(&R.fb_wmask, &R.fb_rmask);
+        return 0;
+    }
+    if (q || vka_fbsnap_has_substitution()) inst_close();
+    if (q) {
+        vka_rp_end();
+        if (q & 2) vka_fbsnap_record(g_cb);
+        return 1;
+    }
+    vka_fbsnap_commit_draw();
+    vka_fbsnap_pass_masks(&R.fb_wmask, &R.fb_rmask);
+    return 0;
 }
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged.
 // same_rt_known: 0 = unknown, 1 = caller verified rt_same(rt, &R.rt), -1 = caller verified different.
@@ -1450,6 +1510,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         }
     }
     for (int k = 0; k < PC.n; k++) if (PC.c[k].ci >= 0 && PC.c[k].ci < 8) vka_fbsnap_note_clear((unsigned)PC.c[k].ci);
+    vka_tex_feedback(fb_im, fb_lv, fb_slot, nfb);
     {
         vka_fbsnap_targets t = {.n = (unsigned)n};
         for (int k = 0; k < n; k++) { t.im[k] = s_im[k]; t.level[k] = s_lv[k]; t.layer[k] = s_l0[k]; t.layers[k] = s_nl[k]; }
@@ -1457,7 +1518,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
         vka_fbsnap_pass_masks(&R.fb_wmask, &R.fb_rmask);
     }
     if (w == UINT32_MAX) {   // no attachment at all (rasterizer discard, or targets Vulkan cannot take): the viewport's size, for side effects
-        if (!d->has_vp) { VRED_ONCE("a draw with no render target and no viewport: skipped"); return 0; }
+        if (!d->has_vp) { VRED_ONCE("a draw with no render target and no viewport: skipped"); vka_tex_feedback(NULL, NULL, NULL, 0); return 0; }
         w = (uint32_t)fabsf(d->vp[0][2]); h = (uint32_t)fabsf(d->vp[0][3]); if (!w) w = 1; if (!h) h = 1; layers = 1;
     }
     R.full_w = w; R.full_h = h; R.area_cut = 0;
@@ -1531,9 +1592,13 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     if (R.df != VK_FORMAT_UNDEFINED && dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) R.dwrote = 1;
     if (R.sf != VK_FORMAT_UNDEFINED && sp && sa.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) R.swrote = 1;
     {   // TBDR load/store optimizations (both dynamic rendering and the classic render-pass description; full area, single-sample, non-aliased attachments only)
+        int32_t cf_i32[8];
+        for (int i = 0; i < 8; i++) cf_i32[i] = (int32_t)R.cf[i];
+        R.fbs_pass_sig = vka_fbs_pass_sig((uint32_t)n, R.area.extent.width, R.area.extent.height, (int32_t)R.df, (int32_t)R.sf, cf_i32);
+        int fbs_no_sdc = fbs_preserve || (vka_fbsnap_on() && vka_fbsnap_pass_needs_store(R.fbs_pass_sig));
         vka_exec_tbdr_scan();
         vka_pass_hints ph = g_pass_hints;
-        if (vka_fbsnap_on()) ph.store_dc_color = 0;
+        if (fbs_no_sdc) { ph.store_dc_color = 0; ph.store_dc_ds = 0; }
         memset(&g_pass_hints, 0, sizeof g_pass_hints);
         int late_d = 0, late_s = 0; uint8_t late_c = 0;
         for (int k = 0; k < nlate; k++) {
@@ -1548,12 +1613,12 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
                 if (!ca[i].imageView || !s_im[i] || s_im[i]->samples != 1 || s_im[i]->bc_alias || s_im[i]->bc_has_alias) continue;
                 if (R.cext[i].width != R.area.extent.width || R.cext[i].height != R.area.extent.height || R.cnl[i] != R.layers) continue;
                 int c_untouched = ph.ds_ro_ok && !(ph.c_wrote >> i & 1u) && !(late_c >> i & 1u);
-                if (!fbs_preserve && !vka_fbsnap_on() && g_discard_ops && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && has_rt && rt->color[i] && disc_take(rt->color[i]->serial, 1)) {
+                if (!fbs_preserve && g_discard_ops && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && has_rt && rt->color[i] && disc_take(rt->color[i]->serial, 1)) {
                     ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; opts.load_dc |= (uint16_t)(1u << i);
                 }
                 if ((g_discard_ops || g_tbdr_store_dc_en) && (ph.store_dc_color >> i & 1u)) {
                     ca[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; opts.store_dc |= (uint16_t)(1u << i);
-                } else if (!vka_fbsnap_on() && V.has_store_op_none && g_ds_store_none && c_untouched && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
+                } else if (!fbs_preserve && V.has_store_op_none && g_ds_store_none && c_untouched && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
                     ca[i].storeOp = VKA_STORE_OP_NONE; opts.store_none |= (uint16_t)(1u << i);
                     if (g_tbdr_load_dc_en) { ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; opts.load_dc |= (uint16_t)(1u << i); }
                 }
@@ -1583,6 +1648,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
                 }
             }
         }
+        R.store_dc_mask = opts.store_dc;
         // Clear any remaining discard flags on bound targets so later passes never see stale discards
         if (has_rt) {
             for (int i = 0; i < n; i++) if (rt->color[i]) vka_rp_discard_clear(rt->color[i]->serial);
@@ -1592,7 +1658,6 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     if ((dp || sp) && g_lrz_touch) vka_lrz_touch(g_cb, s_im[8], dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD);   // Adreno LRZ (vka_tex.c), outside the pass
     #undef INAREA
     #undef WHOLE
-    vka_tex_feedback(fb_im, fb_lv, fb_slot, nfb);
     fbl_pass_begin();
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = R.area, .layerCount = layers, .colorAttachmentCount = (uint32_t)n, .pColorAttachments = ca,
                           .pDepthAttachment = dp, .pStencilAttachment = sp};
@@ -3650,7 +3715,8 @@ static void memu_bind_arena(void);
 static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, VkPipelineBindPoint bp, c0_at *c0) {
     int c = (bp == VK_PIPELINE_BIND_POINT_COMPUTE);
     int fbs_bind = vka_fbsnap_active();
-    if (fbs_bind) { g_pd[0].n = 0; vka_push_sig_clear(&g_pd_fast[0]); g_s1.valid = 0; }
+    if (fbs_bind) { g_pd[0].n = 0; vka_push_sig_clear(&g_pd_fast[0]); g_s1.valid = 0; vka_fbsnap_bind_ack(); }
+    g_non_fs_fbl_color = 0;
     int fast_elig = g_push_dedup && !fbs_bind && !g_sets_dry && !g_inst_on && lay->push && !lay->indep &&
                     !(sh[2] && sh[2]->gs_fx > 0) && !g_tf_cap && !(sh[0] && sh[0]->memu == 2);
     swm_gens gs = {0};
@@ -3690,7 +3756,10 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
             pslots[nst] = slot_idx;
             nst++;
             any_pool_p |= g_wk.pool[st] & VKA_POOL_READS;
-            if (V.fb_loop || vka_audit_on() || vka_fbsnap_on()) fb_loop_p |= m->fb_loop;
+            if (V.fb_loop || vka_audit_on() || vka_fbsnap_on()) {
+                fb_loop_p |= m->fb_loop;
+                if (st != 1 && (m->fb_loop & VK_IMAGE_ASPECT_COLOR_BIT)) g_non_fs_fbl_color = 1;
+            }
         }
         if (probe_ok && nst > 0 && vka_push_sig_match(&g_pd_fast[c], (uintptr_t)lay->set0, lay->pc, nst, st_ids, st_stamps)) {
             uint64_t cur_fr = vka_frame();
@@ -3723,7 +3792,9 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
     nst = 0;
     g_w.n = 0;
     g_wsig_valid = 1;
+    g_non_fs_fbl_color = 0;
     int any_pool = 0, pre_ok = gs.valid;
+    int fbl_need = V.fb_loop || vka_audit_on() || vka_fbsnap_on();
     uint64_t t1_ = g_prof ? cntvct() : 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st]; if (!s) continue;
@@ -3733,7 +3804,13 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
         any_pool |= g_wk.pool[st] & VKA_POOL_READS;   // the dynamic handle arrays' bit does not read set 1
         uint64_t st_stamp = 0;
         int used_hit = 0;
+        uint32_t fbl_before = (st != 1 && fbl_need) ? vka_tex_fb_loop_take() : 0;
         if (!stage_writes_ex(d, st, s, g_wk.r[st], n, g_wk.pool[st], st == 5 ? c0 : NULL, &gs, need_dim, &st_stamp, pre_ok ? pre_slots[st] : -1, pre_ok ? pre_patch[st] : 0, &used_hit)) return 0;
+        if (st != 1 && fbl_need) {
+            uint32_t fbl_after = vka_tex_fb_loop_take();
+            if (fbl_after & VK_IMAGE_ASPECT_COLOR_BIT) g_non_fs_fbl_color = 1;
+            if (fbl_before | fbl_after) vka_tex_fb_loop_or(fbl_before | fbl_after);
+        }
         if (!used_hit) pre_ok = 0;
         if (all_clean) {
             if (st_stamp && nst < VKA_DS_MAX_ST) { st_ids[nst] = (uint8_t)st; st_stamps[nst] = st_stamp; nst++; }
@@ -5203,7 +5280,14 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         vka_rp_end();
         diag_snap_record(sh[1]->key, ind, 39u * 20u, 0, 0, 0, 1);
     }
-    if (vka_fbsnap_on() || !(R.on && (!g_pass_keep || (same_rt && rp_area_fits(sc, has_sc, d, rt, has_rt))))) {   // snapshot planning precedes rp_begin's open-pass early return / TBDR decisions
+    int rp_steady = R.on && (!g_pass_keep || (same_rt && rp_area_fits(sc, has_sc, d, rt, has_rt)));
+    if (rp_steady) {
+        if (vka_fbsnap_on() && fbs_open_pass_check(d, sh[1])) {
+            uint64_t prev_rp = vka_n_rp;
+            if (!rp_begin(rt, has_rt, sc, has_sc, d, 0)) { g_skipped++; return; }
+            if (vka_n_rp != prev_rp) g_draw_tgen_valid = 0;
+        }
+    } else {
         int srk = (R.on && (g_pass_keep || R.df || R.sf)) ? (same_rt ? 1 : -1) : 0;
         uint64_t prev_rp = vka_n_rp;
         if (!rp_begin(rt, has_rt, sc, has_sc, d, srk)) { g_skipped++; return; }
@@ -5377,7 +5461,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     } else if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_GRAPHICS, NULL)) { g_skipped++; return; }
     PT(6);
     uint32_t fbl_seen = vka_tex_fb_loop_take();
-    vka_fbs_audit fbs_audit = vka_fbs_audit_gate(fbl_seen, vka_fbsnap_handled_color_all(),
+    vka_fbs_audit fbs_audit = vka_fbs_audit_gate(fbl_seen, vka_fbsnap_handled_color_all() && !g_non_fs_fbl_color,
                                                   (g_wk.pool[1] & VKA_POOL_READS) != 0, V.fb_loop, vka_audit_on());
     fbl_seen = fbs_audit.unhandled;
     if (!mesh && !ijoin) {
