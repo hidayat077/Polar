@@ -6,6 +6,7 @@
 // thread), not at nvnProgramSetShaders
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_audit.h"
 #include "vka_memu_spv.h"
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/dmsh_chain.h"
@@ -307,7 +308,10 @@ static VkResult VKAPI_CALL csm_pfb_inner(VkDevice d, const VkShaderModuleCreateI
     size_t on = 0; int sites = 0, kind = 0; char err[200] = "";
     uint32_t *o = vka_spv_pool_fb(ci->pCode, ci->codeSize / 4, DMSH_VK_SET_POOL, DMSH_VK_POOL_TEX_BINDING, VKA_POOL_FB_SET, VKA_POOL_FB_BINDING, fl, DMSH_VK_SPEC_ALPHA_FUNC, &on, &sites, &kind, err, sizeof err);
     if (!o) {
-        if (err[0]) { uint64_t n = atomic_fetch_add(&g_pfb_blind, 1); if (n < 8) VRED("texture pool reads: a module's pool reads report nothing (%s): a texture it alone reads through the pool is not made", err); }
+        if (err[0]) {
+            if (vka_audit_on()) vka_audit_log(VKA_AUDIT_SHADER_FALLBACK, g_mod_key, 0, 1, 0, "shader %016llx pool-read feedback disabled: %s", (unsigned long long)g_mod_key, err);
+            uint64_t n = atomic_fetch_add(&g_pfb_blind, 1); if (n < 8) VRED("texture pool reads: a module's pool reads report nothing (%s): a texture it alone reads through the pool is not made", err);
+        }
         return csm_emit(d, ci, a, m);
     }
     VkShaderModuleCreateInfo c2 = *ci; c2.codeSize = on * 4; c2.pCode = o;
@@ -595,6 +599,7 @@ static void bary_fallback(uint64_t key, uint32_t **w, size_t *nb) {
     size_t on = 0; int ch = 0; char e[256] = "";
     uint32_t *o = vka_spv_lower_barycentric_fallback(*w, *nb / sizeof **w, &on, &ch, e, sizeof e);
     if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: barycentric loads not lowered to centroid weights: %s", (unsigned long long)key, e); } return; }
+    if (vka_audit_on()) vka_audit_log(VKA_AUDIT_SHADER_FALLBACK, key, 0, 2, 0, "shader %016llx BaryCoordKHR lowered to flat centroid weights", (unsigned long long)key);
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("shader %016llx: BaryCoordKHR loads lowered to centroid weights (no VK_KHR_fragment_shader_barycentric on this device)", (unsigned long long)key);
     free(*w); *w = o; *nb = on * sizeof **w;
 }

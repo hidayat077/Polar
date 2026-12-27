@@ -315,6 +315,19 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
         dm_gfx_shot_at(1, p); VLOG("ctl: screenshot of the next frame queued%s%s", *p ? " → " : "", p); return 1;
     }
     if (!strcmp(line, "stats")) { atomic_store(&g_stats, 1); return 1; }
+    if (!strncmp(line, "framedump_on_nan", 16) && (!line[16] || line[16] == ' ')) {
+        char dir[512] = ""; int max_dim = -1;
+        const char *p = line + 16; while (*p == ' ') p++;
+        if (*p) {
+            int n = 0; while (p[n] && p[n] != ' ' && n < (int)sizeof dir - 1) { dir[n] = p[n]; n++; } dir[n] = 0;
+            if (!strcmp(dir, "-")) dir[0] = 0;
+            p += n; while (*p == ' ') p++;
+            if (*p) max_dim = atoi(p);
+        }
+        vka_fd_watch_nan(dir[0] ? dir : NULL, max_dim);
+        return 1;
+    }
+    if (!strcmp(line, "framedump_cancel")) { vka_fd_cancel(); return 1; }
     if (!strncmp(line, "framedump", 9) && (!line[9] || line[9] == ' ')) {
         char dir[512] = ""; int max_dim = -1;
         const char *p = line + 9; while (*p == ' ') p++;

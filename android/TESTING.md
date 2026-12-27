@@ -277,6 +277,7 @@ android/tools/nxctl.sh screenshot shot.png       # the next game frame (the wind
 android/tools/nxctl.sh framedump dump_dir        # 1 frame: passes.tsv, passes_detail.json, anomalies.txt, summary.md + intermediate RT & final PNGs → ./dump_dir
 android/tools/nxctl.sh passdump dump_dir         # 1 frame: passes.tsv, passes_detail.json, anomalies.txt & NaN/Inf/non-zero stats (no PNGs) → ./dump_dir
 android/tools/nxctl.sh texdump dump_dir 512      # 1 frame: intermediate color/depth RT PNGs (max side 512, 0 = native; bounded 16 MiB staging) → ./dump_dir
+android/tools/nxctl.sh framedump_on_nan dump_dir # watches float RTs (3 KiB buffer) and auto-triggers framedump on first NaN/Inf frame (cancel with framedump_cancel)
 android/tools/nxctl.sh stats                     # the last 60 frames' averages, fps, placed memory, the switches set live
 android/tools/nxctl.sh fps 30                    # the frame rate cap, as the in-game panel sets it (0 = the game's own)
 android/tools/nxctl.sh A~0.2                     # any other DM_CTL line: a press, dump, ...
@@ -306,7 +307,7 @@ With `DM_DEVTOOLS=1`, `android/tools/dkpose save|load <name>` keeps DK's positio
 
 ### Which shader is it
 
-`DM_VK_SHADER_STATS=1` logs the shader sets a scene spends its draws and vertices on; `DM_VK_BISECT=<stage>:<mask>:<value>` (or `<stage>:list:<k1>,…`, up to 64 exact keys) drops the draws whose shader of that stage matches, live, to halve your way to one shader — automate it with `python3 android/tools/nxbisect.py --stage fs --mode auto-diff` (or `--mode auto-color` / `interactive`); `DM_VK_SKIP_FS` and `DM_VK_DRAW_SKIP_KEY` drop pixel shaders' draws live; `DM_VK_AUDIT=1` emits one-shot deduplicated `[vk] audit [...]` warnings for common NVN→Vulkan mismatches; `DM_VK_LABELS=1` (automatic with `DM_VK_VALIDATE=1`) names images/shaders and labels passes/dispatches; `DM_VK_SPV_DUMP=<hex key>[,…]` dumps raw + post-patch SPIR-V to `$DM_TEMP/spv_dump/` (inspect with `python3 dm/tools/spv_inspect.py`); `DM_VK_SPV_OVERRIDE=<original.spv>:<patched.spv>` or `key=<16hex>[:post]:<patched.spv>` swaps a hand-edited module in ([env switches](../docs/env_switches.tsv)).
+`DM_VK_SHADER_STATS=1` logs the shader sets a scene spends its draws and vertices on; `DM_VK_BISECT=<stage>:<mask>:<value>` (or `<stage>:list:<k1>,…`, up to 64 exact keys) drops the draws whose shader of that stage matches, live, to halve your way to one shader — automate it with `python3 android/tools/nxbisect.py --stage fs --mode auto-diff` (or `--mode auto-color` / `interactive`; add `--frames 3` for flickering bugs); `DM_VK_SKIP_FS` and `DM_VK_DRAW_SKIP_KEY` drop pixel shaders' draws live; `DM_VK_AUDIT=1` emits one-shot deduplicated `[vk] audit [...]` warnings for common NVN→Vulkan mismatches; `DM_VK_LABELS=1` (automatic with `DM_VK_VALIDATE=1`) names images/shaders and labels passes/dispatches; `DM_VK_SPV_DUMP=<hex key>[,…]` dumps raw + post-patch SPIR-V to `$DM_TEMP/spv_dump/` (inspect with `python3 dm/tools/spv_inspect.py`); `DM_VK_SPV_OVERRIDE=<original.spv>:<patched.spv>` or `key=<16hex>[:post]:<patched.spv>` swaps a hand-edited module in ([env switches](../docs/env_switches.tsv)).
 
 ## Test 2: graphics self-test
 

@@ -1632,6 +1632,10 @@ int vka_rp_game_barrier(uint32_t bits) {
         // Opt-in (DM_VK_BAR_SWRITE_KEEP=1): keep barriers carrying ONLY descriptor/zcull invalidations (0x40 | 0x80),
         // which do not order shader/memory writes. Never emits a barrier inside dynamic rendering.
         if (g_bar_swrite_keep && !(bits & ~0xC0u)) {
+            if (vka_audit_on())
+                vka_audit_log(VKA_AUDIT_BARRIER_SUSPECT, 0, bits, R.df, R.cf[0],
+                              "game barrier %#x kept inside pass %llu while R.swrite=1 (DM_VK_BAR_SWRITE_KEEP)",
+                              bits, (unsigned long long)vka_n_rp);
             g_bar_kept++; g_bar_sw_kept++;
             if (R.df) g_zs.nbk++;
             return 1;
@@ -2580,7 +2584,11 @@ static void class_note(const vka_shader *sh, int st, const vka_res *r, int tid, 
     if (have == want) return;
     nlog++;
     static const char *cn[3] = {"float", "uint", "sint"}; char why[320]; vka_tex_id_desc(tid, why, sizeof why);
-    VLOG("class: shader %016llx stage %d binding %u declares a %s %s, texture ID %d is %s (%s)", (unsigned long long)sh->key, st, r->binding, cn[want], storage ? "image" : "texture", tid, cn[have], why);
+    if (vka_audit_on())
+        vka_audit_log(VKA_AUDIT_CLASS_MISMATCH, sh->key, r->binding, (uint32_t)want, (uint32_t)have,
+                      "shader %016llx st=%d b=%u wants %s %s, tid=%d is %s (%s)",
+                      (unsigned long long)sh->key, st, r->binding, cn[want], storage ? "image" : "texture", tid, cn[have], why);
+    if (g_class_log) VLOG("class: shader %016llx stage %d binding %u declares a %s %s, texture ID %d is %s (%s)", (unsigned long long)sh->key, st, r->binding, cn[want], storage ? "image" : "texture", tid, cn[have], why);
 }
 static vka_res g_res[VKA_MAX_DESCS];   // the NaN scan's own walk (DM_VK_NANSCAN_FS)
 // Each stage's bindings, walked once a draw or dispatch (walk_all): the images first used are made from them (make_images), then set 0 is written from them (bind_sets)
@@ -2840,7 +2848,11 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                     tid = 0;
                 } else if (tid) {
                     vka_img *bound_im = NULL;
-                    v = vka_tex_id_view_samp_rec_im(tid, r[i].sid, g_cb, r[i].dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &lay, cacheable ? &bound_im : NULL);   // (a shader image only read: not a GPU write)
+                    v = vka_tex_id_view_samp_rec_im(tid, r[i].sid, g_cb, r[i].dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &lay, (cacheable || vka_audit_on()) ? &bound_im : NULL);   // (a shader image only read: not a GPU write)
+                    if (vka_audit_on() && !storage && v && bound_im && bound_im->mode == 0 && !bound_im->gpu_owned)
+                        vka_audit_log(VKA_AUDIT_UNWRITTEN_SAMPLE, sh->key, r[i].binding, (uint32_t)bound_im->f.vk, (uint32_t)bound_im->d.format,
+                                      "shader %016llx st=%d b=%u samples zero-initialized unwritten tex#%llu (%ux%u nvn=%#x)",
+                                      (unsigned long long)sh->key, st, r[i].binding, (unsigned long long)bound_im->serial, bound_im->w, bound_im->h, bound_im->d.format);
                     if (cacheable && bound_im) {
                         if (!swm_in_fb && vka_tex_is_in_fb(bound_im)) swm_in_fb = 1;
                         int dup = 0;
@@ -2852,7 +2864,7 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                     }
                     if (storage && (r[i].flags & DMSH_VK_BF_RW)) vka_tex_id_bc_mark(tid);
                 }
-                if (g_class_log && tid && v) class_note(sh, st, &r[i], tid, storage);
+                if ((g_class_log || vka_audit_on()) && tid && v) class_note(sh, st, &r[i], tid, storage);
                 if (tid && g_tex_peek_on) tex_peek(sh->key, st, &r[i], v, storage);
                 if (tid && g_tex_peek_on) tex_peek_vol_guest(sh->key, st, &r[i]);   // (diagnostic: a 3D RGBA8_UINT volume's storage bytes, once per (serial, addr))
                 // A 2D texture in a 3D or cube slot, or a 3D texture sitting in an unrelated c2 slot scanned by a TEX_C2A cube array:
@@ -2862,7 +2874,12 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                                   ((r[i].flags & VKA_RF_C2A) && dd == 3 && tt == NVN_TEXTURE_TARGET_3D))) {
                     static _Atomic int noted; if (!atomic_exchange(&noted, 1)) { char why[320]; vka_tex_id_desc(tid, why, sizeof why);
                         VLOG("%s binding fallback: shader %016llx binding %u, texture ID %d is a %s texture (%s): it reads as zeros (the shader may leave it unused)", dd == 2 ? "3D" : "cube", (unsigned long long)sh->key, r[i].binding, tid, tt == NVN_TEXTURE_TARGET_3D ? "3D" : "2D", why); }
-                } else if (tid && !v) { static _Atomic int nm; if (atomic_fetch_add(&nm, 1) < 8) { char why[320]; vka_tex_id_desc(tid, why, sizeof why);
+                } else if (tid && !v) {
+                    if (vka_audit_on())
+                        vka_audit_log(VKA_AUDIT_NULL_BINDING, sh->key, r[i].binding, (uint32_t)r[i].dim, (uint32_t)storage,
+                                      "shader %016llx st=%d b=%u tid=%d has no view (dim=%#x%s)",
+                                      (unsigned long long)sh->key, st, r[i].binding, tid, r[i].dim, storage ? " storage" : "");
+                    static _Atomic int nm; if (atomic_fetch_add(&nm, 1) < 8) { char why[320]; vka_tex_id_desc(tid, why, sizeof why);
                     VRED("shader %016llx binding %u: texture ID %d has no view of shape %#x%s: it reads as unbound (%s)", (unsigned long long)sh->key, r[i].binding, tid, r[i].dim, storage ? " (storage)" : "", why); } }
                 if (!v && !V.null_desc) v = placeholder(r[i].dim, storage);
                 if (!v && !V.null_desc) { VRED_ONCE("an unbound image of shape %#x and no null descriptors: the draw is skipped", r[i].dim); g_skip_dev[VKS_FEATURE]++; return 0; }

@@ -93,6 +93,15 @@ class TestNxBisect(unittest.TestCase):
             self.assertAlmostEqual(nxbisect.roi_color_fraction(ia, roi, (255, 0, 255)), 1.0, places=3)
             self.assertAlmostEqual(nxbisect.roi_color_fraction(ib, roi, (255, 0, 255)), 0.0, places=3)
 
+    def test_aggregate_scores_flicker(self):
+        # Flicker: 1 of 3 frames has glitch color fraction 0.8; max catches it, median ignores single-frame spike.
+        scores = [0.0, 0.8, 0.0]
+        self.assertAlmostEqual(nxbisect.aggregate_scores(scores, "max"), 0.8, places=3)
+        self.assertAlmostEqual(nxbisect.aggregate_scores(scores, "median"), 0.0, places=3)
+        self.assertAlmostEqual(nxbisect.aggregate_scores([1.0, 5.0, 9.0, 13.0], "median"), 7.0, places=3)
+        self.assertAlmostEqual(nxbisect.aggregate_scores(scores, "min"), 0.0, places=3)
+        self.assertAlmostEqual(nxbisect.aggregate_scores([], "max"), 0.0, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

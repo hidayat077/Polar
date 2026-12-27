@@ -870,6 +870,8 @@ int vka_nan_scan_image(VkCommandBuffer cb, vka_img *im, uint32_t lv, uint32_t l0
 extern _Atomic int vka_fd_active;
 static inline int vka_fd_on(void) { return atomic_load_explicit(&vka_fd_active, memory_order_relaxed) != 0; }
 void vka_fd_request(int mode, const char *dir, int max_dim);
+void vka_fd_watch_nan(const char *dir, int max_dim);
+void vka_fd_cancel(void);
 void vka_fd_frame_begin(uint64_t f);
 void vka_fd_sub_begin(void);
 void vka_fd_sub_commit(uint64_t fence);

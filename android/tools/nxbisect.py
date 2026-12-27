@@ -275,6 +275,18 @@ class NxCtl:
         return out_dir
 
 
+def aggregate_scores(scores: Sequence[float], agg: str) -> float:
+    if not scores:
+        return 0.0
+    if agg == "max":
+        return max(scores)
+    if agg == "min":
+        return min(scores)
+    s = sorted(scores)
+    mid = len(s) // 2
+    return s[mid] if (len(s) % 2 == 1) else 0.5 * (s[mid - 1] + s[mid])
+
+
 def parse_color(spec: str) -> Tuple[int, int, int]:
     parts = [int(p.strip()) for p in spec.split(",")]
     if len(parts) != 3:
@@ -292,6 +304,8 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     ap.add_argument("--threshold", type=float, default=8.0, help="mean abs RGB diff threshold for auto-diff (default: 8.0)")
     ap.add_argument("--color", default="255,0,255", help="target r,g,b artifact color for auto-color (default: 255,0,255)")
     ap.add_argument("--color-drop", type=float, default=0.5, help="fraction reduction required for auto-color (default: 0.5)")
+    ap.add_argument("--frames", type=int, default=1, help="burst screenshots per step to handle flickering bugs (default: 1)")
+    ap.add_argument("--agg", choices=("auto", "max", "median", "min"), default="auto", help="metric aggregation across --frames (default: max for auto-color, median for auto-diff)")
     ap.add_argument("--settle", type=float, default=0.25, help="seconds to wait after setting DM_VK_BISECT (default: 0.25)")
     ap.add_argument("--nxctl", type=Path, default=Path(__file__).with_name("nxctl.sh"))
     ap.add_argument("--out", type=Path, help="directory to store step screenshots (default: temp dir)")
@@ -313,27 +327,38 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         return 1
     print(f"nxbisect: {len(candidates)} candidate {args.stage} shader(s); output -> {out_dir}")
 
+    nframes = max(1, args.frames)
+    agg = args.agg if args.agg != "auto" else ("max" if args.mode == "auto-color" else "median")
     base_path = ctl.screenshot(out_dir / "baseline.png")
     base_img = read_png_rgb(base_path)
     roi = parse_roi(args.roi, base_img[0], base_img[1])
     target_rgb = parse_color(args.color)
     base_color = roi_color_fraction(base_img, roi, target_rgb) if args.mode == "auto-color" else 0.0
+    if args.mode == "auto-color" and nframes > 1:
+        bscores = [base_color]
+        for fi in range(1, nframes):
+            bscores.append(roi_color_fraction(read_png_rgb(ctl.screenshot(out_dir / f"baseline_f{fi}.png")), roi, target_rgb))
+        base_color = aggregate_scores(bscores, agg)
 
     def eval_step(spec: str, dropped: Sequence[int], step: int) -> bool:
         ctl.set_bisect(spec)
-        shot_path = ctl.screenshot(out_dir / f"step_{step:02d}.png")
-        img = read_png_rgb(shot_path)
+        paths = []
+        for fi in range(nframes):
+            suffix = f"_f{fi}" if nframes > 1 else ""
+            paths.append(ctl.screenshot(out_dir / f"step_{step:02d}{suffix}.png"))
         if args.mode == "auto-diff":
-            diff = roi_mean_abs_diff(base_img, img, roi)
+            scores = [roi_mean_abs_diff(base_img, read_png_rgb(p), roi) for p in paths]
+            diff = aggregate_scores(scores, agg)
             gone = diff >= args.threshold
-            print(f"  step {step:02d}: drop {len(dropped)} ({spec[:40]}...) -> diff={diff:.2f} {'[GONE]' if gone else '[STILL]'}")
+            print(f"  step {step:02d}: drop {len(dropped)} ({spec[:40]}...) -> diff={diff:.2f} ({agg} of {nframes}) {'[GONE]' if gone else '[STILL]'}")
             return gone
         if args.mode == "auto-color":
-            frac = roi_color_fraction(img, roi, target_rgb)
+            scores = [roi_color_fraction(read_png_rgb(p), roi, target_rgb) for p in paths]
+            frac = aggregate_scores(scores, agg)
             gone = base_color > 0.0 and frac <= base_color * (1.0 - args.color_drop)
-            print(f"  step {step:02d}: drop {len(dropped)} ({spec[:40]}...) -> color={frac:.3f} (base {base_color:.3f}) {'[GONE]' if gone else '[STILL]'}")
+            print(f"  step {step:02d}: drop {len(dropped)} ({spec[:40]}...) -> color={frac:.3f} ({agg} of {nframes}, base {base_color:.3f}) {'[GONE]' if gone else '[STILL]'}")
             return gone
-        print(f"  step {step:02d}: drop {len(dropped)} shaders ({spec}) -> {shot_path}")
+        print(f"  step {step:02d}: drop {len(dropped)} shaders ({spec}) -> {', '.join(str(p) for p in paths)}")
         ans = input("  Did the bug disappear? [y/N]: ").strip().lower()
         return ans in ("y", "yes")
 
