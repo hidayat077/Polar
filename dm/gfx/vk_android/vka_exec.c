@@ -173,6 +173,7 @@ void mtl_set_frame(uint64_t f) {
           vka_floor_stats(pb, sizeof pb); if (pb[0]) VLOG("%s", pb);
           { char rb[1280]; vka_rp_bar_stats(rb, sizeof rb, n); if (rb[0]) VLOG("%s", rb); }
           vka_rp_tbdr_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
+          vka_fbsnap_stats(pb, sizeof pb); if (pb[0]) VLOG("%s", pb);
           vka_gbar_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           oq_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           cr_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
@@ -1265,7 +1266,7 @@ int mtl_wait_lagged(uint64_t fence, uint64_t lag, uint64_t timeout_ns) { return 
 void mtl_finish(void) { vka_wait_done(vka_fence_last(), UINT64_MAX); }
 void mtl_present_flush(void);
 void vka_pso_pause(int on);
-void mtl_drain(void) { vka_pso_pause(1); vka_pso_save(1); mtl_present_flush(); mtl_finish(); if (vka_ok()) vka_queue_idle(); }
+void mtl_drain(void) { vka_pso_pause(1); vka_pso_save(1); mtl_present_flush(); mtl_finish(); vka_fbsnap_shutdown(); if (vka_ok()) vka_queue_idle(); }
 void mtl_resume(void) { vka_pso_pause(0); }
 
 // ---------- Buffers ----------
@@ -2708,7 +2709,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_END: case OP_BEGIN: case OP_JUMP: case OP_CALL: case OP_SIGNAL_EVENT: case OP_REPORT_COUNTER: case OP_REPORT_VALUE: case OP_FENCE_SYNC: case OP_RENDER_COND: case OP_RESET_COUNTER: case OP_WAIT_EVENT: case OP_WAIT_SYNC:
         case OP_SCISSOR: case OP_COPY_STRIDE: case OP_UPDATE_UB: case OP_DRAW: case OP_DRAW_IDX: break;
         case OP_SET_RT: if (g_cb && !vka_pass_keep()) { OPROF_BEGIN(); vka_rp_end(); OPROF_END(1); } else if (g_cb) vka_rp_set_rt((const p_set_rt *)a); break;
-        case OP_BARRIER: if (g_cb && vka_rp_is_open()) { OPROF_BEGIN(); int32_t bits; memcpy(&bits, a, 4); bar_kept = vka_rp_game_barrier((uint32_t)bits); OPROF_END(2); if (!bar_kept) { OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_BAR_NOKEEP); OPROF_END(1); } }
+        case OP_BARRIER: if (g_cb) { int32_t bits; memcpy(&bits, a, 4); if (bits) vka_fbsnap_note_barrier((uint32_t)bits); if (vka_rp_is_open()) { OPROF_BEGIN(); bar_kept = vka_rp_game_barrier((uint32_t)bits); OPROF_END(2); if (!bar_kept) { OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_BAR_NOKEEP); OPROF_END(1); } } }
                          if (vka_memu_on()) { vka_memu_bar_met(bar_kept); if (!bar_kept) g_memu_cover = 0; }   // (the batch's entries past a barrier not taken in the pass go: vka_memu_draw.inc)
                          break;
         case OP_CLEAR_COLOR: case OP_CLEAR_DS: break;   // the pass is ended by the next draw over other targets, or the clear (vka_rp_clear)

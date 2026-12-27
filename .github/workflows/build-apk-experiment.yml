@@ -3,7 +3,7 @@ name: build-apk-experiment
 
 on:
   push:
-    branches: [experimental/fixes]
+    branches: [experimental/rust]
     paths-ignore:
       - '**.md'
       - 'docs/images/**'
