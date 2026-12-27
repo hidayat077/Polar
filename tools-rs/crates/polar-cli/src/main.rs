@@ -79,6 +79,9 @@ fn dispatch(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
         "shader-split" => cmd_shader_split(&args[1..], env, log),
         "nro-collect" => cmd_nro_collect(&args[1..], env, log),
         "spv-pass" => spv_cmd::cmd_spv_pass(&args[1..], log),
+        "vk-build" => cmd_vk_build(&args[1..], env, log),
+        "xlate-tree" => cmd_xlate_tree(&args[1..], log),
+        "dmsh-chain" => cmd_dmsh_chain(&args[1..], env, log),
         other => Err(PolarError::InvalidInput(format!(
             "unknown subcommand '{other}' (run `polar-tool help`)"
         ))),
@@ -113,6 +116,9 @@ fn print_help(log: &LogSink) -> Result<()> {
     )?;
     log.emit_line("  polar-tool nro-collect <romfs> <out_dir> [<nrr_name>] [--exefs <exefs_dir>]")?;
     log.emit_line("  polar-tool spv-pass <in.spv> <out.spv> [--meta <meta.json>] <pass>...")?;
+    log.emit_line("  polar-tool vk-build (--target vulkan <pkg> <cache> [key...] | --check <lib> | --version | --digest | --abi | --header | --publish-delta <dir> [old...])")?;
+    log.emit_line("  polar-tool xlate-tree [--check-lib <libdmsh_xlate.so>]")?;
+    log.emit_line("  polar-tool dmsh-chain [--inputs | --header]")?;
     log.emit_line("  polar-tool check-env <KEY> [KEY...]")?;
     log.emit_line("  polar-tool smoke-echo --out <DIR> [--env-key <KEY>] [--stage <TEXT>] [--steps <N>] [--red <MSG>] [--exit <CODE>]")?;
     Ok(())
@@ -865,6 +871,70 @@ fn cmd_nro_collect(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i
     let _summary =
         nro_collect::collect_nros(&romfs_path, out_dir, only_nrr, exefs, env, log, &cancel)?;
     Ok(EXIT_OK)
+}
+
+fn cmd_vk_build(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    let cancel = CancelToken::new();
+    polar_vk_build::run_cli(args, env, log, &cancel)
+}
+
+fn cmd_xlate_tree(args: &[String], log: &LogSink) -> Result<i32> {
+    let repo = polar_vk_build::chain::default_repo_root();
+    match args {
+        [] => {
+            log.emit_line(&polar_vk_build::xlate_tree::sha(&repo)?)?;
+            Ok(EXIT_OK)
+        }
+        [flag, path] if flag == "--check-lib" => {
+            let p = Path::new(path);
+            if !p.is_file() {
+                return Err(PolarError::InvalidInput(format!("{path}: no such file")));
+            }
+            let bad = polar_vk_build::xlate_tree::check_lib(&repo, p, None)?;
+            if !bad.is_empty() {
+                for b in &bad {
+                    log.emit_red(&format!("stale translator library: {b}"))?;
+                }
+                log.emit_red(polar_vk_build::xlate_tree::FIX_MSG)?;
+                return Ok(EXIT_ERR);
+            }
+            log.emit_line(&format!(
+                "{path}: tree {}",
+                polar_vk_build::xlate_tree::sha(&repo)?
+            ))?;
+            Ok(EXIT_OK)
+        }
+        _ => Err(PolarError::InvalidInput(
+            "usage: polar-tool xlate-tree [--check-lib <libdmsh_xlate.so>]".to_owned(),
+        )),
+    }
+}
+
+fn cmd_dmsh_chain(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    let repo = polar_vk_build::chain::default_repo_root();
+    let gfx = repo.join("dm/gfx");
+    match args {
+        [] => {
+            log.emit_line(&polar_vk_build::chain::dmsh_chain_version(&gfx, env)?)?;
+            Ok(EXIT_OK)
+        }
+        [flag] if flag == "--inputs" => {
+            let g = game::load(None, env, &repo.join("dm/games"))?;
+            log.emit_line(&polar_vk_build::chain::game_inputs(&g)?)?;
+            Ok(EXIT_OK)
+        }
+        [flag] if flag == "--header" => {
+            let v = polar_vk_build::chain::dmsh_chain_version(&gfx, env)?;
+            let hdr = gfx.join("nvn/dmsh_chain.h");
+            fs::write(&hdr, polar_vk_build::chain::dmsh_chain_header_text(&v))
+                .map_err(|e| PolarError::io(format!("writing {}", hdr.display()), e))?;
+            log.emit_line(&v)?;
+            Ok(EXIT_OK)
+        }
+        _ => Err(PolarError::InvalidInput(
+            "usage: polar-tool dmsh-chain [--inputs | --header]".to_owned(),
+        )),
+    }
 }
 
 #[cfg(test)]

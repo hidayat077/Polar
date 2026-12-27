@@ -1,0 +1,301 @@
+//! Shader translation chain version digests, `vk_android_same.tsv` lookup,
+//! game profile input digests, and generated C header helpers
+//! (port of `dm/gfx/tools/dmsh_chain.py` and `dm/gfx/tools/vk_android_build.py` chain helpers).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use polar_core::{game::Game, EnvOverlay, PolarError, Result};
+use regex::Regex;
+use sha2::{Digest, Sha256};
+
+use crate::borrowed::hex_lower;
+
+pub const STAMP_FILE: &str = "inputs.tsv";
+
+/// Files hashed into `DMSH_CHAIN` (`dm/gfx/tools/dmsh_chain.py::FILES`).
+pub const DMSH_CHAIN_FILES: &[&str] = &[
+    "tools/dmsh_chain.py",
+    "tools/dmsh_build.py",
+    "tools/dmsh_atomic.py",
+    "tools/dmsh_fetch.py",
+    "tools/dmsh_vin.py",
+    "tools/dmsh_pull.py",
+    "tools/dmsh_pull.metal",
+    "tools/dmsh_alpha.py",
+    "tools/dmsh_logic.py",
+    "tools/dmsh_geometry.py",
+    "tools/dmsh_mesh.py",
+    "tools/dmsh_facts.py",
+    "tools/dmsh_ampere.py",
+    "nvn/dmsh_abi.h",
+    "tools/dmsh_abi.py",
+    "tools/dmsh_xlate/Program.cs",
+    "tools/dmsh_xlate/dmsh_xlate.csproj",
+    "../ios/tools/ios_metal.py",
+    "tools/dmsh_chain.lock",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitSurface.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/TextureFlags.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/TranslationFlags.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/HostCapabilities.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Transforms/GeometryToCompute.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Translator.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/EmitterContext.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/ShaderDefinitions.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SamplerDeclaration.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/StructuredIr/ShaderProperties.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs",
+    "../third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Transforms/ForcePreciseEnable.cs",
+];
+
+/// Files hashed into `tools_digest()` (`dm/gfx/tools/vk_android_build.py::VK_FILES`).
+pub const VK_FILES: &[&str] = &[
+    "tools/vk_android_build.py",
+    "tools/vk_android_spv.py",
+    "tools/vk_android_delta.py",
+    "nvn/dmsh_abi_vk.h",
+];
+
+/// Profile tables hashed into `inputs(game)` (`dm/gfx/tools/dmsh_chain.py::INPUT_TABLES`).
+pub const INPUT_TABLES: &[&str] = &[
+    "shader_facts.tsv",
+    "shader_map.tsv",
+    "shader_map.tsv.conflicts.tsv",
+    "shader_pairs.tsv",
+    "pso_pairs.tsv",
+    "bf_want.tsv",
+    "geo_mesh.tsv",
+    "dual_want.tsv",
+];
+
+/// Locate the repository root containing `dm/gfx/tools/dmsh_chain.py`.
+pub fn default_repo_root() -> PathBuf {
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors() {
+            if anc.join("dm/gfx/tools/dmsh_chain.py").is_file() {
+                return fs::canonicalize(anc).unwrap_or_else(|_| anc.to_path_buf());
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors() {
+            if anc.join("dm/gfx/tools/dmsh_chain.py").is_file() {
+                return fs::canonicalize(anc).unwrap_or_else(|_| anc.to_path_buf());
+            }
+        }
+    }
+    let fallback = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    fs::canonicalize(&fallback).unwrap_or(fallback)
+}
+
+/// Locate `dm/gfx` inside the repository.
+pub fn default_gfx_dir() -> PathBuf {
+    default_repo_root().join("dm/gfx")
+}
+
+/// `dmsh_chain.py::options()`.
+pub fn options(env: &EnvOverlay) -> String {
+    let debug = if env.get("XLATE_DEBUG").unwrap_or("1") != "0" {
+        "True"
+    } else {
+        "False"
+    };
+    let reduced = if env.get("XLATE_REDUCED").unwrap_or("1") == "1" {
+        "True"
+    } else {
+        "False"
+    };
+    format!("debug={debug} reduced={reduced}")
+}
+
+/// Compute `DMSH_CHAIN` (12 hex chars, `dmsh_chain.py::version()`).
+pub fn dmsh_chain_version(gfx_dir: &Path, env: &EnvOverlay) -> Result<String> {
+    let mut h = Sha256::new();
+    for f in DMSH_CHAIN_FILES {
+        let p = gfx_dir.join(f);
+        let data =
+            fs::read(&p).map_err(|e| PolarError::io(format!("reading {}", p.display()), e))?;
+        h.update(f.as_bytes());
+        h.update(b"\0");
+        h.update(&data);
+        h.update(b"\0");
+    }
+    h.update(options(env).as_bytes());
+    let digest = h.finalize();
+    Ok(hex_lower(&digest[..6]))
+}
+
+/// Compute `xlate_source_sha()` (16 hex chars, `dmsh_chain.py::xlate_source_sha()`).
+pub fn xlate_source_sha(tools_dir: &Path) -> Result<String> {
+    let mut h = Sha256::new();
+    for f in ["Program.cs", "dmsh_xlate.csproj"] {
+        let p = tools_dir.join("dmsh_xlate").join(f);
+        let data =
+            fs::read(&p).map_err(|e| PolarError::io(format!("reading {}", p.display()), e))?;
+        h.update(&data);
+    }
+    let digest = h.finalize();
+    Ok(hex_lower(&digest[..8]))
+}
+
+/// Profile `nvn_*` / `shader_*` rows bytes (`dmsh_chain.py::profile_rows`).
+pub fn profile_rows(game: &Game) -> Vec<u8> {
+    let mut out = String::new();
+    for (k, v) in &game.rows {
+        if k.starts_with("nvn_") || k.starts_with("shader_") {
+            out.push_str(k);
+            out.push('\t');
+            out.push_str(&v.join("\t"));
+            out.push('\n');
+        }
+    }
+    out.into_bytes()
+}
+
+/// Digest of a game profile's shader inputs (`dmsh_chain.py::inputs`, 12 hex chars).
+pub fn game_inputs(game: &Game) -> Result<String> {
+    let mut h = Sha256::new();
+    for f in INPUT_TABLES {
+        let p = game.table(f);
+        h.update(format!("game/{f}").as_bytes());
+        h.update(b"\0");
+        if p.exists() {
+            let data =
+                fs::read(&p).map_err(|e| PolarError::io(format!("reading {}", p.display()), e))?;
+            h.update(&data);
+        } else {
+            h.update(b"missing");
+        }
+        h.update(b"\0");
+    }
+    h.update(profile_rows(game));
+    let digest = h.finalize();
+    Ok(hex_lower(&digest[..6]))
+}
+
+/// Read `<lib>/inputs.tsv` stamp (`dmsh_chain.py::read_stamp`).
+pub fn read_stamp(lib_dir: &Path) -> BTreeMap<String, String> {
+    let p = lib_dir.join(STAMP_FILE);
+    let Ok(text) = fs::read_to_string(p) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for l in text.lines() {
+        if l.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = l.split_once('\t') {
+            out.insert(k.to_owned(), v.to_owned());
+        }
+    }
+    out
+}
+
+/// Atomically write `<lib>/inputs.tsv` (`dmsh_chain.py::write_stamp`).
+pub fn write_stamp(lib_dir: &Path, game_id: &str, digest: &str) -> Result<()> {
+    let tmp = lib_dir.join(format!("{STAMP_FILE}.tmp"));
+    let dst = lib_dir.join(STAMP_FILE);
+    let body = format!(
+        "# the game and the profile inputs this library was built from (dm/gfx/tools/dmsh_chain.py inputs)\ngame\t{game_id}\ninputs\t{digest}\n"
+    );
+    fs::write(&tmp, body).map_err(|e| PolarError::io(format!("writing {}", tmp.display()), e))?;
+    fs::rename(&tmp, &dst).map_err(|e| PolarError::io(format!("renaming {}", dst.display()), e))?;
+    Ok(())
+}
+
+/// `dmsh_chain.py::header_text(v)`.
+pub fn dmsh_chain_header_text(v: &str) -> String {
+    format!(
+        "// Generated file (dm/gfx/tools/dmsh_chain.py --header): the B shader library translation chain version this source tree expects (default options), one for every game;\n\
+         // the host loads only <library dir>/b-<V>/. Run dmsh_chain.py --header after changing the chain's tools and commit this file with the change\n\
+         #define DMSH_CHAIN \"{v}\"\n"
+    )
+}
+
+/// Compute `tools_digest()` (`vk_android_build.py::tools_digest()`, 12 hex chars).
+pub fn tools_digest(gfx_dir: &Path, env: &EnvOverlay) -> Result<String> {
+    let chain = dmsh_chain_version(gfx_dir, env)?;
+    let mut h = Sha256::new();
+    h.update(b"dmsh_chain\0");
+    h.update(chain.as_bytes());
+    h.update(b"\0");
+    for f in VK_FILES {
+        let p = gfx_dir.join(f);
+        let data =
+            fs::read(&p).map_err(|e| PolarError::io(format!("reading {}", p.display()), e))?;
+        h.update(f.as_bytes());
+        h.update(b"\0");
+        h.update(&data);
+        h.update(b"\0");
+    }
+    let digest = h.finalize();
+    Ok(hex_lower(&digest[..6]))
+}
+
+/// Parse `dm/gfx/tools/vk_android_same.tsv` (`{tools_digest: library_version}`).
+pub fn same_rows(tools_dir: &Path) -> Result<BTreeMap<String, String>> {
+    let p = tools_dir.join("vk_android_same.tsv");
+    let text = fs::read_to_string(&p)
+        .map_err(|e| PolarError::io(format!("reading {}", p.display()), e))?;
+    let mut rows = BTreeMap::new();
+    for line in text.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        if let (Some(digest), Some(version)) = (parts.next(), parts.next()) {
+            rows.insert(digest.to_owned(), version.to_owned());
+        }
+    }
+    Ok(rows)
+}
+
+/// Compute `DMSH_VK_CHAIN` (`vk_android_build.py::vk_version()`).
+pub fn vk_version(gfx_dir: &Path, env: &EnvOverlay) -> Result<String> {
+    let d = tools_digest(gfx_dir, env)?;
+    let rows = same_rows(&gfx_dir.join("tools"))?;
+    Ok(rows.get(&d).cloned().unwrap_or(d))
+}
+
+/// `vk_android_build.py::header_text(v, a)`.
+pub fn vk_header_text(v: &str, a: &str) -> String {
+    format!(
+        "// Generated file (dm/gfx/tools/vk_android_build.py --header): the Android Vulkan shader library version this source tree expects. It covers DMSH_CHAIN\n\
+         // (the translator front half), vk_android_build.py, vk_android_spv.py, vk_android_delta.py and dmsh_abi_vk.h; the replay loads <library dir>/v-<V>/dmsh_vk.lib.\n\
+         // DMSH_VK_ABI: what the replay reads of a library (vk_android_delta.py abi_digest); a library of another version with this ABI is played while its update runs\n\
+         #define DMSH_VK_CHAIN \"{v}\"\n\
+         #define DMSH_VK_ABI \"{a}\"\n"
+    )
+}
+
+/// Read `#define <name> "<hex>"` from a header file (`vk_android_build.py::committed_version`).
+pub fn committed_version(header_path: &Path, name: &str) -> Option<String> {
+    let text = fs::read_to_string(header_path).ok()?;
+    let pat = format!(r#"#define {}\s+"([0-9a-f]+)""#, regex::escape(name));
+    static CACHE: OnceLock<std::sync::Mutex<BTreeMap<String, Regex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()));
+    let re = {
+        let mut g = match cache.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if let Some(existing) = g.get(&pat) {
+            existing.clone()
+        } else {
+            let compiled = Regex::new(&pat).ok()?;
+            g.insert(pat.clone(), compiled.clone());
+            compiled
+        }
+    };
+    re.captures(&text)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_owned())
+}

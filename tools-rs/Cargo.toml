@@ -5,6 +5,7 @@ members = [
     "crates/polar-containers",
     "crates/polar-shader-split",
     "crates/polar-spv",
+    "crates/polar-vk-build",
     "crates/polar-cli",
     "crates/polar-android-jni",
     "tests/parity",

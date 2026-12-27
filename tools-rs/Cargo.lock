@@ -427,6 +427,7 @@ dependencies = [
  "polar-core",
  "polar-shader-split",
  "polar-spv",
+ "polar-vk-build",
  "serde_json",
 ]
 
@@ -478,6 +479,7 @@ dependencies = [
  "polar-core",
  "polar-shader-split",
  "polar-spv",
+ "polar-vk-build",
  "serde_json",
  "sha2",
  "tempfile",
@@ -513,6 +515,25 @@ version = "0.1.0"
 dependencies = [
  "polar-core",
  "serde",
+]
+
+[[package]]
+name = "polar-vk-build"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libloading",
+ "memchr",
+ "polar-core",
+ "polar-shader-split",
+ "polar-spv",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zstd",
 ]
 
 [[package]]

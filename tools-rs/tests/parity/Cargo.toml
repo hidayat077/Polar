@@ -18,6 +18,7 @@ polar-containers = { path = "../../crates/polar-containers" }
 polar-core = { path = "../../crates/polar-core" }
 polar-shader-split = { path = "../../crates/polar-shader-split" }
 polar-spv = { path = "../../crates/polar-spv" }
+polar-vk-build = { path = "../../crates/polar-vk-build" }
 serde_json.workspace = true
 zstd.workspace = true
 

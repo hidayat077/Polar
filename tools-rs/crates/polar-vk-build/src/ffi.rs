@@ -1,0 +1,628 @@
+//! Native FFI bridges for `libdmsh_xlate.so` (`dmsh_xlate_main`) and
+//! `libSPIRV-Tools-shared.so` (`spvValidateWithOptions`), plus CLI subprocess fallbacks.
+//!
+//! Safety guarantees:
+//! - Every `spvContextCreate` / `spvValidatorOptionsCreate` handle is wrapped in a
+//!   per-thread RAII `SpirvValSession` whose `Drop` unconditionally calls
+//!   `spvContextDestroy` and `spvValidatorOptionsDestroy` while keeping `Arc<SpirvValLibInner>`
+//!   alive so the shared library cannot unload before handles are destroyed.
+//! - Pointer null/alignment/length checks guard every FFI boundary.
+
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::ptr;
+use std::sync::Arc;
+
+use libloading::Library;
+use polar_core::{EnvOverlay, PolarError, Result};
+
+use crate::tool_lock::{which_in_env, xlate_command};
+
+/// Return `true` when `path` names a shared library (`.so` / `.dylib`).
+pub fn is_lib(path: &str) -> bool {
+    path.ends_with(".so") || path.ends_with(".dylib")
+}
+
+/// Translator invocation result matching `vk_android_build.py::Done`.
+#[derive(Debug, Clone)]
+pub struct XlateDone {
+    pub returncode: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+type DmshXlateMainFn = unsafe extern "C" fn(c_int, *const *const c_char, *const c_char) -> c_int;
+
+/// In-process translator shared library (`libdmsh_xlate.so` / `libdmsh_xlate.dylib`).
+pub struct XlateLib {
+    _lib: Library,
+    main_fn: DmshXlateMainFn,
+    pub path: String,
+}
+
+// SAFETY: `dmsh_xlate_main` is re-entrant up to the caller's `XLATE_GATE` semaphore,
+// matching `vk_android_build.py::XlateLib` (ctypes releases the GIL for parallel calls).
+unsafe impl Send for XlateLib {}
+unsafe impl Sync for XlateLib {}
+
+impl XlateLib {
+    pub fn open(path: &str) -> Result<Self> {
+        // SAFETY: Loading the translator shared library specified by `XLATE` (or Android linker soname).
+        let lib = unsafe { Library::new(path) }.map_err(|e| {
+            PolarError::InvalidInput(format!("loading translator library {path}: {e}"))
+        })?;
+        // SAFETY: Resolving `dmsh_xlate_main`; function pointer stays valid while `_lib` lives in `Self`.
+        let main_fn = unsafe {
+            let sym = lib
+                .get::<DmshXlateMainFn>(b"dmsh_xlate_main\0")
+                .map_err(|e| {
+                    PolarError::InvalidInput(format!("{path}: missing symbol dmsh_xlate_main: {e}"))
+                })?;
+            *sym
+        };
+        Ok(Self {
+            _lib: lib,
+            main_fn,
+            path: path.to_owned(),
+        })
+    }
+
+    pub fn call(&self, args: &[&str], log_path: &Path) -> Result<XlateDone> {
+        let mut c_args = Vec::with_capacity(args.len());
+        for a in args {
+            let cs = CString::new(*a).map_err(|_| {
+                PolarError::InvalidInput(format!("translator argument contains NUL byte: {a:?}"))
+            })?;
+            c_args.push(cs);
+        }
+        let ptrs: Vec<*const c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
+        let log_str = log_path.to_string_lossy();
+        let c_log = CString::new(log_str.as_ref()).map_err(|_| {
+            PolarError::InvalidInput(format!(
+                "translator log path contains NUL byte: {log_str:?}"
+            ))
+        })?;
+        let argc = c_int::try_from(ptrs.len())
+            .map_err(|_| PolarError::InvalidInput("too many translator arguments".to_owned()))?;
+        let argv_ptr = if ptrs.is_empty() {
+            ptr::null()
+        } else {
+            ptrs.as_ptr()
+        };
+        // SAFETY: `argv_ptr` points to `argc` valid NUL-terminated C strings (`c_args` alive
+        // throughout call), and `c_log` is a valid NUL-terminated C string.
+        let rc = unsafe { (self.main_fn)(argc, argv_ptr, c_log.as_ptr()) };
+        let text = match fs::read(log_path) {
+            Ok(bytes) => {
+                let _ = fs::remove_file(log_path);
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            Err(_) => String::new(),
+        };
+        Ok(XlateDone {
+            returncode: rc,
+            stdout: text.clone(),
+            stderr: text,
+        })
+    }
+}
+
+/// Unified translator runner: either in-process `libdmsh_xlate.so` or external CLI (`dotnet dmsh_xlate.dll`).
+pub enum XlateRunner {
+    Lib(XlateLib),
+    Program { cmd: Vec<String>, env: EnvOverlay },
+}
+
+impl XlateRunner {
+    pub fn open(xlate_path: &str, env: &EnvOverlay) -> Result<Self> {
+        if is_lib(xlate_path) {
+            Ok(Self::Lib(XlateLib::open(xlate_path)?))
+        } else {
+            let cmd = xlate_command(Path::new(xlate_path), env);
+            Ok(Self::Program {
+                cmd,
+                env: env.clone(),
+            })
+        }
+    }
+
+    pub fn as_lib(&self) -> Option<&XlateLib> {
+        match self {
+            Self::Lib(l) => Some(l),
+            Self::Program { .. } => None,
+        }
+    }
+
+    pub fn is_lib(&self) -> bool {
+        matches!(self, Self::Lib(_))
+    }
+
+    pub fn translate(
+        &self,
+        job_json_path: &Path,
+        out_dir: &Path,
+        log_path: &Path,
+    ) -> Result<XlateDone> {
+        let jp = job_json_path.to_string_lossy();
+        let od = out_dir.to_string_lossy();
+        match self {
+            Self::Lib(lib) => lib.call(&[jp.as_ref(), od.as_ref()], log_path),
+            Self::Program { cmd, env } => {
+                let Some((prog, rest)) = cmd.split_first() else {
+                    return Err(PolarError::InvalidInput(
+                        "empty translator command".to_owned(),
+                    ));
+                };
+                let mut c = Command::new(prog);
+                c.args(rest).arg(job_json_path).arg(out_dir);
+                for (k, v) in env.iter() {
+                    c.env(k, v);
+                }
+                let out = c
+                    .output()
+                    .map_err(|e| PolarError::io(format!("executing translator {prog}"), e))?;
+                Ok(XlateDone {
+                    returncode: out.status.code().unwrap_or(-1),
+                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                })
+            }
+        }
+    }
+}
+
+// ---- libSPIRV-Tools-shared.so FFI ----
+
+#[repr(C)]
+struct SpvConstBinary {
+    code: *const u32,
+    word_count: usize,
+}
+
+#[repr(C)]
+struct SpvDiagnostic {
+    line: usize,
+    column: usize,
+    index: usize,
+    error: *const c_char,
+    is_text_source: bool,
+}
+
+type SpvParseTargetEnvFn = unsafe extern "C" fn(*const c_char, *mut c_int) -> bool;
+type SpvContextCreateFn = unsafe extern "C" fn(c_int) -> *mut c_void;
+type SpvContextDestroyFn = unsafe extern "C" fn(*mut c_void);
+type SpvValidatorOptionsCreateFn = unsafe extern "C" fn() -> *mut c_void;
+type SpvValidatorOptionsDestroyFn = unsafe extern "C" fn(*mut c_void);
+type SpvValidateWithOptionsFn = unsafe extern "C" fn(
+    *const c_void,
+    *const c_void,
+    *const SpvConstBinary,
+    *mut *mut SpvDiagnostic,
+) -> c_int;
+type SpvDiagnosticDestroyFn = unsafe extern "C" fn(*mut SpvDiagnostic);
+type SpvSoftwareVersionDetailsFn = unsafe extern "C" fn() -> *const c_char;
+
+struct SpirvValLibInner {
+    _lib: Library,
+    env: c_int,
+    context_create: SpvContextCreateFn,
+    context_destroy: SpvContextDestroyFn,
+    options_create: SpvValidatorOptionsCreateFn,
+    options_destroy: SpvValidatorOptionsDestroyFn,
+    validate_with_options: SpvValidateWithOptionsFn,
+    diagnostic_destroy: SpvDiagnosticDestroyFn,
+    version: String,
+}
+
+// SAFETY: `libSPIRV-Tools-shared` exposes thread-safe creation/destruction of per-thread
+// `spv_context` and `spv_validator_options` handles. Each `SpirvValSession` owns its own
+// context and options exclusively on one thread.
+unsafe impl Send for SpirvValLibInner {}
+unsafe impl Sync for SpirvValLibInner {}
+
+/// Loaded `libSPIRV-Tools-shared.so` library handle.
+#[derive(Clone)]
+pub struct SpirvValLib {
+    inner: Arc<SpirvValLibInner>,
+}
+
+impl SpirvValLib {
+    pub fn open(path: &str) -> Result<Self> {
+        // SAFETY: Loading SPIRV-Tools shared library from known system/env/Android path.
+        let lib = unsafe { Library::new(path) }
+            .map_err(|e| PolarError::InvalidInput(format!("loading {path}: {e}")))?;
+
+        // SAFETY: Resolving documented C ABI entrypoints from `spirv-tools/libspirv.h`.
+        // Function pointers stay valid for the lifetime of `_lib` stored inside `Arc<SpirvValLibInner>`.
+        let (
+            parse_target_env,
+            context_create,
+            context_destroy,
+            options_create,
+            options_destroy,
+            validate_with_options,
+            diagnostic_destroy,
+            version_details,
+        ) = unsafe {
+            let parse_target_env = *lib
+                .get::<SpvParseTargetEnvFn>(b"spvParseTargetEnv\0")
+                .map_err(|e| PolarError::InvalidInput(format!("{path}: spvParseTargetEnv: {e}")))?;
+            let context_create = *lib
+                .get::<SpvContextCreateFn>(b"spvContextCreate\0")
+                .map_err(|e| PolarError::InvalidInput(format!("{path}: spvContextCreate: {e}")))?;
+            let context_destroy = *lib
+                .get::<SpvContextDestroyFn>(b"spvContextDestroy\0")
+                .map_err(|e| PolarError::InvalidInput(format!("{path}: spvContextDestroy: {e}")))?;
+            let options_create = *lib
+                .get::<SpvValidatorOptionsCreateFn>(b"spvValidatorOptionsCreate\0")
+                .map_err(|e| {
+                    PolarError::InvalidInput(format!("{path}: spvValidatorOptionsCreate: {e}"))
+                })?;
+            let options_destroy = *lib
+                .get::<SpvValidatorOptionsDestroyFn>(b"spvValidatorOptionsDestroy\0")
+                .map_err(|e| {
+                    PolarError::InvalidInput(format!("{path}: spvValidatorOptionsDestroy: {e}"))
+                })?;
+            let validate_with_options = *lib
+                .get::<SpvValidateWithOptionsFn>(b"spvValidateWithOptions\0")
+                .map_err(|e| {
+                    PolarError::InvalidInput(format!("{path}: spvValidateWithOptions: {e}"))
+                })?;
+            let diagnostic_destroy = *lib
+                .get::<SpvDiagnosticDestroyFn>(b"spvDiagnosticDestroy\0")
+                .map_err(|e| {
+                    PolarError::InvalidInput(format!("{path}: spvDiagnosticDestroy: {e}"))
+                })?;
+            let version_details = *lib
+                .get::<SpvSoftwareVersionDetailsFn>(b"spvSoftwareVersionDetailsString\0")
+                .map_err(|e| {
+                    PolarError::InvalidInput(format!(
+                        "{path}: spvSoftwareVersionDetailsString: {e}"
+                    ))
+                })?;
+            (
+                parse_target_env,
+                context_create,
+                context_destroy,
+                options_create,
+                options_destroy,
+                validate_with_options,
+                diagnostic_destroy,
+                version_details,
+            )
+        };
+
+        let mut env_val: c_int = 0;
+        let target = c"vulkan1.3";
+        // SAFETY: `target` is a static NUL-terminated string and `env_val` is valid writable storage.
+        let ok = unsafe { parse_target_env(target.as_ptr(), &mut env_val) };
+        if !ok {
+            return Err(PolarError::InvalidInput(format!(
+                "{path}: no vulkan1.3 target environment"
+            )));
+        }
+
+        // SAFETY: `spvSoftwareVersionDetailsString` returns a static NUL-terminated string.
+        let ver_ptr = unsafe { version_details() };
+        let version = if ver_ptr.is_null() {
+            "unknown".to_owned()
+        } else {
+            // SAFETY: Non-null static NUL-terminated C string returned by SPIRV-Tools.
+            unsafe { CStr::from_ptr(ver_ptr) }
+                .to_string_lossy()
+                .trim()
+                .to_owned()
+        };
+
+        Ok(Self {
+            inner: Arc::new(SpirvValLibInner {
+                _lib: lib,
+                env: env_val,
+                context_create,
+                context_destroy,
+                options_create,
+                options_destroy,
+                validate_with_options,
+                diagnostic_destroy,
+                version,
+            }),
+        })
+    }
+
+    pub fn version(&self) -> &str {
+        &self.inner.version
+    }
+
+    /// Create a per-thread validation session whose `Drop` frees both `spv_context` and
+    /// `spv_validator_options` before the library can unload.
+    pub fn session(&self) -> Result<SpirvValSession> {
+        // SAFETY: `context_create` and `options_create` are valid C functions from `_lib`.
+        let ctx = unsafe { (self.inner.context_create)(self.inner.env) };
+        if ctx.is_null() {
+            return Err(PolarError::InvalidInput(
+                "spvContextCreate returned null".to_owned(),
+            ));
+        }
+        let opt = unsafe { (self.inner.options_create)() };
+        if opt.is_null() {
+            // SAFETY: `ctx` was created above and is not null.
+            unsafe { (self.inner.context_destroy)(ctx) };
+            return Err(PolarError::InvalidInput(
+                "spvValidatorOptionsCreate returned null".to_owned(),
+            ));
+        }
+        Ok(SpirvValSession {
+            inner: Arc::clone(&self.inner),
+            ctx,
+            opt,
+            words_buf: Vec::new(),
+        })
+    }
+}
+
+/// Per-thread SPIRV-Tools validator session with deterministic RAII `Drop` cleanup.
+///
+/// Reuses `words_buf` across validations on the same thread to avoid repeated allocations.
+pub struct SpirvValSession {
+    inner: Arc<SpirvValLibInner>,
+    ctx: *mut c_void,
+    opt: *mut c_void,
+    words_buf: Vec<u32>,
+}
+
+impl SpirvValSession {
+    /// Validate SPIR-V bytes against `vulkan1.3`. Returns `None` when valid, or the first line
+    /// of the diagnostic error matching `vk_android_build.py::SpirvValLib.__call__`.
+    pub fn validate(&mut self, data: &[u8]) -> Option<String> {
+        let word_count = data.len() / 4;
+        self.words_buf.clear();
+        self.words_buf.reserve(word_count);
+        for chunk in data.as_chunks::<4>().0 {
+            self.words_buf.push(u32::from_le_bytes(*chunk));
+        }
+        let binary = SpvConstBinary {
+            code: if self.words_buf.is_empty() {
+                ptr::null()
+            } else {
+                self.words_buf.as_ptr()
+            },
+            word_count: self.words_buf.len(),
+        };
+        let mut diag: *mut SpvDiagnostic = ptr::null_mut();
+        // SAFETY: `self.ctx` and `self.opt` are valid handles created by `_lib` and owned
+        // exclusively by this `&mut self`; `binary` points to `self.words_buf`.
+        let rc =
+            unsafe { (self.inner.validate_with_options)(self.ctx, self.opt, &binary, &mut diag) };
+        let msg = if rc != 0 {
+            if !diag.is_null() {
+                // SAFETY: `diag` is non-null and allocated by `spvValidateWithOptions`.
+                let d = unsafe { &*diag };
+                let err_str = if d.error.is_null() {
+                    String::new()
+                } else {
+                    // SAFETY: `d.error` is a valid NUL-terminated C string owned by `diag`.
+                    unsafe { CStr::from_ptr(d.error) }
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                Some(format!("error: line {}: {err_str}", d.index))
+            } else {
+                Some(format!("spvValidateWithOptions returned {rc}"))
+            }
+        } else {
+            None
+        };
+        if !diag.is_null() {
+            // SAFETY: `diag` was allocated by `spvValidateWithOptions` and is destroyed once.
+            unsafe { (self.inner.diagnostic_destroy)(diag) };
+        }
+        msg.map(|m| {
+            m.lines()
+                .next()
+                .map(str::to_owned)
+                .unwrap_or_else(|| "spirv-val failed".to_owned())
+        })
+    }
+}
+
+impl Drop for SpirvValSession {
+    fn drop(&mut self) {
+        if !self.opt.is_null() {
+            // SAFETY: `self.opt` was returned by `spvValidatorOptionsCreate` and freed once here.
+            unsafe { (self.inner.options_destroy)(self.opt) };
+            self.opt = ptr::null_mut();
+        }
+        if !self.ctx.is_null() {
+            // SAFETY: `self.ctx` was returned by `spvContextCreate` and freed once here.
+            unsafe { (self.inner.context_destroy)(self.ctx) };
+            self.ctx = ptr::null_mut();
+        }
+    }
+}
+
+/// Search standard desktop and Android paths for `libSPIRV-Tools-shared`
+/// (matching `vk_android_build.py::find_spirv_val_lib`).
+pub fn find_spirv_val_lib() -> Option<SpirvValLib> {
+    let cands = [
+        "/usr/lib64/libSPIRV-Tools-shared.so",
+        "/usr/lib/x86_64-linux-gnu/libSPIRV-Tools-shared.so",
+        "/usr/lib/aarch64-linux-gnu/libSPIRV-Tools-shared.so",
+        "/usr/lib/libSPIRV-Tools-shared.so",
+        "/opt/homebrew/lib/libSPIRV-Tools-shared.dylib",
+        "/usr/local/lib/libSPIRV-Tools-shared.dylib",
+        "libSPIRV-Tools-shared.so",
+        "libSPIRV-Tools-shared.dylib",
+    ];
+    for p in cands {
+        if p.contains('/') && !Path::new(p).exists() {
+            continue;
+        }
+        if let Ok(lib) = SpirvValLib::open(p) {
+            return Some(lib);
+        }
+    }
+    None
+}
+
+/// Unified SPIR-V validator: in-process `libSPIRV-Tools-shared` or `spirv-val` CLI fallback.
+#[derive(Clone)]
+pub enum SpirvValidator {
+    Lib(SpirvValLib),
+    Program {
+        path: PathBuf,
+        version: String,
+        work_dir: Option<PathBuf>,
+    },
+}
+
+/// Per-thread validator handle (wraps `SpirvValSession` for in-process mode).
+pub enum ValidatorHandle {
+    Lib(SpirvValSession),
+    Program {
+        path: PathBuf,
+        work_dir: Option<PathBuf>,
+    },
+}
+
+impl SpirvValidator {
+    /// Resolve validator from `SPIRV_VAL`, else `find_spirv_val_lib()`, else `spirv-val` on `PATH`
+    /// (matching `vk_android_build.py`).
+    pub fn resolve(env: &EnvOverlay) -> Result<Self> {
+        let work_dir = env.get_non_empty("WORK").map(PathBuf::from);
+        if let Some(p) = env.get_non_empty("SPIRV_VAL") {
+            return Self::from_path(p, work_dir);
+        }
+        if let Some(lib) = find_spirv_val_lib() {
+            return Ok(Self::Lib(lib));
+        }
+        if let Some(cli) = which_in_env("spirv-val", env) {
+            return Self::from_program(cli, work_dir);
+        }
+        Err(PolarError::InvalidInput(
+            "no spirv-val (SPIRV-Tools: brew install spirv-tools, or micromamba install -c conda-forge spirv-tools)"
+                .to_owned(),
+        ))
+    }
+
+    /// Resolve validator explicitly from a path (`--check` or `SPIRV_VAL=...`).
+    pub fn from_path(path: &str, work_dir: Option<PathBuf>) -> Result<Self> {
+        if is_lib(path) {
+            Ok(Self::Lib(SpirvValLib::open(path)?))
+        } else {
+            Self::from_program(PathBuf::from(path), work_dir)
+        }
+    }
+
+    fn from_program(path: PathBuf, work_dir: Option<PathBuf>) -> Result<Self> {
+        let out = Command::new(&path)
+            .arg("--version")
+            .output()
+            .map_err(|e| PolarError::io(format!("running {} --version", path.display()), e))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let version = stdout
+            .trim()
+            .lines()
+            .next()
+            .map(str::to_owned)
+            .unwrap_or_else(|| "unknown".to_owned());
+        Ok(Self::Program {
+            path,
+            version,
+            work_dir,
+        })
+    }
+
+    pub fn version(&self) -> &str {
+        match self {
+            Self::Lib(l) => l.version(),
+            Self::Program { version, .. } => version,
+        }
+    }
+
+    pub fn is_lib(&self) -> bool {
+        matches!(self, Self::Lib(_))
+    }
+
+    pub fn handle(&self) -> Result<ValidatorHandle> {
+        match self {
+            Self::Lib(l) => Ok(ValidatorHandle::Lib(l.session()?)),
+            Self::Program { path, work_dir, .. } => Ok(ValidatorHandle::Program {
+                path: path.clone(),
+                work_dir: work_dir.clone(),
+            }),
+        }
+    }
+}
+
+impl ValidatorHandle {
+    pub fn validate(&mut self, data: &[u8]) -> Option<String> {
+        match self {
+            Self::Lib(s) => s.validate(data),
+            Self::Program { path, work_dir } => {
+                let mut builder = tempfile::Builder::new();
+                builder.suffix(".spv");
+                let tmp = match work_dir.as_deref() {
+                    Some(d) => builder.tempfile_in(d),
+                    None => builder.tempfile(),
+                };
+                let mut f = match tmp {
+                    Ok(f) => f,
+                    Err(e) => return Some(format!("spirv-val temp file error: {e}")),
+                };
+                if let Err(e) = f.write_all(data).and_then(|()| f.flush()) {
+                    return Some(format!("spirv-val write error: {e}"));
+                }
+                let out = match Command::new(path)
+                    .arg("--target-env")
+                    .arg("vulkan1.3")
+                    .arg(f.path())
+                    .output()
+                {
+                    Ok(o) => o,
+                    Err(e) => return Some(format!("spirv-val exec error: {e}")),
+                };
+                if out.status.success() {
+                    return None;
+                }
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let text = if !stderr.trim().is_empty() {
+                    stderr.trim()
+                } else if !stdout.trim().is_empty() {
+                    stdout.trim()
+                } else {
+                    return Some(format!("exit {}", out.status.code().unwrap_or(-1)));
+                };
+                Some(
+                    text.lines()
+                        .next()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| "spirv-val failed".to_owned()),
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spirv_val_lib_creates_and_drops_sessions_cleanly() {
+        let Some(lib) = find_spirv_val_lib() else {
+            return;
+        };
+        assert!(!lib.version().is_empty());
+        // Exercise multiple session creations and drops (verifying Drop frees C handles cleanly).
+        for _ in 0..4 {
+            let mut sess = lib.session().expect("session");
+            // Invalid tiny module should fail validation without crashing.
+            let err = sess.validate(&[0x03, 0x02, 0x23, 0x07, 0, 0, 0, 0]);
+            assert!(err.is_some());
+        }
+    }
+}
