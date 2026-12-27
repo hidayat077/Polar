@@ -36,6 +36,13 @@ int main(void) {
     // Non-power-of-two table rejected cleanly.
     assert(vka_audit_insert(tiny, 7, 123) == 0);
 
+    // Range overlap checks for ALIAS_HAZARD.
+    assert(vka_audit_ranges_overlap(0x1000, 0x2000, 0x1800, 0x3000) == 1);
+    assert(vka_audit_ranges_overlap(0x1000, 0x2000, 0x2000, 0x3000) == 0);
+    assert(vka_audit_ranges_overlap(0x1000, 0x2000, 0x0500, 0x1000) == 0);
+    assert(vka_audit_ranges_overlap(0x2000, 0x1000, 0x1200, 0x1800) == 0);
+    assert(VKA_AUDIT_CAT_COUNT == 12);
+
     free(slots);
     printf("t_android_audit: OK\n");
     return 0;

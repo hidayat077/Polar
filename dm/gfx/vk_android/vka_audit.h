@@ -15,7 +15,11 @@ enum {
     VKA_AUDIT_SHADER_FALLBACK = 5,
     VKA_AUDIT_DEPTH_STATE_ODD = 6,
     VKA_AUDIT_BARRIER_SUSPECT = 7,
-    VKA_AUDIT_CAT_COUNT = 8,
+    VKA_AUDIT_TBDR_DISCARD_HAZARD = 8,
+    VKA_AUDIT_SYNC_RAW_SUSPECT = 9,
+    VKA_AUDIT_ALIAS_HAZARD = 10,
+    VKA_AUDIT_INFLIGHT_CPU_WRITE = 11,
+    VKA_AUDIT_CAT_COUNT = 12,
 };
 
 enum {
@@ -32,8 +36,18 @@ static inline const char *vka_audit_cat_name(int cat) {
         "SHADER_FALLBACK",
         "DEPTH_STATE_ODD",
         "BARRIER_SUSPECT",
+        "TBDR_DISCARD_HAZARD",
+        "SYNC_RAW_SUSPECT",
+        "ALIAS_HAZARD",
+        "INFLIGHT_CPU_WRITE",
     };
     return (cat >= 0 && cat < VKA_AUDIT_CAT_COUNT) ? names[cat] : "UNKNOWN";
+}
+
+// Pure-C range-overlap check for ALIAS_HAZARD (shared with host unit tests).
+static inline int vka_audit_ranges_overlap(uint64_t a_lo, uint64_t a_hi, uint64_t b_lo, uint64_t b_hi) {
+    if (a_hi <= a_lo || b_hi <= b_lo) return 0;
+    return (a_lo < b_hi) && (b_lo < a_hi);
 }
 
 static inline uint64_t vka_audit_mix(uint64_t x) {

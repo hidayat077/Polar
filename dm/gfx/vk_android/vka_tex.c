@@ -6,6 +6,7 @@
 // one object and a present through another meet. Every image stays in VK_IMAGE_LAYOUT_GENERAL after its first use: no layout tracking until the draw path needs it
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_audit.h"
 #include "vka_aff.h"
 #include "vka_poolslot.h"
 #include "../nvn/nvn_mtl.h"
@@ -169,6 +170,7 @@ void vka_xp_ts(VkCommandBuffer cb, int site) {
 void vka_barrier_at(VkCommandBuffer cb, const char *file, int line) {
     vka_clear_settle_by_barrier(cb);   // DM_VK_CLEAR_BAR_COALESCE: this full barrier itself orders any clears deferred into cb — forget them, record nothing extra
     vka_n_bar++;
+    if (vka_audit_on()) vka_audit_bump_barrier();
     { extern uint64_t vka_disp_cleared; VkCommandBuffer p = cb; if (cb && atomic_compare_exchange_strong(&vka_disp_pend, &p, VK_NULL_HANDLE)) vka_disp_cleared++; }   // this barrier also orders the dispatches before it (vka_disp_settle)
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
     vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
@@ -1695,6 +1697,15 @@ static void upload_tracked_ex(vka_img *im, const tex_t *t, VkCommandBuffer cb, c
     hot_protect_outside(im);
     img_edges_take(im);
     if (vka_nan_on()) im->hash = mem_hash(t->mem, t->L.size);
+    if (vka_audit_on() && im->last_fence > 0) {
+        uint64_t done = vka_done();
+        if (im->last_fence > done)
+            vka_audit_log(VKA_AUDIT_INFLIGHT_CPU_WRITE, im->serial, (uint32_t)(im->last_fence - done),
+                          (uint32_t)im->f.vk, (uint32_t)im->d.format,
+                          "tex#%llu (%ux%u nvn=%#x) CPU-modified while last_fence=%llu > done=%llu",
+                          (unsigned long long)im->serial, im->w, im->h, im->d.format,
+                          (unsigned long long)im->last_fence, (unsigned long long)done);
+    }
     uint8_t *c = im->vpool ? NULL : gw_content(t->mem, t->L.size, &im->gw_seen);   // (a sparse pool's storage is read through its page table: upload_)
     if (!c && !im->vpool) c = unmapped_content(t);
     int from_override = (c != NULL);
@@ -3543,6 +3554,9 @@ void vka_img_written_at(vka_img *im, const char *file, int line) {
     int new_write_frame = im->write_frame != cur_frame;
     im->gpu_owned = 1;
     im->cpu_lazy = 0;
+    if (vka_audit_on() && im->mem && im->bytes && !im->par)
+        vka_audit_check_alias(cur_frame, (uint64_t)(uintptr_t)im->mem, (uint64_t)(uintptr_t)im->mem + im->bytes,
+                              im->serial, im->w, im->h, (im->cflags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ? 0 : 1, (int32_t)im->f.vk);
     img_hot_drop_protect_locked(im);   // a hot span was left writable: re-protect before dropping, or CPU writes after the next copy-back are missed
     img_unchanged_invalidate(im);
     im->write_frame = cur_frame;

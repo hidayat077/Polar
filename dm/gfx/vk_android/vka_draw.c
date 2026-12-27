@@ -1083,6 +1083,7 @@ static uint64_t g_sw_rp_cnt[VKA_SWC_COUNT], g_sw_wr_cnt[VKA_SWC_COUNT];
 static uint64_t g_bar_nokeep_sw, g_bar_sw_kept;
 static uint32_t g_bar_nokeep_bits;
 int vka_rp_on(void) { return R.on; }
+static uint16_t g_audit_store_none, g_audit_store_dc;
 void vka_rp_end(void) {
     uint64_t t0 = now_ns();
     memset(&g_pass_hints, 0, sizeof g_pass_hints);
@@ -1114,6 +1115,33 @@ void vka_rp_end(void) {
             vka_tex_img_bc_mark(R.cim[i], R.cim[i]->base + R.clv[i], R.cl0[i], R.cln[i], 0, 0, 0, 0);
     if (UB.n) { g_ub_op_gen++; g_ub_cpu_gen++; }
     ub_flush();          // inline uniform updates deferred during the pass: copied into placed guest RAM
+    if (vka_audit_on()) {
+        for (int i = 0; i < R.nci; i++) {
+            vka_img *im = R.cim[i];
+            int slot = R.cslot[i];
+            if (!im || slot < 0 || slot >= 8) continue;
+            int wrote = (R.cwrote_mask >> slot) & 1;
+            if (wrote) {
+                vka_audit_clear_discard(im->serial);
+                if (((g_audit_store_none | g_audit_store_dc) >> slot) & 1u)
+                    vka_audit_log(VKA_AUDIT_TBDR_DISCARD_HAZARD, im->serial, (uint32_t)slot, (uint32_t)im->f.vk,
+                                  (uint32_t)((g_audit_store_none >> slot) & 1u),
+                                  "tex#%llu slot=%d (%ux%u vk=%d) written despite %s",
+                                  (unsigned long long)im->serial, slot, im->w, im->h, im->f.vk,
+                                  ((g_audit_store_none >> slot) & 1u) ? "STORE_OP_NONE" : "STORE_OP_DONT_CARE");
+            }
+        }
+        if (R.dim && R.dwrote) {
+            vka_audit_clear_discard(R.dim->serial);
+            if ((g_audit_store_none | g_audit_store_dc) & (1u << 8))
+                vka_audit_log(VKA_AUDIT_TBDR_DISCARD_HAZARD, R.dim->serial, 8, (uint32_t)R.df,
+                              (uint32_t)((g_audit_store_none >> 8) & 1u),
+                              "depth tex#%llu (%ux%u vk=%d) written despite %s",
+                              (unsigned long long)R.dim->serial, R.dim->w, R.dim->h, R.df,
+                              ((g_audit_store_none >> 8) & 1u) ? "STORE_OP_NONE" : "STORE_OP_DONT_CARE");
+        }
+        g_audit_store_none = g_audit_store_dc = 0;
+    }
     R.on = 0; vka_tex_feedback(NULL, NULL, NULL, 0);
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
     if (vka_fd_on()) vka_fd_pass_end(g_cb, R.cim, R.clv, R.cl0, R.cslot, R.nci, R.cwrote_mask, R.dim, R.dlv, R.dl0, R.dwrote);
@@ -1562,6 +1590,19 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     g_tbdr_store_dc += vka_rpopt_popcount(applied.store_dc);
     g_tbdr_color_none += vka_rpopt_popcount(applied.store_none & 0xff);
     g_tbdr_ds_none += vka_rpopt_popcount(applied.store_none & 0x300);
+    if (vka_audit_on()) {
+        g_audit_store_none = applied.store_none;
+        g_audit_store_dc = applied.store_dc;
+        for (int i = 0; i < n && i < 8; i++) {
+            if (!s_im[i]) continue;
+            if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) vka_audit_clear_discard(s_im[i]->serial);
+            else if ((applied.load_dc >> i) & 1u) vka_audit_note_discard(s_im[i]->serial, 'L');
+        }
+        if (dp && s_im[8]) {
+            if (dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) vka_audit_clear_discard(s_im[8]->serial);
+            else if (applied.load_dc & (1u << 8)) vka_audit_note_discard(s_im[8]->serial, 'L');
+        }
+    }
     if (vka_bb_on()) vka_bb_add_pass(w, h, vka_rpopt_popcount(applied.load_dc), vka_rpopt_popcount(applied.store_dc), vka_rpopt_popcount(applied.store_none & 0x300));
     if (dp) {   // DM_VK_XP_TS bit 4, narrowed by DM_VK_XP_TS_SEL (experiment): 1 only when the depth image differs from the last depth pass's, 2 only with a depth clear
                 // at the begin, 4 only after a depth pass of at least 8192 pixels a side (each set bit must hold)
@@ -1646,6 +1687,10 @@ int vka_rp_game_barrier(uint32_t bits) {
         return 0;
     }
     R.bar_pending = 1; g_bar_kept++;
+    if (vka_audit_on()) {
+        for (int i = 0; i < R.nci; i++) if (R.cim[i]) vka_audit_note_write(R.cim[i]->serial, 'B');
+        if (R.dim) vka_audit_note_write(R.dim->serial, 'B');
+    }
     if (vka_bb_on()) vka_bb_add_barrier(1);
     if (R.df) g_zs.nbk++;
     if (g_zlog_pass && zlog_room()) VLOG("zlog game barrier %#x kept inside pass %llu", bits, (unsigned long long)vka_n_rp);
@@ -2855,6 +2900,8 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                         vka_audit_log(VKA_AUDIT_UNWRITTEN_SAMPLE, sh->key, r[i].binding, (uint32_t)bound_im->f.vk, (uint32_t)bound_im->d.format,
                                       "shader %016llx st=%d b=%u samples zero-initialized unwritten tex#%llu (%ux%u nvn=%#x)",
                                       (unsigned long long)sh->key, st, r[i].binding, (unsigned long long)bound_im->serial, bound_im->w, bound_im->h, bound_im->d.format);
+                    if (vka_audit_on() && !storage && v && bound_im)
+                        vka_audit_check_read(bound_im->serial, sh->key, r[i].binding, bound_im->w, bound_im->h, (int32_t)bound_im->f.vk);
                     if (cacheable && bound_im) {
                         if (!swm_in_fb && vka_tex_is_in_fb(bound_im)) swm_in_fb = 1;
                         int dup = 0;
@@ -6171,6 +6218,13 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         VkCommandBuffer was = atomic_exchange(&vka_disp_pend, g_cb);
         if (was == g_cb) g_disp_saved++;   // the one the dispatch before this one left: never recorded
         if (vka_bb_on()) vka_bb_add_dispatch(was == g_cb);
+        if (vka_audit_on()) {
+            for (int i = 0; i < g_wk.n[5]; i++)
+                if (g_wk.r[5][i].what == VKA_R_IMG && g_wk.r[5][i].tid) {
+                    vka_img *dim = vka_tex_id_img(g_wk.r[5][i].tid, g_cb);
+                    if (dim) vka_audit_note_write(dim->serial, 'C');
+                }
+        }
     }
     vka_rw_point(g_cb, 'd', sh[5]->key, 0, 0);
     if (vka_nan_on()) {   // DM_VK_NANSCAN: the storage images this dispatch wrote

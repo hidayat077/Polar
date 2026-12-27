@@ -890,6 +890,13 @@ void vka_fd_dispatch(VkCommandBuffer cb, uint64_t cs_key, uint32_t gx, uint32_t 
 // One-shot deduplicated graphics audit (vka_audit.c, DM_VK_AUDIT=1)
 static inline int vka_audit_on(void) { return VKA_ENV("DM_VK_AUDIT", 0) != 0; }
 void vka_audit_log(int cat, uint64_t key, uint32_t binding, uint32_t fmt_a, uint32_t fmt_b, const char *fmt, ...);
+void vka_audit_bump_barrier(void);
+void vka_audit_note_discard(uint64_t serial, uint8_t kind);
+void vka_audit_clear_discard(uint64_t serial);
+void vka_audit_note_write(uint64_t serial, uint8_t src);
+void vka_audit_check_read(uint64_t serial, uint64_t sh_key, uint32_t binding, uint32_t w, uint32_t h, int32_t vk_fmt);
+void vka_audit_check_alias(uint64_t frame, uint64_t lo, uint64_t hi, uint64_t serial,
+                           uint32_t w, uint32_t h, uint8_t ubwc, int32_t vk_fmt);
 // Present-thread Temporal Glitch Watch ("A -> X -> A", vka_glitchwatch.c) & Blackbox Flight Recorder (vka_blackbox.c)
 extern _Atomic int vka_gw_active;
 static inline int vka_gw_on(void) { return atomic_load_explicit(&vka_gw_active, memory_order_relaxed) != 0; }
