@@ -208,7 +208,12 @@ jobs:
             assets/pack/version.txt; do
             echo "$LIST" | grep -Fxq "$present" || { echo "::error::missing required APK entry: $present"; exit 1; }
           done
-          echo "OK: APK contains pure-Rust libs and meta.zip with zero CPython/legacy entries"
+          unzip -p "$APK" assets/pack/meta.zip > /tmp/meta.zip
+          META_LIST=$(unzip -Z1 /tmp/meta.zip)
+          echo "$META_LIST" | grep -Fxq "meta/manifest.tsv" || { echo "::error::meta.zip missing meta/manifest.tsv"; exit 1; }
+          echo "$META_LIST" | grep -Fxq "dm/gfx/nvn/dmsh_chain_vk.h" || { echo "::error::meta.zip missing dm/gfx/nvn/dmsh_chain_vk.h"; exit 1; }
+          rm -f /tmp/meta.zip
+          echo "OK: APK contains pure-Rust libs and meta.zip (with meta/manifest.tsv) with zero CPython/legacy entries"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: polar-android-exp

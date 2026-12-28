@@ -305,12 +305,22 @@ impl Game {
     }
 }
 
+fn is_games_root(anc: &Path, cand: &Path) -> bool {
+    cand.is_dir()
+        && (cand.join("game.py").is_file()
+            || anc.join("dm/gfx/nvn/dmsh_chain_vk.h").is_file()
+            || anc.join("meta/manifest.tsv").is_file())
+}
+
 /// Locate the repository's `dm/games` directory (`HERE` in `dm/games/game.py`).
+///
+/// Accepts both a full repository checkout (`dm/games/game.py`) and an unpacked
+/// Android `meta.zip` tree (`dm/gfx/nvn/dmsh_chain_vk.h` or `meta/manifest.tsv`).
 pub fn default_games_dir() -> PathBuf {
     if let Ok(cwd) = std::env::current_dir() {
         for anc in cwd.ancestors() {
             let cand = anc.join("dm/games");
-            if cand.join("game.py").is_file() {
+            if is_games_root(anc, &cand) {
                 return fs::canonicalize(&cand).unwrap_or(cand);
             }
         }
@@ -318,7 +328,7 @@ pub fn default_games_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors() {
             let cand = anc.join("dm/games");
-            if cand.join("game.py").is_file() {
+            if is_games_root(anc, &cand) {
                 return fs::canonicalize(&cand).unwrap_or(cand);
             }
         }
@@ -2486,5 +2496,39 @@ mod tests {
         assert!(h.contains("#define DM_GAME_ID \"0100000000F0F000\""));
         assert!(h.contains("#define DM_GAME_MODULES {\"main\", \"sdk\"}"));
         assert!(h.contains("#define DM_GAME_NMOD 2"));
+    }
+
+    #[test]
+    fn is_games_root_accepts_meta_zip_layout_without_game_py() {
+        let dir = tempfile::tempdir().unwrap();
+        let games = dir.path().join("dm/games");
+        let nvn = dir.path().join("dm/gfx/nvn");
+        fs::create_dir_all(&games).unwrap();
+        assert!(
+            !is_games_root(dir.path(), &games),
+            "bare dm/games without markers must not match"
+        );
+
+        fs::create_dir_all(&nvn).unwrap();
+        fs::write(
+            nvn.join("dmsh_chain_vk.h"),
+            "#define DMSH_VK_CHAIN \"000000000000\"\n",
+        )
+        .unwrap();
+        assert!(
+            is_games_root(dir.path(), &games),
+            "meta.zip layout with dmsh_chain_vk.h must match without game.py"
+        );
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let games2 = dir2.path().join("dm/games");
+        let meta2 = dir2.path().join("meta");
+        fs::create_dir_all(&games2).unwrap();
+        fs::create_dir_all(&meta2).unwrap();
+        fs::write(meta2.join("manifest.tsv"), "format\t1\n").unwrap();
+        assert!(
+            is_games_root(dir2.path(), &games2),
+            "meta.zip layout with meta/manifest.tsv must match without game.py"
+        );
     }
 }

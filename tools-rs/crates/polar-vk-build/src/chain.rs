@@ -76,18 +76,22 @@ pub const INPUT_TABLES: &[&str] = &[
     "dual_want.tsv",
 ];
 
-/// Locate the repository root containing `dm/gfx/tools/dmsh_chain.py`.
+/// Locate the repository root containing `dm/gfx/nvn/dmsh_chain_vk.h` or `dm/gfx/tools/dmsh_chain.py`.
 pub fn default_repo_root() -> PathBuf {
     if let Ok(cwd) = std::env::current_dir() {
         for anc in cwd.ancestors() {
-            if anc.join("dm/gfx/tools/dmsh_chain.py").is_file() {
+            if anc.join("dm/gfx/nvn/dmsh_chain_vk.h").is_file()
+                || anc.join("dm/gfx/tools/dmsh_chain.py").is_file()
+            {
                 return fs::canonicalize(anc).unwrap_or_else(|_| anc.to_path_buf());
             }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors() {
-            if anc.join("dm/gfx/tools/dmsh_chain.py").is_file() {
+            if anc.join("dm/gfx/nvn/dmsh_chain_vk.h").is_file()
+                || anc.join("dm/gfx/tools/dmsh_chain.py").is_file()
+            {
                 return fs::canonicalize(anc).unwrap_or_else(|_| anc.to_path_buf());
             }
         }

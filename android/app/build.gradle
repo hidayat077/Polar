@@ -439,16 +439,15 @@ if (nxPackEngine == 'native') {
     }
     def rewriterFiles = nxRewriter.split(' ').findAll { it }
     def metaManifest = tasks.register('nxPackMetaManifest') {
-        def outDir = nxPack.map { it.dir('meta') }
-        outputs.dir outDir
+        def outFile = nxPack.map { it.file('meta/manifest.tsv') }
+        outputs.file outFile
         doLast {
-            def d = new File(outDir.get().asFile, 'meta')
-            project.delete(outDir.get().asFile)
-            d.mkdirs()
+            def f = outFile.get().asFile
+            f.parentFile.mkdirs()
             def rwMd = java.security.MessageDigest.getInstance('SHA-256')
-            rewriterFiles.each { f ->
-                def p = new File(repo, "dm/tools/$f")
-                rwMd.update(f.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            rewriterFiles.each { name ->
+                def p = new File(repo, "dm/tools/$name")
+                rwMd.update(name.getBytes(java.nio.charset.StandardCharsets.UTF_8))
                 rwMd.update((byte) 0)
                 if (p.isFile()) rwMd.update(java.nio.file.Files.readAllBytes(p.toPath()))
                 rwMd.update((byte) 0)
@@ -464,7 +463,7 @@ if (nxPackEngine == 'native') {
                 "rewriter_version\t${rwMd.digest().encodeHex().toString().substring(0, 16)}",
                 "rewriter_equiv\t${equivList.join(',')}",
             ]
-            new File(d, 'manifest.tsv').text = lines.join('\n') + '\n'
+            f.text = lines.join('\n') + '\n'
         }
     }
     def metaZip = tasks.register('nxPackMeta', Zip) {
@@ -493,7 +492,7 @@ if (nxPackEngine == 'native') {
             exclude '**/bin/**', '**/obj/**'
             exclude '**/__pycache__/**', '**/.DS_Store'
         }
-        from(nxPack.map { it.dir('meta') })
+        from(metaManifest) { into 'meta' }
         archiveFileName = 'meta.zip'
         destinationDirectory = nxPack.map { it.dir('zips') }
         preserveFileTimestamps = false
