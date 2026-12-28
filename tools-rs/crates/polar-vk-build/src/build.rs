@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -43,6 +43,49 @@ use crate::tool_lock;
 
 pub const GATHER_BIAS: u32 = 8;
 const BLOB_MAX: u64 = 1u64 << 48;
+
+/// Cumulative per-sub-stage timings (`AtomicU64` nanoseconds) printed once at the end of a build.
+#[derive(Default)]
+struct StageTimers {
+    pkg_ns: AtomicU64,
+    xlate_ns: AtomicU64,
+    spv_ns: AtomicU64,
+    val_ns: AtomicU64,
+    zstd_ns: AtomicU64,
+    write_r_ns: AtomicU64,
+    sync_r_ns: AtomicU64,
+    read_r_ns: AtomicU64,
+    write_lib_ns: AtomicU64,
+    check_lib_ns: AtomicU64,
+}
+
+impl StageTimers {
+    #[inline]
+    fn add(slot: &AtomicU64, start: Instant) {
+        slot.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn secs(slot: &AtomicU64) -> f64 {
+        slot.load(Ordering::Relaxed) as f64 / 1_000_000_000.0
+    }
+
+    fn format_line(&self) -> String {
+        format!(
+            "shaders timing: pkg {:.2}s, xlate {:.2}s, spv {:.2}s, val {:.2}s, zstd {:.2}s, write_r {:.2}s, sync_r {:.2}s (thread sum); read_r {:.2}s, write_lib {:.2}s, check_lib {:.2}s (wall)",
+            Self::secs(&self.pkg_ns),
+            Self::secs(&self.xlate_ns),
+            Self::secs(&self.spv_ns),
+            Self::secs(&self.val_ns),
+            Self::secs(&self.zstd_ns),
+            Self::secs(&self.write_r_ns),
+            Self::secs(&self.sync_r_ns),
+            Self::secs(&self.read_r_ns),
+            Self::secs(&self.write_lib_ns),
+            Self::secs(&self.check_lib_ns),
+        )
+    }
+}
 
 /// Cooperative semaphore gating concurrent translator calls (`XLATE_GATE`).
 pub struct XlateGate {
@@ -1088,6 +1131,7 @@ fn run_build(
         Arc::new(Mutex::new(HashMap::new()));
     let xlate_gate = Arc::new(XlateGate::new(xlate_j));
     let workers_limit = Arc::new(WorkersLimit::new(max_workers, workers_file));
+    let timers = StageTimers::default();
 
     let ctx = BuildCtx {
         abi,
@@ -1100,6 +1144,7 @@ fn run_build(
         xlate_gate: &xlate_gate,
         workers_limit: &workers_limit,
         tracker: &tracker,
+        timers: &timers,
         facts: &facts_map,
         pc_of: &pc_of,
         pairs: &pairs,
@@ -1145,7 +1190,9 @@ fn run_build(
                 true,
             )?;
         }
-        let mut results = read_all(&order, &res_dir, loose, vk, &tracker)?;
+        let t_read_r = Instant::now();
+        let mut results = read_all(&order, &res_dir, loose, vk, nj, &tracker)?;
+        StageTimers::add(&timers.read_r_ns, t_read_r);
         if !results.1.is_empty() {
             let cut = results.1;
             let _ = log.emit_red(&format!(
@@ -1180,7 +1227,9 @@ fn run_build(
                 require_all_env,
                 false,
             )?;
-            results = read_all(&order, &res_dir, loose, vk, &tracker)?;
+            let t_read_r2 = Instant::now();
+            results = read_all(&order, &res_dir, loose, vk, nj, &tracker)?;
+            StageTimers::add(&timers.read_r_ns, t_read_r2);
             if !results.1.is_empty() {
                 return Err(PolarError::InvalidInput(format!(
                     "{} result files are still cut short after translating them again (from {}): the storage does not keep whole files",
@@ -1247,6 +1296,7 @@ fn run_build(
         }
     }
 
+    let t_wlib = Instant::now();
     let (lib_path, lib_size) = write_library(
         &results,
         &out_dir,
@@ -1260,6 +1310,7 @@ fn run_build(
         &tracker,
         cancel,
     )?;
+    StageTimers::add(&timers.write_lib_ns, t_wlib);
 
     if loose {
         let spv_dir = out_dir.join("spv");
@@ -1323,7 +1374,9 @@ fn run_build(
         ),
         0.0,
     );
+    let t_chk = Instant::now();
     let (_lib, hashes) = library_hashes(&lib_path, vk, nj)?;
+    StageTimers::add(&timers.check_lib_ns, t_chk);
     let status_map: HashMap<&str, (&str, &str)> = results
         .iter()
         .map(|r| (r.key.as_str(), (r.st.as_str(), r.err.as_str())))
@@ -1422,6 +1475,7 @@ fn run_build(
         vk,
         log,
     );
+    let _ = log.emit_line(&timers.format_line());
     Ok(EXIT_OK)
 }
 
@@ -1436,6 +1490,7 @@ struct BuildCtx<'a> {
     xlate_gate: &'a Arc<XlateGate>,
     workers_limit: &'a Arc<WorkersLimit>,
     tracker: &'a Arc<ProgressTracker>,
+    timers: &'a StageTimers,
     facts: &'a BTreeMap<String, Value>,
     pc_of: &'a HashMap<String, String>,
     pairs: &'a BTreeMap<String, BTreeSet<String>>,
@@ -1845,6 +1900,7 @@ fn run_batch(
     let mut c1s: Vec<Vec<u8>> = Vec::with_capacity(batch.len());
     let mut tmodes: Vec<Option<TessMode>> = Vec::with_capacity(batch.len());
 
+    let t_pkg = Instant::now();
     for key in batch {
         ctx.cancel.check()?;
         let (name, rec_idx) = loc
@@ -1869,8 +1925,11 @@ fn run_batch(
         c1s.push(c1);
         tmodes.push(tm);
     }
+    StageTimers::add(&ctx.timers.pkg_ns, t_pkg);
 
+    let t_xlate = Instant::now();
     let r = translate_jobs(ctx, &jobs, bd, &batch[0])?;
+    StageTimers::add(&ctx.timers.xlate_ns, t_xlate);
     let mut xerr: HashMap<String, String> = HashMap::new();
     for ln in r.stderr.lines() {
         if let Some(rest) = ln.strip_prefix("[RED] ") {
@@ -1956,6 +2015,7 @@ fn run_batch(
             .iter()
             .map(|(v, sz, stored, codec)| (*v, *sz, stored.as_slice(), *codec))
             .collect();
+        let t_wr = Instant::now();
         if let Some(tmp) = write_result(
             ctx.res_dir,
             ctx.tools_dig,
@@ -1974,9 +2034,12 @@ fn run_batch(
         )? {
             tmps.push((tmp, key.clone()));
         }
+        StageTimers::add(&ctx.timers.write_r_ns, t_wr);
     }
 
+    let t_sync = Instant::now();
     sync_results(ctx.res_dir, &tmps)?;
+    StageTimers::add(&ctx.timers.sync_r_ns, t_sync);
     drop(bd_tmp);
     if count {
         ctx.tracker.progress("translate", batch.len() as u64);
@@ -1999,6 +2062,7 @@ fn finish_one(
     scratch: &mut spv::SpvScratch,
     vh: &mut ValidatorHandle,
 ) -> Result<(String, String, Option<String>, Vec<(u8, u32, Vec<u8>, u8)>)> {
+    let t_spv = Instant::now();
     let sp_path = bd.join(format!("{key}.spv"));
     if let Some(err) = xerr.get(key) {
         return Ok((
@@ -2050,7 +2114,9 @@ fn finish_one(
                 new_attr.insert(l.to_string(), Value::String("uint".to_owned()));
             }
             job.insert("attr".to_owned(), Value::Object(new_attr));
+            let tx = Instant::now();
             let rx = translate_jobs(ctx, std::slice::from_ref(&job), bd, &format!("int_{key}"))?;
+            StageTimers::add(&ctx.timers.xlate_ns, tx);
             if rx.returncode != 0 || !sp_path.exists() {
                 let err_msg: String = format!("integer-input retranslation: {}", rx.stderr.trim())
                     .chars()
@@ -2276,12 +2342,17 @@ fn finish_one(
         }
     }
 
+    StageTimers::add(&ctx.timers.spv_ns, t_spv);
+    let t_val = Instant::now();
     for (_, data) in &mods {
         if let Some(err) = vh.validate(data) {
+            StageTimers::add(&ctx.timers.val_ns, t_val);
             let cut: String = err.chars().take(200).collect();
             return Ok(("spirv-val failed".to_owned(), cut, None, Vec::new()));
         }
     }
+    StageTimers::add(&ctx.timers.val_ns, t_val);
+    let t_spv2 = Instant::now();
 
     let mut fa = facts_of(stage, &m, &job, res, iout_opt.as_ref(), ctx.vk);
     if hmma_active {
@@ -2368,6 +2439,8 @@ fn finish_one(
         &binds,
     );
 
+    StageTimers::add(&ctx.timers.spv_ns, t_spv2);
+    let t_zstd = Instant::now();
     let packed_mods: Vec<(u8, u32, Vec<u8>, u8)> = mods
         .into_iter()
         .map(|(variant, data)| {
@@ -2376,6 +2449,7 @@ fn finish_one(
             (variant, sz, stored, codec)
         })
         .collect();
+    StageTimers::add(&ctx.timers.zstd_ns, t_zstd);
 
     Ok(("ok".to_owned(), String::new(), Some(refl_json), packed_mods))
 }
@@ -2385,39 +2459,64 @@ fn read_all(
     res_dir: &Path,
     loose: bool,
     vk: &VkAbi,
+    nj: usize,
     tracker: &ProgressTracker,
 ) -> Result<(Vec<ShaderResult>, Vec<String>)> {
-    let missing: Vec<&String> = order
-        .iter()
-        .filter(|k| !result_path(res_dir, k).exists())
-        .collect();
+    let total_s = fmt_commas(order.len() as u64);
+    tracker.stage(
+        &format!("reading the translated shaders: 0 of {total_s}"),
+        0.0,
+    );
+    let done = AtomicUsize::new(0);
+    let read_one = |k: &String| -> std::result::Result<ShaderResult, (String, ReadResultError)> {
+        let res = read_result(res_dir, k, loose, vk).map_err(|e| (k.clone(), e));
+        let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if (n & 255) == 0 || n == order.len() {
+            tracker.stage(
+                &format!(
+                    "reading the translated shaders: {} of {total_s}",
+                    fmt_commas(n as u64)
+                ),
+                0.5,
+            );
+        }
+        res
+    };
+
+    let n_threads = nj.clamp(1, 8);
+    let items: Vec<std::result::Result<ShaderResult, (String, ReadResultError)>> = if n_threads <= 1
+        || order.len() < 64
+    {
+        order.iter().map(read_one).collect()
+    } else {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n_threads)
+            .build()
+            .map_err(|e| PolarError::InvalidInput(format!("building read_all thread pool: {e}")))?;
+        pool.install(|| order.par_iter().map(read_one).collect())
+    };
+
+    let mut missing: Vec<String> = Vec::new();
+    let mut rs = Vec::with_capacity(order.len());
+    let mut cut = Vec::new();
+    for item in items {
+        match item {
+            Ok(r) => rs.push(r),
+            Err((k, ReadResultError::Cut(_))) => cut.push(k),
+            Err((k, ReadResultError::Other(PolarError::Io { source, .. })))
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                missing.push(k);
+            }
+            Err((_, ReadResultError::Other(e))) => return Err(e),
+        }
+    }
     if !missing.is_empty() {
         return Err(PolarError::InvalidInput(format!(
             "{} shaders have no result (the translator wrote neither a module nor a reason for them, from {}): run again",
             missing.len(),
             missing[0]
         )));
-    }
-    let mut rs = Vec::with_capacity(order.len());
-    let mut cut = Vec::new();
-    let total_s = fmt_commas(order.len() as u64);
-    tracker.stage(
-        &format!("reading the translated shaders: 0 of {total_s}"),
-        0.0,
-    );
-    for (idx, k) in order.iter().enumerate() {
-        match read_result(res_dir, k, loose, vk) {
-            Ok(r) => rs.push(r),
-            Err(ReadResultError::Cut(_)) => cut.push(k.clone()),
-            Err(ReadResultError::Other(e)) => return Err(e),
-        }
-        tracker.stage(
-            &format!(
-                "reading the translated shaders: {} of {total_s}",
-                fmt_commas((idx + 1) as u64)
-            ),
-            0.5,
-        );
     }
     Ok((rs, cut))
 }
@@ -2554,7 +2653,7 @@ fn write_library(
     let write_res: Result<()> = (|| {
         let f = File::create(&tmp)
             .map_err(|e| PolarError::io(format!("creating {}", tmp.display()), e))?;
-        let mut w = BufWriter::with_capacity(1 << 20, f);
+        let mut w = BufWriter::with_capacity(4 << 20, f);
         w.write_all(&head)
             .and_then(|()| w.write_all(&entries))
             .and_then(|()| w.write_all(&binds))
