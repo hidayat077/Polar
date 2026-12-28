@@ -511,7 +511,7 @@ pub fn run_pack(
     fs::create_dir_all(&out).map_err(|e| PolarError::io(out.display().to_string(), e))?;
     let mut work = work_dir(&out, app);
 
-    if !opts.keep_code && srcs.values().any(|s| nso_zbic(s, &run_env)) {
+    if (!opts.keep_code || !opts.no_shaders) && srcs.values().any(|s| nso_zbic(s, &run_env)) {
         rewrite::ensure_zbic_lib(&out, &opts.repo_root, &mut run_env, log)?;
     }
 

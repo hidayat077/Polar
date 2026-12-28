@@ -45,6 +45,93 @@ pub fn optional_keys(game: &Game) -> HashSet<String> {
         .collect()
 }
 
+/// Versions listed in `game.tsv`'s `shader_versions` row (`v<digits>`).
+pub fn shader_versions(game: &Game) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(game.dir.join("game.tsv")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('\t') {
+            if k.trim() == "shader_versions" {
+                for tok in v.split_whitespace() {
+                    if let Some(rest) = tok.strip_prefix('v') {
+                        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                            out.push(tok.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Match `main`'s build ID against `game.tsv` `build` rows to find the dump's version tag (`v<n>`).
+pub fn version_for_main_build(game: &Game, main_build_id: &str) -> Option<String> {
+    for (ver, b) in game.builds() {
+        if b.get("main").map(String::as_str) == Some(main_build_id) {
+            return Some(ver);
+        }
+    }
+    None
+}
+
+/// Keys belonging only to other versions listed in `shader_versions` (matches `scripts/pack_android.py::other_version_keys`).
+pub fn other_version_keys(game: &Game, version: Option<&str>) -> HashSet<String> {
+    let Some(ver) = version else {
+        return HashSet::new();
+    };
+    let listed = shader_versions(game);
+    if !listed.iter().any(|v| v == ver) {
+        return HashSet::new();
+    }
+    let others: Vec<&str> = listed
+        .iter()
+        .map(String::as_str)
+        .filter(|v| *v != ver)
+        .collect();
+    if others.is_empty() {
+        return HashSet::new();
+    }
+    let Ok(text) = fs::read_to_string(game.table("shader_map.tsv")) else {
+        return HashSet::new();
+    };
+    let mut keys = HashSet::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() <= 4 || !cols[0].ends_with(".bin") {
+            continue;
+        }
+        let src = cols[4];
+        let hits = others.iter().any(|v| {
+            let pref = format!("/{v}/");
+            if src.starts_with(&pref) {
+                return true;
+            }
+            let at = format!("@{v}");
+            if let Some(i) = src.find(&at) {
+                let next_byte = src.as_bytes().get(i + at.len());
+                if !next_byte.is_some_and(u8::is_ascii_digit) {
+                    return true;
+                }
+            }
+            false
+        });
+        if hits {
+            keys.insert(cols[3].to_owned());
+        }
+    }
+    keys
+}
+
+/// Keys a dump of `version` may lack: `shader_optional.tsv` plus `other_version_keys`.
+pub fn may_lack(game: &Game, version: Option<&str>) -> HashSet<String> {
+    let mut out = optional_keys(game);
+    out.extend(other_version_keys(game, version));
+    out
+}
+
 /// Column 4 (`dm_ctl_sha16`) keys of a `shader_map.tsv`.
 pub fn map_keys(path: &Path) -> HashSet<String> {
     let Ok(text) = fs::read_to_string(path) else {
@@ -264,8 +351,20 @@ pub fn profile_differs(
     has_pso: bool,
     log: &LogSink,
 ) -> Option<String> {
+    profile_differs_for_version(game, None, tables, has_pairs, has_pso, log)
+}
+
+/// Like [`profile_differs`], also tolerating keys tagged for other `shader_versions`.
+pub fn profile_differs_for_version(
+    game: &Game,
+    version: Option<&str>,
+    tables: &SplitTables,
+    has_pairs: bool,
+    has_pso: bool,
+    log: &LogSink,
+) -> Option<String> {
     let have: HashSet<&str> = tables.rows.iter().map(|r| r.key.as_str()).collect();
-    let opt = optional_keys(game);
+    let opt = may_lack(game, version);
     let mkeys = map_keys(&game.table("shader_map.tsv"));
     let absent: HashSet<String> = opt
         .into_iter()
@@ -448,5 +547,44 @@ ps_x.bin\t0\tpixel\t0000000000000004\t/Paks/pak1.pak#Game/SkipMe.uasset#UE400
             )
         );
         assert!(!got.contains_key("Paks/pak1.pak"));
+    }
+
+    #[test]
+    fn other_version_keys_matches_multi_version_tags() {
+        let dir = std::env::temp_dir().join(format!("polar_ovk_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).ok();
+        let gtsv = "\
+title_id\t0100000000000000
+build\tv100\t1.0.0\tmain=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+build\tv200\t2.0.0\tmain=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+shader_versions\tv100 v200
+";
+        let map = "\
+package\tindex\tstage\tdm_ctl_sha16\tsource
+ps_a.bin\t0\tpixel\t0000000000000001\t/Common/a.bin#BNSH@0x0
+ps_b.bin\t0\tpixel\t0000000000000002\t/v200/Common/b.bin#BNSH@0x0
+ps_c.bin\t0\tpixel\t0000000000000003\t/main@v200#RAW@0x0
+ps_d.bin\t0\tpixel\t0000000000000004\t/main@v2001#RAW@0x0
+";
+        let _ = fs::write(dir.join("game.tsv"), gtsv);
+        let _ = fs::write(dir.join("shader_map.tsv"), map);
+        let game = Game::from_dir(&dir).ok();
+        let got = game
+            .as_ref()
+            .map(|g| {
+                let ver = version_for_main_build(g, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+                other_version_keys(g, ver.as_deref())
+            })
+            .unwrap_or_default();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(game.is_some());
+        assert_eq!(
+            got,
+            ["0000000000000002", "0000000000000003"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        );
     }
 }

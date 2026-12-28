@@ -14,6 +14,7 @@ use polar_nso_rewrite::pack_android::keys::{
 use polar_nso_rewrite::pack_android::PackCallbacks;
 use polar_shader_split::nro_collect;
 use polar_shader_split::pipeline::{run_split, SplitArgs, LIST_SEP};
+use polar_shader_split::targeted::{build_id, may_lack, version_for_main_build};
 use polar_vk_build::abi::VkAbi;
 use polar_vk_build::chain;
 use polar_vk_build::delta::{not_built_there, parse_manifest, selection, VkLibrary};
@@ -76,22 +77,20 @@ fn nro_key(
     Ok(hex_lower(&h.finalize()))
 }
 
-fn optional_keys(profile_dir: &Path) -> BTreeSet<String> {
-    let f = profile_dir.join("shader_optional.tsv");
-    let Ok(text) = fs::read_to_string(&f) else {
-        return BTreeSet::new();
-    };
-    text.lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| l.split('\t').next())
-        .filter(|k| !k.is_empty())
-        .map(str::to_owned)
-        .collect()
+fn allowed_absent_keys(g: &Game, main_spec: Option<&str>, env: &EnvOverlay) -> BTreeSet<String> {
+    let ver = main_spec
+        .and_then(|ms| build_id(ms, env))
+        .and_then(|bid| version_for_main_build(g, &bid));
+    may_lack(g, ver.as_deref()).into_iter().collect()
 }
 
-fn absent_optional(g: &Game, pkg_dir: &Path) -> BTreeSet<String> {
-    let opt = optional_keys(&g.dir);
-    if opt.is_empty() {
+fn absent_optional(g: &Game, pkg_dir: &Path, env: &EnvOverlay) -> BTreeSet<String> {
+    let mut allowed = allowed_absent_keys(g, None, env);
+    let listed = polar_shader_split::targeted::shader_versions(g);
+    for v in &listed {
+        allowed.extend(polar_shader_split::targeted::other_version_keys(g, Some(v)));
+    }
+    if allowed.is_empty() {
         return BTreeSet::new();
     }
     let absent_file = pkg_dir.join("_absent.tsv");
@@ -104,7 +103,7 @@ fn absent_optional(g: &Game, pkg_dir: &Path) -> BTreeSet<String> {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(str::to_owned)
             .collect();
-        return if !keys.is_empty() && keys.is_subset(&opt) {
+        return if !keys.is_empty() && keys.is_subset(&allowed) {
             keys
         } else {
             BTreeSet::new()
@@ -115,7 +114,7 @@ fn absent_optional(g: &Game, pkg_dir: &Path) -> BTreeSet<String> {
     if let (Some(sm), true) = (split_map.filter(|p| p.is_file()), profile_map.is_file()) {
         if let (Ok(want), Ok(have)) = (map_keys(&profile_map), map_keys(&sm)) {
             let keys: BTreeSet<String> = want.difference(&have).cloned().collect();
-            if !keys.is_empty() && keys.is_subset(&opt) {
+            if !keys.is_empty() && keys.is_subset(&allowed) {
                 return keys;
             }
         }
@@ -306,7 +305,7 @@ impl PackCallbacks for FullPackCallbacks {
             let have = map_keys(&split_map)?;
             let absent: BTreeSet<String> = want.difference(&have).cloned().collect();
             if !absent.is_empty() {
-                let opt = optional_keys(&g.dir);
+                let opt = allowed_absent_keys(g, Some(main_spec), &senv);
                 if absent.is_subset(&opt) {
                     let mut text = String::new();
                     for k in &absent {
@@ -366,7 +365,7 @@ impl PackCallbacks for FullPackCallbacks {
             pkg_dir.display().to_string(),
             cache_dir.display().to_string(),
         ];
-        let absent = absent_optional(g, pkg_dir);
+        let absent = absent_optional(g, pkg_dir, &benv);
         if !absent.is_empty() {
             let _ = log.emit_line(&format!(
                 "shaders: {} of the profile's shaders are not in this build of the game (shader_optional.tsv); the library leaves them out (the [RED] \"not in the package\" line below counts them)",

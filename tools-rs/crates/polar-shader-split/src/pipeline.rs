@@ -32,7 +32,10 @@ use crate::key::{le_u32, skey, var_pairs, KeySkip, ShaderEntry, ShaderItem, Shad
 use crate::nro_collect::runtime_nros;
 use crate::resume::{remove_any, scan_digest, CachedExtra, CachedResult, ScanCache};
 use crate::scanner::{scan_blob, scan_main_image};
-use crate::targeted::{build_id, keep_set, profile_differs, profile_files, profile_ue_inner};
+use crate::targeted::{
+    build_id, keep_set, profile_differs_for_version, profile_files, profile_ue_inner,
+    version_for_main_build,
+};
 use crate::writer::{build_split_tables, write_outputs, SplitTables};
 
 /// ASCII unit separator for list arguments containing commas in filenames.
@@ -961,8 +964,13 @@ pub fn run_split(
                 ) {
                     Ok(tbl) => {
                         log.emit_stage("comparing the shaders found with the app's list")?;
-                        match profile_differs(
+                        let dump_ver = main_v
+                            .first()
+                            .and_then(|m| build_id(m, env))
+                            .and_then(|bid| version_for_main_build(&game, &bid));
+                        match profile_differs_for_version(
                             &game,
+                            dump_ver.as_deref(),
                             &tbl,
                             args.pairs_out.is_some(),
                             args.pso_out.is_some(),

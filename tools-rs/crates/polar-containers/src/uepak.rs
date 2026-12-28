@@ -1655,8 +1655,13 @@ pub fn mount_order(path: &str) -> (u8, u32, String) {
     }
 }
 
-/// Inspect encrypted `.utoc` directory index first 16 bytes for key search.
-fn io_first_dir_block(b: &[u8]) -> Option<[u8; 16]> {
+/// Inspect encrypted `.utoc` directory index first 16 bytes for key search via `ReadAt`
+/// (avoids reading multi-megabyte `.utoc` payloads into RAM).
+fn io_first_dir_block(f: &RomFile) -> Option<[u8; 16]> {
+    if f.len() < 144 {
+        return None;
+    }
+    let b = f.read_prefix_at(0, 144).ok()?;
     if b.len() < 144 || &b[..16] != TOC_MAGIC {
         return None;
     }
@@ -1665,7 +1670,7 @@ fn io_first_dir_block(b: &[u8]) -> Option<[u8; 16]> {
         return None;
     }
     let version = b[16];
-    let u32_at = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+    let u32_at = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as u64;
     let hsz = u32_at(20);
     let n = u32_at(24);
     let nblk = u32_at(28);
@@ -1673,10 +1678,18 @@ fn io_first_dir_block(b: &[u8]) -> Option<[u8; 16]> {
     let mlen = u32_at(40);
     let nseeds = if version >= 4 { u32_at(84) } else { 0 };
     let nover = if version >= 5 { u32_at(96) } else { 0 };
-    let o = hsz + 12 * n + 10 * n + 4 * nseeds + 4 * nover + 12 * nblk + mlen * nmeth;
+    let o = hsz
+        .checked_add(12 * n)?
+        .checked_add(10 * n)?
+        .checked_add(4 * nseeds)?
+        .checked_add(4 * nover)?
+        .checked_add(12 * nblk)?
+        .checked_add(mlen.checked_mul(nmeth)?)?;
+    if o.checked_add(16)? > f.len() {
+        return None;
+    }
     let mut blk = [0u8; 16];
-    let slice = b.get(o..o + 16)?;
-    blk.copy_from_slice(slice);
+    f.read_exact_at(o, &mut blk).ok()?;
     Some(blk)
 }
 
@@ -1690,8 +1703,8 @@ pub fn io_tocs(romfs: &RomFs, mut keys: Option<&mut KeyStore>) -> Result<Vec<Toc
         }
         let mut key = None;
         if let Some(ks) = keys.as_deref_mut() {
-            if let Ok(raw) = romfs.read_bytes(&wf.rel_path) {
-                if let Some(blk) = io_first_dir_block(&raw) {
+            if let Ok(f) = romfs.open_file(&wf.rel_path) {
+                if let Some(blk) = io_first_dir_block(&f) {
                     if let Ok(found) = ks.find_key_for_block(&blk) {
                         key = found;
                     }

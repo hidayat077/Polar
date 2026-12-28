@@ -184,6 +184,8 @@ pub fn scan_generic_hits(reader: &dyn ReadAt) -> Result<Option<GenericHits>> {
     }
 
     if !has_needle
+        && !hits.has_ctl
+        && hits.slct.is_empty()
         && hits.bnsh.is_empty()
         && hits.glslc.is_empty()
         && hits.needle.is_empty()
@@ -1028,6 +1030,49 @@ fn scan_single_file_inner(
     }
 
     scan_whole(ctx, &fh, out_rel, &head, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MemReader(Vec<u8>);
+    impl ReadAt for MemReader {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+            let start = offset as usize;
+            let end = start + buf.len();
+            if end > self.0.len() {
+                return Err(PolarError::InvalidInput("eof".to_owned()));
+            }
+            buf.copy_from_slice(&self.0[start..end]);
+            Ok(())
+        }
+        fn label(&self) -> &str {
+            "mem"
+        }
+    }
+
+    #[test]
+    fn scan_generic_hits_keeps_slct_only_and_ctl_only() {
+        let mut slct = vec![0u8; 64];
+        slct[12..12 + SLCT_MAGIC.len()].copy_from_slice(SLCT_MAGIC);
+        let hits = scan_generic_hits(&MemReader(slct)).ok().flatten();
+        assert!(hits.is_some_and(|h| h.slct == vec![12]));
+
+        let mut ctl = vec![0u8; 64];
+        ctl[20..20 + CTL_MAGIC.len()].copy_from_slice(&CTL_MAGIC);
+        let hits = scan_generic_hits(&MemReader(ctl)).ok().flatten();
+        assert!(hits.is_some_and(|h| h.has_ctl));
+
+        let empty = vec![0u8; 64];
+        assert!(scan_generic_hits(&MemReader(empty))
+            .ok()
+            .flatten()
+            .is_none());
+    }
 }
 
 /// Scan a decompressed `main` NSO image (mirrors `shader_split.py::main()`'s program scan).

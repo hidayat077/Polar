@@ -57,9 +57,15 @@ pub fn decode(
     rmtree(&work);
     rmtree(&part);
 
+    let has_dec = bridge.has_ooz() || bridge.has_android_socket();
     let needs_iostore_dec = !uepak::io_shader_tocs(romfs)?.is_empty();
+    if needs_iostore_dec && !has_dec {
+        return Err(PolarError::InvalidInput(
+            "IoStore shader libraries need the game's decoder (decode)".to_owned(),
+        ));
+    }
     let t_job = Instant::now();
-    let (listing, n) = if needs_iostore_dec {
+    let (listing, n) = if has_dec {
         let mut dec = |c: &[u8], raw: usize| bridge.decode(c, raw);
         uepak::job(romfs, main_nso, &work, env, Some(&mut dec))?
     } else {
