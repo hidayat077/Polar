@@ -50,14 +50,16 @@ The texture pool's read reports (`DM_VK_POOL_FB`: `vka_spv_pool_fb` in `dm/gfx/v
 permission notice in [LICENSE](../LICENSE)): a bit per texture ID set before each read of the pool, the bitmap copied out and cleared at each submission's end. Written
 anew for this host, which rewrites the modules at pipeline time instead of in the shader library. Thanks to them.
 
-The on-device packer's Python home (`assets/pack/python.zip`) carries, besides the [CPython](https://www.python.org/) Android build (PSF License),
-[Capstone](https://www.capstone-engine.org/) 5.0.7 (BSD-3-Clause) and [python-lz4](https://github.com/python-lz4/python-lz4) 4.4.5 (BSD-3-Clause, with LZ4's BSD-2-Clause
-sources). Since 0.2.2 the APK also carries `lib/arm64-v8a/libzbicdec.so`, which decodes the ZBIC segments of system 22.0.0+ modules for the packer's
-`dm/tools/nso.py`: [Zstandard](https://github.com/facebook/zstd) 1.5.7's decoder by Meta (BSD; zstd is BSD or GPL-2.0, the BSD terms are taken), unmodified, with
-an independent reader of ZBIC's entropy tables and the ZBIC frame magic (MIT, Polar), written from a description of the format with no code from any other
-ZBIC implementation ([dm/third_party/zstd-zbic](../dm/third_party/zstd-zbic/README.md), zstd's licence in its `LICENSE`). Thanks to
-[Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) and Yannik Marchand's [zbic](https://github.com/kinnay/zbic) for discovering and documenting the format.
-On a PC or Mac the packer may instead use the zbic package from PyPI (GPL-2.0), which the user installs (`android/environment.yml` lists it); it is not in the APK.
+The on-device packer is a pure-Rust native library (`lib/arm64-v8a/libnxpack.so`, built from `tools-rs/crates/polar-android-jni`, MIT) paired with lightweight metadata
+(`assets/pack/meta.zip`, `meta/manifest.tsv`, and `version.txt`); CPython, `python.zip`, `tools.zip`, and `python-lz4` are no longer bundled in the APK.
+`libnxpack.so` statically links [Capstone](https://www.capstone-engine.org/) 5 via `capstone-sys` (BSD-3-Clause) alongside its MIT/Apache-2.0 Rust dependencies.
+The APK also retains `lib/arm64-v8a/libSPIRV-Tools-shared.so` (SPIRV-Tools, Apache-2.0), `lib/arm64-v8a/libarm32_xlate.so` (MIT, Polar), `lib/arm64-v8a/libzstdlegacy.so`
+(Zstandard legacy decoder, BSD), and `lib/arm64-v8a/libzbicdec.so`, which decodes the ZBIC segments of system 22.0.0+ modules: [Zstandard](https://github.com/facebook/zstd)
+1.5.7's decoder by Meta (BSD; zstd is BSD or GPL-2.0, the BSD terms are taken), unmodified, with an independent reader of ZBIC's entropy tables and the ZBIC frame magic
+(MIT, Polar), written from a description of the format with no code from any other ZBIC implementation ([dm/third_party/zstd-zbic](../dm/third_party/zstd-zbic/README.md),
+zstd's licence in its `LICENSE`). Thanks to [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) and Yannik Marchand's [zbic](https://github.com/kinnay/zbic) for
+discovering and documenting the format. On a PC or Mac the host Python packer may instead use the zbic package from PyPI (GPL-2.0), which the user installs
+(`android/environment.yml` lists it); it is not in the APK.
 
 The Upscaler choice **SGSR 1** (`DM_VK_NDSR=4`) runs Qualcomm's [Snapdragon Game Super Resolution 1](https://github.com/SnapdragonStudios/snapdragon-gsr),
 ported to a compute shader in [`dm/gfx/vk_android/sgsr/ndsr_sgsr.comp`](../dm/gfx/vk_android/sgsr/ndsr_sgsr.comp) and built into the host as SPIR-V

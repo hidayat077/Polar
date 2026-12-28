@@ -83,8 +83,8 @@ works (`/proc/self/fd/<n>` reopened by path is not reliable on every provider). 
   a NUP view, so `shader_split.py`, `romfs_image.py` and `pack_dump.py` (scan, pack_version, pack_dlc) take `.nup` paths with
   no code of their own. `<file>.nup:` with an empty selector is the container root (folders `base`, `update/<v>`,
   `addon/<tid>`); a path naming a missing package is not found.
-- zstd module: `compression.zstd` (Python 3.14: polar-env on the Mac, the phone's CPython 3.14.6), else
-  `backports.zstd`; imported at the first compressed file, so a raw-only `.nup` needs none.
+- zstd module (host Python tooling): `compression.zstd` (Python 3.14, e.g. polar-env on the Mac), else
+  `backports.zstd`; imported at the first compressed file, so a raw-only `.nup` needs none. *(On Android, pure-Rust `libnxpack.so` reads `.nup` archives natively through `polar-core`.)*
 - The rewriter reads plain files: `pack_android.py` copies a NUP module into the pack's `.nup-src/<module>/` for
   `patch_nso.py` and deletes it after (`rewriter_src`). `nso.py` and the other `REWRITER` files are unchanged, so the rewrite
   key is the same for a folder and a `.nup` of it, and packs made before this branch keep their modules.

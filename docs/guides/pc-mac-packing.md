@@ -33,6 +33,8 @@ scripts/polar.sh pack /path/to/Switch2/DonkeyKongBananza          # Linux
 scripts\polar.bat pack D:\Switch2\DonkeyKongBananza               # Windows
 ```
 
+On Linux, developers who have built [tools-rs](../../tools-rs/README.md) can also run the native Rust CLI directly (`polar-tool pack-android`, `polar-tool vk-build`, and `polar-tool patch-nso`).
+
 ## 4. Get the pack onto the phone
 
 Copy the game folder to the phone as well (the app reads the game from it), for example to `Switch2/DonkeyKongBananza`.

@@ -6,22 +6,25 @@ packer tooling.
 
 ## Migration Status
 
-- **Current stage:** Phases 0–5 complete (`WU-0.1`–`WU-0.3`, `WU-1.1`–`WU-1.5`,
-  `WU-2.1`–`WU-2.5`, `WU-3.1`–`WU-3.3`, Phase 4 hybrid `libnxpack.so`, and Phase 5
-  `polar-nso-rewrite` `WU-5A`–`WU-5D`: core rewriter, SDK/engine detectors, ARM32/Thumb
-  AOT helpers, full game-patch registry, `pack_android` orchestrator, native
-  `libnxpack.so` routing for `scripts/pack_android.py`, and `capstone-sys` arm64
-  cross-compilation).
+- **Current stage:** Phases 0–6 complete (`WU-0.1`–`WU-0.3`, `WU-1.1`–`WU-1.5`,
+  `WU-2.1`–`WU-2.5`, `WU-3.1`–`WU-3.3`, Phase 4 `libnxpack.so` integration, Phase 5
+  `polar-nso-rewrite` `WU-5A`–`WU-5D`, and Phase 6 pure-Rust APK cutover `WU-6A`–`WU-6B`).
 - **Default toolchain:** On Android, [android/ondevice/build.sh](../android/ondevice/build.sh)
-  now builds `libnxpack.so` from `polar-android-jni`: `shader_split.py`,
-  `vk_android_build.py`, `shader_layer.py`, `shader_sample.py`, `shader_seed.py`, and
-  `pack_android.py` execute natively in Rust without loading CPython, while the lazy
-  `dlopen("libpython3.14.so")` fallback remains wired until Phase 6 cutover (alongside
-  `python.zip` and `tools.zip`) for any unported script. On desktop PCs,
+  builds pure-Rust `libnxpack.so` from `polar-android-jni`: all 6 packer and shader-pipeline
+  tools (`scripts/pack_android.py`, `shader_split.py`, `vk_android_build.py`,
+  `shader_layer.py`, `shader_sample.py`, and `shader_seed.py`) execute natively in Rust.
+  Unknown tools return `[RED] unknown tool: ...` with exit code `1`. CPython 3.14,
+  `python.zip`, `tools.zip`, and the 4 duplicate C accelerators (`libcra.so`,
+  `libdmsh_spv.so`, `libueaes.so`, `libpatchnso.so`) have been removed from the APK and
+  replaced by lightweight `assets/pack/meta.zip` (`meta/manifest.tsv` and `version.txt`).
+  The native FFI libraries still bundled in the APK are `libnxpack.so`,
+  `libdmsh_xlate.so`, `libSPIRV-Tools-shared.so`, `libzbicdec.so`, `libzstdlegacy.so`,
+  and `libarm32_xlate.so` (plus `bin/dm_pack_cli` for `adb shell` testing).
+  On desktop PCs, host Python scripts (`dm/tools/`, `dm/gfx/tools/`, `scripts/`) remain
+  in the repository for desktop workflows, CI `Linux checks`, and parity tests;
   [shader_fast_rebuild.py](../scripts/shader_fast_rebuild.py) delegates Vulkan shader
-  builds to `polar-tool vk-build` when built, with automatic fallback to
-  `vk_android_build.py`, and `polar-tool pack-android` / `polar-tool patch-nso` expose
-  the Rust rewriter and packer directly.
+  builds to `polar-tool vk-build` when built (with automatic fallback to
+  `vk_android_build.py`), and `polar-tool` exposes the full native Linux CLI.
 - **Byte-identity & chain stability:** `polar-spv` and `polar-vk-build` reproduce
   Python's Android Vulkan shader library byte-for-byte (verified on the full 10,324-shader
   *Octopath Traveler 0* library, SHA-256
@@ -32,8 +35,8 @@ packer tooling.
   `polar-vk-build/src/**/*.rs`) when `tools-rs/` is present and map to `DMSH_VK_CHAIN`
   via [vk_android_same.tsv](../dm/gfx/tools/vk_android_same.tsv) so player shader
   libraries remain valid without forcing rebuilds.
-- **Pending cutover:** Phase 6 removes CPython 3.14, `python.zip`, `tools.zip`, and
-  legacy C accelerator `.so` libraries after on-device verification.
+- **Deferred (optional Phase 7):** Evaluating a Rust port or alternative for `dmsh_xlate`
+  (`libdmsh_xlate.so`) is deferred until after post-cutover on-device profiling.
 
 ## Workspace Layout
 
@@ -49,9 +52,9 @@ tools-rs/
 │   ├── polar-shader-split/     # Phase 2 shader splitter (`skey`, scanner, `nro_collect`, bounded parallel pipeline, resumable scan cache, targeted/selected split)
 │   ├── polar-spv/              # Phase 3 SPIR-V IR, single-pass `SPV_NEED_*` prepass, reusable `SpvScratch`, and full Android Vulkan rewrite passes
 │   ├── polar-vk-build/         # Phase 3 Android Vulkan library builder (`vk_android_build`, `vk_android_delta`, `dmsh_chain`, `xlate_tree`, `tool_lock`, FFI to `libdmsh_xlate.so` & `libSPIRV-Tools-shared.so`, `shader_layer`, `shader_sample`, `shader_seed`, `library_caps`, `test_ondevice_shaders`)
-│   ├── polar-nso-rewrite/      # Phase 5 AArch64/ARM32 NSO/NRO rewriter (`patch_nso`, `accel`, `capstone`, `code`, `asm`, `fnmap`, `match_ir`, `jump_solver`, `exefs_patch`, `loader_census`, `sdk_patches`, `fps_target`, `engine`, `scene_res`, `nvn_slots_got`, `arm32`, `game_patches`, `pack_android`)
-│   ├── polar-cli/              # `polar-tool` Linux CLI binary exposing all Phase 0–5 subcommands
-│   └── polar-android-jni/      # Phase 4/5 drop-in `libnxpack.so` router (JNI + `dm_pack_*` C-ABI, `pin_fast_cores()`, native Rust shader tools + `pack_android` + lazy `libpython3.14.so` fallback, dual-path interrupt)
+│   ├── polar-nso-rewrite/      # AArch64/ARM32 NSO/NRO rewriter (`patch_nso`, `accel`, `capstone`, `code`, `asm`, `fnmap`, `match_ir`, `jump_solver`, `exefs_patch`, `loader_census`, `sdk_patches`, `fps_target`, `engine`, `scene_res`, `nvn_slots_got`, `arm32`, `game_patches`, `pack_android`)
+│   ├── polar-cli/              # `polar-tool` Linux CLI binary exposing all subcommands
+│   └── polar-android-jni/      # Pure-Rust drop-in `libnxpack.so` (JNI + `dm_pack_*` C-ABI, `pin_fast_cores()`, native dispatch for all 6 packer tools, `CancelToken`)
 └── tests/
     └── parity/                 # Rust-vs-Python parity test suite (`parity_smoke`, `parity_phase1`, `parity_containers`, `parity_shader_split*`, `parity_spv`, `parity_vk_build`, `parity_vk_tools`, `parity_jni_router`, `parity_nso_rewrite_*`, `parity_game_patches`, `parity_pack_android`)
 ```
@@ -112,9 +115,10 @@ RUSTFLAGS="-C link-arg=-fuse-ld=lld" CARGO_BUILD_JOBS=2 cargo test --manifest-pa
   `aarch64-linux-android` with 16 KB ELF page alignment (`-Wl,-z,max-page-size=16384`),
   `SONAME=libnxpack.so`, and 6-symbol JNI + C-ABI export verification.
 - Experimental APK builds ([build-apk-experiment.yml](../.github/workflows/build-apk-experiment.yml))
-  stage the Phase 4 hybrid `libnxpack.so` via [android/ondevice/build.sh](../android/ondevice/build.sh)
+  stage pure-Rust `libnxpack.so` via [android/ondevice/build.sh](../android/ondevice/build.sh)
   (`android/ondevice/build.sh <work dir> nxpack` rebuilds only `libnxpack.so` and
-  `dm_pack_cli` into an existing stage) and verify its ELF alignment and exports before
-  packaging the APK.
+  `dm_pack_cli` into an existing stage), verify its ELF alignment and 6 exported symbols,
+  and confirm that legacy CPython/`python.zip`/`tools.zip`/duplicate C `.so` artifacts are
+  absent while `assets/pack/meta.zip` (`meta/manifest.tsv`) and `version.txt` are packaged.
 - See [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.md) for general
   Polar repository rules.
