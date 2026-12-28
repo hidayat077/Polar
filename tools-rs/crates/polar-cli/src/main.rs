@@ -88,6 +88,11 @@ fn dispatch(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
         "xlate-tree" => cmd_xlate_tree(&args[1..], log),
         "dmsh-chain" => cmd_dmsh_chain(&args[1..], env, log),
         "patch-nso" => cmd_patch_nso(&args[1..], env, log),
+        "nvn-slots-got" => cmd_nvn_slots_got(&args[1..], log),
+        "arm32-asm" => cmd_arm32_asm(&args[1..], log),
+        "arm32-thumb" => cmd_arm32_thumb(&args[1..], env, log),
+        "engine-scan" => cmd_engine_scan(&args[1..], env, log),
+        "scene-res" => cmd_scene_res(&args[1..], env, log),
         "loader-census" => cmd_loader_census(&args[1..], env, log),
         "nso-code" => cmd_nso_code(&args[1..], env, log),
         "nso-match" => cmd_nso_match(&args[1..], env, log),
@@ -986,8 +991,10 @@ fn cmd_dmsh_chain(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i3
 }
 
 fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    use polar_nso_rewrite::patch_nso::hooks::DefaultPatchHooks;
     use polar_nso_rewrite::patch_nso::{rewrite_file, NoopHooks, RewriteConfig, RewriteTarget};
     let mut target = RewriteTarget::Apple;
+    let mut use_default_hooks = true;
     let mut pos: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -1007,6 +1014,9 @@ fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32
                 }
             };
             i += 2;
+        } else if args[i] == "--no-default-hooks" {
+            use_default_hooks = false;
+            i += 1;
         } else {
             pos.push(&args[i]);
             i += 1;
@@ -1014,7 +1024,7 @@ fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32
     }
     if pos.len() != 3 {
         return Err(PolarError::InvalidInput(
-            "usage: polar-tool patch-nso <NSO file> <output dir> <module name> [--target apple|android]"
+            "usage: polar-tool patch-nso <NSO file> <output dir> <module name> [--target apple|android] [--no-default-hooks]"
                 .to_owned(),
         ));
     }
@@ -1025,8 +1035,246 @@ fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32
         target,
     };
     let cancel = CancelToken::new();
-    let mut hooks = NoopHooks;
-    rewrite_file(&cfg, &mut hooks, env, log, &cancel)?;
+    if use_default_hooks {
+        let mut hooks = DefaultPatchHooks::new();
+        rewrite_file(&cfg, &mut hooks, env, log, &cancel)?;
+    } else {
+        let mut hooks = NoopHooks;
+        rewrite_file(&cfg, &mut hooks, env, log, &cancel)?;
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_nvn_slots_got(args: &[String], log: &LogSink) -> Result<i32> {
+    if args.len() < 4 {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool nvn-slots-got <image> <loader addr> <text end> <out tsv> [names out]"
+                .to_owned(),
+        ));
+    }
+    let data = std::fs::read(&args[0]).map_err(|e| PolarError::io(&args[0], e))?;
+    let parse_u = |s: &str| -> Result<usize> {
+        let s = s.trim();
+        if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            usize::from_str_radix(h, 16)
+        } else {
+            s.parse::<usize>()
+        }
+        .map_err(|_| PolarError::InvalidInput(format!("invalid integer {s}")))
+    };
+    let loader = parse_u(&args[1])?;
+    let text_end = parse_u(&args[2])?;
+    let report = polar_nso_rewrite::nvn_slots_got::analyze(&data, loader, text_end)?;
+    std::fs::write(&args[3], report.format_tsv()).map_err(|e| PolarError::io(&args[3], e))?;
+    if let Some(names_out) = args.get(4) {
+        std::fs::write(names_out, report.format_names())
+            .map_err(|e| PolarError::io(names_out, e))?;
+    }
+    log.emit_line(&report.summary())?;
+    Ok(EXIT_OK)
+}
+
+fn cmd_arm32_asm(args: &[String], log: &LogSink) -> Result<i32> {
+    if args.is_empty() {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool arm32-asm <line>...".to_owned(),
+        ));
+    }
+    for line in args {
+        let w = polar_nso_rewrite::arm32::asm::assemble(line)?;
+        log.emit_line(&format!("{w:08x}"))?;
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_arm32_thumb(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    if args.len() != 2 {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool arm32-thumb <NSO> <out records.bin>".to_owned(),
+        ));
+    }
+    let m = polar_core::nso::read_file(&args[0], env)?;
+    let seen = polar_nso_rewrite::arm32::thumb::decode(&m.image[..m.text_end()])?;
+    let recs = polar_nso_rewrite::arm32::thumb::records(&seen)?;
+    std::fs::write(&args[1], &recs).map_err(|e| PolarError::io(&args[1], e))?;
+    log.emit_line(&format!("{} thumb insns, {} bytes", seen.len(), recs.len()))?;
+    Ok(EXIT_OK)
+}
+
+fn cmd_engine_scan(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    if args.is_empty() {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool engine-scan <NSO>".to_owned(),
+        ));
+    }
+    let m = polar_core::nso::read_file(&args[0], env)?;
+    let te = m.text_end();
+    let ro = m.segments[1].0;
+    let data = m.segments[2].0;
+    let data_end = m.image.len() + m.bss;
+    let (cvars, _) = polar_nso_rewrite::engine::ue::find_cvars_all(&m.image, te, ro, data);
+    let (_, ufr_why) = polar_nso_rewrite::engine::ue::find_fixed_rate(&m.image, te, ro, data);
+    let (_, um_why) = polar_nso_rewrite::engine::ue::find_malloc(&m.image, te, ro, data);
+    let (_, ur_why) = polar_nso_rewrite::engine::ue::find_region(&m.image, te, ro, data);
+    let (_, ring_why) = polar_nso_rewrite::engine::ue::find_ring(&m.image, te, ro, data);
+    let (_, ufps_why) = polar_nso_rewrite::engine::unity::find_fps(&m.image, te, ro, data);
+    let (_, ub_why) = polar_nso_rewrite::engine::unity::find_bucket_cut(&m.image, te, ro, data);
+    let (_, mfps_why) = polar_nso_rewrite::engine::monolith::find_fps(&m.image, te, ro, data);
+    let (_, mreg_why) = polar_nso_rewrite::engine::monolith::find_region(&m.image, te);
+    let (_, re_why) = polar_nso_rewrite::engine::re_snowdrop::find_re_engine(&m.image, te);
+    let (_, sd_why) = polar_nso_rewrite::engine::re_snowdrop::find_snowdrop_pools(&m.image, te);
+    let (_, fps_why) = polar_nso_rewrite::fps_target::find_float(&m.image, te, data, data_end);
+    let (_, fpsi_why) = polar_nso_rewrite::fps_target::find_int(&m.image, te, ro, data);
+    log.emit_line(&format!("ue_cvars: {}", cvars.len()))?;
+    log.emit_line(&format!("ue_fixed_rate: {ufr_why}"))?;
+    log.emit_line(&format!("ue_malloc: {um_why}"))?;
+    log.emit_line(&format!("ue_region: {ur_why}"))?;
+    log.emit_line(&format!("ue_ring: {ring_why}"))?;
+    log.emit_line(&format!("unity_fps: {ufps_why}"))?;
+    log.emit_line(&format!("unity_bucket: {ub_why}"))?;
+    log.emit_line(&format!("monolith_fps: {mfps_why}"))?;
+    log.emit_line(&format!("monolith_region: {mreg_why}"))?;
+    log.emit_line(&format!("re_engine_region: {re_why}"))?;
+    log.emit_line(&format!("snowdrop_pools: {sd_why}"))?;
+    log.emit_line(&format!("fps_float: {fps_why}"))?;
+    log.emit_line(&format!("fps_int: {fpsi_why}"))?;
+    Ok(EXIT_OK)
+}
+
+fn cmd_scene_res(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    let mut game_id: Option<String> = None;
+    let mut show = false;
+    let mut presets_only = false;
+    let mut scale: Option<f32> = None;
+    let mut mode = polar_nso_rewrite::scene_res::ScaleMode::Fixed;
+    let mut name = "custom".to_owned();
+    let mut pos: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--game" => {
+                game_id = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--show" => {
+                show = true;
+                i += 1;
+            }
+            "--presets" => {
+                presets_only = true;
+                i += 1;
+            }
+            "--scale" => {
+                let Some(s) = args.get(i + 1) else {
+                    return Err(PolarError::InvalidInput(
+                        "--scale needs a number".to_owned(),
+                    ));
+                };
+                scale = Some(
+                    s.parse::<f32>()
+                        .map_err(|_| PolarError::InvalidInput(format!("invalid --scale {s}")))?,
+                );
+                i += 2;
+            }
+            "--mode" => {
+                let Some(m) = args.get(i + 1) else {
+                    return Err(PolarError::InvalidInput(
+                        "--mode needs fixed|floor".to_owned(),
+                    ));
+                };
+                mode = polar_nso_rewrite::scene_res::ScaleMode::parse(m)?;
+                i += 2;
+            }
+            "--name" => {
+                let Some(n) = args.get(i + 1) else {
+                    return Err(PolarError::InvalidInput("--name needs a string".to_owned()));
+                };
+                name = n.clone();
+                i += 2;
+            }
+            other => {
+                pos.push(other.to_owned());
+                i += 1;
+            }
+        }
+    }
+    let repo_games = polar_core::game::default_games_dir();
+    let g = polar_core::game::load(game_id.as_deref(), env, &repo_games)?;
+    if presets_only {
+        let outs = polar_nso_rewrite::scene_res::outputs(&g)?;
+        for p in polar_nso_rewrite::scene_res::res_presets(&g)? {
+            let scene = match (p.scale, outs.get(&p.window)) {
+                (Some(sc), Some(&(ow, oh, meas))) => format!(
+                    "{} {} lines: scale {} of {ow}x{oh} ({}), about {}x{}",
+                    p.mode,
+                    p.height,
+                    polar_nso_rewrite::scene_res::fmt_g(sc),
+                    if meas { "measured" } else { "open" },
+                    ((ow as f32) * sc).round() as u32,
+                    p.height
+                ),
+                _ => "the game's own palette".to_owned(),
+            };
+            log.emit_line(&format!(
+                "{}\t{}\twindow {}\t{scene}",
+                p.id, p.label, p.window
+            ))?;
+        }
+        return Ok(EXIT_OK);
+    }
+    let Some(romfs_spec) = pos.first() else {
+        return Err(PolarError::InvalidInput(
+            "no RomFS (or --presets)".to_owned(),
+        ));
+    };
+    if show {
+        let root = polar_core::romfs::RomFs::open(romfs_spec, env)?;
+        let p = polar_nso_rewrite::scene_res::find(&root, &g)?;
+        let scs = p
+            .scales()
+            .into_iter()
+            .map(polar_nso_rewrite::scene_res::fmt_g)
+            .collect::<Vec<_>>()
+            .join(",");
+        log.emit_line(&format!(
+            "{}/{}: {} scales {scs} (the profile's); frame dictionary {}, {} bytes, {} decompressed",
+            p.path,
+            p.member,
+            p.words.len(),
+            p.head.dict_id,
+            p.raw.len(),
+            p.sarc.len()
+        ))?;
+        return Ok(EXIT_OK);
+    }
+    let Some(out_dir) = pos.get(1) else {
+        return Err(PolarError::InvalidInput(
+            "no output folder (or --show)".to_owned(),
+        ));
+    };
+    let chosen = if let Some(s) = scale {
+        if !(0.05..=1.0).contains(&s) {
+            return Err(PolarError::InvalidInput(format!(
+                "--scale {s}: outside 0.05..1"
+            )));
+        }
+        Some(vec![polar_nso_rewrite::scene_res::PresetSpec {
+            name: name.clone(),
+            scale: s,
+            mode,
+            label: name,
+        }])
+    } else {
+        None
+    };
+    let made = polar_nso_rewrite::scene_res::make(
+        romfs_spec,
+        std::path::Path::new(out_dir),
+        &g,
+        chosen,
+        env,
+    )?;
+    log.emit_line(&format!("done: {} overlays in {out_dir}", made.len()))?;
     Ok(EXIT_OK)
 }
 

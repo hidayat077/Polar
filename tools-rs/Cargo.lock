@@ -486,6 +486,8 @@ name = "polar-nso-rewrite"
 version = "0.1.0"
 dependencies = [
  "capstone-sys",
+ "libc",
+ "libloading",
  "memchr",
  "polar-core",
  "rayon",
@@ -494,6 +496,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "zstd",
 ]
 
 [[package]]

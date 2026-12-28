@@ -7,6 +7,7 @@
 
 pub mod emit;
 pub mod exclusive;
+pub mod hooks;
 pub mod scan;
 pub mod spin;
 pub mod x18;
@@ -95,6 +96,17 @@ pub trait PatchHooks {
     /// Collect additional post-region `OBS` rows (e.g. `ue_malloc`, `ue_region`, `snowdrop_pools`).
     fn extra_region_obs(&self, _img: &[u8], _name: &str, _build_id: &str) -> Vec<ObsEntry> {
         Vec::new()
+    }
+
+    /// Mutable variant of [`Self::extra_region_obs`] allowing in-place instruction adjustments
+    /// such as `ue_region`'s `mov x1, xS`.
+    fn extra_region_obs_mut(
+        &mut self,
+        img: &mut [u8],
+        name: &str,
+        build_id: &str,
+    ) -> Vec<ObsEntry> {
+        self.extra_region_obs(img, name, build_id)
     }
 
     /// Emit `FRAME_STEP` / `STUBS` / `MATCH_STUBS` into the patch area.
@@ -1114,7 +1126,7 @@ fn rewrite_file_with_front(
             let _ = log.emit_line(msg);
         },
     ));
-    region_obs.extend(hooks.extra_region_obs(&img, &cfg.name, &build_id));
+    region_obs.extend(hooks.extra_region_obs_mut(&mut img, &cfg.name, &build_id));
 
     // Optional sead check (only activates if DM_GAME profile has `fps_decouple sead`).
     if cfg.name == "main" {

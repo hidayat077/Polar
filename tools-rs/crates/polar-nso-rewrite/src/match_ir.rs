@@ -143,6 +143,15 @@ pub struct ResolvedCut {
     pub reason: String,
 }
 
+/// Simple byte-replacement cut descriptor used by `sdk_patches` and `engine`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cut {
+    pub offset: usize,
+    pub old_hex: String,
+    pub new_hex: String,
+    pub reason: String,
+}
+
 /// Unique caller specification for `called_by` rules.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CalledBy {
@@ -469,7 +478,7 @@ impl<'a> MatchImage<'a> {
         self.imports.as_ref().unwrap_or_else(|| unreachable!())
     }
 
-    fn plt_import(&mut self, target: usize) -> Option<String> {
+    pub(crate) fn plt_import(&mut self, target: usize) -> Option<String> {
         let limit = self.text_end.min(self.image.len());
         if target + 16 > limit {
             return None;

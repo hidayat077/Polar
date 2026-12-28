@@ -515,6 +515,99 @@ impl Arm64Disasm {
     }
 }
 
+/// Safe RAII Capstone 5 ARM Thumb disassembler (`CS_ARCH_ARM | CS_MODE_THUMB`)
+/// for `arm32::thumb` normalization. Uses a single reusable `cs_insn`.
+pub struct ArmThumbDisasm {
+    handle: csh,
+    insn: *mut cs_insn,
+}
+
+// SAFETY: Each `ArmThumbDisasm` owns its own exclusive `csh` and `cs_insn` pointers.
+unsafe impl Send for ArmThumbDisasm {}
+
+impl Drop for ArmThumbDisasm {
+    fn drop(&mut self) {
+        // SAFETY: Both pointers were allocated by `cs_malloc` / `cs_open` in `new`.
+        unsafe {
+            if !self.insn.is_null() {
+                cs_free(self.insn, 1);
+                self.insn = std::ptr::null_mut();
+            }
+            if self.handle != 0 {
+                cs_close(&mut self.handle);
+                self.handle = 0;
+            }
+        }
+    }
+}
+
+/// Compact decoded Thumb instruction matching Capstone's `disasm_lite`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThumbLiteInsn {
+    pub address: u64,
+    pub size: usize,
+    pub mnemonic: String,
+    pub op_str: String,
+}
+
+impl ArmThumbDisasm {
+    pub fn new() -> Result<Self> {
+        let mut handle: csh = 0;
+        // SAFETY: Initializes a new Capstone ARM Thumb handle.
+        let err = unsafe { cs_open(cs_arch::CS_ARCH_ARM, cs_mode::CS_MODE_THUMB, &mut handle) };
+        if err != cs_err::CS_ERR_OK {
+            return Err(PolarError::InvalidInput(format!(
+                "capstone thumb cs_open failed: {err:?}"
+            )));
+        }
+        // SAFETY: Allocates one reusable `cs_insn` for `cs_disasm_iter`.
+        let insn = unsafe { cs_malloc(handle) };
+        if insn.is_null() {
+            // SAFETY: Close the handle we just opened.
+            unsafe { cs_close(&mut handle) };
+            return Err(PolarError::InvalidInput(
+                "capstone thumb cs_malloc returned null".to_owned(),
+            ));
+        }
+        Ok(Self { handle, insn })
+    }
+
+    /// Disassemble Thumb instructions sequentially from `code` starting at `start_addr`,
+    /// calling `f` for each instruction until decoding stops or `f` returns `false`.
+    pub fn disasm_lite_iter<F>(&mut self, code: &[u8], start_addr: u64, mut f: F)
+    where
+        F: FnMut(ThumbLiteInsn) -> bool,
+    {
+        if code.is_empty() {
+            return;
+        }
+        let mut ptr = code.as_ptr();
+        let mut size = code.len();
+        let mut addr = start_addr;
+        // SAFETY: `self.handle` and `self.insn` are valid; `ptr`/`size` advance inside `code`.
+        unsafe {
+            while cs_disasm_iter(self.handle, &mut ptr, &mut size, &mut addr, self.insn) {
+                let ins = &*self.insn;
+                let mnem = CStr::from_ptr(ins.mnemonic.as_ptr())
+                    .to_string_lossy()
+                    .into_owned();
+                let op_str = CStr::from_ptr(ins.op_str.as_ptr())
+                    .to_string_lossy()
+                    .into_owned();
+                let keep = f(ThumbLiteInsn {
+                    address: ins.address,
+                    size: usize::from(ins.size),
+                    mnemonic: mnem,
+                    op_str,
+                });
+                if !keep {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

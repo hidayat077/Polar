@@ -28,7 +28,7 @@ expect_used = "deny"
 [workspace.dependencies]
 aes = "0.8"
 base64 = "0.22"
-capstone-sys = { version = "0.18", default-features = false, features = ["full", "arch_arm64"] }
+capstone-sys = { version = "0.18", default-features = false, features = ["full", "arch_arm64", "arch_arm"] }
 crc32fast = "1"
 encoding_rs = "0.8"
 flate2 = "1"
