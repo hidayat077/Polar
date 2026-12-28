@@ -70,6 +70,36 @@ pub struct GenericHits {
     pub has_mgfx: bool,
 }
 
+fn stream_contains(reader: &dyn ReadAt, needle: &[u8]) -> Result<bool> {
+    if needle.is_empty() {
+        return Ok(true);
+    }
+    let total = reader.len();
+    let finder = memmem::Finder::new(needle);
+    let overlap = needle.len() - 1;
+    let mut tail: Vec<u8> = Vec::new();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut at = 0u64;
+    while at < total {
+        let take = (total - at).min(SCAN_CHUNK as u64) as usize;
+        let block = reader.read_range(at, take)?;
+        if block.is_empty() {
+            break;
+        }
+        buf.clear();
+        buf.extend_from_slice(&tail);
+        buf.extend_from_slice(&block);
+        if finder.find(&buf).is_some() {
+            return Ok(true);
+        }
+        let keep = buf.len().min(overlap);
+        tail.clear();
+        tail.extend_from_slice(&buf[buf.len() - keep..]);
+        at += block.len() as u64;
+    }
+    Ok(false)
+}
+
 /// One streaming chunked pass over a large raw file for every embedded signature `scan_whole`
 /// and `scan_blob` inspect. Returns `Ok(None)` when no generic needle appears.
 pub fn scan_generic_hits(reader: &dyn ReadAt) -> Result<Option<GenericHits>> {
@@ -629,8 +659,11 @@ fn scan_whole(
         Some(b"MSHD" | b"NDSR" | b"NARC" | b"NDVE")
     ) || matches!(cur_head.get(..8), Some(m) if m == PACX4 || m == SUMO_MUX || m == CIVBSF)
         || (cur_head.get(..4) == Some(b"SARC")
-            && !big_streaming
-            && memmem::find(&data, b"Yaz0").is_some());
+            && if big_streaming {
+                stream_contains(reader, b"Yaz0")?
+            } else {
+                memmem::find(&data, b"Yaz0").is_some()
+            });
 
     if is_container {
         ensure_whole(&mut data, &mut big_streaming)?;
