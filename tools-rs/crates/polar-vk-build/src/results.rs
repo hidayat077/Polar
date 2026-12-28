@@ -372,26 +372,35 @@ pub fn sync_results(res_dir: &Path, done: &[(PathBuf, String)]) -> Result<()> {
     Ok(())
 }
 
-/// Commit a batch of temporary result files without issuing a global kernel `sync()`.
-/// Calls `sync_data()` on each batch temp file before atomically renaming it into place,
-/// preserving crash safety without stalling unrelated dirty buffers across the device.
+/// Commit a batch of temporary result files.
+/// On Android (`UFS`/`F2FS`), calls `sync_data()` per temp file before atomic rename to avoid
+/// stalling unrelated dirty buffers with a global kernel `sync()`.
+/// On non-Android hosts (e.g. Linux desktop HDDs), delegates to [`sync_results`] (one
+/// `libc::sync()` per batch) to avoid hundreds of per-file disk seek barriers.
 pub fn sync_batch_results(res_dir: &Path, done: &[(PathBuf, String)]) -> Result<()> {
-    if done.is_empty() {
-        return Ok(());
+    #[cfg(target_os = "android")]
+    {
+        if done.is_empty() {
+            return Ok(());
+        }
+        for (tmp, k) in done {
+            let f = OpenOptions::new()
+                .read(true)
+                .open(tmp)
+                .map_err(|e| PolarError::io(format!("opening {}", tmp.display()), e))?;
+            f.sync_data()
+                .map_err(|e| PolarError::io(format!("fdatasync {}", tmp.display()), e))?;
+            drop(f);
+            let dst = result_path(res_dir, k);
+            fs::rename(tmp, &dst)
+                .map_err(|e| PolarError::io(format!("renaming {}", dst.display()), e))?;
+        }
+        Ok(())
     }
-    for (tmp, k) in done {
-        let f = OpenOptions::new()
-            .read(true)
-            .open(tmp)
-            .map_err(|e| PolarError::io(format!("opening {}", tmp.display()), e))?;
-        f.sync_data()
-            .map_err(|e| PolarError::io(format!("fdatasync {}", tmp.display()), e))?;
-        drop(f);
-        let dst = result_path(res_dir, k);
-        fs::rename(tmp, &dst)
-            .map_err(|e| PolarError::io(format!("renaming {}", dst.display()), e))?;
+    #[cfg(not(target_os = "android"))]
+    {
+        sync_results(res_dir, done)
     }
-    Ok(())
 }
 
 /// Read `<RES>/<key>.r` back (`vk_android_build.py::read_result`).
