@@ -12,7 +12,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 jni.workspace = true
 libc.workspace = true
-libloading.workspace = true
 polar-core = { path = "../polar-core" }
 polar-nso-rewrite = { path = "../polar-nso-rewrite" }
 polar-shader-split = { path = "../polar-shader-split" }

@@ -17,7 +17,6 @@
 
 pub mod affinity;
 pub mod pack_callbacks;
-pub mod python;
 pub mod router;
 pub mod runtime;
 
@@ -120,15 +119,15 @@ unsafe fn c_null_terminated_to_vec(list: *const *const c_char) -> Vec<String> {
 
 // ---- C-ABI entrypoints (`android/ondevice/dm_pack.h`, used by `dm_pack_cli`) ----
 
-/// C-ABI `int dm_pack_init(const char *python_home)`.
+/// C-ABI `int dm_pack_init(const char *home)`.
 ///
 /// # Safety
-/// `python_home` must be NULL or a valid NUL-terminated C string.
+/// `home` must be NULL or a valid NUL-terminated C string.
 #[no_mangle]
-pub unsafe extern "C" fn dm_pack_init(python_home: *const c_char) -> c_int {
+pub unsafe extern "C" fn dm_pack_init(home: *const c_char) -> c_int {
     runtime::catch_ffi(None, -1, || {
-        let home = unsafe { cstr_to_option(python_home) }.unwrap_or_default();
-        runtime::init_packer(&home)
+        let home_str = unsafe { cstr_to_option(home) }.unwrap_or_default();
+        runtime::init_packer(&home_str)
     })
 }
 
@@ -188,7 +187,7 @@ pub extern "C" fn dm_pack_interrupt() -> c_int {
 
 // ---- JNI entrypoints (`dev.nxnative.android.PackNative`) ----
 
-/// JNI `dev.nxnative.android.PackNative.init0(String pythonHome) -> int`.
+/// JNI `dev.nxnative.android.PackNative.init0(String home) -> int`.
 #[no_mangle]
 pub extern "system" fn Java_dev_nxnative_android_PackNative_init0<'local>(
     mut env: JNIEnv<'local>,

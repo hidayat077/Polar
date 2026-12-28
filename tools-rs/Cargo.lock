@@ -447,7 +447,6 @@ version = "0.1.0"
 dependencies = [
  "jni",
  "libc",
- "libloading",
  "polar-core",
  "polar-nso-rewrite",
  "polar-shader-split",

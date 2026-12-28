@@ -1,9 +1,9 @@
-//! Hybrid tool router for `libnxpack.so`.
+//! Pure-Rust tool router for `libnxpack.so`.
 //!
-//! Routes the 5 shader-pipeline tools and `scripts/pack_android.py` natively into
-//! Rust (`polar-shader-split`, `polar-vk-build`, and `polar-nso-rewrite`) without
-//! loading CPython, while keeping the lazy CPython 3.14 fallback in [`crate::python`]
-//! for any remaining unported scripts until Phase 6 cutover.
+//! Routes all 6 packer and shader-pipeline tools natively into Rust
+//! (`polar-shader-split`, `polar-vk-build`, and `polar-nso-rewrite`) with no
+//! CPython runtime or fallback. Unknown tools return exit code `1` with a
+//! `[RED] unknown tool: ...` line.
 
 use std::ffi::{CString, OsString};
 use std::path::{Path, PathBuf};
@@ -20,33 +20,29 @@ pub enum RoutedTool {
     ShaderSample,
     ShaderSeed,
     PackAndroid,
-    PythonFallback,
 }
 
-impl RoutedTool {
-    /// Returns `true` when this tool executes natively in Rust without CPython.
-    pub fn is_native_rust(self) -> bool {
-        !matches!(self, Self::PythonFallback)
-    }
-}
-
-/// Classify a repository tool path (or basename) into its Phase 4 execution target.
-pub fn classify_tool(tool: &str) -> RoutedTool {
+/// Classify a repository tool path (or basename) into its native Rust execution target.
+///
+/// Returns `None` for any unrecognized tool name.
+pub fn classify_tool(tool: &str) -> Option<RoutedTool> {
     let trimmed = tool.trim();
     let basename = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
     match basename {
-        "shader_split.py" => RoutedTool::ShaderSplit,
-        "vk_android_build.py" => RoutedTool::VkAndroidBuild,
-        "shader_layer.py" => RoutedTool::ShaderLayer,
-        "shader_sample.py" => RoutedTool::ShaderSample,
-        "shader_seed.py" => RoutedTool::ShaderSeed,
-        "pack_android.py" => RoutedTool::PackAndroid,
-        _ => RoutedTool::PythonFallback,
+        "shader_split.py" => Some(RoutedTool::ShaderSplit),
+        "vk_android_build.py" => Some(RoutedTool::VkAndroidBuild),
+        "shader_layer.py" => Some(RoutedTool::ShaderLayer),
+        "shader_sample.py" => Some(RoutedTool::ShaderSample),
+        "shader_seed.py" => Some(RoutedTool::ShaderSeed),
+        "pack_android.py" => Some(RoutedTool::PackAndroid),
+        _ => None,
     }
 }
 
 fn is_repo_root(dir: &Path) -> bool {
-    dir.join("dm/gfx/tools/dmsh_chain.py").is_file() || dir.join("dm/games/game.py").is_file()
+    dir.join("dm/gfx/nvn/dmsh_chain_vk.h").is_file()
+        || dir.join("dm/gfx/tools/dmsh_chain.py").is_file()
+        || dir.join("dm/games/game.py").is_file()
 }
 
 /// Infer the unpacked repository root (`filesDir/pack/<ver>/repo` on Android or the
@@ -219,7 +215,6 @@ pub fn absolutize_tool_args(kind: RoutedTool, args: &[String], orig_cwd: &Path) 
                 }
             }
         }
-        RoutedTool::PythonFallback => {}
     }
     out
 }
@@ -349,7 +344,7 @@ fn dispatch_shader_split(
     Ok(EXIT_OK)
 }
 
-/// Execute one of the 5 Rust-native tools in-process with `EnvOverlay`, `LogSink`,
+/// Execute one of the 6 Rust-native tools in-process with `EnvOverlay`, `LogSink`,
 /// `CancelToken`, process-env overlay/restore, and repository root `cwd` handling.
 pub fn run_rust_tool(
     kind: RoutedTool,
@@ -403,9 +398,6 @@ pub fn run_rust_tool(
                 cancel,
             )
         }
-        RoutedTool::PythonFallback => Err(PolarError::InvalidInput(format!(
-            "internal router error: {tool} is not a Rust-native tool"
-        ))),
     };
 
     match result {
@@ -432,45 +424,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classify_tool_routes_five_shader_tools_to_rust_and_others_to_python() {
+    fn classify_tool_routes_six_native_tools_and_rejects_unknown() {
         assert_eq!(
             classify_tool("/data/user/0/dev.nxnative.android.exp/files/pack/0123456789abcdef/repo/dm/gfx/tools/shader_split.py"),
-            RoutedTool::ShaderSplit
+            Some(RoutedTool::ShaderSplit)
         );
         assert_eq!(
             classify_tool("dm/gfx/tools/vk_android_build.py"),
-            RoutedTool::VkAndroidBuild
+            Some(RoutedTool::VkAndroidBuild)
         );
         assert_eq!(
             classify_tool("dm/gfx/tools/shader_layer.py"),
-            RoutedTool::ShaderLayer
+            Some(RoutedTool::ShaderLayer)
         );
         assert_eq!(
             classify_tool("dm/gfx/tools/shader_sample.py"),
-            RoutedTool::ShaderSample
+            Some(RoutedTool::ShaderSample)
         );
-        assert_eq!(classify_tool("shader_seed.py"), RoutedTool::ShaderSeed);
-
-        assert!(RoutedTool::ShaderSplit.is_native_rust());
-        assert!(RoutedTool::VkAndroidBuild.is_native_rust());
-        assert!(RoutedTool::ShaderLayer.is_native_rust());
-        assert!(RoutedTool::ShaderSample.is_native_rust());
-        assert!(RoutedTool::ShaderSeed.is_native_rust());
-        assert!(RoutedTool::PackAndroid.is_native_rust());
+        assert_eq!(
+            classify_tool("shader_seed.py"),
+            Some(RoutedTool::ShaderSeed)
+        );
 
         for native_pack in [
             "scripts/pack_android.py",
             "/data/user/0/dev.nxnative.android.exp/files/pack/0123456789abcdef/repo/scripts/pack_android.py",
         ] {
-            let routed = classify_tool(native_pack);
-            assert_eq!(routed, RoutedTool::PackAndroid, "tool={native_pack:?}");
-            assert!(routed.is_native_rust());
+            assert_eq!(
+                classify_tool(native_pack),
+                Some(RoutedTool::PackAndroid),
+                "tool={native_pack:?}"
+            );
         }
 
-        for py in ["dm/tools/patch_nso.py", "/tmp/custom_tool.py", ""] {
-            let routed = classify_tool(py);
-            assert_eq!(routed, RoutedTool::PythonFallback, "tool={py:?}");
-            assert!(!routed.is_native_rust());
+        for unknown in ["dm/tools/patch_nso.py", "/tmp/custom_tool.py", ""] {
+            assert_eq!(classify_tool(unknown), None, "tool={unknown:?}");
         }
     }
 

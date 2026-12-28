@@ -346,9 +346,9 @@ fn jni_router_executes_pack_android_without_cpython() {
 
     assert_eq!(
         nxpack::router::classify_tool("scripts/pack_android.py"),
-        nxpack::router::RoutedTool::PackAndroid
+        Some(nxpack::router::RoutedTool::PackAndroid)
     );
-    assert_eq!(nxpack::runtime::init_packer("/nonexistent/python/home"), 0);
+    assert_eq!(nxpack::runtime::init_packer("/nonexistent/meta/home"), 0);
     let tool = repo.join("scripts/pack_android.py");
     let rc = nxpack::runtime::run_packer(
         tool.to_str().unwrap(),

@@ -21,7 +21,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * What runs a step's tool: the native engine (PackNative, libnxpack.so: the embedded CPython running the repository's tools, which load the translator and SPIRV-Tools from the APK through ctypes)
+ * What runs a step's tool: the native pure-Rust engine (PackNative, libnxpack.so: routes the packer and shader pipeline natively in Rust, loading the translator and SPIRV-Tools from the APK through FFI)
  * or FakeEngine (-PnxPackEngine=fake). The service calls run() on its worker thread, one tool at a time, and interrupt() from any thread.
  */
 interface PackEngine {
@@ -62,22 +62,18 @@ interface PackEngine {
 }
 
 /**
- * The Java ↔ native seam (libnxpack.so with libpython3.14.so, loaded in the :pack process only, never with libnxhost.so; android/ondevice/dm_pack.h). Contract:
+ * The Java ↔ native seam (pure-Rust libnxpack.so, loaded in the :pack process only, never with libnxhost.so; android/ondevice/dm_pack.h). Contract:
  * <ul>
  * <li>{@code packRun(tool, argv, logPath)} runs one tool to its end on the calling thread and returns its exit code. {@code tool} is a repository path
- *     ({@code scripts/pack_android.py}, {@code dm/gfx/tools/shader_split.py}, ...) resolved against the tools unpacked from the APK; a Python tool runs in the
- *     embedded CPython by {@code runpy.run_path(tool)} with {@code sys.argv = [tool] + argv}, {@code SystemExit}'s code is the exit code, an uncaught exception
- *     is 1 (its traceback in the log). Its {@code sys.stdout} and {@code sys.stderr} are appended to {@code logPath}, which the caller creates. The environment
+ *     ({@code scripts/pack_android.py}, {@code dm/gfx/tools/shader_split.py}, ...) resolved against the metadata unpacked from the APK; all 6 tools execute
+ *     natively in Rust (unknown tools return 1 with a {@code [RED]} line). Output is appended to {@code logPath}, which the caller creates. The environment
  *     is {@link PackEngine#ENV} for that run. The tool reports progress as lines {@code progress <done> <total> <stage>} (or shader_split.py's
  *     {@code progress: <done>/<total>}); the service reads them from the log as it grows. One call at a time per process.</li>
- * <li>The first run in the process unpacks the APK's {@code assets/pack/python.zip} and {@code tools.zip} to {@code filesDir/pack/<version>/} (python/, repo/;
- *     {@code version.txt} names the version, a new APK's zips go to a new folder by rename and the old ones are deleted), then starts Python with that home.
+ * <li>The first run in the process unpacks the APK's {@code assets/pack/meta.zip} to {@code filesDir/pack/<version>/repo/}
+ *     ({@code version.txt} names the version; a new APK's zip goes to a new folder by rename and the old ones are deleted).
  *     A failure there is written to the log and the run returns 1.</li>
- * <li>{@code packInterrupt()} asks the running tool to stop: a {@code KeyboardInterrupt} raised in its thread at its next bytecode
- *     ({@code PyThreadState_SetAsyncExc}; {@code PyErr_SetInterrupt} would act only on Python's main thread with Python's SIGINT handler, and the packer has
- *     neither). {@code packRun} then returns {@link PackEngine#INTERRUPTED}. Any thread (it hands the call to a thread of its own, since taking the GIL can wait
- *     for a long C call); nothing when no tool runs. A tool that does not return within 20 s is ended with its process by the service: every step is
- *     restartable.</li>
+ * <li>{@code packInterrupt()} cancels the running tool's cooperative token so {@code packRun} returns {@link PackEngine#INTERRUPTED}. Any thread; nothing when no tool runs.
+ *     A tool that does not return within 20 s is ended with its process by the service: every step is restartable.</li>
  * </ul>
  */
 final class PackNative {
@@ -122,7 +118,7 @@ final class PackNative {
         t.start();
     }
 
-    /** Unpacks the Python home and the tools when this APK's are not there yet, loads the library and starts Python (once per process) */
+    /** Unpacks the metadata archive when this APK's is not there yet, loads libnxpack.so and initializes it (once per process) */
     private static synchronized File start() throws IOException {
         if (root != null) return root;
         if (app == null) throw new IllegalStateException("PackNative.context not set");
@@ -136,19 +132,18 @@ final class PackNative {
             long t0 = System.nanoTime();
             File tmp = new File(base, version + ".tmp");
             Job.deleteTree(tmp);
-            unzip("pack/python.zip", new File(tmp, "python"));
-            unzip("pack/tools.zip", new File(tmp, "repo"));
+            unzip("pack/meta.zip", new File(tmp, "repo"));
             if (!tmp.renameTo(dir)) throw new IOException("cannot rename " + tmp + " to " + dir);
-            Log.i(TAG, "unpacked the packer " + version + " in " + (System.nanoTime() - t0) / 1_000_000 + " ms");
+            Log.i(TAG, "unpacked the packer metadata " + version + " in " + (System.nanoTime() - t0) / 1_000_000 + " ms");
         }
         File[] old = base.listFiles();
         if (old != null) for (File f : old) if (!f.getName().equals(version)) Job.deleteTree(f);
         if (!loaded) {
-            System.loadLibrary("nxpack");   // its dependency libpython3.14.so comes from the APK too
+            System.loadLibrary("nxpack");
             loaded = true;
         }
-        int rc = init0(new File(dir, "python").getPath());
-        if (rc != 0) throw new IOException("Python did not start (home " + new File(dir, "python") + ", dm_pack_init " + rc + "; logcat has its reason)");
+        int rc = init0(new File(dir, "repo").getPath());
+        if (rc != 0) throw new IOException("Packer did not initialize (meta " + new File(dir, "repo") + ", dm_pack_init " + rc + "; logcat has its reason)");
         root = dir;
         return root;
     }

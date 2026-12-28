@@ -98,11 +98,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pack/stage
-          key: packer-${{ hashFiles('android/ondevice/**', 'tools-rs/**', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/*.cs', 'dm/gfx/tools/cra_unscramble.c', 'dm/gfx/tools/dmsh_spv.c', 'dm/gfx/tools/ue_aes.c', 'dm/tools/patchnso_accel.c', 'dm/third_party/ryujinx/**', 'dm/third_party/zstd-zbic/**', 'dm/tools/arm32_xlate.c', 'dm/host/arm32.h') }}
+          key: packer-${{ hashFiles('android/ondevice/**', 'tools-rs/**', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/*.cs', 'dm/third_party/ryujinx/**', 'dm/third_party/zstd-zbic/**', 'dm/tools/arm32_xlate.c', 'dm/host/arm32.h') }}
       - name: Packer stage
         if: steps.pack.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq zsh ninja-build cmake clang zlib1g-dev
+          sudo apt-get update -qq && sudo apt-get install -y -qq zsh clang zlib1g-dev
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android31-clang"
@@ -110,11 +110,24 @@ jobs:
           export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
           export CFLAGS_aarch64_linux_android="-fPIC -D__ANDROID_API__=31"
           android/ondevice/build.sh "$RUNNER_TEMP/pack" all
-      - name: Verify staged libnxpack.so ELF 16 KB alignment, SONAME, and exports
+      - name: Verify pure-Rust stage and libnxpack.so ELF 16 KB alignment, SONAME, and exports
         run: |
           NDK_BIN="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          SO="$RUNNER_TEMP/pack/stage/lib/libnxpack.so"
+          STAGE="$RUNNER_TEMP/pack/stage"
+          SO="$STAGE/lib/libnxpack.so"
           test -f "$SO"
+          for removed in \
+            "$STAGE/python" \
+            "$STAGE/lib/libpython3.14.so" \
+            "$STAGE/lib/libcra.so" \
+            "$STAGE/lib/libdmsh_spv.so" \
+            "$STAGE/lib/libueaes.so" \
+            "$STAGE/lib/libpatchnso.so"; do
+            if [ -e "$removed" ]; then
+              echo "::error::legacy artifact must not exist in stage: $removed"
+              exit 1
+            fi
+          done
           echo "== Program headers (LOAD alignment must be 0x4000) =="
           "$NDK_BIN/llvm-readelf" -l "$SO"
           "$NDK_BIN/llvm-readelf" -l "$SO" | awk '/^[[:space:]]*LOAD[[:space:]]/{ if ($NF != "0x4000") { print "BAD LOAD ALIGN:", $0 > "/dev/stderr"; bad=1 } count++ } END { if (count == 0 || bad) exit 1 }'
@@ -166,6 +179,36 @@ jobs:
           ccache -z
           ./gradlew -PnxGames=$nxGames -PnxApp=exp -PnxMinSdk=31 -PnxVersionCode=${{ github.run_number }} --build-cache apk
           ccache -s
+      - name: Verify pure-Rust APK contents (no CPython/legacy .so, meta.zip present)
+        run: |
+          APK="android/app/out/nxnative-android-exp-android12.apk"
+          test -f "$APK"
+          LIST=$(unzip -Z1 "$APK")
+          for absent in \
+            lib/arm64-v8a/libpython3.14.so \
+            lib/arm64-v8a/libcra.so \
+            lib/arm64-v8a/libdmsh_spv.so \
+            lib/arm64-v8a/libueaes.so \
+            lib/arm64-v8a/libpatchnso.so \
+            assets/pack/python.zip \
+            assets/pack/tools.zip; do
+            if echo "$LIST" | grep -Fxq "$absent"; then
+              echo "::error::legacy entry must not be in APK: $absent"
+              exit 1
+            fi
+          done
+          for present in \
+            lib/arm64-v8a/libnxpack.so \
+            lib/arm64-v8a/libzbicdec.so \
+            lib/arm64-v8a/libzstdlegacy.so \
+            lib/arm64-v8a/libdmsh_xlate.so \
+            lib/arm64-v8a/libarm32_xlate.so \
+            lib/arm64-v8a/libSPIRV-Tools-shared.so \
+            assets/pack/meta.zip \
+            assets/pack/version.txt; do
+            echo "$LIST" | grep -Fxq "$present" || { echo "::error::missing required APK entry: $present"; exit 1; }
+          done
+          echo "OK: APK contains pure-Rust libs and meta.zip with zero CPython/legacy entries"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: polar-android-exp

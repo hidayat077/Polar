@@ -347,7 +347,7 @@ public final class PackService extends Service {
         PackLock.beginJob();   // from now on no shader layer build starts in this process; one that runs is stopped and waited for (waitForLayer)
         try {
             // A job of a game this app version does not include (a job.json an APK with its profile made: the launcher remembers it across installs): its steps would
-            // run with no profile in tools.zip and stop at an error no one can act on. One sentence instead, and no Retry (the card shows none for FIX_NONE)
+            // run with no profile in meta.zip and stop at an error no one can act on. One sentence instead, and no Retry (the card shows none for FIX_NONE)
             String missing = Profile.missing(j.titleId(), j.name());
             if (missing != null) {
                 stepLog(j, "not started: " + missing);

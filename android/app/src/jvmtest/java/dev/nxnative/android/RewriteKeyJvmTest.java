@@ -15,7 +15,7 @@ import java.util.stream.Stream;
  * <pre>
  * &lt;tree&gt; &lt;module file&gt; &lt;game dir in the tree, ending in /&gt; &lt;module name&gt; &lt;REWRITER files...&gt;  → one key a line, the current rewriter's first
  * </pre>
- * The tree stands for the APK's tools.zip: every file under it by its relative path. With -Dpack.game=&lt;file&gt;, that file is the pack's copy of game.tsv.
+ * The tree stands for the APK's meta.zip: every file under it by its relative path. With -Dpack.game=&lt;file&gt;, that file is the pack's copy of game.tsv.
  */
 public final class RewriteKeyJvmTest {
     public static void main(String[] a) throws IOException {

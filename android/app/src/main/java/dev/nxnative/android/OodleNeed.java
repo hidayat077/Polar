@@ -17,7 +17,7 @@ import java.util.Locale;
  * containers the split decodes: Game Freak's Trinity packs (arc/data.trpfs), PlatinumGames' PKZ (.pkz),
  * GFPAK archives, Unreal paks (.pak), Frostbite (.forge) or TT Games' CC4 DAT indices (GAME0.DAT, whose
  * OODL shader members the split decodes). The pack's own copy of game.tsv is written by the pack step, after
- * the split, so until then the APK's profile in tools.zip is the one to read. Checked on the JVM by
+ * the split, so until then the APK's profile in meta.zip is the one to read. Checked on the JVM by
  * dm/tools/tests/test_android_oodle.py with OodleNeedJvmTest.
  */
 final class OodleNeed {
