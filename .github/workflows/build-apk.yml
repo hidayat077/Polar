@@ -91,26 +91,109 @@ jobs:
           echo "NX_SIGN_STORE=/tmp/debug.keystore" >> "$GITHUB_ENV"
           echo "NX_SIGN_ALIAS=androiddebugkey" >> "$GITHUB_ENV"
           echo "NX_SIGN_PASS=android" >> "$GITHUB_ENV"
-      # The APK carries the on-device packer: its native stage is built first (android/README.md), with the tools build.sh calls.
+      # The APK carries the on-device pure-Rust packer: its native stage is built in three independently cached groups (android/ondevice/build.sh).
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: '10.0.x'
-      # Cached on the packer's own sources (build.sh pins its downloads by SHA-256); a change to any of them rebuilds the stage.
-      - name: Packer stage cache
-        id: pack
+      - name: Packer stage cache (zbic)
+        id: pack-zbic
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/pack/stage
-          key: packer-${{ hashFiles('android/ondevice/**', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/*.cs', 'dm/gfx/tools/cra_unscramble.c', 'dm/gfx/tools/dmsh_spv.c', 'dm/gfx/tools/ue_aes.c', 'dm/tools/patchnso_accel.c', 'dm/third_party/ryujinx/**', 'dm/third_party/zstd-zbic/**', 'dm/tools/arm32_xlate.c', 'dm/host/arm32.h') }}
-      - name: Packer stage
-        if: steps.pack.outputs.cache-hit != 'true'
+          path: |
+            ${{ runner.temp }}/pack/stage/lib/libzbicdec.so
+            ${{ runner.temp }}/pack/stage/lib/libzstdlegacy.so
+          key: packer-zbic-${{ hashFiles('android/ondevice/build.sh', 'dm/third_party/zstd-zbic/**') }}
+      - name: Packer stage (zbic)
+        if: steps.pack-zbic.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq zsh ninja-build cmake clang zlib1g-dev
+          mkdir -p "$RUNNER_TEMP/pack/stage/lib"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          android/ondevice/build.sh "$RUNNER_TEMP/pack" all
+          android/ondevice/build.sh "$RUNNER_TEMP/pack" zbic
+      - name: Packer stage cache (tools)
+        id: pack-tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/pack/stage/lib/libdmsh_xlate.so
+            ${{ runner.temp }}/pack/stage/lib/libSPIRV-Tools-shared.so
+            ${{ runner.temp }}/pack/stage/lib/libarm32_xlate.so
+          key: packer-tools-${{ hashFiles('android/ondevice/build.sh', 'dm/gfx/tools/xlate_tree.py', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/*.cs', 'dm/third_party/ryujinx/**', 'dm/tools/arm32_xlate.c', 'dm/host/arm32.h') }}
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: steps.pack-tools.outputs.cache-hit != 'true'
+        with:
+          dotnet-version: '10.0.x'
+      - name: Packer stage (tools)
+        if: steps.pack-tools.outputs.cache-hit != 'true'
+        run: |
+          need=""
+          command -v zsh >/dev/null || need="$need zsh"
+          command -v cmake >/dev/null || need="$need cmake"
+          command -v ninja >/dev/null || need="$need ninja-build"
+          if [ -n "$need" ]; then sudo apt-get update -qq && sudo apt-get install -y -qq $need; fi
+          mkdir -p "$RUNNER_TEMP/pack/stage/lib"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          android/ondevice/build.sh "$RUNNER_TEMP/pack" tools
+      - name: Packer stage cache (nxpack)
+        id: pack-nxpack
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/pack/stage/lib/libnxpack.so
+            ${{ runner.temp }}/pack/stage/bin/dm_pack_cli
+          key: packer-nxpack-${{ hashFiles('android/ondevice/build.sh', 'android/ondevice/dm_pack.h', 'android/ondevice/dm_pack_cli.c', 'tools-rs/Cargo.toml', 'tools-rs/Cargo.lock', 'tools-rs/crates/**') }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.pack-nxpack.outputs.cache-hit != 'true'
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        if: steps.pack-nxpack.outputs.cache-hit != 'true'
+        with:
+          workspaces: tools-rs
+      - name: Packer stage (nxpack)
+        if: steps.pack-nxpack.outputs.cache-hit != 'true'
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android31-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
+          export CFLAGS_aarch64_linux_android="-fPIC -D__ANDROID_API__=31"
+          android/ondevice/build.sh "$RUNNER_TEMP/pack" nxpack
+      - name: Verify pure-Rust stage and libnxpack.so ELF 16 KB alignment, SONAME, and exports
+        run: |
+          NDK_BIN="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          STAGE="$RUNNER_TEMP/pack/stage"
+          SO="$STAGE/lib/libnxpack.so"
+          test -f "$SO"
+          for removed in \
+            "$STAGE/python" \
+            "$STAGE/lib/libpython3.14.so" \
+            "$STAGE/lib/libcra.so" \
+            "$STAGE/lib/libdmsh_spv.so" \
+            "$STAGE/lib/libueaes.so" \
+            "$STAGE/lib/libpatchnso.so"; do
+            if [ -e "$removed" ]; then
+              echo "::error::legacy artifact must not exist in stage: $removed"
+              exit 1
+            fi
+          done
+          echo "== Program headers (LOAD alignment must be 0x4000) =="
+          "$NDK_BIN/llvm-readelf" -l "$SO"
+          "$NDK_BIN/llvm-readelf" -l "$SO" | awk '/^[[:space:]]*LOAD[[:space:]]/{ if ($NF != "0x4000") { print "BAD LOAD ALIGN:", $0 > "/dev/stderr"; bad=1 } count++ } END { if (count == 0 || bad) exit 1 }'
+          echo "== Dynamic section (SONAME must be libnxpack.so) =="
+          "$NDK_BIN/llvm-readelf" -d "$SO" | grep -F '(SONAME)' | grep -F '[libnxpack.so]'
+          echo "== Exported JNI and C-ABI symbols =="
+          SYMS=$("$NDK_BIN/llvm-nm" -D --defined-only "$SO")
+          for sym in \
+            Java_dev_nxnative_android_PackNative_init0 \
+            Java_dev_nxnative_android_PackNative_run0 \
+            Java_dev_nxnative_android_PackNative_interrupt0 \
+            dm_pack_init \
+            dm_pack_run \
+            dm_pack_interrupt; do
+            echo "$SYMS" | grep -Eq "[[:space:]]${sym}$" || { echo "::error::missing symbol $sym"; exit 1; }
+            echo "OK: $sym"
+          done
       - run: echo "NX_PACK_STAGE=$RUNNER_TEMP/pack/stage" >> "$GITHUB_ENV"
       - name: ccache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
