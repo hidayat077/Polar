@@ -753,6 +753,100 @@ pub fn jump_bytes_far(
     Some((base, width))
 }
 
+#[inline]
+fn is_excl_ld_word(w: u32) -> bool {
+    (w & 0x3FFF_7C00) == 0x085F_7C00 || (w & 0xBFFF_0000) == 0x887F_0000
+}
+
+#[inline]
+fn is_excl_st_word(w: u32) -> bool {
+    (w & 0x3FE0_7C00) == 0x0800_7C00 || (w & 0xBFE0_0000) == 0x8820_0000
+}
+
+#[inline]
+fn is_cbz_cbnz_word(w: u32) -> bool {
+    (w & 0x7E00_0000) == 0x3400_0000
+}
+
+#[inline]
+fn branch_b_delta(w: u32) -> Option<i64> {
+    if (w & 0xFC00_0000) == 0x1400_0000 {
+        let mut d = i64::from(w & 0x03FF_FFFF);
+        d -= (d & 0x0200_0000) << 1;
+        Some(d * 4)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn branch_beq_delta(w: u32) -> Option<i64> {
+    if (w & 0xFF00_001F) == 0x5400_0000 {
+        let mut d = i64::from((w >> 5) & 0x7FFFF);
+        d -= (d & 0x40000) << 1;
+        Some(d * 4)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn has_x18_in(x18_sorted: &[usize], lo_addr: usize, hi_incl: usize) -> bool {
+    let lo = x18_sorted.partition_point(|&x| x < lo_addr);
+    let hi = x18_sorted.partition_point(|&x| x <= hi_incl);
+    lo < hi
+}
+
+/// Conservative raw-word check whether an exclusive load at `a` can form a contiguous or split
+/// window touching any address in `x18_sorted`. Matches `exclusive::find_windows` bounds.
+fn excl_window_touches_x18(
+    img: &[u8],
+    fa: usize,
+    end: usize,
+    a: usize,
+    x18_sorted: &[usize],
+) -> bool {
+    let max_len = 16usize;
+    let mut k = 1usize;
+    while k < max_len && a + k * 4 + 4 <= end {
+        let ka = a + k * 4;
+        let kw = rd32(img, ka);
+        if let Some(d) = branch_beq_delta(kw) {
+            if k <= 8 {
+                let tgt = ka as i64 + d;
+                if tgt >= fa as i64 && (tgt as usize) + 8 <= end {
+                    let t = tgt as usize;
+                    if has_x18_in(x18_sorted, a, ka) || has_x18_in(x18_sorted, t, t + 4) {
+                        return true;
+                    }
+                }
+            }
+        } else if let Some(d) = branch_b_delta(kw) {
+            let tgt = ka as i64 + d;
+            if tgt >= fa as i64 && (tgt as usize) < end {
+                let t = tgt as usize;
+                let rem = max_len.saturating_sub(k + 1);
+                let tail_end = (t + (rem + 1) * 4).min(end);
+                if has_x18_in(x18_sorted, a, ka) || has_x18_in(x18_sorted, t, tail_end) {
+                    return true;
+                }
+            }
+        }
+        if is_excl_st_word(kw) {
+            let mut win_end = ka;
+            if ka + 8 <= end && is_cbz_cbnz_word(rd32(img, ka + 4)) {
+                win_end = ka + 4;
+            }
+            return has_x18_in(x18_sorted, a, win_end);
+        }
+        if is_excl_ld_word(kw) {
+            return false;
+        }
+        k += 1;
+    }
+    false
+}
+
 /// Fast raw-word pre-filter before full Capstone disassembly of `[fa, fb)`.
 /// Returns `(needs_disasm, has_br18)`.
 pub fn fn_needs_disasm(
@@ -774,10 +868,8 @@ pub fn fn_needs_disasm(
             return (true, true);
         }
         if !need {
-            if (w & 0x3FC0_0000) == 0x0840_0000 {
-                let lo = x18_sorted.partition_point(|&x| x < a);
-                let hi = x18_sorted.partition_point(|&x| x <= a + 80);
-                if lo < hi {
+            if is_excl_ld_word(w) {
+                if excl_window_touches_x18(img, fa, end, a, x18_sorted) {
                     need = true;
                 }
             } else if check_csel && (w & 0x7FE0_0C00) == 0x1A80_0000 {

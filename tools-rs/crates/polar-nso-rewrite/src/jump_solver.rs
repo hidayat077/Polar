@@ -4,7 +4,8 @@
 //! Uses a fixed-size stack `[u64; 64]` 4096-bit bitset (`BitSet4096`) to track root
 //! low-12-bit sets with zero heap allocations per domain operation.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::rc::Rc;
 
 use crate::capstone::{Arm64Disasm, Arm64Ext, Arm64Insn, Arm64Op, Arm64OpKind};
 
@@ -431,38 +432,73 @@ struct FlagState {
     reg: u8,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct State {
-    regs: [Val; 31],
-    cons: BTreeMap<Root, Constraint>,
+    regs: [Rc<Val>; 31],
+    cons: BTreeMap<Root, Rc<Constraint>>,
     flags: Option<FlagState>,
 }
+
+impl PartialEq for State {
+    fn eq(&self, other: &Self) -> bool {
+        if self.flags != other.flags || self.cons.len() != other.cons.len() {
+            return false;
+        }
+        for i in 0..31usize {
+            let a = &self.regs[i];
+            let b = &other.regs[i];
+            if !Rc::ptr_eq(a, b) && **a != **b {
+                return false;
+            }
+        }
+        for (k, va) in &self.cons {
+            let Some(vb) = other.cons.get(k) else {
+                return false;
+            };
+            if !Rc::ptr_eq(va, vb) && **va != **vb {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Eq for State {}
 
 impl State {
     fn con(&self, root: &Root) -> Constraint {
         self.cons
             .get(root)
-            .copied()
+            .map(|c| **c)
             .unwrap_or_else(|| root.default_con())
+    }
+
+    #[inline]
+    fn set_con(&mut self, root: Root, c: Constraint) {
+        self.cons.insert(root, Rc::new(c));
     }
 
     fn tidy(&mut self) {
         if self.cons.is_empty() {
             return;
         }
-        let mut live: BTreeSet<Root> = BTreeSet::new();
+        let mut live: [Option<&Root>; 32] = [None; 32];
+        let mut n = 0usize;
         for v in &self.regs {
-            if let Val::Sym { root, .. } = v {
-                live.insert(root.clone());
+            if let Val::Sym { root, .. } = v.as_ref() {
+                live[n] = Some(root);
+                n += 1;
             }
         }
         if let Some(fl) = &self.flags {
             if let Val::Sym { root, .. } = &fl.val {
-                live.insert(root.clone());
+                live[n] = Some(root);
+                n += 1;
             }
         }
+        let live_slice = &live[..n];
         self.cons
-            .retain(|r, c| live.contains(r) && *c != r.default_con());
+            .retain(|r, c| live_slice.contains(&Some(r)) && **c != r.default_con());
     }
 }
 
@@ -728,12 +764,12 @@ fn refine(
                 return false;
             }
             if let Some(r) = reg {
-                if st.regs[usize::from(r)] == *v {
+                if *st.regs[usize::from(r)] == *v {
                     let keep_nums: BTreeSet<u64> = numbers.intersection(&keep).copied().collect();
-                    st.regs[usize::from(r)] = Val::Const {
+                    st.regs[usize::from(r)] = Rc::new(Val::Const {
                         values: keep,
                         numbers: keep_nums,
-                    };
+                    });
                 }
             }
             true
@@ -841,12 +877,13 @@ fn refine(
                             root: own.clone(),
                             chain: Vec::new(),
                         };
+                        let rep_rc = Rc::new(replacement.clone());
                         for r in &mut st.regs {
-                            if r == v {
-                                *r = replacement.clone();
+                            if **r == *v {
+                                *r = Rc::clone(&rep_rc);
                             }
                         }
-                        st.cons.insert(own, mk_con(lo2, hi2, a.bits, 0, M32));
+                        st.set_con(own, mk_con(lo2, hi2, a.bits, 0, M32));
                         if let Some(fl) = &mut st.flags {
                             if fl.val == *v {
                                 fl.val = replacement;
@@ -860,7 +897,7 @@ fn refine(
             if c.lo > c.hi || c.lo32 > c.hi32 || c.bits.is_empty() {
                 return false;
             }
-            st.cons.insert(root.clone(), c);
+            st.set_con(root.clone(), c);
             true
         }
         _ => true,
@@ -955,10 +992,11 @@ struct SolverFn<'a> {
     md: &'a Arm64Disasm,
     consts: bool,
     at: HashMap<u64, usize>,
-    leaders: BTreeSet<usize>,
+    is_leader: Vec<bool>,
     calls: Vec<(u64, State)>,
     landing: BTreeMap<usize, Vec<(usize, usize)>>,
-    reached: BTreeSet<usize>,
+    landing_ranges: Vec<(usize, usize)>,
+    reached: Vec<bool>,
     edges: BTreeMap<u64, Vec<u64>>,
 }
 
@@ -974,29 +1012,39 @@ impl<'a> SolverFn<'a> {
             md,
             consts,
             at,
-            leaders: BTreeSet::new(),
+            is_leader: Vec::new(),
             calls: Vec::new(),
             landing: BTreeMap::new(),
-            reached: BTreeSet::new(),
+            landing_ranges: Vec::new(),
+            reached: Vec::new(),
             edges: BTreeMap::new(),
         }
+    }
+
+    #[inline]
+    fn in_landing_ranges(&self, addr: usize) -> bool {
+        if self.landing_ranges.is_empty() {
+            return false;
+        }
+        let i = self.landing_ranges.partition_point(|&(lo, _)| lo <= addr);
+        i > 0 && addr < self.landing_ranges[i - 1].1
     }
 
     fn detach(&self, st: &mut State, root: &Root, n: u8) {
         let mut to_add = Vec::new();
         for (i, v) in st.regs.iter_mut().enumerate() {
-            if let Val::Sym { root: r, chain } = v {
+            if let Val::Sym { root: r, chain } = v.as_ref() {
                 let matches_root =
                     r == root || matches!(r, Root::Narrow(inner, _, _) if inner.as_ref() == root);
                 if matches_root && (i != usize::from(n) || r != root) {
                     let old = Root::Detach(Box::new(r.clone()), i as u8, 64);
-                    if let Some(&c) = st.cons.get(r) {
-                        to_add.push((old.clone(), c));
+                    if let Some(c) = st.cons.get(r) {
+                        to_add.push((old.clone(), Rc::clone(c)));
                     }
-                    *v = Val::Sym {
+                    *v = Rc::new(Val::Sym {
                         root: old,
                         chain: chain.clone(),
-                    };
+                    });
                 }
             }
         }
@@ -1059,7 +1107,7 @@ impl<'a> SolverFn<'a> {
                 }
             }
             RegSpec::Gpr(n, w) => {
-                let v = &st.regs[usize::from(n)];
+                let v = st.regs[usize::from(n)].as_ref();
                 if w == 32 {
                     self.trunc(v).unwrap_or(Val::Unknown)
                 } else {
@@ -1071,25 +1119,24 @@ impl<'a> SolverFn<'a> {
 
     fn linked(&self, st: &mut State, k: usize, r: RegSpec) -> Val {
         if let RegSpec::Gpr(n, _) = r {
-            let need_link = match &st.regs[usize::from(n)] {
+            let need_link = match st.regs[usize::from(n)].as_ref() {
                 Val::Const { values, numbers } => {
                     values == numbers && values.iter().copied().max().is_some_and(|mx| mx < ENUM)
                 }
                 _ => false,
             };
             if need_link {
-                let old_v = st.regs[usize::from(n)].clone();
-                if let Val::Const { values, .. } = &old_v {
+                let old_v = Rc::clone(&st.regs[usize::from(n)]);
+                if let Val::Const { values, .. } = old_v.as_ref() {
                     let root = Root::ConstLink(k, n, 64);
                     self.detach(st, &root, n);
-                    st.regs[usize::from(n)] = Val::Sym {
+                    st.regs[usize::from(n)] = Rc::new(Val::Sym {
                         root: root.clone(),
                         chain: Vec::new(),
-                    };
-                    st.cons
-                        .insert(root, Abs::of_iter(values.iter().copied()).con());
+                    });
+                    st.set_con(root, Abs::of_iter(values.iter().copied()).con());
                     if let Some(fl) = &st.flags {
-                        if fl.reg == n && fl.val == old_v {
+                        if fl.reg == n && fl.val == *old_v {
                             st.flags = None;
                         }
                     }
@@ -1111,7 +1158,7 @@ impl<'a> SolverFn<'a> {
                 st.flags = None;
             }
         }
-        st.regs[usize::from(n)] = v;
+        st.regs[usize::from(n)] = Rc::new(v);
     }
 
     fn apply_op(&self, st: &mut State, k: usize, d: (u8, u8), src: &Val, op: Op) {
@@ -1160,9 +1207,9 @@ impl<'a> SolverFn<'a> {
 
     fn clobber(&self, st: &mut State, k: usize) {
         for n in 0u8..19 {
-            st.regs[usize::from(n)] = self.fresh(st, k, n, 64);
+            st.regs[usize::from(n)] = Rc::new(self.fresh(st, k, n, 64));
         }
-        st.regs[30] = self.fresh(st, k, 30, 64);
+        st.regs[30] = Rc::new(self.fresh(st, k, 30, 64));
         st.flags = None;
     }
 
@@ -1294,7 +1341,10 @@ impl<'a> SolverFn<'a> {
         if matches!(m, "bl" | "svc" | "hvc" | "smc") || BLRS.contains(&m) {
             let mut st = st;
             self.clobber(&mut st, k);
-            if record_calls && (m == "bl" || BLRS.contains(&m)) {
+            if record_calls
+                && (m == "bl" || BLRS.contains(&m))
+                && self.in_landing_ranges(p.address as usize)
+            {
                 self.calls.push((p.address, st.clone()));
             }
             return Ok(nxt.map(|n| vec![(n, st)]).unwrap_or_default());
@@ -1406,8 +1456,7 @@ impl<'a> SolverFn<'a> {
                 if !self.consts {
                     let nv = self.fresh(st, k, dn, dw);
                     if let Val::Sym { root, .. } = &nv {
-                        st.cons
-                            .insert(root.clone(), Abs::of_iter(x.iter().copied()).con());
+                        st.set_con(root.clone(), Abs::of_iter(x.iter().copied()).con());
                     }
                     self.put(st, (dn, dw), nv);
                 } else {
@@ -1552,7 +1601,7 @@ impl<'a> SolverFn<'a> {
                             (0, top)
                         };
                         if let Val::Sym { root, .. } = &nv {
-                            st.cons.insert(
+                            st.set_con(
                                 root.clone(),
                                 mk_con(lo, hi, BitSet4096::pattern(lo, hi), 0, M32),
                             );
@@ -1589,7 +1638,7 @@ impl<'a> SolverFn<'a> {
                                         image_bits(&b.bits, Op::Add(1, dw)),
                                     );
                                     if let Val::Sym { root, .. } = &nv {
-                                        st.cons.insert(root.clone(), a.union(&b1).con());
+                                        st.set_con(root.clone(), a.union(&b1).con());
                                     }
                                 }
                             }
@@ -1634,7 +1683,7 @@ impl<'a> SolverFn<'a> {
                             let nv = self.fresh(st, k, dn, dw);
                             if let (Some(a), Some(b)) = (a, b) {
                                 if let Val::Sym { root, .. } = &nv {
-                                    st.cons.insert(root.clone(), a.union(&b).con());
+                                    st.set_con(root.clone(), a.union(&b).con());
                                 }
                             }
                             self.put(st, (dn, dw), nv);
@@ -1683,7 +1732,7 @@ impl<'a> SolverFn<'a> {
                                         }
                                     }
                                 }
-                                let b_addrs = if matches!(bv, Val::Const { .. }) {
+                                let b_addrs = if matches!(bv.as_ref(), Val::Const { .. }) {
                                     Some(bv.addresses())
                                 } else {
                                     None
@@ -1693,7 +1742,7 @@ impl<'a> SolverFn<'a> {
                                 self.detach(st, &root, dn);
                                 if !signed_ent {
                                     let top = (1u64 << (8 * size)) - 1;
-                                    st.cons.insert(
+                                    st.set_con(
                                         root.clone(),
                                         mk_con(0, top, BitSet4096::FULL, 0, M32),
                                     );
@@ -1722,8 +1771,8 @@ impl<'a> SolverFn<'a> {
                     Arm64Ext::Invalid | Arm64Ext::Uxtx | Arm64Ext::Sxtx
                 ) && (ops[2].shift.raw_type == 0 || ops[2].shift.is_lsl)
                 {
-                    let va = &st.regs[usize::from(an)];
-                    let vb = &st.regs[usize::from(bn)];
+                    let va = st.regs[usize::from(an)].as_ref();
+                    let vb = st.regs[usize::from(bn)].as_ref();
                     let sh = ops[2].shift.value;
                     if let Val::Sym {
                         root: Root::Entry(kl, _, _),
@@ -1773,33 +1822,40 @@ impl<'a> SolverFn<'a> {
     }
 
     fn join(&self, a: &State, b: &State, k: i64, visits: usize) -> State {
-        let mut regs: [Val; 31] = std::array::from_fn(|_| Val::Unknown);
-        let mut cons: BTreeMap<Root, Constraint> = BTreeMap::new();
+        let unk = Rc::new(Val::Unknown);
+        let mut regs: [Rc<Val>; 31] = std::array::from_fn(|_| Rc::clone(&unk));
+        let mut cons: BTreeMap<Root, Rc<Constraint>> = BTreeMap::new();
         let widen = visits > WIDEN;
-        let mut phis: BTreeSet<Root> = BTreeSet::new();
-        let mut pairs: BTreeMap<(Root, Root), Root> = BTreeMap::new();
+        let mut phis: Vec<Root> = Vec::new();
+        let mut pairs: Vec<((&Root, &Root), Root)> = Vec::new();
         let mut assigned = [false; 31];
 
         for i in 0..31usize {
-            let x = &a.regs[i];
-            let y = &b.regs[i];
-            if x == y {
-                regs[i] = x.clone();
+            let x_rc = &a.regs[i];
+            let y_rc = &b.regs[i];
+            let x = x_rc.as_ref();
+            let y = y_rc.as_ref();
+            if Rc::ptr_eq(x_rc, y_rc) || x == y {
+                regs[i] = Rc::clone(x_rc);
                 if let Val::Sym { root: r, .. } = x {
-                    let ca = a.cons.get(r).copied();
-                    let cb = b.cons.get(r).copied();
-                    if ca == cb {
-                        if let Some(c) = ca {
-                            cons.insert(r.clone(), c);
+                    let ca = a.cons.get(r);
+                    let cb = b.cons.get(r);
+                    match (ca, cb) {
+                        (None, None) => {}
+                        (Some(p), Some(q)) if Rc::ptr_eq(p, q) || **p == **q => {
+                            cons.insert(r.clone(), Rc::clone(p));
                         }
-                    } else {
-                        let ca_eff = ca.unwrap_or_else(|| r.default_con());
-                        let cb_eff = cb.unwrap_or_else(|| r.default_con());
-                        let mut c = cunion(&ca_eff, &cb_eff);
-                        if widen {
-                            c = widen_con(&ca_eff, &c, r);
+                        _ => {
+                            let ca_eff = ca.map(|c| **c).unwrap_or_else(|| r.default_con());
+                            let cb_eff = cb.map(|c| **c).unwrap_or_else(|| r.default_con());
+                            let mut c = cunion(&ca_eff, &cb_eff);
+                            if widen {
+                                c = widen_con(&ca_eff, &c, r);
+                            }
+                            if c != r.default_con() {
+                                cons.insert(r.clone(), Rc::new(c));
+                            }
                         }
-                        cons.insert(r.clone(), c);
                     }
                 }
                 continue;
@@ -1818,10 +1874,10 @@ impl<'a> SolverFn<'a> {
                 let uv: BTreeSet<u64> = vx.union(vy).copied().collect();
                 if uv.len() <= MAXC && !(widen && !vy.is_subset(vx)) {
                     let un: BTreeSet<u64> = nx.union(ny).copied().collect();
-                    regs[i] = Val::Const {
+                    regs[i] = Rc::new(Val::Const {
                         values: uv,
                         numbers: un,
-                    };
+                    });
                     continue;
                 }
             }
@@ -1837,26 +1893,44 @@ impl<'a> SolverFn<'a> {
             ) = (x, y)
             {
                 if cx == cy {
-                    let key = (rx.clone(), ry.clone());
-                    let root = if let Some(existing) = pairs.get(&key) {
+                    let root = if let Some((_, existing)) =
+                        pairs.iter().find(|((px, py), _)| *px == rx && *py == ry)
+                    {
                         existing.clone()
                     } else {
                         let w = rx.width().max(ry.width());
                         let root = Root::Phi(k, i as u8, w);
-                        pairs.insert(key, root.clone());
-                        phis.insert(root.clone());
+                        pairs.push(((rx, ry), root.clone()));
+                        phis.push(root.clone());
                         let mut c = cunion(&a.con(rx), &b.con(ry));
                         if widen && rx == &root {
                             c = widen_con(&a.con(&root), &c, &root);
                         }
-                        cons.insert(root.clone(), c);
+                        if c != root.default_con() {
+                            cons.insert(root.clone(), Rc::new(c));
+                        }
                         root
                     };
-                    regs[i] = Val::Sym {
+                    regs[i] = Rc::new(Val::Sym {
                         root,
                         chain: cx.clone(),
-                    };
+                    });
                     assigned[i] = true;
+                    continue;
+                }
+            }
+            if let Val::Sym {
+                root: rx,
+                chain: cx,
+            } = x
+            {
+                if cx.is_empty()
+                    && matches!(rx, Root::Phi(pk, pr, 64) if *pk == k && *pr == i as u8)
+                    && !a.cons.contains_key(rx)
+                {
+                    phis.push(rx.clone());
+                    assigned[i] = true;
+                    regs[i] = Rc::clone(x_rc);
                     continue;
                 }
             }
@@ -1872,12 +1946,28 @@ impl<'a> SolverFn<'a> {
                 64
             };
             let root = Root::Phi(k, i as u8, w);
-            phis.insert(root.clone());
+            phis.push(root.clone());
             assigned[i] = true;
-            regs[i] = Val::Sym {
-                root: root.clone(),
-                chain: Vec::new(),
-            };
+            // Reuse `a.regs[i]`'s `Rc<Val>` when it already holds the exact same empty-chain Phi.
+            if let Val::Sym {
+                root: rx,
+                chain: cx,
+            } = x
+            {
+                if rx == &root && cx.is_empty() {
+                    regs[i] = Rc::clone(x_rc);
+                } else {
+                    regs[i] = Rc::new(Val::Sym {
+                        root: root.clone(),
+                        chain: Vec::new(),
+                    });
+                }
+            } else {
+                regs[i] = Rc::new(Val::Sym {
+                    root: root.clone(),
+                    chain: Vec::new(),
+                });
+            }
             if let (Some(aa), Some(bb)) = (ea, eb) {
                 let mut c = aa.union(&bb).con();
                 if widen {
@@ -1891,33 +1981,37 @@ impl<'a> SolverFn<'a> {
                         }
                     }
                 }
-                cons.insert(root, c);
-            }
-        }
-
-        let mut extra_cons = Vec::new();
-        for i in 0..31usize {
-            if !assigned[i] {
-                if let Val::Sym { root: r, chain } = &regs[i] {
-                    if phis.contains(r) {
-                        let phi_reg = match r {
-                            Root::Phi(_, pr, _) => *pr,
-                            _ => 0,
-                        };
-                        let old = Root::DetachPhi(k, phi_reg, i as u8, 64);
-                        if let Some(&c) = cons.get(r) {
-                            extra_cons.push((old.clone(), c));
-                        }
-                        regs[i] = Val::Sym {
-                            root: old,
-                            chain: chain.clone(),
-                        };
-                    }
+                if c != root.default_con() {
+                    cons.insert(root, Rc::new(c));
                 }
             }
         }
-        for (r, c) in extra_cons {
-            cons.insert(r, c);
+
+        if !phis.is_empty() {
+            let mut extra_cons: Vec<(Root, Rc<Constraint>)> = Vec::new();
+            for i in 0..31usize {
+                if !assigned[i] {
+                    if let Val::Sym { root: r, chain } = regs[i].as_ref() {
+                        if phis.contains(r) {
+                            let phi_reg = match r {
+                                Root::Phi(_, pr, _) => *pr,
+                                _ => 0,
+                            };
+                            let old = Root::DetachPhi(k, phi_reg, i as u8, 64);
+                            if let Some(c) = cons.get(r) {
+                                extra_cons.push((old.clone(), Rc::clone(c)));
+                            }
+                            regs[i] = Rc::new(Val::Sym {
+                                root: old,
+                                chain: chain.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            for (r, c) in extra_cons {
+                cons.insert(r, c);
+            }
         }
 
         let flags = if a.flags == b.flags {
@@ -1951,14 +2045,17 @@ impl<'a> SolverFn<'a> {
         let mut states: BTreeMap<usize, State> = BTreeMap::new();
         let mut visits: HashMap<usize, usize> = HashMap::new();
         let mut loads: LoadMap = BTreeMap::new();
-        let mut work: Vec<usize> = Vec::new();
+        let mut work: VecDeque<usize> = VecDeque::new();
+        let mut in_work: Vec<bool> = vec![false; self.insl.len()];
         let mut steps = 0usize;
         self.calls.clear();
 
         for &k in seeds {
-            let regs: [Val; 31] = std::array::from_fn(|n| Val::Sym {
-                root: Root::Seed(k, n as u8, 64),
-                chain: Vec::new(),
+            let regs: [Rc<Val>; 31] = std::array::from_fn(|n| {
+                Rc::new(Val::Sym {
+                    root: Root::Seed(k, n as u8, 64),
+                    chain: Vec::new(),
+                })
             });
             states.insert(
                 k,
@@ -1969,9 +2066,12 @@ impl<'a> SolverFn<'a> {
                 },
             );
             visits.insert(k, 1);
-            work.push(k);
+            if k < in_work.len() && !in_work[k] {
+                in_work[k] = true;
+                work.push_back(k);
+            }
         }
-        let mut reached = BTreeSet::new();
+        let mut reached = vec![false; self.insl.len()];
         let mut done_calls = 0usize;
 
         loop {
@@ -2021,27 +2121,35 @@ impl<'a> SolverFn<'a> {
                     };
                     if changed {
                         visits.insert(k, next_vis);
-                        work.push(k);
+                        if k < in_work.len() && !in_work[k] {
+                            in_work[k] = true;
+                            work.push_back(k);
+                        }
                     }
                 }
                 if work.is_empty() {
                     break;
                 }
             }
-            while let Some(mut k) = work.pop() {
+            while let Some(mut k) = work.pop_front() {
+                if k < in_work.len() {
+                    in_work[k] = false;
+                }
                 let Some(mut st) = states.get(&k).cloned() else {
                     continue;
                 };
                 loop {
                     steps += 1;
-                    reached.insert(k);
+                    if k < reached.len() {
+                        reached[k] = true;
+                    }
                     if steps > STEPS {
                         return Err(Unsupported("no fixpoint".to_owned()));
                     }
                     let succ = self.step(st, k, edges, &mut loads, true)?;
                     if succ.len() == 1
                         && succ[0].0 == k + 1
-                        && !self.leaders.contains(&(k + 1))
+                        && !self.is_leader.get(k + 1).copied().unwrap_or(false)
                         && !states.contains_key(&(k + 1))
                     {
                         k += 1;
@@ -2056,15 +2164,24 @@ impl<'a> SolverFn<'a> {
                         if let Some(old) = states.get(&dest) {
                             let v = visits.entry(dest).or_insert(0);
                             *v += 1;
+                            if *old == s2 {
+                                continue;
+                            }
                             let new = self.join(old, &s2, dest as i64, *v);
                             if new != *old {
                                 states.insert(dest, new);
-                                work.push(dest);
+                                if dest < in_work.len() && !in_work[dest] {
+                                    in_work[dest] = true;
+                                    work.push_back(dest);
+                                }
                             }
                         } else {
                             states.insert(dest, s2);
                             visits.insert(dest, 1);
-                            work.push(dest);
+                            if dest < in_work.len() && !in_work[dest] {
+                                in_work[dest] = true;
+                                work.push_back(dest);
+                            }
                         }
                     }
                     break;
@@ -2078,7 +2195,10 @@ impl<'a> SolverFn<'a> {
     fn starts(&self) -> BTreeSet<usize> {
         let mut out = BTreeSet::new();
         for (k, p) in self.insl.iter().enumerate() {
-            if self.reached.contains(&k) || k == 0 || matches!(p.mnemonic.as_str(), "nop" | "udf") {
+            if self.reached.get(k).copied().unwrap_or(false)
+                || k == 0
+                || matches!(p.mnemonic.as_str(), "nop" | "udf")
+            {
                 continue;
             }
             let mut j = (k as isize) - 1;
@@ -2121,7 +2241,7 @@ impl<'a> SolverFn<'a> {
                 if p.mnemonic == "br" {
                     let r = p.operands.first().and_then(|o| op_reg(self.md, o));
                     let v = match r {
-                        Some(RegSpec::Gpr(n, _)) => st.regs[usize::from(n)].clone(),
+                        Some(RegSpec::Gpr(n, _)) => st.regs[usize::from(n)].as_ref().clone(),
                         _ => Val::Unknown,
                     };
                     values.entry(k).or_default().push(v);
@@ -2132,7 +2252,7 @@ impl<'a> SolverFn<'a> {
                 };
                 if succ.len() == 1
                     && succ[0].0 == k + 1
-                    && !self.leaders.contains(&(k + 1))
+                    && !self.is_leader.get(k + 1).copied().unwrap_or(false)
                     && !states.contains_key(&(k + 1))
                 {
                     k += 1;
@@ -2322,10 +2442,26 @@ impl<'a> SolverFn<'a> {
         unwound: bool,
     ) -> std::result::Result<SolveResult, Unsupported> {
         self.landing.clear();
+        let mut raw_ranges: Vec<(usize, usize)> = Vec::new();
         for (&a, r) in landing {
             if let Some(&k) = self.at.get(&(a as u64)) {
                 self.landing.insert(k, r.clone());
+                raw_ranges.extend(r.iter().copied());
             }
+        }
+        raw_ranges.sort_unstable();
+        self.landing_ranges.clear();
+        for (lo, hi) in raw_ranges {
+            if lo >= hi {
+                continue;
+            }
+            if let Some(last) = self.landing_ranges.last_mut() {
+                if lo <= last.1 {
+                    last.1 = last.1.max(hi);
+                    continue;
+                }
+            }
+            self.landing_ranges.push((lo, hi));
         }
         let mut direct = BTreeSet::new();
         let mut calls = BTreeSet::new();
@@ -2366,17 +2502,22 @@ impl<'a> SolverFn<'a> {
         self.edges.clear();
 
         for _ in 0..OUTER {
-            let mut leaders = direct.clone();
-            leaders.extend(seeds.iter().copied());
-            leaders.extend(self.landing.keys().copied());
+            let mut is_leader = vec![false; self.insl.len()];
+            for &k in direct.iter().chain(seeds.iter()).chain(self.landing.keys()) {
+                if k < is_leader.len() {
+                    is_leader[k] = true;
+                }
+            }
             for ts in edges.values() {
                 for &t in ts {
                     if let Some(&k) = self.at.get(&t) {
-                        leaders.insert(k);
+                        if k < is_leader.len() {
+                            is_leader[k] = true;
+                        }
                     }
                 }
             }
-            self.leaders = leaders;
+            self.is_leader = is_leader;
 
             let (states, loads) = self.run(&seeds, &edges)?;
             let (found, failed, spread) = self.read_tables(&states, &loads);
