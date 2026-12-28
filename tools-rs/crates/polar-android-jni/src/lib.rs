@@ -16,6 +16,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, unsafe_op_in_unsafe_fn)]
 
 pub mod affinity;
+pub mod pack_callbacks;
 pub mod python;
 pub mod router;
 pub mod runtime;

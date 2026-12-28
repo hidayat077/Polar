@@ -245,6 +245,8 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android31-clang"
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android31-clang"
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
+          export CFLAGS_aarch64_linux_android="-fPIC -D__ANDROID_API__=31"
           export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libnxpack.so"
           cargo build --manifest-path tools-rs/Cargo.toml -p polar-android-jni --target aarch64-linux-android --profile release-ci
       - name: Verify libnxpack.so ELF 16 KB alignment, SONAME, and JNI + C-ABI exports

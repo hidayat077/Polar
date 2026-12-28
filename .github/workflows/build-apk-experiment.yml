@@ -104,6 +104,11 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq zsh ninja-build cmake clang zlib1g-dev
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android31-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
+          export CFLAGS_aarch64_linux_android="-fPIC -D__ANDROID_API__=31"
           android/ondevice/build.sh "$RUNNER_TEMP/pack" all
       - name: Verify staged libnxpack.so ELF 16 KB alignment, SONAME, and exports
         run: |

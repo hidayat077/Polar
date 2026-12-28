@@ -22,6 +22,7 @@ use polar_shader_split::{
     pipeline::{run_split, SplitArgs},
 };
 
+mod pack_callbacks;
 mod spv_cmd;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -87,6 +88,7 @@ fn dispatch(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
         "test-ondevice-shaders" => cmd_test_ondevice_shaders(&args[1..], env, log),
         "xlate-tree" => cmd_xlate_tree(&args[1..], log),
         "dmsh-chain" => cmd_dmsh_chain(&args[1..], env, log),
+        "pack-android" => cmd_pack_android(&args[1..], env, log),
         "patch-nso" => cmd_patch_nso(&args[1..], env, log),
         "game-patches" => cmd_game_patches(&args[1..], env, log),
         "nvn-slots-got" => cmd_nvn_slots_got(&args[1..], log),
@@ -142,6 +144,7 @@ fn print_help(log: &LogSink) -> Result<()> {
     log.emit_line("  polar-tool test-ondevice-shaders [--mode audit|aot-check|smoke|full] --game <id> [<path>] [--split --dump <nup>]")?;
     log.emit_line("  polar-tool xlate-tree [--check-lib <libdmsh_xlate.so>]")?;
     log.emit_line("  polar-tool dmsh-chain [--inputs | --header]")?;
+    log.emit_line("  polar-tool pack-android <game folder | .nup file> [--version N] [--program N] [--out DIR] [-j N] [--shader-cache DIR] [--shader-pkg DIR] [--shader-python PY] [-J N] [--no-shaders | --optional-shaders] [--code-only | --keep-code] [--made-by TEXT] [--in-process] [--exefs-patches DIR]")?;
     log.emit_line(
         "  polar-tool patch-nso <NSO file> <output dir> <module name> [--target apple|android] [--game <ID>] [--games-dir <DIR>] [--no-default-hooks]",
     )?;
@@ -990,6 +993,12 @@ fn cmd_dmsh_chain(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i3
             "usage: polar-tool dmsh-chain [--inputs | --header]".to_owned(),
         )),
     }
+}
+
+fn cmd_pack_android(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    let cancel = CancelToken::new();
+    let cb = pack_callbacks::FullPackCallbacks;
+    polar_nso_rewrite::pack_android::run_cli_with_callbacks(args, &cb, env, log, &cancel)
 }
 
 fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {

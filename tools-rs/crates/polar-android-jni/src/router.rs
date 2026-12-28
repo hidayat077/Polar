@@ -1,9 +1,9 @@
 //! Hybrid tool router for `libnxpack.so`.
 //!
-//! Routes the 5 shader-pipeline tools natively into Rust (`polar-shader-split` and
-//! `polar-vk-build`) without loading CPython, while delegating unported tools
-//! (`scripts/pack_android.py`, `dm/tools/patch_nso.py`, etc.) to the lazy CPython
-//! 3.14 fallback in [`crate::python`].
+//! Routes the 5 shader-pipeline tools and `scripts/pack_android.py` natively into
+//! Rust (`polar-shader-split`, `polar-vk-build`, and `polar-nso-rewrite`) without
+//! loading CPython, while keeping the lazy CPython 3.14 fallback in [`crate::python`]
+//! for any remaining unported scripts until Phase 6 cutover.
 
 use std::ffi::{CString, OsString};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ pub enum RoutedTool {
     ShaderLayer,
     ShaderSample,
     ShaderSeed,
+    PackAndroid,
     PythonFallback,
 }
 
@@ -39,6 +40,7 @@ pub fn classify_tool(tool: &str) -> RoutedTool {
         "shader_layer.py" => RoutedTool::ShaderLayer,
         "shader_sample.py" => RoutedTool::ShaderSample,
         "shader_seed.py" => RoutedTool::ShaderSeed,
+        "pack_android.py" => RoutedTool::PackAndroid,
         _ => RoutedTool::PythonFallback,
     }
 }
@@ -189,6 +191,31 @@ pub fn absolutize_tool_args(kind: RoutedTool, args: &[String], orig_cwd: &Path) 
                     i += 2;
                 } else {
                     i += 1;
+                }
+            }
+        }
+        RoutedTool::PackAndroid => {
+            let mut i = 0;
+            while i < out.len() {
+                match out[i].as_str() {
+                    "--out" | "--shader-cache" | "--shader-pkg" | "--exefs-patches"
+                        if i + 1 < out.len() =>
+                    {
+                        out[i + 1] = absolutize_spec(&out[i + 1], orig_cwd);
+                        i += 2;
+                    }
+                    "--version" | "--program" | "-j" | "-J" | "--shader-python" | "--made-by"
+                        if i + 1 < out.len() =>
+                    {
+                        i += 2;
+                    }
+                    flag if flag.starts_with('-') => {
+                        i += 1;
+                    }
+                    _ => {
+                        out[i] = absolutize_spec(&out[i], orig_cwd);
+                        i += 1;
+                    }
                 }
             }
         }
@@ -366,6 +393,16 @@ pub fn run_rust_tool(
             polar_vk_build::sample::run_cli(&effective_args, &env, log, cancel)
         }
         RoutedTool::ShaderSeed => polar_vk_build::seed::run_cli(&effective_args, &env, log, cancel),
+        RoutedTool::PackAndroid => {
+            let cb = crate::pack_callbacks::AndroidPackCallbacks;
+            polar_nso_rewrite::pack_android::run_cli_with_callbacks(
+                &effective_args,
+                &cb,
+                &env,
+                log,
+                cancel,
+            )
+        }
         RoutedTool::PythonFallback => Err(PolarError::InvalidInput(format!(
             "internal router error: {tool} is not a Rust-native tool"
         ))),
@@ -419,14 +456,18 @@ mod tests {
         assert!(RoutedTool::ShaderLayer.is_native_rust());
         assert!(RoutedTool::ShaderSample.is_native_rust());
         assert!(RoutedTool::ShaderSeed.is_native_rust());
+        assert!(RoutedTool::PackAndroid.is_native_rust());
 
-        for py in [
+        for native_pack in [
             "scripts/pack_android.py",
             "/data/user/0/dev.nxnative.android.exp/files/pack/0123456789abcdef/repo/scripts/pack_android.py",
-            "dm/tools/patch_nso.py",
-            "/tmp/custom_tool.py",
-            "",
         ] {
+            let routed = classify_tool(native_pack);
+            assert_eq!(routed, RoutedTool::PackAndroid, "tool={native_pack:?}");
+            assert!(routed.is_native_rust());
+        }
+
+        for py in ["dm/tools/patch_nso.py", "/tmp/custom_tool.py", ""] {
             let routed = classify_tool(py);
             assert_eq!(routed, RoutedTool::PythonFallback, "tool={py:?}");
             assert!(!routed.is_native_rust());

@@ -34,6 +34,7 @@ pub mod jump_solver;
 pub mod loader_census;
 pub mod match_ir;
 pub mod nvn_slots_got;
+pub mod pack_android;
 pub mod patch_nso;
 pub mod scene_res;
 pub mod sdk_patches;

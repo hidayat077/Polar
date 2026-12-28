@@ -449,8 +449,10 @@ dependencies = [
  "libc",
  "libloading",
  "polar-core",
+ "polar-nso-rewrite",
  "polar-shader-split",
  "polar-vk-build",
+ "sha2",
  "tempfile",
 ]
 
@@ -465,6 +467,7 @@ dependencies = [
  "polar-spv",
  "polar-vk-build",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

@@ -329,4 +329,25 @@ mod tests {
         let out = std::fs::read_to_string(&log_file).unwrap();
         assert!(out.contains("[RED] "), "expected [RED] error line: {out:?}");
     }
+
+    #[test]
+    fn rust_routed_pack_android_runs_without_loading_cpython() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_file = tmp.path().join("pack.log");
+        assert_eq!(init_packer("/nonexistent/python/home"), EXIT_OK);
+
+        let rc = run_packer(
+            "scripts/pack_android.py",
+            &[tmp.path().join("missing_game").display().to_string()],
+            &[],
+            Some(log_file.to_str().unwrap()),
+        );
+        assert_eq!(rc, EXIT_ERR);
+        let out = std::fs::read_to_string(&log_file).unwrap();
+        assert!(out.contains("[RED] "), "expected [RED] error line: {out:?}");
+        assert!(
+            !out.contains("libpython"),
+            "pack_android must not touch CPython: {out:?}"
+        );
+    }
 }

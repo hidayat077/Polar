@@ -14,8 +14,10 @@ jni.workspace = true
 libc.workspace = true
 libloading.workspace = true
 polar-core = { path = "../polar-core" }
+polar-nso-rewrite = { path = "../polar-nso-rewrite" }
 polar-shader-split = { path = "../polar-shader-split" }
 polar-vk-build = { path = "../polar-vk-build" }
+sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

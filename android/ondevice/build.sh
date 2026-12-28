@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the on-device packer's native side (android/ONDEVICE.md) on Linux or macOS, producing the stage the APK takes (build.gradle -PnxPackStage=<work dir>/stage):
 #   python: the official CPython 3.14 Android build, Capstone 5 and python-lz4 built with the NDK, the Phase 4 hybrid Rust libnxpack.so
-#           (tools-rs/crates/polar-android-jni: native Rust router for shader_split/vk_android_build/shader_layer/shader_sample/shader_seed with lazy
-#           dlopen of libpython3.14.so for unported tools such as pack_android.py), libzbicdec.so (dm/third_party/zstd-zbic),
+#           (tools-rs/crates/polar-android-jni: native Rust router for shader_split/vk_android_build/shader_layer/shader_sample/shader_seed/pack_android with lazy
+#           dlopen of libpython3.14.so retained until Phase 6 cutover for any remaining unported script), libzbicdec.so (dm/third_party/zstd-zbic),
 #           libcra.so (dm/gfx/tools/cra_unscramble.c), libdmsh_spv.so (dm/gfx/tools/dmsh_spv.c),
 #           libueaes.so (dm/gfx/tools/ue_aes.c), and libpatchnso.so (dm/tools/patchnso_accel.c)
 #   nxpack: rebuilds only libnxpack.so (Rust polar-android-jni) and bin/dm_pack_cli into an existing stage
@@ -62,6 +62,8 @@ build_nxpack() {
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android31-clang" \
   CC_aarch64_linux_android="$BIN/aarch64-linux-android31-clang" \
   AR_aarch64_linux_android="$BIN/llvm-ar" \
+  RANLIB_aarch64_linux_android="$BIN/llvm-ranlib" \
+  CFLAGS_aarch64_linux_android="-fPIC -D__ANDROID_API__=31" \
   RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libnxpack.so" \
     cargo build --manifest-path "$REPO/tools-rs/Cargo.toml" -p polar-android-jni \
       --target aarch64-linux-android --profile release-ci
