@@ -597,7 +597,7 @@ fn scan_whole(
         || (cur_head.get(8..11) == Some(&[0, 0, 0]) && {
             if big_streaming {
                 let probe = reader.read_prefix_at(0, 64)?;
-                unityfs::is_serialized(&probe)
+                unityfs::is_serialized_with_len(&probe, reader.len())
             } else {
                 unityfs::is_serialized(&data)
             }

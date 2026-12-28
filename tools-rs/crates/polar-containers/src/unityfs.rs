@@ -914,6 +914,12 @@ pub fn known_trees() -> &'static TypeTreeMap {
 
 /// Check whether `d` looks like a Unity serialized file (format 17..=22).
 pub fn is_serialized(d: &[u8]) -> bool {
+    is_serialized_with_len(d, d.len() as u64)
+}
+
+/// Check whether `d` (which may be a prefix probe of at least 48 bytes) is the header of a
+/// Unity serialized file whose full byte length is `total_len`.
+pub fn is_serialized_with_len(d: &[u8], total_len: u64) -> bool {
     if d.len() < 48 {
         return false;
     }
@@ -927,6 +933,9 @@ pub fn is_serialized(d: &[u8]) -> bool {
         let (Ok(m), Ok(f), Ok(o)) = (be_u32(d, 20), be_i64(d, 24), be_i64(d, 32)) else {
             return false;
         };
+        if f <= 0 || o < 0 {
+            return false;
+        }
         (u64::from(m), f as u64, o as u64)
     } else {
         let (Ok(m), Ok(f), Ok(o)) = (be_u32(d, 0), be_u32(d, 4), be_u32(d, 12)) else {
@@ -934,7 +943,7 @@ pub fn is_serialized(d: &[u8]) -> bool {
         };
         (u64::from(m), u64::from(f), u64::from(o))
     };
-    fsz == d.len() as u64 && msz > 0 && msz < fsz && doff <= fsz
+    fsz == total_len && msz > 0 && msz < fsz && doff <= fsz
 }
 
 type TypeEntry = (i32, [u8; 16], Option<Arc<Node>>);
@@ -1342,6 +1351,19 @@ mod tests {
     fn known_trees_all_15_compile_cleanly() {
         let trees = known_trees();
         assert_eq!(trees.len(), 15);
+    }
+
+    #[test]
+    fn is_serialized_with_len_accepts_streaming_prefix() {
+        let mut hdr = [0u8; 64];
+        hdr[8..12].copy_from_slice(&22u32.to_be_bytes());
+        hdr[16] = 0; // little-endian
+        hdr[20..24].copy_from_slice(&65_658u32.to_be_bytes());
+        hdr[24..32].copy_from_slice(&42_814_936i64.to_be_bytes());
+        hdr[32..40].copy_from_slice(&65_712i64.to_be_bytes());
+        assert!(!is_serialized(&hdr));
+        assert!(is_serialized_with_len(&hdr, 42_814_936));
+        assert!(!is_serialized_with_len(&hdr, 42_814_935));
     }
 
     #[test]
