@@ -372,6 +372,28 @@ pub fn sync_results(res_dir: &Path, done: &[(PathBuf, String)]) -> Result<()> {
     Ok(())
 }
 
+/// Commit a batch of temporary result files without issuing a global kernel `sync()`.
+/// Calls `sync_data()` on each batch temp file before atomically renaming it into place,
+/// preserving crash safety without stalling unrelated dirty buffers across the device.
+pub fn sync_batch_results(res_dir: &Path, done: &[(PathBuf, String)]) -> Result<()> {
+    if done.is_empty() {
+        return Ok(());
+    }
+    for (tmp, k) in done {
+        let f = OpenOptions::new()
+            .read(true)
+            .open(tmp)
+            .map_err(|e| PolarError::io(format!("opening {}", tmp.display()), e))?;
+        f.sync_data()
+            .map_err(|e| PolarError::io(format!("fdatasync {}", tmp.display()), e))?;
+        drop(f);
+        let dst = result_path(res_dir, k);
+        fs::rename(tmp, &dst)
+            .map_err(|e| PolarError::io(format!("renaming {}", dst.display()), e))?;
+    }
+    Ok(())
+}
+
 /// Read `<RES>/<key>.r` back (`vk_android_build.py::read_result`).
 ///
 /// Raises `ReadResultError::Cut` if the file was truncated after the startup check.

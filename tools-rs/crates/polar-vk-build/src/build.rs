@@ -36,8 +36,8 @@ use crate::reflect::{
     TessMode,
 };
 use crate::results::{
-    cleanup_stale_tmps, read_result, result_file, result_path, sync_results, write_result,
-    ReadResultError, ResultHead, ShaderResult,
+    cleanup_stale_tmps, read_result, result_file, result_path, sync_batch_results, sync_results,
+    write_result, ReadResultError, ResultHead, ShaderResult,
 };
 use crate::tool_lock;
 
@@ -1104,7 +1104,7 @@ fn run_build(
         } else {
             format!(", {} of them kept from an older library", reused.len())
         },
-        nj,
+        max_workers,
         batch_size
     ));
     tracker.progress("translate", 0);
@@ -2038,7 +2038,7 @@ fn run_batch(
     }
 
     let t_sync = Instant::now();
-    sync_results(ctx.res_dir, &tmps)?;
+    sync_batch_results(ctx.res_dir, &tmps)?;
     StageTimers::add(&ctx.timers.sync_r_ns, t_sync);
     drop(bd_tmp);
     if count {

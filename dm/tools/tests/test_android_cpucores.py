@@ -57,7 +57,8 @@ class Workers(unittest.TestCase):
         self.assertIn('PackPolicy.memoryWorkers(CpuCores.shaderWorkers(), availMem, lowMem)', src)
         self.assertIn('PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(maxShaderProcs))', src)
         self.assertIn('PackEngine.setenv("DMSH_VK_WORKERS_FILE", workersFile.getPath())', src)
-        self.assertIn('PackEngine.setenv("DMSH_VK_XLATE_J", s.equals("shaders") ? String.valueOf(Math.min(3, maxShaderProcs)) : "2")', src)
+        self.assertIn('PackEngine.setenv("DMSH_VK_XLATE_J", s.equals("shaders") ? String.valueOf(Math.min(4, maxShaderProcs)) : "2")', src)
+        self.assertIn('PackEngine.setenv("DMSH_VK_BATCH", s.equals("shaders") ? "256" : "64")', src)
         self.assertIn('PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "1")', src)
 
 
