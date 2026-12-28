@@ -1,0 +1,356 @@
+//! Simple build-ID gated `FRAME_STEP` emitters:
+//! - Metroid Dread (`010093801237C000`)
+//! - Silver Pines (`0100D5B026844000`)
+//! - Paper Mario: The Thousand-Year Door (`0100ECD018EBE000`)
+//! - The Legend of Zelda: Breath of the Wild (`01007EF00011E000`)
+//! - The Legend of Zelda: Ocarina of Time, Switch 2 (`0400486024DEC000`)
+
+use polar_core::Result;
+
+use crate::asm;
+use crate::patch_nso::emit::StubCtx;
+
+/// Metroid Dread 2.1.0 (`646761f643afebb379edd5e6a5151af2`).
+pub fn emit_metroid_dread(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    ctx.site(0x119_a320, "ff0305d1", "frame step")?;
+    let start = ctx.here();
+    ctx.emit(asm::adrp(16, ctx.here(), state)?);
+    for w in [
+        0xb940_0211,
+        0x52a8_4e10,
+        0x6b10_023f,
+        0x5400_0061,
+        0x2a1f_03e0,
+        0xd65f_03c0,
+        0xd105_03ff,
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x119_a324)?);
+    let br = asm::b(0x119_a320, start)?;
+    ctx.put(
+        0x119_a320,
+        &[br],
+        "cutscene frame time: the audio clock only below a 60 fps target (state page target fps; 0 and 30 = the original predicate)",
+        "frame_step",
+    )
+}
+
+/// Silver Pines 1.0.2 (`fde81dd4a0bef165765435c535342489`).
+pub fn emit_silver_pines(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    ctx.site(0x334_5360, "e923bd6d", "frame step")?;
+    let start = ctx.here();
+    ctx.emit(asm::adrp(16, ctx.here(), state)?);
+    for w in [
+        0xbd40_1202,
+        0x1e20_2048,
+        0x5400_00cd,
+        0x1e2e_1003,
+        0x1e23_2040,
+        0x5400_0060,
+        0x1e20_4040,
+        0x1e20_4041,
+        0x6dbd_23e9,
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x334_5364)?);
+    let br = asm::b(0x334_5360, start)?;
+    ctx.put(
+        0x334_5360,
+        &[br],
+        "ScalableBufferManager::ResizeBuffers: 3D scale = host DM_RENDER_SCALE (1.0 = game dynamic resolution)",
+        "frame_step",
+    )?;
+    ctx.render_scale = 1;
+    Ok(())
+}
+
+/// Paper Mario: The Thousand-Year Door 1.0.1 (`0effe4af1dec3a7966b934d4a7c3d2bf`).
+pub fn emit_ttyd(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    ctx.site(0x2e_77f8, "604600bd", "frame step")?;
+    let start = ctx.here();
+    ctx.emit(asm::adrp(16, ctx.here(), state)?);
+    for w in [
+        0xb940_0211,
+        0x3400_0111,
+        0xb940_2211,
+        0x3400_00d1,
+        0x1e23_0220,
+        0xf940_1a10,
+        0x8b11_0210,
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::adrp(17, ctx.here(), state)?);
+    ctx.emit(0xf900_1a30);
+    ctx.emit(0xbd00_4660);
+    ctx.emit(asm::b(ctx.here(), 0x2e_77fc)?);
+    let br = asm::b(0x2e_77f8, start)?;
+    ctx.put(
+        0x2e_77f8,
+        &[br],
+        "frame step: the base clock steps by the host's vsyncs (state page target fps; 0 = the game's measured step)",
+        "frame_step",
+    )
+}
+
+/// The Legend of Zelda: Breath of the Wild 1.9.0 (`cd57b23fa4bbad65803d9788c01821ee`).
+pub fn emit_botw(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    ctx.site(0x112_69b8, "fd7bbea9", "frame step")?;
+    ctx.site(0x151_d3d0, "fd7bbea9", "frame step")?;
+    let start = ctx.here();
+    ctx.emit(asm::adrp(16, ctx.here(), state)?);
+    ctx.emit(0xb940_0211);
+    ctx.emit(0x3400_0191);
+    ctx.emit(asm::adrp(17, ctx.here(), 0x1e9_3890)?);
+    ctx.emit(asm::ldrx(17, 17, 0x890 / 8));
+    for w in [
+        0xb400_0131,
+        0x3940_a631,
+        0x3500_00f1,
+        0xb940_2211,
+        0x3400_00b1,
+        0x2a11_03e1,
+        0xf940_1a11,
+        0x8b21_4231,
+        0xf900_1a11,
+        0xa9be_7bfd,
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x112_69bc)?);
+    let br = asm::b(0x112_69b8, start)?;
+    ctx.put(
+        0x112_69b8,
+        &[br],
+        "setWaitVsyncInterval: the host's step unless the VFR override is set (state page target fps; 0 = the game's interval)",
+        "frame_step",
+    )?;
+
+    let start2 = ctx.here();
+    ctx.emit(asm::adrp(16, ctx.here(), state)?);
+    for w in [
+        0xb940_0211,
+        0x3400_00b1,
+        0x3940_a411,
+        0x3400_0051,
+        0xb940_2c11,
+        0xb900_2611,
+        0xa9be_7bfd,
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x151_d3d4)?);
+    let br2 = asm::b(0x151_d3d0, start2)?;
+    ctx.put(
+        0x151_d3d0,
+        &[br2],
+        "VFR::updateInterval: its own override published for the host (state page target fps; 0 = original)",
+        "frame_step",
+    )?;
+
+    ctx.site(0xeb_0f80, "08f144f9", "frame step")?;
+    ctx.site(0xeb_0f88, "080140bd", "frame step")?;
+    let start3 = ctx.here();
+    ctx.emit(0xbd40_0108);
+    ctx.emit(asm::adrp(8, ctx.here(), 0x1e9_3890)?);
+    ctx.emit(asm::ldrx(8, 8, 0x890 / 8));
+    for w in [
+        0xb400_00a8,
+        0xbd40_3d00,
+        0x1e20_2008,
+        0x5400_004d,
+        0x1e20_4008,
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0xeb_0f8c)?);
+    let br3 = asm::b(0xeb_0f88, start3)?;
+    ctx.put(
+        0xeb_0f88,
+        &[br3],
+        "held-button counts step by the VFR ratio (menu repeat in game time at any frame step)",
+        "frame_step",
+    )?;
+
+    let orig_b = asm::b(0x126_686c, 0x126_6950)?;
+    ctx.site(0x126_6880, "88ae40f9", "frame step")?;
+    ctx.site(
+        0x126_686c,
+        &crate::game_patches::primitives::hex_word_le(orig_b),
+        "frame step",
+    )?;
+    let apply = ctx.here();
+    ctx.emit(asm::adrp(8, ctx.here(), state)?);
+    for w in [
+        0xbd40_1100,
+        0x1e20_2008,
+        0x5400_00ad,
+        0x1e2e_1001,
+        0x1e21_2000,
+        0x5400_0040,
+        0x1e20_4008,
+        0xf940_ae88,
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x126_6884)?);
+    let br4 = asm::b(0x126_6880, apply)?;
+    ctx.put(
+        0x126_6880,
+        &[br4],
+        "3D view scale = the host render scale (1.0 = the game's dynamic resolution)",
+        "frame_step",
+    )?;
+    ctx.render_scale = 1;
+
+    let start5 = ctx.here();
+    ctx.emit(asm::adrp(8, ctx.here(), state)?);
+    for w in [0xb940_1108, 0x3400_0088, 0x5209_1908, 0x3400_0048] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x126_6880)?);
+    ctx.emit(asm::b(ctx.here(), 0x126_6950)?);
+    let br5 = asm::b(0x126_686c, start5)?;
+    ctx.put(
+        0x126_686c,
+        &[br5],
+        "scale apply block taken every frame when the host render scale is not 1.0",
+        "frame_step",
+    )
+}
+
+fn emit_oot_lichii_options(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    let resolution = 0x80_5bd0usize;
+    let full_scale = 0x80_640ci64;
+    ctx.site(resolution, "e8410036", "frame step")?;
+    let start = ctx.here();
+    ctx.emit(0xa9bf_47f0);
+    ctx.emit(asm::adrp(16, ctx.here(), state)?);
+    ctx.emit(0xb940_3a10);
+    ctx.emit(0x3700_0090);
+    ctx.emit(0x3600_0068);
+    ctx.emit(0xa8c1_47f0);
+    ctx.emit(asm::b(ctx.here(), (resolution + 4) as i64)?);
+    ctx.emit(0xa8c1_47f0);
+    ctx.emit(asm::b(ctx.here(), full_scale)?);
+    let br = asm::b(resolution as i64, start)?;
+    ctx.put(
+        resolution,
+        &[br],
+        "Max Resolution: optional full-scale branch of the dynamic resolution controller",
+        "frame_step",
+    )?;
+
+    let texture_pool = 0xc2_a36cusize;
+    ctx.site(texture_pool, "e82701a9", "frame step")?;
+    let start2 = ctx.here();
+    ctx.emit(0xa9bf_47f0);
+    ctx.emit(asm::adrp(16, ctx.here(), state)?);
+    ctx.emit(0xb940_3a10);
+    ctx.emit(0x3608_0050);
+    ctx.emit(0xd37f_f908);
+    ctx.emit(0xa8c1_47f0);
+    ctx.emit(0xa901_27e8);
+    ctx.emit(asm::b(ctx.here(), (texture_pool + 4) as i64)?);
+    let br2 = asm::b(texture_pool as i64, start2)?;
+    ctx.put(
+        texture_pool,
+        &[br2],
+        "Texture Pool x2: optional doubling of the initial graphics allocation",
+        "frame_step",
+    )?;
+
+    let game_step = 0x6e_6cc4usize;
+    ctx.site(game_step, "2818201e", "frame step")?;
+    let start3 = ctx.here();
+    ctx.emit(0x1e20_1828);
+    ctx.emit(0xa9bd_2fea);
+    ctx.emit(asm::adrp(10, ctx.here(), state)?);
+    ctx.emit(0xb940_394a);
+    ctx.emit(0x3710_006a);
+    ctx.emit(0xa8c3_2fea);
+    ctx.emit(asm::b(ctx.here(), (game_step + 4) as i64)?);
+    ctx.emit(0xf900_0bec);
+    ctx.emit(0x3d80_0bf0);
+    ctx.counter(10, game_step)?;
+    ctx.emit(asm::adrp(11, ctx.here(), state)?);
+    for word in [
+        0xf940_216c,
+        0xf900_216a,
+        0xb400_01cc,
+        0xcb0c_014a,
+        0x9e22_0148,
+        0x528e_0beb,
+        0x72a6_612b,
+        0x1e27_0170,
+        0x1e30_0908,
+        0x1e27_03f0,
+        0x1e30_6908,
+        0x5299_99ab,
+        0x72a7_b98b,
+        0x1e27_0170,
+        0x1e30_7908,
+        0x1e21_0908,
+        0x3dc0_0bf0,
+        0xf940_0bec,
+        0xa8c3_2fea,
+    ] {
+        ctx.emit(word);
+    }
+    ctx.emit(asm::b(ctx.here(), (game_step + 4) as i64)?);
+    let br3 = asm::b(game_step as i64, start3)?;
+    ctx.put(
+        game_step,
+        &[br3],
+        "FPS Unlock: optional fractional update step from the host guest clock",
+        "frame_step",
+    )?;
+    ctx.oot_patches = 1;
+    Ok(())
+}
+
+/// The Legend of Zelda: Ocarina of Time, Switch 2 (`e0f3ccfaf50065ae4ea01eb5aeb13b1a`).
+pub fn emit_oot_switch2(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    let site = 0x3b4_f074usize;
+    ctx.site(site, "e00314aa", "frame step")?;
+    let start = ctx.here();
+    ctx.emit(asm::adrp(16, ctx.here(), state)?);
+    for w in [
+        0xb940_0211,
+        0x3400_0151,
+        0xb940_2211,
+        0x3400_0111,
+        0xb900_4a91,
+        0x5280_0789,
+        0x1ad1_0929,
+        0xb900_5a89,
+        0xf940_1a09,
+        0x8b31_4129,
+        0xf900_1a09,
+        0xaa14_03e0,
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), (site + 4) as i64)?);
+    let br = asm::b(site as i64, start)?;
+    ctx.put(
+        site,
+        &[br],
+        "frame step: the frame-rate controller's interval and fps follow the host's vsyncs (state page target fps; 0 = the game's own choice)",
+        "frame_step",
+    )?;
+    if ctx.build_id.is_empty()
+        || ctx.build_id == "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348000000000000000000000000"
+    {
+        emit_oot_lichii_options(ctx)?;
+    }
+    Ok(())
+}

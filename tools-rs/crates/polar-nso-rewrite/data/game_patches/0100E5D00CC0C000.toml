@@ -1,0 +1,58 @@
+# Declarative game patches migrated from dm/games/0100E5D00CC0C000/patches.py (Phase 5 WU-5C.2).
+title_id = "0100E5D00CC0C000"
+
+[[cuts]]
+build_id = "f04d4fe8bf580369c4a44a810645ece7"
+offset = 0x71ed08
+old = "e1031f32"
+new = "e1030032"
+reason = "window builder present interval: mov w1, #2 → mov w1, #1 (nvnWindowBuilderSetPresentInterval at window creation)"
+
+[[cuts]]
+build_id = "f04d4fe8bf580369c4a44a810645ece7"
+offset = 0x71f100
+old = "e1031f32"
+new = "e1030032"
+reason = "window present interval: mov w1, #2 → mov w1, #1 (nvnWindowSetPresentInterval after window creation)"
+
+[[cuts]]
+build_id = "f04d4fe8bf580369c4a44a810645ece7"
+offset = 0x6edf4
+old = "e102941a"
+new = "e1030032"
+reason = "operation-mode present interval: csel w1, w23, w20, eq → mov w1, #1 (PhyreEngine handler asks interval 1 in handheld and docked alike)"
+
+[[obs]]
+build_id = "f04d4fe8bf580369c4a44a810645ece7"
+offset = 0x2ac2c0
+oid = 41
+orig_word = "fc190fe8"
+why = "projection builder entry (str d8,[sp,#-0x70]!); the aspect in s0 widened before the prologue saves it"
+
+[[obs]]
+build_id = "f04d4fe8bf580369c4a44a810645ece7"
+offset = 0x2abe9c
+oid = 41
+orig_word = "bd013260"
+why = "persistent camera apply: aspect store (str s0,[x19,#0x130], m_aspect from the getter at +0x2abe94); s0 widened before the store"
+
+[[obs]]
+build_id = "f04d4fe8bf580369c4a44a810645ece7"
+offset = 0x2ad168
+oid = 10281
+orig_word = "bd01f3e8"
+why = "stack camera: aspect store (str s8,[sp,#0x1f0], struct+0x130); s8 widened before the store"
+
+[[obs]]
+build_id = "f04d4fe8bf580369c4a44a810645ece7"
+offset = 0x2e19d8
+oid = 10281
+orig_word = "bd0203e8"
+why = "stack camera: aspect store (str s8,[sp,#0x200], struct+0x130); s8 widened before the store"
+
+[[obs]]
+build_id = "f04d4fe8bf580369c4a44a810645ece7"
+offset = 0x2d9a74
+oid = 10281
+orig_word = "bd01f3e8"
+why = "stack camera: aspect store (str s8,[sp,#0x1f0], struct+0x130); s8 widened before the store"

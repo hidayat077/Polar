@@ -1,0 +1,62 @@
+# Declarative game patches migrated from dm/games/010078D000F88000/patches.py (Phase 5 WU-5C.2).
+title_id = "010078D000F88000"
+
+[[match_cuts]]
+module = "main"
+name = "Use Xenoverse 2 full-rate timing"
+size = 0xec
+fingerprints = ["2b0e190f2e46c38b2fd6d0e03b53a5b9d69d2b243bd3ba896ec6bc1c8dc101db"]
+
+[[match_cuts.cuts]]
+offset = 0x1c
+old = "3f01006b"
+new = "3f011f6b"
+reason = "Compare the current half-rate flag with zero"
+
+[[match_cuts.cuts]]
+offset = 0x24
+old = "009d00b9"
+new = "1f9d00b9"
+reason = "Store zero as the half-rate flag"
+
+[[match_cuts.cuts]]
+offset = 0x30
+old = "f403002a"
+new = "f4031f2a"
+reason = "Configure the renderer for the full base rate"
+
+[[match_cuts]]
+module = "main"
+name = "Use Xenoverse 2 full-rate timing"
+size = 0xec
+fingerprints = ["2b11a73068cc922af9815d24d458d89296fcee6529b1c0ecda30eb9be9b0da5c"]
+
+[[match_cuts.cuts]]
+offset = 0x1c
+old = "3f01006b"
+new = "3f011f6b"
+reason = "Compare the current half-rate flag with zero"
+
+[[match_cuts.cuts]]
+offset = 0x24
+old = "00dd06b9"
+new = "1fdd06b9"
+reason = "Store zero as the half-rate flag"
+
+[[match_cuts.cuts]]
+offset = 0x30
+old = "f403002a"
+new = "f4031f2a"
+reason = "Configure the renderer for the full base rate"
+
+[[match_cuts]]
+module = "main"
+name = "Keep the incoming base rate in Conton City"
+size = 0x6c
+fingerprints = ["1a3bb83cb1689cffbfa8ca92e1f4265353077ee548ef18fb24bec8d343ea86d7", "1ad9844c24558a4718e336a121425ad886f3cf53e9f83981ae76b5a490e9f1ad"]
+
+[[match_cuts.cuts]]
+offset = 0x44
+old = "00d0271e"
+new = "1f2003d5"
+reason = "Keep the incoming base rate in Conton City"

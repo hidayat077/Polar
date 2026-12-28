@@ -145,7 +145,7 @@ fn print_help(log: &LogSink) -> Result<()> {
     log.emit_line(
         "  polar-tool patch-nso <NSO file> <output dir> <module name> [--target apple|android] [--game <ID>] [--games-dir <DIR>] [--no-default-hooks]",
     )?;
-    log.emit_line("  polar-tool game-patches [--dump] [--game <ID>] [--games-dir <DIR>]")?;
+    log.emit_line("  polar-tool game-patches [--dump | --docs | --docs-json] [--game <ID>] [--games-dir <DIR>]")?;
     log.emit_line("  polar-tool loader-census <NSO or image> [--sites name,...]")?;
     log.emit_line("  polar-tool nso-code <NSO or image> [text_end]")?;
     log.emit_line("  polar-tool nso-match <NSO> <offset> <old> <new> <name>")?;
@@ -1075,8 +1075,10 @@ fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32
 }
 
 fn cmd_game_patches(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
-    use polar_nso_rewrite::game_patches::GamePatchRegistry;
+    use polar_nso_rewrite::game_patches::{docs, GamePatchRegistry};
     let mut dump = false;
+    let mut docs_md = false;
+    let mut docs_json = false;
     let mut game_filter: Option<String> = None;
     let mut games_dir: Option<PathBuf> = None;
     let mut i = 0;
@@ -1084,6 +1086,14 @@ fn cmd_game_patches(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<
         match args[i].as_str() {
             "--dump" => {
                 dump = true;
+                i += 1;
+            }
+            "--docs" => {
+                docs_md = true;
+                i += 1;
+            }
+            "--docs-json" => {
+                docs_json = true;
                 i += 1;
             }
             "--game" => {
@@ -1112,14 +1122,25 @@ fn cmd_game_patches(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<
         }
     }
     let reg = GamePatchRegistry::load_default(env, games_dir.as_deref())?;
-    if dump {
+    if docs_md {
+        log.emit_line(&docs::render_markdown(&reg))?;
+    } else if docs_json {
+        let rows = docs::summarize_all(&reg);
+        let filtered: Vec<_> = rows
+            .into_iter()
+            .filter(|r| game_filter.as_deref().is_none_or(|f| f == r.title_id))
+            .collect();
+        let json = serde_json::to_string_pretty(&filtered)
+            .map_err(|e| PolarError::InvalidInput(format!("JSON encode error: {e}")))?;
+        log.emit_line(&json)?;
+    } else if dump {
         log.emit_line(&reg.dump_json(game_filter.as_deref())?)?;
     } else {
-        for tid in reg.title_ids() {
+        for tid in reg.all_title_ids() {
             if game_filter.as_deref().is_some_and(|f| f != tid) {
                 continue;
             }
-            log.emit_line(tid)?;
+            log.emit_line(&tid)?;
         }
     }
     Ok(EXIT_OK)

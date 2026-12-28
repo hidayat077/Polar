@@ -1,0 +1,135 @@
+# Declarative game patches migrated from dm/games/0400486024DEC000/patches.py (Phase 5 WU-5C.2).
+title_id = "0400486024DEC000"
+
+[[cuts]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x3b5f524
+old = "28010034"
+new = "09000014"
+reason = "movie player: cbz w8 → b main+0x3b5f548 (the plain player, without the NDVE tensor network)"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x4c5340
+oid = 5151
+orig_word = "f9400108"
+why = "camera update, after it stored the camera aspect at +0xb0 (ldr x8,[x8]); x20 the projection"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x3485cc0
+oid = 31
+orig_word = "2d558400"
+why = "sead PerspectiveProjection matrix update (ldp s0,s1,[x0,#0xac]); x0 the projection"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x4f1e8
+oid = 5407
+orig_word = "2d558ea0"
+why = "inlined projection update (ldp s0,s3,[x21,#0xac]); x21 the projection"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x23b9a8
+oid = 31
+orig_word = "2d558c00"
+why = "inlined projection update (ldp s0,s3,[x0,#0xac]); x0 the projection"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x33b82c
+oid = 543
+orig_word = "2d558440"
+why = "inlined projection update (ldp s0,s1,[x2,#0xac]); x2 the projection"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x774368
+oid = 8223
+orig_word = "ad401041"
+why = "UI canvas matrix product (ldp q1,q4,[x2], the projection rows; x0 the canvas, x2 pointed at a scaled copy for the full-screen UI projection)"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x3b5c758
+oid = 23839
+orig_word = "a941a269"
+why = "movie layer draw, after its viewport struct at x29-0x28 is built (ldp x9,x8,[x19,#0x18]); the viewport pulled into the middle 16:9"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x284824
+oid = 24607
+orig_word = "f9400108"
+why = "save picture: the viewport helper's SetViewport call (ldr x8,[x8]; x1..x4 = x, y, w, h); the middle 16:9 fills the texture"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x4753c8
+oid = 37663
+orig_word = "38746b08"
+why = "scene manager view update (ldrb w8,[x24,x20]); x19 the manager, whose LOD start coefficient (+0xd90) and ModelLodParam MaxLevelDistScale are scaled"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x568be8
+oid = 18468
+orig_word = "bd404a68"
+why = "foliage update: ldr s8,[x19,#0x48] Dist_Undergrowth0"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x568c04
+oid = 19492
+orig_word = "bd404e60"
+why = "foliage update: ldr s0,[x19,#0x4c] Dist_Undergrowth1"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x569228
+oid = 17444
+orig_word = "bd404668"
+why = "foliage update: ldr s8,[x19,#0x44] Dist_Ornament"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x569244
+oid = 16420
+orig_word = "bd404269"
+why = "foliage update: ldr s9,[x19,#0x40] Dist_LowTreeShootLeaf"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x569260
+oid = 14372
+orig_word = "bd403a6b"
+why = "foliage update: ldr s11,[x19,#0x38] Dist_LowTree"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x56927c
+oid = 15396
+orig_word = "bd403e6c"
+why = "foliage update: ldr s12,[x19,#0x3c] Dist_LowTreeShadow"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x712f60
+oid = 35
+orig_word = "b9425008"
+why = "depth shadow cascade fit (ldr w8,[x0,#0x250], the cascade count); x0 the depth shadow, its split distances at [x0+0x330]"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x4747dc
+oid = 4901
+orig_word = "f9464e68"
+why = "scene manager view update, before the fog constants (ldr x8,[x19,#0xc98], the main sky); x19 the manager"
+
+[[obs]]
+build_id = "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+offset = 0x6428a4
+oid = 5413
+orig_word = "f9464ea0"
+why = "scene draw, before the sky's constants (ldr x0,[x21,#0xc98], the main sky); x21 the manager"

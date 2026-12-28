@@ -1296,6 +1296,8 @@ pub struct StubCtx<'a, 'e> {
     pub render_scale: u32,
     pub step_max: u32,
     pub base: usize,
+    /// Companion functions located by `MATCH_FRAME_STEP` / `MATCH_STUBS`.
+    pub others: BTreeMap<String, Option<usize>>,
     pub capabilities: BTreeSet<String>,
     pub build_id: String,
     pub oot_patches: u32,
@@ -1309,6 +1311,11 @@ impl StubCtx<'_, '_> {
 
     pub fn emit(&mut self, w: u32) {
         self.emitter.emit(w);
+    }
+
+    /// Emit a registered `cntpct` counter gate into the patch area.
+    pub fn counter(&mut self, reg: u32, off: usize) -> Result<()> {
+        self.emitter.emit_registered_gate("cntpct", reg, off as u64)
     }
 
     pub fn site(&self, off: usize, orig_hex: &str, what: &str) -> Result<()> {

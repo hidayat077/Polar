@@ -14,7 +14,7 @@ use crate::engine::ue::{self, UeCvarEntry, UeFixedRate, UeMalloc, UeRegion};
 use crate::engine::unity::{self, UnityFps};
 use crate::engine::{monolith, patches_cuts, re_snowdrop, EngineStubMatches};
 use crate::fps_target;
-use crate::game_patches::GamePatchRegistry;
+use crate::game_patches::{procedural, GamePatchRegistry};
 use crate::match_ir::{self, MatchImage};
 use crate::patch_nso::emit::{ObsEntry, StubCtx};
 use crate::patch_nso::scan::{rd32, wr32};
@@ -88,6 +88,15 @@ pub struct DefaultPatchHooks {
     monolith_interval: Option<usize>,
     engine_stubs: EngineStubMatches,
     game_registry: Option<GamePatchRegistry>,
+    matched_game_fs: Option<(
+        &'static procedural::MatchStubEntry,
+        procedural::LocatedPayload,
+    )>,
+    matched_game_stub: Option<(
+        &'static procedural::MatchStubEntry,
+        procedural::LocatedPayload,
+    )>,
+    native_fps_blocked: bool,
     extra_caps: Vec<String>,
 }
 
@@ -106,6 +115,17 @@ impl DefaultPatchHooks {
 }
 
 impl PatchHooks for DefaultPatchHooks {
+    fn needs_frame_step_page(&self, name: &str, build_id: &str) -> bool {
+        if name != "main" {
+            return false;
+        }
+        procedural::frame_step_for(build_id).is_some() || self.matched_game_fs.is_some()
+    }
+
+    fn has_matched_frame_step_page(&self) -> bool {
+        self.matched_game_fs.is_some()
+    }
+
     fn required_scratch_bytes(&self) -> usize {
         self.engine_stubs.required_scratch_bytes()
     }
@@ -271,9 +291,23 @@ impl PatchHooks for DefaultPatchHooks {
             }
         }
 
-        // Locate engine-wide MATCH_STUBS before any cut modifies the image.
+        // Locate engine-wide MATCH_STUBS and profile-scoped procedural MATCH_FRAME_STEP / MATCH_STUBS before cuts modify image.
         if let Some(ref mut m) = pre_match {
             self.engine_stubs = EngineStubMatches::locate_all(m, name);
+            if name == "main"
+                && procedural::frame_step_for(build_id).is_none()
+                && !profile.is_empty()
+            {
+                self.matched_game_fs = procedural::locate_match_stub(m, profile, name, true, log);
+            }
+            if !profile.is_empty() && procedural::stub_for(build_id).is_none() {
+                let needs_fps = procedural::has_fps_required_match_stub(profile, name);
+                self.matched_game_stub =
+                    procedural::locate_match_stub(m, profile, name, false, log);
+                if needs_fps && self.matched_game_stub.is_none() {
+                    self.native_fps_blocked = true;
+                }
+            }
         }
         drop(pre_match);
 
@@ -685,6 +719,30 @@ impl PatchHooks for DefaultPatchHooks {
     }
 
     fn emit_stubs(&mut self, ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+        let bid = &ctx.build_id[..ctx.build_id.len().min(32)].to_owned();
+        if let Some(fs) = procedural::frame_step_for(bid) {
+            ctx.emitter.use_area(0);
+            (fs.emit)(ctx)?;
+        } else if let Some((rule, payload)) = &self.matched_game_fs {
+            ctx.emitter.use_area(payload.base);
+            ctx.base = payload.base;
+            ctx.others = payload.others.clone();
+            (rule.emit)(ctx, payload)?;
+        }
+        if let Some(st) = procedural::stub_for(bid) {
+            ctx.emitter.use_area(0);
+            ctx.others.clear();
+            (st.emit)(ctx)?;
+        } else if let Some((rule, payload)) = &self.matched_game_stub {
+            ctx.emitter.use_area(payload.base);
+            ctx.base = payload.base;
+            ctx.others = payload.others.clone();
+            ctx.fps_ready = false;
+            (rule.emit)(ctx, payload)?;
+            if rule.fps_required && ctx.fps_ready {
+                self.native_fps_blocked = false;
+            }
+        }
         self.engine_stubs.emit_all(ctx)
     }
 
@@ -753,6 +811,9 @@ impl PatchHooks for DefaultPatchHooks {
             if self.unity_fps.nvn_single_vblank {
                 lines.push(("UNITY_NVN_SINGLE_VBLANK".to_owned(), "0x1".to_owned()));
             }
+        }
+        if self.native_fps_blocked {
+            lines.push(("NATIVE_FPS_BLOCKED".to_owned(), "0x1".to_owned()));
         }
         // Emit UE_CVAR entries in exact `UE_CVAR_NAMES` registration order matching Python.
         for &name in ue::UE_CVAR_NAMES {

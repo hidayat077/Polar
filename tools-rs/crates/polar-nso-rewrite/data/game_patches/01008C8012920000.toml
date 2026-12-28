@@ -1,0 +1,38 @@
+# Declarative game patches migrated from dm/games/01008C8012920000/patches.py (Phase 5 WU-5C.2).
+title_id = "01008C8012920000"
+
+[[match_cuts]]
+module = "main"
+name = "scheduler worker-scan lost-wakeup guard"
+size = 0x8e0
+fingerprints = ["2c46778b98541cc2b93be76d86238b3fd8a034b6be4b7e4c08acbae06d769146"]
+
+[[match_cuts.cuts]]
+offset = 0x3ac
+old = "8a000034"
+new = "1f2003d5"
+reason = "scheduler worker-scan lost-wakeup guard: signal waiting workers regardless of state word (worker 0)"
+
+[[match_cuts.cuts]]
+offset = 0x3d4
+old = "8a000034"
+new = "1f2003d5"
+reason = "scheduler worker-scan lost-wakeup guard: signal waiting workers regardless of state word (worker 1)"
+
+[[match_cuts.cuts]]
+offset = 0x3fc
+old = "8a000034"
+new = "1f2003d5"
+reason = "scheduler worker-scan lost-wakeup guard: signal waiting workers regardless of state word (worker 2)"
+
+[[match_cuts.cuts]]
+offset = 0x424
+old = "8a000034"
+new = "1f2003d5"
+reason = "scheduler worker-scan lost-wakeup guard: signal waiting workers regardless of state word (worker 3)"
+
+[[match_cuts.cuts]]
+offset = 0x450
+old = "8a000034"
+new = "1f2003d5"
+reason = "scheduler worker-scan lost-wakeup guard: signal waiting workers regardless of state word (workers 4+)"

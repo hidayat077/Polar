@@ -1,0 +1,51 @@
+# Declarative game patches migrated from dm/games/01007EF00011E000/patches.py (Phase 5 WU-5C.2).
+title_id = "01007EF00011E000"
+
+[[cuts]]
+build_id = "cd57b23fa4bbad65803d9788c01821ee"
+offset = 0x112670c
+old = "6041201e"
+new = "4041201e"
+reason = "lower bound of the candidate interval: fmov s0,s11 (2.0) → fmov s0,s10 (1.0)"
+
+[[cuts]]
+build_id = "cd57b23fa4bbad65803d9788c01821ee"
+offset = 0x1126710
+old = "7f0b0071"
+new = "7f070071"
+reason = "lower bound of the candidate interval: cmp w27,#2 → cmp w27,#1"
+
+[[cuts]]
+build_id = "cd57b23fa4bbad65803d9788c01821ee"
+offset = 0x112665c
+old = "78008052"
+new = "58008052"
+reason = "step-down target recorded when stepping up, max(candidate, w24) − 1: mov w24,#3 → mov w24,#2"
+
+[[cuts]]
+build_id = "cd57b23fa4bbad65803d9788c01821ee"
+offset = 0x1126748
+old = "1f0d0071"
+new = "1f090071"
+reason = "step-down target recorded when stepping up: cmp w8,#3 → cmp w8,#2"
+
+[[cuts]]
+build_id = "cd57b23fa4bbad65803d9788c01821ee"
+offset = 0x1126794
+old = "3f0d0071"
+new = "3f090071"
+reason = "stepping down stops at < 3 → at < 2: cmp w9,#3 → cmp w9,#2"
+
+[[cuts]]
+build_id = "cd57b23fa4bbad65803d9788c01821ee"
+offset = 0x112691c
+old = "c00000b4"
+new = "03000014"
+reason = "interval controller always takes the GPU time path (CPU span timing): cbz x0,#0x1126934 → b #0x1126928"
+
+[[cuts]]
+build_id = "cd57b23fa4bbad65803d9788c01821ee"
+offset = 0x1126974
+old = "c00000b4"
+new = "03000014"
+reason = "interval controller always takes the GPU time path (takes max(CPU span, GPU time)): cbz x0,#0x112698c → b #0x1126980"

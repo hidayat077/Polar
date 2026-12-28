@@ -3,8 +3,10 @@
 //! Combines compile-time embedded declarative `data/game_patches/*.toml` definitions with
 //! optional runtime `<games_dir>/<title_id>/patches.toml` overlays (`DM_GAMES_DIR` / `meta.zip`).
 
+pub mod docs;
 pub mod loader;
 pub mod primitives;
+pub mod procedural;
 pub mod schema;
 
 use std::collections::BTreeMap;
@@ -128,9 +130,18 @@ impl GamePatchRegistry {
         Self::from_files(loader::load_from_dir(dir)?)
     }
 
-    /// Sorted list of all loaded title IDs.
+    /// Sorted list of all loaded declarative TOML title IDs.
     pub fn title_ids(&self) -> Vec<&str> {
         self.files.keys().map(String::as_str).collect()
+    }
+
+    /// Sorted union of all declarative TOML and procedural title IDs.
+    pub fn all_title_ids(&self) -> Vec<String> {
+        let mut set: std::collections::BTreeSet<String> = self.files.keys().cloned().collect();
+        for &tid in procedural::PROCEDURAL_TITLE_IDS {
+            set.insert(tid.to_owned());
+        }
+        set.into_iter().collect()
     }
 
     /// Registered `CUTS` for a 32-hex-char (16-byte) build ID, if any.
@@ -268,7 +279,8 @@ mod tests {
             Ok(r) => r,
             Err(_) => return,
         };
-        assert_eq!(reg.title_ids().len(), 35);
+        assert_eq!(reg.title_ids().len(), 45);
+        assert_eq!(reg.all_title_ids().len(), 55);
         assert!(reg.cuts_for("00000000000000000000000000000000").is_none());
         assert_eq!(
             reg.capabilities_for("3c10ec35c5ef4c3686b4053afb0e58e7"),

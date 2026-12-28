@@ -70,6 +70,11 @@ pub trait PatchHooks {
         false
     }
 
+    /// Whether `pre_rewrite_cuts` matched a `MATCH_FRAME_STEP` requiring `FS_STATE_OFF`.
+    fn has_matched_frame_step_page(&self) -> bool {
+        false
+    }
+
     /// Bytes of zero-initialized writable scratch required on `TIMING_PAGE`
     /// (for example 128 B for HAL Basil `BaseSystem` init ordering).
     fn required_scratch_bytes(&self) -> usize {
@@ -481,8 +486,9 @@ fn rewrite_file_with_front(
     } else {
         0
     };
-    let needs_state_page = needs_fs || scratch_bytes > 0;
-    if scratch_bytes > 0
+    let needs_fs_final = needs_fs || (cfg.name == "main" && hooks.has_matched_frame_step_page());
+    let needs_state_page = needs_fs_final || scratch_bytes > 0;
+    if needs_state_page
         && !needs_fs
         && !far
         && (patch_off as usize) < key_page_off + 0x4000 + 0x1000
@@ -1194,6 +1200,7 @@ fn rewrite_file_with_front(
             render_scale: 0,
             step_max: 0,
             base: 0,
+            others: BTreeMap::new(),
             capabilities: BTreeSet::new(),
             build_id: build_id_full.clone(),
             oot_patches: 0,

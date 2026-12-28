@@ -1,9 +1,17 @@
-//! Parity tests comparing all 35 migrated declarative `data/game_patches/*.toml`
-//! entries against the original `dm/games/<id>/patches.py` files (0-diff).
+//! Full 55/55 parity tests for `polar-nso-rewrite::game_patches` (Phase 5 — WU-5C.2).
+//!
+//! Verifies:
+//! 1. All 45 TOML files (38 pure declarative + 7 hybrid declarative halves) match
+//!    `dm/games/<id>/patches.py` 0-diff (CUTS, OBS, CAPABILITIES, VARIANT_CUTS, MATCH_CUTS).
+//! 2. Exact 55/55 title coverage across declarative TOMLs + procedural Rust hooks.
+//! 3. `docs.rs` summary parity against every `dm/games/*/patches.py` file.
+//! 4. Runtime `DM_GAMES_DIR/<title_id>/patches.toml` overlay support.
+//! 5. Build-ID gating no-op behavior and procedural emitter execution on synthetic buffers.
+//! 6. HAL Basil `TIMING_PAGE` 128 B scratch slot emission.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,8 +32,8 @@ fn polar_tool_bin() -> PathBuf {
     polar_parity::resolve_polar_tool_bin().expect("resolve polar-tool")
 }
 
-const PY_DUMP_SCRIPT: &str = r#"
-import ast, glob, importlib.util, json, sys
+const PY_DUMP_ALL_SCRIPT: &str = r#"
+import glob, importlib.util, json, sys
 sys.path.insert(0, "dm/tools")
 sys.path.insert(0, "dm/gfx/tools")
 
@@ -36,16 +44,9 @@ def check_name(fn):
         return "lets_go_period_table"
     raise ValueError(f"Unknown check callable: {fn!r}")
 
-out = {}
+decl_out = {}
+summary_out = {}
 for path in sorted(glob.glob("dm/games/*/patches.py")):
-    src = open(path, "r", encoding="utf-8").read()
-    tree = ast.parse(src, path)
-    if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) for n in tree.body):
-        continue
-    if any(isinstance(n, ast.Lambda) for n in ast.walk(tree)):
-        continue
-    if any(isinstance(n, ast.Call) for node in tree.body if isinstance(node, ast.Assign) for n in ast.walk(node.value)):
-        continue
     tid = path.split("/")[2]
     spec = importlib.util.spec_from_file_location(f"p_{tid}", path)
     mod = importlib.util.module_from_spec(spec)
@@ -108,23 +109,51 @@ for path in sorted(glob.glob("dm/games/*/patches.py")):
                     ],
                     "functions": None,
                 })
-    out[tid] = {
+    if cuts or obs or caps or vcuts or mcuts:
+        decl_out[tid] = {
+            "title_id": tid,
+            "cuts": cuts,
+            "obs": obs,
+            "capabilities": caps,
+            "variant_cuts": vcuts,
+            "match_cuts": mcuts,
+        }
+    fs = getattr(mod, "FRAME_STEP", {})
+    st = getattr(mod, "STUBS", {})
+    mfs = sum(len(v) for v in getattr(mod, "MATCH_FRAME_STEP", {}).values())
+    mst = sum(len(v) for v in getattr(mod, "MATCH_STUBS", {}).values())
+    bids = sorted(
+        {c["build_id"] for c in cuts}
+        | {o["build_id"] for o in obs}
+        | {c["build_id"] for c in caps}
+        | {v["build_id"] for v in vcuts}
+        | set(fs.keys())
+        | set(st.keys())
+    )
+    summary_out[tid] = {
         "title_id": tid,
-        "cuts": cuts,
-        "obs": obs,
-        "capabilities": caps,
-        "variant_cuts": vcuts,
-        "match_cuts": mcuts,
+        "cuts": len(cuts),
+        "obs": len(obs),
+        "capabilities": len(caps),
+        "variant_cuts": len(vcuts),
+        "match_cuts": len(mcuts),
+        "frame_steps": len(fs),
+        "stubs": len(st),
+        "match_frame_steps": mfs,
+        "match_stubs": mst,
+        "build_ids": bids,
+        "has_procedural": bool(fs or st or mfs or mst),
     }
-print(json.dumps(out, sort_keys=True))
+
+print(json.dumps({"declarative": decl_out, "summaries": summary_out}, sort_keys=True))
 "#;
 
 #[test]
-fn parity_all_35_declarative_game_patches_match_python() {
+fn parity_all_55_game_patches_and_docs_summaries_match_python() {
     let root = repo_root();
     let py = Command::new("python3")
         .arg("-c")
-        .arg(PY_DUMP_SCRIPT)
+        .arg(PY_DUMP_ALL_SCRIPT)
         .current_dir(&root)
         .output()
         .expect("run python3 parity dump");
@@ -133,30 +162,74 @@ fn parity_all_35_declarative_game_patches_match_python() {
         "python dump failed: {}",
         String::from_utf8_lossy(&py.stderr)
     );
-    let py_json: BTreeMap<String, Value> =
-        serde_json::from_slice(&py.stdout).expect("parse python json");
+    let py_all: Value = serde_json::from_slice(&py.stdout).expect("parse python json");
+    let py_decl: BTreeMap<String, Value> =
+        serde_json::from_value(py_all["declarative"].clone()).expect("decl map");
+    let py_sum: BTreeMap<String, Value> =
+        serde_json::from_value(py_all["summaries"].clone()).expect("sum map");
+    assert_eq!(py_sum.len(), 55, "expected 55 Python patches.py files");
 
-    let rs = Command::new(polar_tool_bin())
+    // 1. Declarative tables (45 TOML files covering 38 declarative + 7 hybrid titles).
+    let rs_decl_out = Command::new(polar_tool_bin())
         .args(["game-patches", "--dump"])
         .current_dir(&root)
         .output()
         .expect("run polar-tool game-patches --dump");
     assert!(
-        rs.status.success(),
-        "polar-tool failed: {}",
-        String::from_utf8_lossy(&rs.stderr)
+        rs_decl_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&rs_decl_out.stderr)
     );
-    let rs_json: BTreeMap<String, Value> =
-        serde_json::from_slice(&rs.stdout).expect("parse rust json");
+    let rs_decl: BTreeMap<String, Value> =
+        serde_json::from_slice(&rs_decl_out.stdout).expect("parse rust decl json");
+    assert_eq!(
+        rs_decl.len(),
+        py_decl.len(),
+        "declarative TOML count mismatch"
+    );
+    for (tid, py_val) in &py_decl {
+        let rs_val = rs_decl.get(tid).expect("missing title in rust dump");
+        assert_eq!(rs_val, py_val, "declarative mismatch for {tid}");
+    }
 
-    assert_eq!(py_json.len(), 35, "expected 35 declarative titles");
-    let py_keys: Vec<&String> = py_json.keys().collect();
-    let rs_keys: Vec<&String> = rs_json.keys().collect();
-    assert_eq!(py_keys, rs_keys, "title ID sets differ");
+    // 2. Full 55/55 docs-json summaries (declarative + procedural + build IDs).
+    let rs_docs_out = Command::new(polar_tool_bin())
+        .args(["game-patches", "--docs-json"])
+        .current_dir(&root)
+        .output()
+        .expect("run polar-tool game-patches --docs-json");
+    assert!(
+        rs_docs_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&rs_docs_out.stderr)
+    );
+    let rs_rows: Vec<Value> =
+        serde_json::from_slice(&rs_docs_out.stdout).expect("parse rust docs json");
+    assert_eq!(rs_rows.len(), 55, "expected 55/55 docs summaries");
+    let mut rs_sum: BTreeMap<String, Value> = BTreeMap::new();
+    for row in rs_rows {
+        let tid = row["title_id"].as_str().expect("title_id").to_owned();
+        rs_sum.insert(tid, row);
+    }
+    assert_eq!(
+        rs_sum.keys().collect::<Vec<_>>(),
+        py_sum.keys().collect::<Vec<_>>(),
+        "55/55 title ID set mismatch"
+    );
+    for (tid, py_val) in &py_sum {
+        assert_eq!(&rs_sum[tid], py_val, "docs summary mismatch for {tid}");
+    }
 
-    for (tid, py_val) in &py_json {
-        let rs_val = &rs_json[tid];
-        assert_eq!(rs_val, py_val, "mismatch for declarative game patch {tid}");
+    // 3. Markdown docs output includes all 55 title IDs.
+    let rs_md_out = Command::new(polar_tool_bin())
+        .args(["game-patches", "--docs"])
+        .current_dir(&root)
+        .output()
+        .expect("run polar-tool game-patches --docs");
+    assert!(rs_md_out.status.success());
+    let md = String::from_utf8_lossy(&rs_md_out.stdout);
+    for tid in py_sum.keys() {
+        assert!(md.contains(tid), "docs markdown missing title {tid}");
     }
 }
 
@@ -203,6 +276,62 @@ reason = "overlay cut test"
 }
 
 #[test]
+fn procedural_hooks_gate_by_build_id_and_emit_valid_branches() {
+    use polar_nso_rewrite::game_patches::procedural::{frame_step_for, stub_for};
+    use polar_nso_rewrite::patch_nso::emit::{PatchEmitter, StubCtx};
+    use polar_nso_rewrite::patch_nso::RewriteTarget;
+
+    // Non-matching build ID must be a no-op.
+    assert!(frame_step_for("00000000000000000000000000000000").is_none());
+    assert!(stub_for("00000000000000000000000000000000").is_none());
+
+    // Metroid Dread FRAME_STEP synthetic buffer check.
+    let dread_bid = "646761f643afebb379edd5e6a5151af2";
+    let fs_entry = frame_step_for(dread_bid).expect("Metroid Dread frame step");
+    let mut img = vec![0u8; 0x120_0000];
+    let site = 0x119_a320usize;
+    img[site..site + 4].copy_from_slice(&0xd105_03ffu32.to_le_bytes());
+    let orig_text = img.clone();
+    let mut emitter = PatchEmitter::new(
+        RewriteTarget::Android,
+        0x120_0000,
+        0,
+        0x11f_8000,
+        false,
+        None,
+        &orig_text,
+        &[],
+        &[],
+    );
+    let kinds = BTreeMap::new();
+    let windows = Vec::new();
+    let mut cuts = Vec::new();
+    let mut ctx = StubCtx {
+        emitter: &mut emitter,
+        img: &mut img,
+        orig_text: &orig_text,
+        kinds: &kinds,
+        windows: &windows,
+        cuts: &mut cuts,
+        state_off: 0x11f_c000,
+        scratch: 0,
+        render_scale: 0,
+        step_max: 0,
+        base: 0,
+        others: BTreeMap::new(),
+        capabilities: BTreeSet::new(),
+        build_id: format!("{dread_bid}00000000000000000000000000000000"),
+        oot_patches: 0,
+        fps_ready: false,
+    };
+    (fs_entry.emit)(&mut ctx).expect("emit Metroid Dread stub");
+    assert_eq!(cuts.len(), 1);
+    let w = u32::from_le_bytes([img[site], img[site + 1], img[site + 2], img[site + 3]]);
+    assert_eq!(w & 0xfc00_0000, 0x1400_0000, "site must branch to stub");
+    assert_eq!(emitter.patch_front.len(), 9 * 4);
+}
+
+#[test]
 fn hal_basil_timing_page_scratch_emits_cleanly() {
     use polar_nso_rewrite::asm;
     use polar_nso_rewrite::engine::patches_stubs_sys::{
@@ -210,7 +339,6 @@ fn hal_basil_timing_page_scratch_emits_cleanly() {
     };
     use polar_nso_rewrite::patch_nso::emit::{PatchEmitter, StubCtx};
     use polar_nso_rewrite::patch_nso::RewriteTarget;
-    use std::collections::{BTreeMap, BTreeSet};
 
     let add_fn = 0x1000usize;
     let execute_fn = 0x1200usize;
@@ -221,9 +349,9 @@ fn hal_basil_timing_page_scratch_emits_cleanly() {
     let onsetup_call = create_master_fn + onsetup_call_off;
 
     let mut img = vec![0u8; 0x4000];
-    let add_p = 0xd100_83ffu32; // sub sp, sp, #0x20
-    let exec_p = 0xa9bd_57f6u32; // stp x22, x21, [sp, #-0x30]!
-    let run_p = 0xd101_c3ffu32; // sub sp, sp, #0x70
+    let add_p = 0xd100_83ffu32;
+    let exec_p = 0xa9bd_57f6u32;
+    let run_p = 0xd101_c3ffu32;
     let bl_w = asm::bl(onsetup_call as i64, onsetup_fn as i64).expect("bl");
     img[add_fn..add_fn + 4].copy_from_slice(&add_p.to_le_bytes());
     img[execute_fn..execute_fn + 4].copy_from_slice(&exec_p.to_le_bytes());
@@ -245,7 +373,6 @@ fn hal_basil_timing_page_scratch_emits_cleanly() {
     let kinds = BTreeMap::new();
     let windows = Vec::new();
     let mut cuts = Vec::new();
-    let scratch_slot = 0xc000 + 0x100;
     let mut ctx = StubCtx {
         emitter: &mut emitter,
         img: &mut img,
@@ -254,10 +381,11 @@ fn hal_basil_timing_page_scratch_emits_cleanly() {
         windows: &windows,
         cuts: &mut cuts,
         state_off: 0xc000,
-        scratch: scratch_slot,
+        scratch: 0xc100,
         render_scale: 0,
         step_max: 0,
         base: add_fn,
+        others: BTreeMap::new(),
         capabilities: BTreeSet::new(),
         build_id: "00".repeat(16),
         oot_patches: 0,
@@ -279,7 +407,6 @@ fn hal_basil_timing_page_scratch_emits_cleanly() {
     emit_hal_basil_init(&mut ctx, &info).expect("emit hal basil");
     assert_eq!(cuts.len(), 4);
     assert!(emitter.patch_front.len() > 256);
-    // Verify the 4 patched sites branch into the patch area.
     for site in [add_fn, execute_fn, runner_fn, onsetup_call] {
         let w = u32::from_le_bytes([img[site], img[site + 1], img[site + 2], img[site + 3]]);
         assert!(

@@ -30,6 +30,183 @@ pub fn mov_w_imm(rd: u32, imm16: u32) -> u32 {
     0x5280_0000 | ((imm16 & 0xffff) << 5) | (rd & 31)
 }
 
+/// Encode `movz xd, #imm16`.
+#[inline]
+pub fn movz64(rd: u32, imm16: u32) -> u32 {
+    0xd280_0000 | ((imm16 & 0xffff) << 5) | (rd & 31)
+}
+
+/// Encode `mov wd, wn` (`orr wd, wzr, wn`).
+#[inline]
+pub fn mov_w_reg(rd: u32, rn: u32) -> u32 {
+    0x2a00_03e0 | ((rn & 31) << 16) | (rd & 31)
+}
+
+/// Encode `ldr wt, [xn, #imm]` (unsigned byte offset, multiple of 4).
+#[inline]
+pub fn ldr_w(rt: u32, rn: u32, imm: u32) -> u32 {
+    0xb940_0000 | (((imm / 4) & 0xfff) << 10) | ((rn & 31) << 5) | (rt & 31)
+}
+
+/// Encode `ldr wt, [xn], #imm` (post-index signed 9-bit byte offset).
+#[inline]
+pub fn ldr_w_post(rt: u32, rn: u32, imm: i32) -> u32 {
+    0xb840_0400 | (((imm as u32) & 0x1ff) << 12) | ((rn & 31) << 5) | (rt & 31)
+}
+
+/// Encode `ldr wt, [xn, xm, lsl #2]`.
+#[inline]
+pub fn ldr_w_reg(rt: u32, rn: u32, rm: u32) -> u32 {
+    0xb860_0800 | ((rm & 31) << 16) | (3 << 13) | (1 << 12) | ((rn & 31) << 5) | (rt & 31)
+}
+
+/// Encode `str wt, [xn, xm, lsl #2]`.
+#[inline]
+pub fn str_w_reg(rt: u32, rn: u32, rm: u32) -> u32 {
+    0xb820_0800 | ((rm & 31) << 16) | (3 << 13) | (1 << 12) | ((rn & 31) << 5) | (rt & 31)
+}
+
+/// Encode `ldr xt, [xn, xm, lsl #3]`.
+#[inline]
+pub fn ldr_x_reg3(rt: u32, rn: u32, rm: u32) -> u32 {
+    0xf860_7800 | ((rm & 31) << 16) | (3 << 13) | (1 << 12) | ((rn & 31) << 5) | (rt & 31)
+}
+
+/// Encode `ldr xt, [xn], #imm`.
+#[inline]
+pub fn ldr_x_post(rt: u32, rn: u32, imm: i32) -> u32 {
+    0xf840_0400 | (((imm as u32) & 0x1ff) << 12) | ((rn & 31) << 5) | (rt & 31)
+}
+
+/// Encode `str xt, [xn], #imm`.
+#[inline]
+pub fn str_x_post(rt: u32, rn: u32, imm: i32) -> u32 {
+    0xf800_0400 | (((imm as u32) & 0x1ff) << 12) | ((rn & 31) << 5) | (rt & 31)
+}
+
+/// Encode `cmp wn, #imm12`.
+#[inline]
+pub fn cmp_w_imm(rn: u32, imm12: u32) -> u32 {
+    0x7100_001f | ((imm12 & 0xfff) << 10) | ((rn & 31) << 5)
+}
+
+/// Encode `subs wd, wn, #imm12`.
+#[inline]
+pub fn subs_w_imm(rd: u32, rn: u32, imm12: u32) -> u32 {
+    0x7100_0000 | ((imm12 & 0xfff) << 10) | ((rn & 31) << 5) | (rd & 31)
+}
+
+/// Encode `subs xd, xn, #imm12`.
+#[inline]
+pub fn subs_x_imm(rd: u32, rn: u32, imm12: u32) -> u32 {
+    0xf100_0000 | ((imm12 & 0xfff) << 10) | ((rn & 31) << 5) | (rd & 31)
+}
+
+/// Encode `madd xd, xn, xm, xa`.
+#[inline]
+pub fn madd(rd: u32, rn: u32, rm: u32, ra: u32) -> u32 {
+    0x9b00_0000 | ((rm & 31) << 16) | ((ra & 31) << 10) | ((rn & 31) << 5) | (rd & 31)
+}
+
+/// Encode `cbz wt, to` from `frm`.
+pub fn cbz_w(rt: u32, frm: i64, to: i64) -> Result<u32> {
+    let off = to - frm;
+    if !(-(1i64 << 20)..(1i64 << 20)).contains(&off) || (off & 3) != 0 {
+        return Err(PolarError::InvalidInput(format!(
+            "CBZ W out of range: frm={frm:#x} to={to:#x} off={off:#x}"
+        )));
+    }
+    Ok(0x3400_0000 | ((((off >> 2) as u32) & 0x7ffff) << 5) | (rt & 31))
+}
+
+/// Encode `tbz wt, #0, to` from `frm`.
+pub fn tbz0(rt: u32, frm: i64, to: i64) -> Result<u32> {
+    let off = to - frm;
+    if !(-(1i64 << 15)..(1i64 << 15)).contains(&off) || (off & 3) != 0 {
+        return Err(PolarError::InvalidInput(format!(
+            "TBZ0 out of range: frm={frm:#x} to={to:#x} off={off:#x}"
+        )));
+    }
+    Ok(0x3600_0000 | ((((off >> 2) as u32) & 0x3fff) << 5) | (rt & 31))
+}
+
+/// Word width after relocating an AArch64 instruction (ADR / short conditional branches expand to 2).
+#[inline]
+pub fn instr_width_a64(w: u32) -> usize {
+    if (w & 0x9f00_0000) == 0x1000_0000
+        || (w & 0xff00_0010) == 0x5400_0000
+        || matches!(w & 0x7e00_0000, 0x3400_0000 | 0x3600_0000)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+/// Relocate one AArch64 instruction from `old` to `new` using optional `targets` remapping.
+pub fn relocate_a64_word(
+    w: u32,
+    old: u64,
+    new: i64,
+    targets: &BTreeMap<u64, i64>,
+) -> Result<Vec<u32>> {
+    use crate::match_ir::signed;
+    let dest = |a: u64| targets.get(&a).copied().unwrap_or(a as i64);
+    if (w & 0x7c00_0000) == 0x1400_0000 {
+        let a = (old as i64 + signed(w & 0x03ff_ffff, 26) * 4) as u64;
+        return Ok(vec![asm::b(new, dest(a))? | (w & 0x8000_0000)]);
+    }
+    if matches!(w & 0x9f00_0000, 0x1000_0000 | 0x9000_0000) {
+        let imm = signed((((w >> 5) & 0x7ffff) << 2) | ((w >> 29) & 3), 21);
+        if (w & 0x8000_0000) != 0 {
+            let tgt = ((old & !0xfff) as i64) + (imm << 12);
+            return Ok(vec![asm::adrp(w & 31, new, tgt)?]);
+        }
+        let a = (old as i64 + imm) as u64;
+        let t = dest(a);
+        return Ok(vec![
+            asm::adrp(w & 31, new, t)?,
+            asm::addi(w & 31, w & 31, (t & 0xfff) as u32, 0),
+        ]);
+    }
+    if (w & 0xff00_0010) == 0x5400_0000 || matches!(w & 0x7e00_0000, 0x3400_0000 | 0x3600_0000) {
+        let bits = if (w & 0x7e00_0000) == 0x3600_0000 {
+            14u32
+        } else {
+            19u32
+        };
+        let mask = ((1u32 << bits) - 1) << 5;
+        let a = (old as i64 + signed((w >> 5) & ((1u32 << bits) - 1), bits) * 4) as u64;
+        let invert = if (w & 0xff00_0010) == 0x5400_0000 {
+            1u32
+        } else {
+            0x0100_0000u32
+        };
+        return Ok(vec![
+            ((w ^ invert) & !mask) | (2 << 5),
+            asm::b(new + 4, dest(a))?,
+        ]);
+    }
+    if (w & 0x3b00_0000) == 0x1800_0000 {
+        return Err(PolarError::InvalidInput(format!(
+            "unexpected literal load {w:#x} at {old:#x}"
+        )));
+    }
+    Ok(vec![w])
+}
+
+/// Detect `movz xN, #0x500; movk xN, #0x2d0, lsl #32` (1280x720 packed size pair).
+#[inline]
+pub fn is_1280x720_size_pair(words: &[u32], i: usize) -> Option<u32> {
+    let w = *words.get(i)?;
+    let rd = w & 31;
+    if (w & 0xffff_ffe0) == 0xd280_a000 && words.get(i + 1) == Some(&(0xf2c0_5a00 | rd)) {
+        Some(rd)
+    } else {
+        None
+    }
+}
+
 /// Encode `mov xd, #val` using `movz` plus up to three `movk` instructions.
 pub fn mov_x_imm64(rd: u32, val: u64) -> Vec<u32> {
     let r = rd & 31;
@@ -248,6 +425,32 @@ impl LabelAsm {
                 .ok_or_else(|| PolarError::InvalidInput(format!("unknown stub label '{n}'")))?;
             cbnz_x(rt, pc, t)
         });
+    }
+
+    pub fn emit_cbz_w_label(&mut self, rt: u32, name: &str) {
+        let n = name.to_owned();
+        self.emit_fixup(move |pc, labels| {
+            let t = labels
+                .get(&n)
+                .copied()
+                .ok_or_else(|| PolarError::InvalidInput(format!("unknown stub label '{n}'")))?;
+            cbz_w(rt, pc, t)
+        });
+    }
+
+    pub fn emit_tbz0_label(&mut self, rt: u32, name: &str) {
+        let n = name.to_owned();
+        self.emit_fixup(move |pc, labels| {
+            let t = labels
+                .get(&n)
+                .copied()
+                .ok_or_else(|| PolarError::InvalidInput(format!("unknown stub label '{n}'")))?;
+            tbz0(rt, pc, t)
+        });
+    }
+
+    pub fn emit_adrp_abs(&mut self, rd: u32, target: i64) {
+        self.emit_fixup(move |pc, _| asm::adrp(rd, pc, target));
     }
 
     pub fn emit_cbnz_w_label(&mut self, rt: u32, name: &str) {

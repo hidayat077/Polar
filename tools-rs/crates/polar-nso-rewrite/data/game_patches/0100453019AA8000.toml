@@ -1,0 +1,92 @@
+# Declarative game patches migrated from dm/games/0100453019AA8000/patches.py (Phase 5 WU-5C.2).
+title_id = "0100453019AA8000"
+
+[[cuts]]
+build_id = "3f2425864cf226844511065f77aa3e36"
+offset = 0x13f3cf0
+old = "e001c0d2"
+new = "2000c0d2"
+reason = "malloc address region: 60 GB to 4 GB"
+
+[[cuts]]
+build_id = "3f2425864cf226844511065f77aa3e36"
+offset = 0xbabe70
+old = "e98340b2"
+new = "e9ff9fd2"
+reason = "first arena bump size, low part: mov x9,#0xffff"
+
+[[cuts]]
+build_id = "3f2425864cf226844511065f77aa3e36"
+offset = 0xbabe80
+old = "4900a0f2"
+new = "4900a4f2"
+reason = "first arena bump size: 512 MB + 128 KB + 64 KB - 1"
+
+[[cuts]]
+build_id = "3f2425864cf226844511065f77aa3e36"
+offset = 0xbabf04
+old = "ea7b5fb2"
+new = "ea8361b2"
+reason = "first arena subtraction, sign extension"
+
+[[cuts]]
+build_id = "3f2425864cf226844511065f77aa3e36"
+offset = 0xbabf0c
+old = "caffbff2"
+new = "caffbbf2"
+reason = "first arena subtraction: -(512 MB + 128 KB)"
+
+[[cuts]]
+build_id = "3f2425864cf226844511065f77aa3e36"
+offset = 0xbabf1c
+old = "2800c0f2"
+new = "4800a4f2"
+reason = "first arena stored capacity: 512 MB + 128 KB"
+
+[[match_cuts]]
+module = "main"
+name = "Monolith malloc region and first arena"
+
+[[match_cuts.functions]]
+size = 0x2b8
+fingerprints = ["b00403a9284d46d15659fc765ce9c0d0474170eb6b9fe2369a4fb69f5458bba2"]
+
+[[match_cuts.functions.cuts]]
+offset = 0x10
+old = "e98340b2"
+new = "e9ff9fd2"
+reason = "first arena bump size, low part: mov x9,#0xffff"
+
+[[match_cuts.functions.cuts]]
+offset = 0x20
+old = "4900a0f2"
+new = "4900a4f2"
+reason = "first arena bump size: 512 MB + 128 KB + 64 KB - 1"
+
+[[match_cuts.functions.cuts]]
+offset = 0xa4
+old = "ea7b5fb2"
+new = "ea8361b2"
+reason = "first arena subtraction, sign extension"
+
+[[match_cuts.functions.cuts]]
+offset = 0xac
+old = "caffbff2"
+new = "caffbbf2"
+reason = "first arena subtraction: -(512 MB + 128 KB)"
+
+[[match_cuts.functions.cuts]]
+offset = 0xbc
+old = "2800c0f2"
+new = "4800a4f2"
+reason = "first arena stored capacity: 512 MB + 128 KB"
+
+[[match_cuts.functions]]
+size = 0x10
+fingerprints = ["df6920c64d84efc7c01f51f9b17e9bd252f9058ed5903bfe6fd5a7ff1a7f4ca3"]
+
+[[match_cuts.functions.cuts]]
+offset = 0x0
+old = "e001c0d2"
+new = "2000c0d2"
+reason = "malloc address region: 60 GB to 4 GB"
