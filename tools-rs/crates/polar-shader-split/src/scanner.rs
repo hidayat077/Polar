@@ -999,20 +999,11 @@ fn scan_single_file_inner(
 
 /// Scan a decompressed `main` NSO image (mirrors `shader_split.py::main()`'s program scan).
 pub fn scan_main_image(ctx: &ScanContext, img: &[u8], label: &str) -> Result<Vec<ShaderItem>> {
-    let mut sh = Shaders::new(ctx.key_skip, None);
-    let mut items = Vec::new();
+    let mut sh = Shaders::new_raw(ctx.key_skip, None);
     scan_blob(ctx, img, label, &mut sh, 0, None, None)?;
-    // Preserve every item found by scan_blob in order, plus GLSLC, TFXO, Retro startup forms, and raw_shaders.
-    for (_, _, key) in &sh.seen {
-        if let Some(ent) = sh.uniq.get(key) {
-            items.push(ShaderItem {
-                where_label: ent.where_label.clone(),
-                stage: ent.stage,
-                ctl: ent.ctl.clone(),
-                code: ent.code.clone(),
-            });
-        }
-    }
+    // Preserve every item emitted by scan_blob in order (including duplicates with later
+    // `#var` labels, so `last_entries()` and `var_pairs()` match Python's plain `found` list).
+    let mut items = sh.raw_items.unwrap_or_default();
     items.extend(glslc_shaders(img, label, false, &[], None, None)?);
     items.extend(tfxo_streams(img, label)?);
     items.extend(retro_main_forms(img, label)?);

@@ -724,18 +724,9 @@ pub fn run_split(
         if i == 0 {
             nros = runtime_nros(romfs_path, main_path, env)?;
             for (n, body) in &nros {
-                let mut sh = Shaders::new(key_skip, None);
+                let mut sh = Shaders::new_raw(key_skip, None);
                 scan_blob(&ctx, body, &format!("main/{n}"), &mut sh, 0, None, None)?;
-                for (_, _, key) in &sh.seen {
-                    if let Some(ent) = sh.uniq.get(key) {
-                        found.push(ShaderItem {
-                            where_label: ent.where_label.clone(),
-                            stage: ent.stage,
-                            ctl: ent.ctl.clone(),
-                            code: ent.code.clone(),
-                        });
-                    }
-                }
+                found.extend(sh.raw_items.unwrap_or_default());
             }
         }
 

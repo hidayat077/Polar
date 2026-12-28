@@ -244,7 +244,19 @@ pub fn profile_differs(
             continue;
         };
         let want = absent_tables(name, &raw_want, &absent);
-        if tables_data(&want) != tables_data(text) {
+        let wd = tables_data(&want);
+        let td = tables_data(text);
+        if wd != td {
+            let mut detail = format!("want {} lines vs got {} lines", wd.len(), td.len());
+            if let Some((i, (w, g))) = wd
+                .iter()
+                .zip(td.iter())
+                .enumerate()
+                .find(|(_, (w, g))| w != g)
+            {
+                detail.push_str(&format!("; first diff at row {i}: want={w:?} got={g:?}"));
+            }
+            let _ = log.emit_line(&format!("targeted diff ({name}): {detail}"));
             return Some(format!("made a {name} that differs from the profile's"));
         }
     }

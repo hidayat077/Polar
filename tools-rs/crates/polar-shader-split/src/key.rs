@@ -533,6 +533,7 @@ pub struct Shaders {
     pub uniq: HashMap<String, ShaderEntry>,
     pub seen: Vec<(String, &'static str, String)>,
     pub bahs_var: HashMap<String, String>,
+    pub raw_items: Option<Vec<ShaderItem>>,
     pub skip: KeySkip,
     keep: Option<HashSet<String>>,
 }
@@ -543,6 +544,20 @@ impl Shaders {
             uniq: HashMap::new(),
             seen: Vec::new(),
             bahs_var: HashMap::new(),
+            raw_items: None,
+            skip,
+            keep,
+        }
+    }
+
+    /// Collector that records every emitted `ShaderItem` verbatim (matching Python's plain
+    /// `found = []` list used for `main` / runtime NRO scans before `last_entries()`).
+    pub fn new_raw(skip: KeySkip, keep: Option<HashSet<String>>) -> Self {
+        Self {
+            uniq: HashMap::new(),
+            seen: Vec::new(),
+            bahs_var: HashMap::new(),
+            raw_items: Some(Vec::new()),
             skip,
             keep,
         }
@@ -565,6 +580,15 @@ impl Shaders {
     ) -> Result<()> {
         let key = skey(&ctl, &code, self.skip);
         self.seen.push((where_label.clone(), stage, key.clone()));
+        if let Some(raw) = &mut self.raw_items {
+            raw.push(ShaderItem {
+                where_label,
+                stage,
+                ctl,
+                code,
+            });
+            return Ok(());
+        }
         if let Some(old) = self.uniq.get(&key) {
             if old.sig != shader_sig(&ctl, &code, self.skip) {
                 return Err(PolarError::InvalidInput(format!(
@@ -1012,5 +1036,26 @@ mod tests {
         m.insert("aaaa".to_owned(), ps_a.as_slice());
         m.insert("bbbb".to_owned(), ps_b.as_slice());
         assert_eq!(pixel_input_cover(&m), vec!["aaaa", "bbbb"]);
+    }
+
+    #[test]
+    fn shaders_new_raw_keeps_duplicate_var_labels() {
+        let ctl = make_ctl(0x880, 0x100);
+        let code = make_gfx_code(1, 0x100);
+        let mut sh = Shaders::new_raw(KeySkip::default(), None);
+        sh.push(
+            "main#BNSH@0x0#var0".to_owned(),
+            "vs",
+            ctl.clone(),
+            code.clone(),
+        )
+        .unwrap();
+        sh.push("main#BNSH@0x0#var2".to_owned(), "vs", ctl, code)
+            .unwrap();
+        let items = sh.raw_items.unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].where_label, "main#BNSH@0x0#var0");
+        assert_eq!(items[1].where_label, "main#BNSH@0x0#var2");
+        assert!(sh.uniq.is_empty());
     }
 }
