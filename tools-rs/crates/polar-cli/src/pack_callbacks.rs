@@ -195,6 +195,43 @@ impl PackCallbacks for FullPackCallbacks {
         let mut senv = env.clone();
         senv.set("DM_GAME", &g.id);
         senv.set("DM_SPLIT_TARGETED", "1");
+        if let Some(ooz) = senv.get_non_empty("DM_OODLE_OOZ").map(str::to_owned) {
+            if !g.dir.join("shader_map.tsv").is_file() {
+                return Err(PolarError::InvalidInput(format!(
+                    "DM_OODLE_OOZ is set ({ooz}), and the profile {} has no shader_map.tsv to check the ooz decoder's output against: this game's shaders are not decoded with it",
+                    g.id
+                )));
+            }
+            if senv.get_non_empty("DM_UE_DECODE").is_none() {
+                if let Some(parent) = pkg_dir.parent() {
+                    senv.set(
+                        "DM_UE_DECODE",
+                        parent.join("ue_shaders").display().to_string(),
+                    );
+                }
+            }
+            if senv.get_non_empty("DM_LZ5_DECODER").is_none() {
+                let exe = if cfg!(windows) {
+                    "lz5unoodle.exe"
+                } else {
+                    "lz5unoodle"
+                };
+                let beside = pkg_dir
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(|work| work.join("tools").join(exe))
+                    .filter(|p| p.is_file());
+                let found = beside.or_else(|| {
+                    let path_var = senv.get_non_empty("PATH")?;
+                    std::env::split_paths(path_var)
+                        .map(|d| d.join(exe))
+                        .find(|p| p.is_file())
+                });
+                if let Some(lz5) = found {
+                    senv.set("DM_LZ5_DECODER", lz5.display().to_string());
+                }
+            }
+        }
         if senv.get("DM_SPLIT_SELECTED").is_none()
             && selected_keys(&g.dir)?.is_some_and(|k| !k.is_empty())
         {
