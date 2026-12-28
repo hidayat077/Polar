@@ -278,6 +278,36 @@ int main(void) {
     CHECK(!vka_precompile_debounce_due(50, 29000000000ull, 50, 30), "debounce needs >= 30 s");
     CHECK(vka_precompile_debounce_due(50, 30000000000ull, 50, 30), "debounce triggers at >=50 and >=30s");
 
+    // Auto worker sizing (big + little leaving 1 little core for UI) and thermal offload policy.
+    CHECK(vka_precompile_auto_workers(4, 4, 8, 0) == 7, "SD870 4+4 -> 7 workers (4 fast + 3 little)");
+    CHECK(vka_precompile_auto_workers(2, 6, 8, 0) == 7, "2+6 -> 7 workers capped");
+    CHECK(vka_precompile_auto_workers(4, 2, 6, 0) == 5, "4+2 -> 5 workers (4 fast + 1 little)");
+    CHECK(vka_precompile_auto_workers(4, 1, 5, 0) == 4, "4+1 -> 4 workers (keeps single little core for UI)");
+    CHECK(vka_precompile_auto_workers(4, 4, 8, 2) == 2, "DM_VK_RAM_SAVER>=2 clamps to 2");
+    CHECK(vka_precompile_auto_workers(0, 0, 8, 0) == 4, "homogeneous 8-core fallback -> 4");
+
+    int hot = 0;
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 2, 0.80f, 0, &hot) == 7 && hot == 0, "cool -> all 7 workers");
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 3, 1.15f, 0, &hot) == 5 && hot == 1, "thermal 3 severe -> 5 workers (2 fast + 3 little)");
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 3, 1.08f, 1, &hot) == 5 && hot == 1, "hysteresis holds hot=1 at 1.08");
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 3, 1.01f, 1, &hot) == 7 && hot == 0, "recovers to 7 workers at <=1.02");
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 4, 1.30f, 1, &hot) == 2 && hot == 2, "thermal 4 critical -> 2 workers");
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 3, 1.10f, 2, &hot) == 5 && hot == 1, "recovers critical -> severe at thermal 3");
+    CHECK(vka_precompile_thermal_step(4, 4, 0, 3, 1.20f, 0, &hot) == 2 && hot == 1, "no little cores -> 2 workers on severe");
+
+    // Per-worker CPU affinity masks across cool, severe (thermal offload), and critical states.
+    const uint32_t FAST = 0xf0u, LITTLE = 0x0fu;
+    CHECK(vka_precompile_worker_mask(0, 4, FAST, LITTLE, 0) == FAST, "cool wid 0 -> fast");
+    CHECK(vka_precompile_worker_mask(3, 4, FAST, LITTLE, 0) == FAST, "cool wid 3 -> fast");
+    CHECK(vka_precompile_worker_mask(4, 4, FAST, LITTLE, 0) == LITTLE, "cool wid 4 -> little");
+    CHECK(vka_precompile_worker_mask(6, 4, FAST, LITTLE, 0) == LITTLE, "cool wid 6 -> little");
+    CHECK(vka_precompile_worker_mask(0, 4, FAST, LITTLE, 1) == FAST, "severe wid 0 -> fast");
+    CHECK(vka_precompile_worker_mask(1, 4, FAST, LITTLE, 1) == FAST, "severe wid 1 -> fast");
+    CHECK(vka_precompile_worker_mask(2, 4, FAST, LITTLE, 1) == LITTLE, "severe wid 2 -> offloaded to little");
+    CHECK(vka_precompile_worker_mask(4, 4, FAST, LITTLE, 1) == LITTLE, "severe wid 4 -> little");
+    CHECK(vka_precompile_worker_mask(0, 4, FAST, LITTLE, 2) == LITTLE, "critical wid 0 -> little only");
+    CHECK(vka_precompile_worker_mask(1, 4, FAST, LITTLE, 2) == LITTLE, "critical wid 1 -> little only");
+
     free(bs);
     unlink(path);
     unlink(other);

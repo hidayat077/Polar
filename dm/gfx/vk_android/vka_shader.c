@@ -1369,7 +1369,7 @@ int vka_shader_precomp_open(const vka_shlib *L, uint32_t idx, vka_precomp_sh *ou
     if (tp) b = tp->b;
     out->e = e;
     out->b = b;
-    int infer = VKA_ENV("DM_VK_BOOT_PRECOMPILE_RETYPE", 1);   // Boot #1 static retype pass
+    int infer = VKA_ENV("DM_VK_BOOT_PRECOMPILE_RETYPE", 0);   // Boot #1 static retype pass (opt-in: avoids speculative retype bloat on large libraries)
 
     const char *why = NULL; char err[256] = "";
     if (e->stage == DMSH_VK_STAGE_VS) {

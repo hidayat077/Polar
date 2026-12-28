@@ -962,11 +962,14 @@ static void pso_pin_bg(int allow_mid) {
     uint32_t m = allow_mid ? (aff.little | aff.mid) : aff.little;
     if (m) vka_aff_pin_self(m);
 }
-static void precomp_pin_boot(void) {
+static void precomp_pin_boot(int wid, int nfast, vka_aff_masks aff, int thermal_hot, uint32_t *cur_mask) {
     if (!VKA_ENV("DM_VK_AFF_AUTO", 1) || VKA_ENV("DM_VK_AFF_ALL", 0)) return;
-    vka_aff_masks aff = vka_aff_topology();
-    uint32_t m = aff.fast ? aff.fast : (aff.mid | aff.prime | aff.little);
-    if (m) vka_aff_pin_self(m);
+    uint32_t m = vka_precompile_worker_mask(wid, nfast, aff.fast, aff.little, thermal_hot);
+    if (!m || (cur_mask && *cur_mask == m)) return;
+    vka_aff_pin_self(m);
+    // Keep little-core workers slightly nicer (nice 4) so Android UI / Skip button stays snappy on the spare little core.
+    setpriority(PRIO_PROCESS, 0, (aff.little && m == aff.little) ? 4 : 0);
+    if (cur_mask) *cur_mask = m;
 }
 static uint64_t mem_total_mb(void) {
     static uint64_t cached;
@@ -1554,7 +1557,7 @@ static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPip
         if (r == VK_SUCCESS && p) {
             atomic_fetch_add_explicit(&g_retype_delta_hit, 1, memory_order_relaxed);
             settled = 1; has_cache = 1;
-        } else if (g_gpl_cache_on && !(kind == L_PRE && ci->stageCount > 1)) {
+        } else if (g_gpl_cache_on && VKA_ENV("DM_VK_BOOT_PRECOMPILE_RETYPE", 0) && !(kind == L_PRE && ci->stageCount > 1)) {
             p = VK_NULL_HANDLE;
             uint64_t sa0 = now_ns();
             VkPipelineCache shard_pc = shard_pc_acquire(shard_key, &shard_slot);
@@ -1925,6 +1928,9 @@ typedef struct {
     uint64_t append_off;
     uint32_t shards_saved;
     int max_workers;
+    int nfast;
+    int nlittle;
+    vka_aff_masks aff;
     int gl_depth;
     _Atomic uint32_t next_shard;
     _Atomic uint64_t last_check_ns;
@@ -1949,9 +1955,10 @@ static void *precomp_worker(void *arg_) {
     pthread_setname_np(pthread_self(), tname);
     vka_fp_host(tname);
     // Boot #1 runs behind the loading overlay before 3D gameplay starts: keep normal priority
-    // (still below vk-present at -8 so Skip / UI stays responsive) and include the prime core.
+    // (still below vk-present at -8 so Skip / UI stays responsive) and split across fast + little cores.
     setpriority(PRIO_PROCESS, 0, 0);
-    precomp_pin_boot();
+    uint32_t cur_mask = 0;
+    precomp_pin_boot(wid, ctx->nfast, ctx->aff, atomic_load_explicit(&ctx->thermal_throttled, memory_order_relaxed), &cur_mask);
 
     enum { SHARD_PIPES_CAP = 512 };
     VkPipeline pipes[SHARD_PIPES_CAP];
@@ -1975,16 +1982,11 @@ static void *precomp_worker(void *arg_) {
             int tgt = vka_precompile_target_workers(ctx->max_workers, elapsed_s, av, maps, mx, &abort_early);
             int th_st = vka_perf_thermal_status();
             float th_hr = vka_perf_thermal_headroom();
-            // Hysteresis thermal guard: step down to 2 workers at thermal>=4 or (thermal>=3 && headroom>=1.15);
-            // recover only when thermal<3 or headroom<=1.02 so steady 1.05-1.06 readings don't ping-pong.
-            int hot = atomic_load_explicit(&ctx->thermal_throttled, memory_order_relaxed);
-            if (!hot) {
-                if (th_st >= 4 || (th_st >= 3 && th_hr >= 1.15f)) hot = 1;
-            } else {
-                if (th_st < 3 || (th_st == 3 && th_hr >= 0.0f && th_hr <= 1.02f)) hot = 0;
-            }
-            atomic_store_explicit(&ctx->thermal_throttled, hot, memory_order_relaxed);
-            if (!abort_early && hot && tgt > 2) tgt = 2;
+            int was_hot = atomic_load_explicit(&ctx->thermal_throttled, memory_order_relaxed);
+            int hot = was_hot;
+            int th_tgt = vka_precompile_thermal_step(ctx->max_workers, ctx->nfast, ctx->nlittle, th_st, th_hr, was_hot, &hot);
+            atomic_store_explicit(&ctx->thermal_throttled, hot, memory_order_release);
+            if (!abort_early && th_tgt < tgt) tgt = th_tgt;
             if (abort_early) {
                 VLOG("boot precompile: stopping early for memory/maps safety (MemAvailable %llu MiB, maps %d / %d)", (unsigned long long)av, maps, mx);
                 atomic_store_explicit(&g_pre_stop, 1, memory_order_release);
@@ -1992,8 +1994,9 @@ static void *precomp_worker(void *arg_) {
                 atomic_fetch_add_explicit(&ctx->worker_sum, (uint64_t)tgt, memory_order_relaxed);
                 atomic_fetch_add_explicit(&ctx->worker_samples, 1, memory_order_relaxed);
                 int was = atomic_exchange_explicit(&g_pre_active_workers, tgt, memory_order_acq_rel);
-                if (tgt != was) VLOG("boot precompile: workers %d -> %d (%.1fs, MemAvailable %llu MiB, maps %d / %d, thermal %d headroom %.2f)",
-                                     was, tgt, elapsed_s, (unsigned long long)av, maps, mx, th_st, (double)th_hr);
+                if (tgt != was || hot != was_hot)
+                    VLOG("boot precompile: workers %d -> %d (%.1fs, MemAvailable %llu MiB, maps %d / %d, thermal %d headroom %.2f, hot %d -> %d)",
+                         was, tgt, elapsed_s, (unsigned long long)av, maps, mx, th_st, (double)th_hr, was_hot, hot);
             }
         }
         while (wid >= atomic_load_explicit(&g_pre_active_workers, memory_order_acquire) &&
@@ -2004,6 +2007,8 @@ static void *precomp_worker(void *arg_) {
         }
         if (atomic_load_explicit(&g_pre_skip, memory_order_acquire) || atomic_load_explicit(&g_pre_stop, memory_order_acquire) ||
             atomic_load_explicit(&ctx->next_shard, memory_order_acquire) >= ctx->rem_shards) break;
+        // Dynamically re-pin when thermal state changes (offloads big-core workers onto cool little cores).
+        precomp_pin_boot(wid, ctx->nfast, ctx->aff, atomic_load_explicit(&ctx->thermal_throttled, memory_order_acquire), &cur_mask);
 
         uint32_t pos = atomic_fetch_add_explicit(&ctx->next_shard, 1, memory_order_relaxed);
         if (pos >= ctx->rem_shards) break;
@@ -2167,13 +2172,12 @@ static void vka_boot_precompile_run(const vka_shlib *L, int rw_fd, vka_gpl_shard
 
     enum { PRECOMP_MAX_WORKERS = 8 };
     vka_aff_masks aff = vka_aff_topology();
-    int nfast = aff.fast ? __builtin_popcount(aff.fast) : (aff.mid ? __builtin_popcount(aff.mid) : (int)sysconf(_SC_NPROCESSORS_ONLN) / 2);
-    int max_w = nfast < 1 ? 1 : nfast > 4 ? 4 : nfast;
+    int ncpu = (int)sysconf(_SC_NPROCESSORS_ONLN);
+    int nfast = aff.fast ? __builtin_popcount(aff.fast) : (aff.mid ? __builtin_popcount(aff.mid) : 0);
+    int nlittle = aff.little ? __builtin_popcount(aff.little) : 0;
+    int max_w = vka_precompile_auto_workers(nfast, nlittle, ncpu, VKA_ENV("DM_VK_RAM_SAVER", 0));
     int w_override = VKA_ENV("DM_VK_BOOT_PRECOMPILE_WORKERS", 0);
     if (w_override > 0) max_w = w_override > PRECOMP_MAX_WORKERS ? PRECOMP_MAX_WORKERS : w_override;
-    // Sharded v2 keeps RSS flat (~1 GiB), so 8 GB devices use full fast-cluster parallelism
-    // unless DM_VK_RAM_SAVER>=2 asks for tighter clamping; MemAvailable/maps/thermal guards still apply.
-    if (w_override <= 0 && VKA_ENV("DM_VK_RAM_SAVER", 0) >= 2 && max_w > 2) max_w = 2;
     if ((uint32_t)max_w > rem_shards) max_w = (int)rem_shards;
 
     uint64_t t0 = now_ns();
@@ -2186,13 +2190,14 @@ static void vka_boot_precompile_run(const vka_shlib *L, int rw_fd, vka_gpl_shard
     atomic_store_explicit(&g_pre_active_workers, max_w, memory_order_relaxed);
     atomic_store_explicit(&g_pre_active, 1, memory_order_release);
 
-    VLOG("boot precompile: starting %u / %u shaders across %u remaining shards (%u total shards) on %d workers (aff 0x%x, gl_depth=%d, %s)",
-         total - already_shaders, total, rem_shards, shard_count, max_w, aff.fast ? aff.fast : (aff.mid | aff.prime | aff.little), !vka_depth_zero(), g_gpl_cache_path);
+    VLOG("boot precompile: starting %u / %u shaders across %u remaining shards (%u total shards) on %d workers (fast 0x%x, little 0x%x, gl_depth=%d, retype=%d, %s)",
+         total - already_shaders, total, rem_shards, shard_count, max_w, aff.fast, aff.little, !vka_depth_zero(), VKA_ENV("DM_VK_BOOT_PRECOMPILE_RETYPE", 0), g_gpl_cache_path);
 
     precomp_ctx ctx = {
         .L = L, .slices = slices, .shard_indices = shard_indices, .shard_order = shard_order,
         .rem_shards = rem_shards, .shard_count = shard_count, .table = table,
-        .rw_fd = rw_fd, .append_off = append_off, .max_workers = max_w, .gl_depth = !vka_depth_zero(),
+        .rw_fd = rw_fd, .append_off = append_off, .max_workers = max_w,
+        .nfast = nfast, .nlittle = nlittle, .aff = aff, .gl_depth = !vka_depth_zero(),
     };
     atomic_init(&ctx.next_shard, 0);
     atomic_init(&ctx.last_check_ns, t0);
@@ -3748,7 +3753,7 @@ static VkPipeline cs_obtain(vka_shader *cs, const vka_layout *lay, int prewarm, 
                                    : g_gpl_cache_on ? shard_pc_acquire(cs->key, &shard_slot)
                                    : g_pc;
             VkPipeline p = VK_NULL_HANDLE; uint64_t t0 = now_ns(); VkResult r = VK_ERROR_UNKNOWN;
-            if ((umask | smask) && g_pc_retype && pc_use == g_pc_retype && g_gpl_cache_on) {
+            if ((umask | smask) && g_pc_retype && pc_use == g_pc_retype && g_gpl_cache_on && VKA_ENV("DM_VK_BOOT_PRECOMPILE_RETYPE", 0)) {
                 r = vk.vkCreateComputePipelines(V.dev, g_pc_retype, 1, &ci, NULL, &p);   // 1: delta retype cache
                 if (r != VK_SUCCESS || !p) {
                     p = VK_NULL_HANDLE;
@@ -3811,7 +3816,7 @@ static void cs_build(gval *g, vka_shader *cs, const vka_layout *lay, VkShaderMod
         if ((umask | smask) && g_pc_retype && pc_use == g_pc_retype && V.cache_ctl) {
             r = retype_probe_cs(&ci, g_pc_retype, &p);                  // 1: delta retype cache
             if (r == VK_SUCCESS && p) atomic_fetch_add_explicit(&g_retype_delta_hit, 1, memory_order_relaxed);
-            else if (g_gpl_cache_on) {
+            else if (g_gpl_cache_on && VKA_ENV("DM_VK_BOOT_PRECOMPILE_RETYPE", 0)) {
                 p = VK_NULL_HANDLE;
                 uint64_t sa0 = now_ns();
                 VkPipelineCache shard_pc = shard_pc_acquire(cs->key, &shard_slot);
