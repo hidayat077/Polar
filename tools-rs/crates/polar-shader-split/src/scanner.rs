@@ -888,13 +888,12 @@ fn scan_single_file_inner(
         ));
     }
     if head.get(..4) == Some(VFS2) || head.get(..4) == Some(b"VFS3") {
-        let d = fh.read_all()?;
-        if d.starts_with(vfs3::HEADER) {
-            let members = if vfs3::is_falcom(&d) {
-                vfs3::falcom_shader_members(&d, &label)?
-            } else {
-                vfs3::shader_members(&d, &label)?
-            };
+        let members = if head.get(..12) == Some(vfs3::HEADER) {
+            vfs3::shader_members_read_at(&fh, &label)?
+        } else {
+            None
+        };
+        if let Some(members) = members {
             for (member, body) in members {
                 out.extend_items(glslc_shaders(
                     &body,
@@ -906,6 +905,7 @@ fn scan_single_file_inner(
                 )?)?;
             }
         } else {
+            let d = fh.read_all()?;
             out.extend_items(vfs2_shaders(&d, &label)?)?;
         }
         return Ok((
