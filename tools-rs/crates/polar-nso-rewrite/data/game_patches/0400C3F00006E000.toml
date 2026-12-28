@@ -1,0 +1,37 @@
+# Declarative game patches migrated from dm/games/0400C3F00006E000/patches.py (Phase 5 WU-5C.1).
+title_id = "0400C3F00006E000"
+
+[[obs]]
+build_id = "d00e4f399e411d0613aa8d26b1c02fef"
+offset = 0x8a6d8
+oid = 2081
+orig_word = "bd00b100"
+why = "layer camera aspect store (str s0,[x8,#0xb0], the viewport width over height); x8 the sead::PerspectiveProjection, s0 widened before the store"
+
+[[obs]]
+build_id = "d00e4f399e411d0613aa8d26b1c02fef"
+offset = 0x8a788
+oid = 2849
+orig_word = "bd00b160"
+why = "the same store in the second copy of the loop (str s0,[x11,#0xb0]); x11 the projection"
+
+[[obs]]
+build_id = "d00e4f399e411d0613aa8d26b1c02fef"
+offset = 0x17f3c1c
+oid = 8225
+orig_word = "bd00df20"
+why = "nn::ui2d draw constant-buffer setup, before its bl to DrawInfo's projection getter (main+0x17ed900); x0 pointed at a scaled copy of the 16:9 projection"
+
+[[obs]]
+build_id = "d00e4f399e411d0613aa8d26b1c02fef"
+offset = 0x1805f18
+oid = 16417
+orig_word = "a90d22c8"
+why = "nn::ui2d text setup, before its bl to the same getter; x0 pointed at a scaled copy, pane in x21"
+
+[[obs]]
+build_id = "d00e4f399e411d0613aa8d26b1c02fef"
+offset = 0x17f5088
+oid = 24609
+orig_word = "4f809027"
+why = "view-projection product made on the CPU, after ldp q0,q4,[x21,#0x10]; q0 (x row) or q4 (y row) scaled"

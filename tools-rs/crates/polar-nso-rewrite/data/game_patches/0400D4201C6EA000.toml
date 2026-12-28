@@ -1,0 +1,72 @@
+# Declarative game patches migrated from dm/games/0400D4201C6EA000/patches.py (Phase 5 WU-5C.1).
+title_id = "0400D4201C6EA000"
+
+[[obs]]
+build_id = "250a510a934129cb38e930c9a29082b6"
+offset = 0x11ded2c
+oid = 40
+orig_word = "b9000748"
+why = "glyph upload callback nro0+0x11deac0: the store marking the dirty-rect ring consumed (str w8,[x26,#4]); x26 the ring's write/read indices, w8 the write index"
+
+[[obs]]
+build_id = "250a510a934129cb38e930c9a29082b6"
+offset = 0x125eb98
+oid = 34
+orig_word = "b9410a6a"
+why = "scene size after the graphics scale (ldr w10,[x19,#0x108], where the scale paths join); x20 the size record (u16 width +0x1c, height +0x1e), w9 its width"
+
+[[obs]]
+build_id = "250a510a934129cb38e930c9a29082b6"
+offset = 0x11a2fc8
+oid = 38
+orig_word = "bd004280"
+why = "display layout setter: camera 0's aspect store (str s0,[x20,#0x40]); x19 the layout (view count +0x24), x20 the camera array, s0 set before the store"
+
+[[obs]]
+build_id = "250a510a934129cb38e930c9a29082b6"
+offset = 0x932378
+oid = 8486
+orig_word = "1e230821"
+why = "camera updater, table path: fmul s1,s1,s3 (s1 the fovy ldp s5,s1,[x19,#0x48] loaded at +0x931ef0); x19 the camera, s1 Vert+ in the register"
+
+[[obs]]
+build_id = "250a510a934129cb38e930c9a29082b6"
+offset = 0x93252c
+oid = 8230
+orig_word = "1e2c1001"
+why = "camera updater, culling frustum: fmov s1,#0.5 after ldr s0,[x19,#0x4c] (fovy); s0 Vert+ in the register"
+
+[[obs]]
+build_id = "250a510a934129cb38e930c9a29082b6"
+offset = 0x932700
+oid = 8230
+orig_word = "1e2c1001"
+why = "camera updater, second frustum (+0x2f8): fmov s1,#0.5 after ldr s0,[x19,#0x4c]; s0 Vert+ in the register"
+
+[[obs]]
+build_id = "250a510a934129cb38e930c9a29082b6"
+offset = 0x9334ac
+oid = 8230
+orig_word = "1e2c1001"
+why = "camera refresh nro0+0x933358: fmov s1,#0.5 after ldr s0,[x19,#0x4c]; s0 Vert+ in the register"
+
+[[obs]]
+build_id = "250a510a934129cb38e930c9a29082b6"
+offset = 0x11d661c
+oid = 16422
+orig_word = "3d800bf7"
+why = "layout draw info setup: str q23,[sp,#0x20] before bl nro0+0x665fc (the projection copy); x1 the stack matrix (x row first) scaled, x0 the draw info"
+
+[[obs]]
+build_id = "250a510a934129cb38e930c9a29082b6"
+offset = 0x75a98
+oid = 24614
+orig_word = "bd00df20"
+why = "nn::ui2d draw constant-buffer setup, before its bl to the projection getter; x0 the draw info, pane matrix x23, size x22 (a full-canvas pane reads a stand-in)"
+
+[[obs]]
+build_id = "250a510a934129cb38e930c9a29082b6"
+offset = 0x8a2ec
+oid = 32806
+orig_word = "a90d22c8"
+why = "nn::ui2d text setup, before its bl to the same getter; x0 the draw info, pane x21 (a full-canvas pane reads a stand-in)"

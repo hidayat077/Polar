@@ -88,6 +88,7 @@ fn dispatch(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
         "xlate-tree" => cmd_xlate_tree(&args[1..], log),
         "dmsh-chain" => cmd_dmsh_chain(&args[1..], env, log),
         "patch-nso" => cmd_patch_nso(&args[1..], env, log),
+        "game-patches" => cmd_game_patches(&args[1..], env, log),
         "nvn-slots-got" => cmd_nvn_slots_got(&args[1..], log),
         "arm32-asm" => cmd_arm32_asm(&args[1..], log),
         "arm32-thumb" => cmd_arm32_thumb(&args[1..], env, log),
@@ -142,8 +143,9 @@ fn print_help(log: &LogSink) -> Result<()> {
     log.emit_line("  polar-tool xlate-tree [--check-lib <libdmsh_xlate.so>]")?;
     log.emit_line("  polar-tool dmsh-chain [--inputs | --header]")?;
     log.emit_line(
-        "  polar-tool patch-nso <NSO file> <output dir> <module name> [--target apple|android]",
+        "  polar-tool patch-nso <NSO file> <output dir> <module name> [--target apple|android] [--game <ID>] [--games-dir <DIR>] [--no-default-hooks]",
     )?;
+    log.emit_line("  polar-tool game-patches [--dump] [--game <ID>] [--games-dir <DIR>]")?;
     log.emit_line("  polar-tool loader-census <NSO or image> [--sites name,...]")?;
     log.emit_line("  polar-tool nso-code <NSO or image> [text_end]")?;
     log.emit_line("  polar-tool nso-match <NSO> <offset> <old> <new> <name>")?;
@@ -991,10 +993,13 @@ fn cmd_dmsh_chain(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i3
 }
 
 fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    use polar_nso_rewrite::game_patches::GamePatchRegistry;
     use polar_nso_rewrite::patch_nso::hooks::DefaultPatchHooks;
     use polar_nso_rewrite::patch_nso::{rewrite_file, NoopHooks, RewriteConfig, RewriteTarget};
     let mut target = RewriteTarget::Apple;
     let mut use_default_hooks = true;
+    let mut game_opt: Option<String> = None;
+    let mut games_dir_opt: Option<PathBuf> = None;
     let mut pos: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -1014,6 +1019,22 @@ fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32
                 }
             };
             i += 2;
+        } else if args[i] == "--game" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(PolarError::InvalidInput(
+                    "--game takes a title ID".to_owned(),
+                ));
+            };
+            game_opt = Some(val.clone());
+            i += 2;
+        } else if args[i] == "--games-dir" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(PolarError::InvalidInput(
+                    "--games-dir takes a directory path".to_owned(),
+                ));
+            };
+            games_dir_opt = Some(PathBuf::from(val));
+            i += 2;
         } else if args[i] == "--no-default-hooks" {
             use_default_hooks = false;
             i += 1;
@@ -1024,9 +1045,16 @@ fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32
     }
     if pos.len() != 3 {
         return Err(PolarError::InvalidInput(
-            "usage: polar-tool patch-nso <NSO file> <output dir> <module name> [--target apple|android] [--no-default-hooks]"
+            "usage: polar-tool patch-nso <NSO file> <output dir> <module name> [--target apple|android] [--game <ID>] [--games-dir <DIR>] [--no-default-hooks]"
                 .to_owned(),
         ));
+    }
+    let mut run_env = env.clone();
+    if let Some(ref g) = game_opt {
+        run_env.set("DM_GAME", g);
+    }
+    if let Some(ref gd) = games_dir_opt {
+        run_env.set("DM_GAMES_DIR", gd.to_string_lossy().as_ref());
     }
     let cfg = RewriteConfig {
         src: PathBuf::from(pos[0]),
@@ -1036,11 +1064,63 @@ fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32
     };
     let cancel = CancelToken::new();
     if use_default_hooks {
-        let mut hooks = DefaultPatchHooks::new();
-        rewrite_file(&cfg, &mut hooks, env, log, &cancel)?;
+        let reg = GamePatchRegistry::load_default(&run_env, games_dir_opt.as_deref())?;
+        let mut hooks = DefaultPatchHooks::with_registry(reg);
+        rewrite_file(&cfg, &mut hooks, &run_env, log, &cancel)?;
     } else {
         let mut hooks = NoopHooks;
-        rewrite_file(&cfg, &mut hooks, env, log, &cancel)?;
+        rewrite_file(&cfg, &mut hooks, &run_env, log, &cancel)?;
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_game_patches(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    use polar_nso_rewrite::game_patches::GamePatchRegistry;
+    let mut dump = false;
+    let mut game_filter: Option<String> = None;
+    let mut games_dir: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dump" => {
+                dump = true;
+                i += 1;
+            }
+            "--game" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err(PolarError::InvalidInput(
+                        "--game takes a title ID".to_owned(),
+                    ));
+                };
+                game_filter = Some(val.clone());
+                i += 2;
+            }
+            "--games-dir" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err(PolarError::InvalidInput(
+                        "--games-dir takes a directory path".to_owned(),
+                    ));
+                };
+                games_dir = Some(PathBuf::from(val));
+                i += 2;
+            }
+            other => {
+                return Err(PolarError::InvalidInput(format!(
+                    "unknown game-patches option '{other}'"
+                )));
+            }
+        }
+    }
+    let reg = GamePatchRegistry::load_default(env, games_dir.as_deref())?;
+    if dump {
+        log.emit_line(&reg.dump_json(game_filter.as_deref())?)?;
+    } else {
+        for tid in reg.title_ids() {
+            if game_filter.as_deref().is_some_and(|f| f != tid) {
+                continue;
+            }
+            log.emit_line(tid)?;
+        }
     }
     Ok(EXIT_OK)
 }

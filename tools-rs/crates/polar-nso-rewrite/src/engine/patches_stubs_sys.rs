@@ -11,7 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::asm;
 use crate::engine::ue::{adrp_page, rd_u32};
-use crate::match_ir::{is_pc_relative, relative_branch, signed, MatchError, MatchImage};
+use crate::game_patches::primitives::LabelAsm;
+use crate::loader_census::got_values;
+use crate::match_ir::{
+    adrp_add_target, is_pc_relative, relative_branch, signed, MatchError, MatchImage,
+};
 use crate::patch_nso::emit::StubCtx;
 use polar_core::Result;
 
@@ -1770,6 +1774,606 @@ pub fn emit_ktgl_batch_inflate(ctx: &mut StubCtx<'_, '_>, m: &KtglBatchInflate) 
         next_site,
         &[bn],
         "KTGL: loop remaining 16 KiB chunks after draining CInflateTask batch [function match]",
+        "stub",
+    )
+}
+
+// =========================================================================
+// 11. HAL Basil BaseSystem initialization ordering (TIMING_PAGE 128 B scratch)
+// =========================================================================
+
+pub const HAL_BASIL_SCRATCH_BYTES: usize = 128;
+
+const HAL_BASIL_ADD_HASH: u32 = 0x8d9b_cd82;
+const HAL_BASIL_EXEC_HASH: u32 = 0x0b8e_a035;
+const HAL_BASIL_CREATE_MASTER_HASH: u32 = 0xf5f9_771c;
+const HAL_BASIL_ONSETUP_FMT: &[u8] = b"%s.OnSetup(UiSys.Master)\0";
+const HAL_BASIL_DEFER_CAP: u32 = 12;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HalBasilInit {
+    pub add_fn: usize,
+    pub execute_fn: usize,
+    pub runner_fn: usize,
+    pub create_master_fn: usize,
+    pub onsetup_fn: usize,
+    pub args_offset: usize,
+    pub add_prologue: u32,
+    pub execute_prologue: u32,
+    pub runner_prologue: u32,
+    pub onsetup_call_off: usize,
+}
+
+fn hal_basil_hash_refs(module: &MatchImage<'_>, hash_val: u32) -> Vec<(usize, usize, usize)> {
+    let lo16 = hash_val & 0xffff;
+    let hi16 = (hash_val >> 16) & 0xffff;
+    let w_lo = 0x5280_0000 | (lo16 << 5);
+    let w_hi = 0x72a0_0000 | (hi16 << 5);
+    let img = module.image;
+    let te = module.text_end;
+    let pat3 = [
+        ((w_lo >> 8) & 0xff) as u8,
+        ((w_lo >> 16) & 0xff) as u8,
+        ((w_lo >> 24) & 0xff) as u8,
+    ];
+    let mut hits = Vec::new();
+    let mut pos_b = 1usize;
+    while pos_b + 3 <= te {
+        let Some(rel) = memchr::memmem::find(&img[pos_b..te], &pat3) else {
+            break;
+        };
+        let found = pos_b + rel;
+        if found % 4 == 1 {
+            let i = (found - 1) / 4;
+            if (i + 6) * 4 <= te {
+                let a = rd_u32(img, i * 4);
+                let b = rd_u32(img, (i + 1) * 4);
+                if (a & 0xffff_ffe0) == w_lo && (b & 0xffff_ffe0) == w_hi && (a & 31) == (b & 31) {
+                    if let Some((reg_fn, reg_end)) = module.fn_of(i * 4) {
+                        let hi = (reg_end / 4).saturating_sub(1).min(i + 6);
+                        for j in (i + 2)..hi {
+                            if let Some(tgt_u64) = adrp_add_target(img, j * 4) {
+                                let tgt = tgt_u64 as usize;
+                                if module.functions.contains_key(&tgt) {
+                                    hits.push((reg_fn, i * 4, tgt));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pos_b = found + 1;
+    }
+    hits
+}
+
+fn hal_basil_parse_add(
+    module: &MatchImage<'_>,
+    add_fn: usize,
+    relocs: &std::collections::HashMap<u64, u64>,
+) -> std::result::Result<(u32, usize, usize), MatchError> {
+    let end = module.functions[&add_fn];
+    if !(0x40..=0x200).contains(&(end - add_fn)) {
+        return Err(MatchError(format!(
+            "HAL Basil Add {add_fn:#x} has unexpected size {:#x}",
+            end - add_fn
+        )));
+    }
+    let lo = add_fn / 4;
+    let hi = (end / 4).min(lo + 24);
+    let add_prologue = rd_u32(module.image, lo * 4);
+    if (add_prologue & 0xff80_03ff) != 0xd100_03ff {
+        return Err(MatchError(format!(
+            "HAL Basil Add {add_fn:#x} prologue is not sub sp, sp, #imm"
+        )));
+    }
+    let mut ctx_reg: Option<u32> = None;
+    let mut args_reg: Option<u32> = None;
+    let mut args_offset: Option<usize> = None;
+    let mut has_ldp = false;
+    let mut has_ldr10 = false;
+    let mut vtable_runners: BTreeSet<usize> = BTreeSet::new();
+    for idx in (lo + 1)..hi {
+        let w = rd_u32(module.image, idx * 4);
+        if ctx_reg.is_none() && (w & 0xffff_ffe0) == 0xf940_0000 {
+            ctx_reg = Some(w & 31);
+        } else if let Some(cr) = ctx_reg {
+            if args_reg.is_none() && (w & 0xffc0_03e0) == (0xf940_0000 | (cr << 5)) {
+                let off = (((w >> 10) & 0xfff) * 8) as usize;
+                if off > 0 && off <= 0x7ff8 {
+                    args_reg = Some(w & 31);
+                    args_offset = Some(off);
+                }
+            } else if let Some(ar) = args_reg {
+                if (w & 0xffff_83e0) == (0xa940_0000 | (ar << 5)) {
+                    has_ldp = true;
+                } else if (w & 0xffff_ffe0) == (0xf940_0800 | (ar << 5)) {
+                    has_ldr10 = true;
+                }
+            }
+        }
+        if idx + 1 < hi {
+            if let Some(vt) = adrp_add_target(module.image, idx * 4) {
+                if let Some(&runner_u64) = relocs.get(&(vt + 0x18)) {
+                    let runner = runner_u64 as usize;
+                    if module.functions.contains_key(&runner) {
+                        vtable_runners.insert(runner);
+                    }
+                }
+            }
+        }
+    }
+    let Some(off) = args_offset else {
+        return Err(MatchError(format!(
+            "HAL Basil Add {add_fn:#x} missing expected VM argument-slot layout"
+        )));
+    };
+    if !(has_ldp && has_ldr10) {
+        return Err(MatchError(format!(
+            "HAL Basil Add {add_fn:#x} missing expected VM argument-slot layout"
+        )));
+    }
+    if vtable_runners.len() != 1 {
+        return Err(MatchError(format!(
+            "HAL Basil Add {add_fn:#x}: expected 1 task-vtable runner, found {}",
+            vtable_runners.len()
+        )));
+    }
+    let Some(runner) = vtable_runners.into_iter().next() else {
+        return Err(MatchError("HAL Basil missing runner".to_owned()));
+    };
+    Ok((add_prologue, off, runner))
+}
+
+fn hal_basil_parse_execute(
+    module: &MatchImage<'_>,
+    exec_fn: usize,
+    expected_args_offset: usize,
+) -> std::result::Result<u32, MatchError> {
+    let end = module.functions[&exec_fn];
+    if !(0x40..=0x200).contains(&(end - exec_fn)) {
+        return Err(MatchError(format!(
+            "HAL Basil ExecuteAndWait {exec_fn:#x} has unexpected size {:#x}",
+            end - exec_fn
+        )));
+    }
+    let lo = exec_fn / 4;
+    let hi = (end / 4).min(lo + 16);
+    let exec_prologue = rd_u32(module.image, lo * 4);
+    if (exec_prologue & 0xffc0_03e0) != 0xa980_03e0 && (exec_prologue & 0xff80_03ff) != 0xd100_03ff
+    {
+        return Err(MatchError(format!(
+            "HAL Basil ExecuteAndWait {exec_fn:#x} has unexpected prologue {exec_prologue:#x}"
+        )));
+    }
+    let mut ctx_reg: Option<u32> = None;
+    let mut args_reg: Option<u32> = None;
+    let mut has_queue_load = false;
+    for idx in (lo + 1)..hi {
+        let w = rd_u32(module.image, idx * 4);
+        if ctx_reg.is_none() && (w & 0xffff_ffe0) == 0xf940_0000 {
+            ctx_reg = Some(w & 31);
+        } else if let Some(cr) = ctx_reg {
+            if args_reg.is_none() && (w & 0xffc0_03e0) == (0xf940_0000 | (cr << 5)) {
+                if (((w >> 10) & 0xfff) * 8) as usize != expected_args_offset {
+                    return Err(MatchError(format!(
+                        "HAL Basil ExecuteAndWait {exec_fn:#x} args_offset mismatch"
+                    )));
+                }
+                args_reg = Some(w & 31);
+            } else if let Some(ar) = args_reg {
+                if (w & 0xffff_ffe0) == (0xf940_0000 | (ar << 5)) {
+                    has_queue_load = true;
+                    break;
+                }
+            }
+        }
+    }
+    if !has_queue_load {
+        return Err(MatchError(format!(
+            "HAL Basil ExecuteAndWait {exec_fn:#x} missing VM queue argument load"
+        )));
+    }
+    Ok(exec_prologue)
+}
+
+fn hal_basil_verify_runner(
+    module: &MatchImage<'_>,
+    runner_fn: usize,
+) -> std::result::Result<u32, MatchError> {
+    let end = module.functions[&runner_fn];
+    let lo = runner_fn / 4;
+    let hi = end / 4;
+    let runner_prologue = rd_u32(module.image, lo * 4);
+    if (runner_prologue & 0xff80_03ff) != 0xd100_03ff {
+        return Err(MatchError(format!(
+            "HAL Basil task runner {runner_fn:#x} prologue is not sub sp, sp, #imm"
+        )));
+    }
+    let mut self_reg: Option<u32> = None;
+    for idx in lo..hi.min(lo + 16) {
+        let w = rd_u32(module.image, idx * 4);
+        if (w & 0xffe0_ffe0) == 0xaa00_03e0
+            && ((w >> 16) & 31) == 0
+            && (19..=28).contains(&(w & 31))
+        {
+            self_reg = Some(w & 31);
+            break;
+        }
+    }
+    let Some(sr) = self_reg else {
+        return Err(MatchError(format!(
+            "HAL Basil task runner {runner_fn:#x} does not save task pointer x0"
+        )));
+    };
+    for idx in lo..hi.saturating_sub(2) {
+        let w0 = rd_u32(module.image, idx * 4);
+        let w1 = rd_u32(module.image, (idx + 1) * 4);
+        let w2 = rd_u32(module.image, (idx + 2) * 4);
+        let inst_reg = if (w0 & 0xffff_83e0) == (0xa941_0000 | (sr << 5))
+            || (w0 & 0xffff_ffe0) == (0xf940_0800 | (sr << 5))
+        {
+            Some(w0 & 31)
+        } else {
+            None
+        };
+        let Some(ir) = inst_reg else { continue };
+        if ir == 31 {
+            continue;
+        }
+        if (w1 & 0xffff_ffe0) == (0xf85f_8000 | (ir << 5)) {
+            let tr = w1 & 31;
+            if tr != 31 && (w2 & 0xffff_ffe0) == (0xf940_0400 | (tr << 5)) {
+                return Ok(runner_prologue);
+            }
+        }
+    }
+    Err(MatchError(format!(
+        "HAL Basil task runner {runner_fn:#x} missing [instance - 8] -> [type + 8] class-name load"
+    )))
+}
+
+fn hal_basil_locate_ui_onsetup(
+    module: &MatchImage<'_>,
+) -> std::result::Result<(usize, usize, usize), MatchError> {
+    let img = module.image;
+    let Some(str_va) = memchr::memmem::find(img, HAL_BASIL_ONSETUP_FMT) else {
+        return Err(MatchError(
+            "HAL Basil \"%s.OnSetup(UiSys.Master)\" string not found uniquely".to_owned(),
+        ));
+    };
+    if memchr::memmem::find(&img[str_va + 1..], HAL_BASIL_ONSETUP_FMT).is_some() {
+        return Err(MatchError(
+            "HAL Basil \"%s.OnSetup(UiSys.Master)\" string not found uniquely".to_owned(),
+        ));
+    }
+    let n_words = module.text_end / 4;
+    let mut onsetup_fns: BTreeSet<usize> = BTreeSet::new();
+    for i in 0..n_words.saturating_sub(1) {
+        if adrp_add_target(img, i * 4) == Some(str_va as u64) {
+            if let Some((f, _)) = module.fn_of(i * 4) {
+                onsetup_fns.insert(f);
+            }
+        }
+    }
+    if onsetup_fns.len() != 1 {
+        return Err(MatchError(format!(
+            "expected 1 HAL Basil UiSys.Master OnSetup function, found {}",
+            onsetup_fns.len()
+        )));
+    }
+    let Some(onsetup_fn) = onsetup_fns.into_iter().next() else {
+        return Err(MatchError("HAL Basil missing OnSetup".to_owned()));
+    };
+
+    let mut call_sites: Vec<(usize, usize)> = Vec::new();
+    for i in 0..n_words {
+        if let Some(tgt) = bl_target(rd_u32(img, i * 4), i * 4) {
+            if tgt == onsetup_fn {
+                if let Some((cfn, _)) = module.fn_of(i * 4) {
+                    call_sites.push((cfn, i * 4));
+                }
+            }
+        }
+    }
+    if call_sites.len() != 1 {
+        return Err(MatchError(format!(
+            "expected 1 HAL Basil OnSetup call site, found {}",
+            call_sites.len()
+        )));
+    }
+    let (create_master_fn, call_site) = call_sites[0];
+    let cm_targets: BTreeSet<usize> = hal_basil_hash_refs(module, HAL_BASIL_CREATE_MASTER_HASH)
+        .into_iter()
+        .map(|(_, _, tgt)| tgt)
+        .collect();
+    if cm_targets.len() != 1 || !cm_targets.contains(&create_master_fn) {
+        return Err(MatchError(format!(
+            "HAL Basil CreateMaster hash (0xf5f9771c) does not match OnSetup caller {create_master_fn:#x}"
+        )));
+    }
+    Ok((create_master_fn, onsetup_fn, call_site - create_master_fn))
+}
+
+pub fn locate_hal_basil_init(
+    module: &MatchImage<'_>,
+) -> std::result::Result<HalBasilInit, MatchError> {
+    let add_hits = hal_basil_hash_refs(module, HAL_BASIL_ADD_HASH);
+    if add_hits.is_empty() {
+        return Err(MatchError(
+            "HAL Basil Parallel.Manager.Add hash (0x8d9bcd82) not found".to_owned(),
+        ));
+    }
+    let exec_hits = hal_basil_hash_refs(module, HAL_BASIL_EXEC_HASH);
+    if exec_hits.is_empty() {
+        return Err(MatchError(
+            "HAL Basil Parallel.Manager.ExecuteAndWait hash (0x0b8ea035) not found".to_owned(),
+        ));
+    }
+    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for &(reg_a, _, add_fn) in &add_hits {
+        for &(reg_e, _, exec_fn) in &exec_hits {
+            if reg_a == reg_e && add_fn != exec_fn {
+                pairs.insert((add_fn, exec_fn));
+            }
+        }
+    }
+    if pairs.len() != 1 {
+        return Err(MatchError(format!(
+            "expected 1 HAL Basil Add/ExecuteAndWait pair, found {}",
+            pairs.len()
+        )));
+    }
+    let Some((add_fn, execute_fn)) = pairs.into_iter().next() else {
+        return Err(MatchError("HAL Basil missing pair".to_owned()));
+    };
+    let relocs = got_values(module.image);
+    let (add_prologue, args_offset, runner_fn) = hal_basil_parse_add(module, add_fn, &relocs)?;
+    let execute_prologue = hal_basil_parse_execute(module, execute_fn, args_offset)?;
+    let runner_prologue = hal_basil_verify_runner(module, runner_fn)?;
+    let (create_master_fn, onsetup_fn, onsetup_call_off) = hal_basil_locate_ui_onsetup(module)?;
+    Ok(HalBasilInit {
+        add_fn,
+        execute_fn,
+        runner_fn,
+        create_master_fn,
+        onsetup_fn,
+        args_offset,
+        add_prologue,
+        execute_prologue,
+        runner_prologue,
+        onsetup_call_off,
+    })
+}
+
+/// Emit HAL Basil `BaseSystem` init ordering stubs using the 128-byte `TIMING_PAGE` scratch slot.
+pub fn emit_hal_basil_init(ctx: &mut StubCtx<'_, '_>, m: &HalBasilInit) -> Result<()> {
+    let scratch = ctx.scratch;
+    if scratch == 0 {
+        return Ok(());
+    }
+    let add = m.add_fn;
+    let execute = m.execute_fn;
+    let runner = m.runner_fn;
+    let onsetup = m.onsetup_fn;
+    let onsetup_call = m.create_master_fn + m.onsetup_call_off;
+
+    ctx.site(add, &hex_le(m.add_prologue), "stub")?;
+    ctx.site(execute, &hex_le(m.execute_prologue), "stub")?;
+    ctx.site(runner, &hex_le(m.runner_prologue), "stub")?;
+    ctx.site(
+        onsetup_call,
+        &hex_le(asm::bl(onsetup_call as i64, onsetup as i64)?),
+        "stub",
+    )?;
+
+    let args_off_q = (m.args_offset / 8) as u32;
+    let dmb_ish = 0xd503_3bbfu32;
+    let start = ctx.here();
+    let mut la = LabelAsm::new(start);
+
+    // 1) Parallel.Manager.Add wrapper.
+    la.label("add_wrapper");
+    la.emit(asm::stp_pre(29, 30, 31, -0x20));
+    la.emit(0x9100_03fd);
+    la.emit(asm::strx(0, 31, 2));
+    la.emit_bl_label("add_original");
+    la.emit(asm::ldrx(0, 31, 2));
+    la.emit(asm::ldrx(8, 0, 0));
+    la.emit(asm::ldrx(8, 8, args_off_q));
+    la.emit(asm::ldrx(9, 8, 2));
+    la.emit_cbz_x_label(9, "add_return");
+    la.emit_addr_label(10, "method");
+    la.label("add_method_loop");
+    la.emit_all(&[0x3840_152b, 0x3840_154c, 0x6b0c_017f]);
+    la.emit_b_cond_label(1, "add_return");
+    la.emit_cbnz_w_label(11, "add_method_loop");
+    la.emit(asm::ldrx(9, 8, 1));
+    la.emit_cbz_x_label(9, "add_return");
+    la.emit(asm::ldur(9, 9, -8));
+    la.emit(asm::ldrx(9, 9, 1));
+    la.emit_cbz_x_label(9, "add_return");
+    la.emit_addr_label(10, "class");
+    la.label("add_class_loop");
+    la.emit_all(&[0x3840_152b, 0x3840_154c, 0x6b0c_017f]);
+    la.emit_b_cond_label(1, "add_return");
+    la.emit_cbnz_w_label(11, "add_class_loop");
+    la.emit_addr_abs(10, scratch as i64);
+    la.emit_all(&[
+        asm::strx(31, 10, 1),
+        asm::strx(31, 10, 2),
+        asm::strx(31, 10, 3),
+        0x5280_002b,
+        dmb_ish,
+        asm::strx(11, 10, 0),
+        dmb_ish,
+        asm::ldrx(0, 31, 2),
+    ]);
+    la.emit_bl_label("exec_original");
+    la.emit_addr_abs(10, scratch as i64);
+    la.emit_all(&[
+        asm::strx(31, 10, 0),
+        asm::strx(31, 10, 1),
+        dmb_ish,
+        asm::ldrx(11, 10, 3),
+    ]);
+    la.emit_cbz_x_label(11, "add_return");
+    la.emit_all(&[
+        asm::ldrx(0, 31, 2),
+        asm::ldrx(8, 0, 0),
+        asm::ldrx(8, 8, args_off_q),
+        asm::ldrx(8, 8, 0),
+        asm::strx(8, 10, 2),
+    ]);
+    la.label("add_return");
+    la.emit_all(&[asm::ldp_post(29, 30, 31, 0x20), 0xd65f_03c0]);
+    la.label("add_original");
+    la.emit(m.add_prologue);
+    let add_ret_target = (add + 4) as i64;
+    la.emit_fixup(move |pc, _| asm::b(pc, add_ret_target));
+
+    // 2) Task runner wrapper.
+    la.label("runner_wrapper");
+    la.emit_addr_abs(16, scratch as i64);
+    la.emit(asm::ldrx(17, 16, 0));
+    la.emit_cbnz_x_label(17, "runner_defer");
+    la.label("runner_original");
+    la.emit(m.runner_prologue);
+    let runner_ret_target = (runner + 4) as i64;
+    la.emit_fixup(move |pc, _| asm::b(pc, runner_ret_target));
+    la.label("runner_defer");
+    la.emit(asm::ldrx(9, 0, 2));
+    la.emit_cbz_x_label(9, "runner_original");
+    la.emit_all(&[asm::ldur(9, 9, -8), asm::ldrx(9, 9, 1)]);
+    la.emit_cbz_x_label(9, "runner_original");
+    la.emit_addr_label(10, "class");
+    la.label("runner_class_loop");
+    la.emit_all(&[0x3840_152b, 0x3840_154c, 0x6b0c_017f]);
+    la.emit_b_cond_label(1, "runner_original");
+    la.emit_cbnz_w_label(11, "runner_class_loop");
+    la.emit_all(&[
+        asm::stp_pre(29, 30, 31, -0x10),
+        0x9100_03fd,
+        asm::addi(17, 31, 0, 0),
+        asm::strx(17, 16, 1),
+        dmb_ish,
+    ]);
+    la.emit_bl_label("runner_original");
+    la.emit_addr_abs(16, scratch as i64);
+    la.emit_all(&[
+        asm::strx(31, 16, 1),
+        dmb_ish,
+        asm::ldp_post(29, 30, 31, 0x10),
+        0xd65f_03c0,
+    ]);
+
+    // 3) CreateMaster -> UiSys.Master::OnSetup call wrapper.
+    la.label("onsetup_wrapper");
+    la.emit_addr_abs(16, scratch as i64);
+    la.emit(asm::ldrx(17, 16, 1));
+    la.emit_cbz_x_label(17, "onsetup_run");
+    la.emit_all(&[asm::addi(9, 31, 0, 0), 0xcb09_0229, 0xf140_213f]);
+    la.emit_b_cond_label(2, "onsetup_run");
+    la.emit_cbz_x_label(9, "onsetup_run");
+    la.emit_all(&[
+        asm::ldrx(10, 16, 3),
+        0xf100_001f | (HAL_BASIL_DEFER_CAP << 10) | (10 << 5),
+    ]);
+    la.emit_b_cond_label(2, "onsetup_run");
+    la.emit_all(&[
+        asm::addi(11, 16, 0x20, 0),
+        0xf82a_7960,
+        asm::addi(10, 10, 1, 0),
+        asm::strx(10, 16, 3),
+        0xd65f_03c0,
+    ]);
+    la.label("onsetup_run");
+    la.emit_addr_abs(16, onsetup as i64);
+    la.emit(asm::br(16));
+
+    // 4) Parallel.Manager.ExecuteAndWait wrapper.
+    la.label("exec_wrapper");
+    la.emit_addr_abs(16, scratch as i64);
+    la.emit(asm::ldrx(17, 16, 2));
+    la.emit_cbnz_x_label(17, "exec_check");
+    la.label("exec_original");
+    la.emit(m.execute_prologue);
+    let exec_ret_target = (execute + 4) as i64;
+    la.emit_fixup(move |pc, _| asm::b(pc, exec_ret_target));
+    la.label("exec_check");
+    la.emit_all(&[
+        asm::ldrx(8, 0, 0),
+        asm::ldrx(8, 8, args_off_q),
+        asm::ldrx(8, 8, 0),
+        asm::cmpr(8, 17),
+    ]);
+    la.emit_b_cond_label(1, "exec_original");
+    la.emit_all(&[
+        asm::stp_pre(29, 30, 31, -0x30),
+        0x9100_03fd,
+        asm::stp(19, 20, 31, 0x10),
+        asm::strx(21, 31, 4),
+    ]);
+    la.emit_bl_label("exec_original");
+    la.emit_addr_abs(19, scratch as i64);
+    la.emit_all(&[
+        asm::strx(31, 19, 2),
+        asm::ldrx(20, 19, 3),
+        asm::strx(31, 19, 3),
+        asm::movx(21, 31),
+    ]);
+    la.label("flush_loop");
+    la.emit(asm::cmpr(21, 20));
+    la.emit_b_cond_label(2, "flush_done");
+    la.emit_all(&[
+        asm::addi(8, 19, 0x20, 0),
+        0xf875_7900,
+        asm::addi(21, 21, 1, 0),
+    ]);
+    la.emit_addr_abs(16, onsetup as i64);
+    la.emit(asm::blr(16));
+    la.emit_b_label("flush_loop");
+    la.label("flush_done");
+    la.emit_all(&[
+        asm::ldrx(21, 31, 4),
+        asm::ldp(19, 20, 31, 0x10),
+        asm::ldp_post(29, 30, 31, 0x30),
+        0xd65f_03c0,
+    ]);
+
+    la.emit_cstr_aligned("method", b"InitializeBaseSystem\0");
+    la.emit_cstr_aligned("class", b"Scn.Step.Modules\0");
+
+    let labels = la.finish(ctx)?;
+    let add_w = labels["add_wrapper"];
+    let runner_w = labels["runner_wrapper"];
+    let onsetup_w = labels["onsetup_wrapper"];
+    let exec_w = labels["exec_wrapper"];
+
+    ctx.put(
+        add,
+        &[asm::b(add as i64, add_w)?],
+        "HAL Basil: complete Modules.InitializeBaseSystem before Info/Decor are added",
+        "stub",
+    )?;
+    ctx.put(
+        runner,
+        &[asm::b(runner as i64, runner_w)?],
+        "HAL Basil: track InitializeBaseSystem worker stack for deferred UiSys OnSetup",
+        "stub",
+    )?;
+    ctx.put(
+        onsetup_call,
+        &[asm::bl(onsetup_call as i64, onsetup_w)?],
+        "HAL Basil: defer UiSys.Master::OnSetup during InitializeBaseSystem until Info completes",
+        "stub",
+    )?;
+    ctx.put(
+        execute,
+        &[asm::b(execute as i64, exec_w)?],
+        "HAL Basil: flush deferred UiSys.Master::OnSetup after Info/Decor complete",
         "stub",
     )
 }

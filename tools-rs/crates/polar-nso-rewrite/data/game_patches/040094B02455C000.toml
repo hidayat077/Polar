@@ -1,0 +1,9 @@
+# Declarative game patches migrated from dm/games/040094B02455C000/patches.py (Phase 5 WU-5C.1).
+title_id = "040094B02455C000"
+
+[[obs]]
+build_id = "bf453c0d862d3629012d027e04c0957c"
+offset = 0x1a62ca8
+oid = 302
+orig_word = "1e2a1821"
+why = "camera aspect division (fdiv s1,s1,s10, twice the camera aspect over the info field; perspective arm of the projection builder); dividend s1 scaled so the aspect becomes the picture shape"

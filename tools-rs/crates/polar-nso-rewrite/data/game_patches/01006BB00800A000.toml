@@ -1,0 +1,14 @@
+# Declarative game patches migrated from dm/games/01006BB00800A000/patches.py (Phase 5 WU-5C.1).
+title_id = "01006BB00800A000"
+
+[[match_cuts]]
+module = "main"
+name = "Storm 3 Full Burst native 60 fps"
+size = 0x5bc
+fingerprints = ["a83a2ce92f150df53ae01bd660df941eb60db33a14d3b9eb5ba2aaa877cbaed9"]
+
+[[match_cuts.cuts]]
+offset = 0xf4
+old = "810e40b9"
+new = "81078052"
+reason = "Pass 60 fps to the startup rate setter"

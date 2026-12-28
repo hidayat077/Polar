@@ -29,6 +29,7 @@ pub mod engine;
 pub mod exefs_patch;
 pub mod fnmap;
 pub mod fps_target;
+pub mod game_patches;
 pub mod jump_solver;
 pub mod loader_census;
 pub mod match_ir;

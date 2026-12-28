@@ -1,0 +1,44 @@
+# Declarative game patches migrated from dm/games/01008D4007A1E000/patches.py (Phase 5 WU-5C.1).
+title_id = "01008D4007A1E000"
+
+[[cuts]]
+build_id = "c3d46bb3c7059db1b2127371f6603ddd"
+offset = 0xb6f93c
+old = "080000f9"
+new = "1f2003d5"
+reason = "UE3 allocator: str x8, [x0] (guest vtable into the GMalloc object) → nop; the host installs its own at the gate"
+
+[[cuts]]
+build_id = "c3d46bb3c7059db1b2127371f6603ddd"
+offset = 0xb498e0
+old = "080540f9"
+new = "e8031faa"
+reason = "null render object: ldr x8, [x8, #8] → mov x8, xzr (workaround, open)"
+
+[[cuts]]
+build_id = "c3d46bb3c7059db1b2127371f6603ddd"
+offset = 0xb498e4
+old = "010d40f9"
+new = "e1031faa"
+reason = "null render object: ldr x1, [x8, #0x18] → mov x1, xzr (workaround, open)"
+
+[[cuts]]
+build_id = "c3d46bb3c7059db1b2127371f6603ddd"
+offset = 0xb498fc
+old = "040140f9"
+new = "e4031faa"
+reason = "null render object: ldr x4, [x8] → mov x4, xzr (workaround, open)"
+
+[[cuts]]
+build_id = "c3d46bb3c7059db1b2127371f6603ddd"
+offset = 0xb49910
+old = "80001fd6"
+new = "c0035fd6"
+reason = "null render object: br x4 → ret (workaround, open)"
+
+[[obs]]
+build_id = "c3d46bb3c7059db1b2127371f6603ddd"
+offset = 0xb6f948
+oid = 21
+orig_word = "f9000100"
+why = "GMalloc setup: str x0, [x8] stores the 8-byte allocator object; x0 is the object (hle_uemalloc.c obj_made)"

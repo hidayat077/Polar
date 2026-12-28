@@ -21,6 +21,7 @@ pub struct EngineStubMatches {
     pub idtech_tick: Option<patches_stubs_sys::IdTechTickScale>,
     pub gsys_cmd_pool: Option<patches_stubs_sys::GsysModelCmdPool>,
     pub ktgl_batch: Option<patches_stubs_sys::KtglBatchInflate>,
+    pub hal_basil: Option<patches_stubs_sys::HalBasilInit>,
     pub unity_cleanup: Option<patches_stubs_gfx::UnityRendererCleanup>,
     pub anvil_cull: Option<patches_stubs_gfx::AnvilCullBarrier>,
     pub redengine_hist_404: Option<patches_stubs_gfx::RedEngineHist404>,
@@ -41,11 +42,21 @@ impl EngineStubMatches {
             idtech_tick: patches_stubs_sys::locate_idtech_tick_scale(module).ok(),
             gsys_cmd_pool: patches_stubs_sys::locate_gsys_model_cmd_pool(module).ok(),
             ktgl_batch: patches_stubs_sys::locate_ktgl_batch_inflate(module).ok(),
+            hal_basil: patches_stubs_sys::locate_hal_basil_init(module).ok(),
             unity_cleanup: patches_stubs_gfx::locate_unity_renderer_cleanup(module).ok(),
             anvil_cull: patches_stubs_gfx::locate_anvil_cull_barrier(module).ok(),
             redengine_hist_404: patches_stubs_gfx::locate_redengine_hist_404(module).ok(),
             redengine_hist_3x: patches_stubs_gfx::locate_redengine_hist_3x(module).ok(),
             snowdrop_hist: patches_stubs_gfx::locate_snowdrop_hist_barrier(module).ok(),
+        }
+    }
+
+    /// Bytes of writable zero-initialized `TIMING_PAGE` scratch required by matched stubs.
+    pub fn required_scratch_bytes(&self) -> usize {
+        if self.hal_basil.is_some() {
+            patches_stubs_sys::HAL_BASIL_SCRATCH_BYTES
+        } else {
+            0
         }
     }
 
@@ -74,6 +85,10 @@ impl EngineStubMatches {
         if let Some(m) = &self.ktgl_batch {
             ctx.emitter.use_area(m.base);
             patches_stubs_sys::emit_ktgl_batch_inflate(ctx, m)?;
+        }
+        if let Some(m) = &self.hal_basil {
+            ctx.emitter.use_area(m.add_fn);
+            patches_stubs_sys::emit_hal_basil_init(ctx, m)?;
         }
         if let Some(m) = &self.unity_cleanup {
             ctx.emitter.use_area(m.base);

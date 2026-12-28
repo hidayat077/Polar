@@ -1,0 +1,62 @@
+# Declarative game patches migrated from dm/games/0100B8E016F76000/patches.py (Phase 5 WU-5C.1).
+title_id = "0100B8E016F76000"
+
+[[cuts]]
+build_id = "98397a10419894652f372d4dc1b6fc2c"
+offset = 0x9c07f4
+old = "8c46a8528301271e"
+new = "8c36a8528301271e"
+reason = "dynamic resolution: bad frame cost 45 -> 22.5 ms at 60 fps"
+
+[[cuts]]
+build_id = "98397a10419894652f372d4dc1b6fc2c"
+offset = 0x9c0844
+old = "ac4781520c40a872"
+new = "ac4781520c30a872"
+reason = "dynamic resolution: optimal frame cost 32.01 -> 16.005 ms at 60 fps (first load)"
+
+[[cuts]]
+build_id = "98397a10419894652f372d4dc1b6fc2c"
+offset = 0x9c0894
+old = "ac4781520c40a87283cc201e8001271e"
+new = "ac4781520c30a87283cc201e8001271e"
+reason = "dynamic resolution: optimal frame cost 32.01 -> 16.005 ms at 60 fps (second load)"
+
+[[cuts]]
+build_id = "98397a10419894652f372d4dc1b6fc2c"
+offset = 0x9c08b8
+old = "00d0271e"
+new = "00d0251e"
+reason = "dynamic resolution: good frame cost 30 -> 15 ms at 60 fps"
+
+[[cuts]]
+build_id = "98397a10419894652f372d4dc1b6fc2c"
+offset = 0x591198
+old = "20008052"
+new = "00008052"
+reason = "NieR 1.0.3 frame interval default: 30 -> 60 fps (the mode the setter main+0x9c0590 stores at display +0x504)"
+
+[[cuts]]
+build_id = "98397a10419894652f372d4dc1b6fc2c"
+offset = 0x9bc128
+old = "41008052"
+new = "21008052"
+reason = "NieR 1.0.3 NVN present interval default: 30 -> 60 fps (stored at the device's +0x9c160)"
+
+[[cuts]]
+build_id = "98397a10419894652f372d4dc1b6fc2c"
+offset = 0x9c08e8
+old = "ac9999528cd9a772"
+new = "0c0080520cf0a772"
+reason = "dynamic resolution lower bound follows the selected preset"
+
+[[cuts]]
+build_id = "98397a10419894652f372d4dc1b6fc2c"
+offset = 0x9c08f4
+old = "cc648a52aceaa772"
+new = "0c0080520cf0a772"
+reason = "dynamic resolution lower bound follows the selected preset"
+
+[[capabilities]]
+build_id = "98397a10419894652f372d4dc1b6fc2c"
+values = ["DYNAMIC_RESOLUTION"]

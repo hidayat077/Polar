@@ -70,6 +70,12 @@ pub trait PatchHooks {
         false
     }
 
+    /// Bytes of zero-initialized writable scratch required on `TIMING_PAGE`
+    /// (for example 128 B for HAL Basil `BaseSystem` init ordering).
+    fn required_scratch_bytes(&self) -> usize {
+        0
+    }
+
     /// Collect pre-rewrite cuts `(offset, old_hex, new_hex, reason)` before scanning.
     #[allow(clippy::too_many_arguments)]
     fn pre_rewrite_cuts(
@@ -470,6 +476,19 @@ fn rewrite_file_with_front(
         env,
         log,
     )?;
+    let scratch_bytes = if cfg.name == "main" {
+        hooks.required_scratch_bytes()
+    } else {
+        0
+    };
+    let needs_state_page = needs_fs || scratch_bytes > 0;
+    if scratch_bytes > 0
+        && !needs_fs
+        && !far
+        && (patch_off as usize) < key_page_off + 0x4000 + 0x1000
+    {
+        patch_off += 0x1_0000;
+    }
     for (off, ob_hex, nb_hex, why) in &cuts {
         let ob = decode_hex_bytes(ob_hex)?;
         let nb = decode_hex_bytes(nb_hex)?;
@@ -1143,12 +1162,22 @@ fn rewrite_file_with_front(
     obs.extend(region_obs);
 
     // ---- Frame step & stubs hooks ----
-    let fs_state_off = if needs_fs {
+    let fs_state_off = if needs_state_page {
         let off = key_page_off + 0x4000;
         if far {
             image_size = off + 0x4000;
         }
         off
+    } else {
+        0
+    };
+    let scratch_slot = if scratch_bytes > 0 {
+        if 0x100 + scratch_bytes > 0x4000 {
+            return Err(PolarError::InvalidInput(format!(
+                "requested TIMING_PAGE scratch ({scratch_bytes:#x} bytes) exceeds 16 KiB page"
+            )));
+        }
+        fs_state_off + 0x100
     } else {
         0
     };
@@ -1161,6 +1190,7 @@ fn rewrite_file_with_front(
             windows: &windows,
             cuts: &mut cuts,
             state_off: fs_state_off,
+            scratch: scratch_slot,
             render_scale: 0,
             step_max: 0,
             base: 0,

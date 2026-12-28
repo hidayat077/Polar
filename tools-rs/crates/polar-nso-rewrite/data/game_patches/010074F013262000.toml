@@ -1,0 +1,44 @@
+# Declarative game patches migrated from dm/games/010074F013262000/patches.py (Phase 5 WU-5C.1).
+title_id = "010074F013262000"
+
+[[cuts]]
+build_id = "82d187fe9ef9be921b8e1b1cddf7bd28"
+offset = 0x128e58c
+old = "e001c0d2"
+new = "2000c0d2"
+reason = "malloc address region: 60 GB to 4 GB"
+
+[[cuts]]
+build_id = "82d187fe9ef9be921b8e1b1cddf7bd28"
+offset = 0x1241870
+old = "e98340b2"
+new = "e9ff9fd2"
+reason = "first arena bump size, low part: mov x9,#0xffff"
+
+[[cuts]]
+build_id = "82d187fe9ef9be921b8e1b1cddf7bd28"
+offset = 0x1241880
+old = "4900a0f2"
+new = "4900a4f2"
+reason = "first arena bump size: 512 MB + 128 KB + 64 KB - 1"
+
+[[cuts]]
+build_id = "82d187fe9ef9be921b8e1b1cddf7bd28"
+offset = 0x12418d8
+old = "e97b5fb2"
+new = "e98361b2"
+reason = "first arena subtraction, sign extension"
+
+[[cuts]]
+build_id = "82d187fe9ef9be921b8e1b1cddf7bd28"
+offset = 0x12418dc
+old = "c9ffbff2"
+new = "c9ffbbf2"
+reason = "first arena subtraction: -(512 MB + 128 KB)"
+
+[[cuts]]
+build_id = "82d187fe9ef9be921b8e1b1cddf7bd28"
+offset = 0x12418e8
+old = "2800c0f2"
+new = "4800a4f2"
+reason = "first arena stored capacity: 512 MB + 128 KB"

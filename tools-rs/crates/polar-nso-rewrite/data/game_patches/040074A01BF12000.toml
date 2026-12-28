@@ -1,0 +1,72 @@
+# Declarative game patches migrated from dm/games/040074A01BF12000/patches.py (Phase 5 WU-5C.1).
+title_id = "040074A01BF12000"
+
+[[cuts]]
+build_id = "e25c90c1c136638885659fd55bf8a03b"
+offset = 0x30f8f4
+old = "2008201e"
+new = "2040201e"
+reason = "frame buffer scale: fmul s0, s1, s0 → fmov s0, s1 (the base, 1.0, instead of base × 0.8)"
+
+[[cuts]]
+build_id = "e25c90c1c136638885659fd55bf8a03b"
+offset = 0x30f904
+old = "0008211e"
+new = "1f2003d5"
+reason = "frame buffer scale: the second fmul → nop (the height keeps the base too)"
+
+[[obs]]
+build_id = "e25c90c1c136638885659fd55bf8a03b"
+offset = 0x204b20
+oid = 5416987
+orig_word = "1ad50d08"
+why = "sead's frame-rate controller: 60 / interval (w8 / w21, the controller in x20); the host makes it the measured rate (hle_fpslock.c sead_rate)"
+
+[[obs]]
+build_id = "e25c90c1c136638885659fd55bf8a03b"
+offset = 0x45e238
+oid = 4896
+orig_word = "bd410660"
+why = "scene camera updater projection update, before it reads the fovy (ldr s0,[x19,#0x104]); x19 the updater (aspect +0x100, fovy degrees +0x104)"
+
+[[obs]]
+build_id = "e25c90c1c136638885659fd55bf8a03b"
+offset = 0x45d5d8
+oid = 32800
+orig_word = "fc4207e8"
+why = "aspect setter main+0x45d5b0, after its store of the view aspect (str s8,[x0,#0x100]): the next word (ldr d8,[sp],#0x20); x0 the view"
+
+[[obs]]
+build_id = "e25c90c1c136638885659fd55bf8a03b"
+offset = 0x45f9e0
+oid = 8224
+orig_word = "bd400e80"
+why = "layout system projection setup main+0x45f840, after its copy main+0xb1314 (ldr s0,[x20,#0xc]); x0 the draw info, the perspective matrix at +0x10"
+
+[[obs]]
+build_id = "e25c90c1c136638885659fd55bf8a03b"
+offset = 0x803c9c
+oid = 8224
+orig_word = "910003e8"
+why = "the second layout projection setup main+0x803b60 (the scene's layouts: HUD), after its copy main+0xb1314 (mov x8,sp; the adrp before it is not relocatable); x0 the draw info"
+
+[[obs]]
+build_id = "e25c90c1c136638885659fd55bf8a03b"
+offset = 0x861a00
+oid = 16416
+orig_word = "a94057f6"
+why = "pane constructor main+0x8615e0, after it stored the size (ldp x22,x21,[sp]); x19 the pane (size +0x50, translate +0x30), x23 its layout file record"
+
+[[obs]]
+build_id = "e25c90c1c136638885659fd55bf8a03b"
+offset = 0x850d3c
+oid = 24608
+orig_word = "52800020"
+why = "nn::ui2d::Layout::Build main+0x850680, its build done (mov w0,#1); x19 the layout, the root pane at +0x18"
+
+[[obs]]
+build_id = "e25c90c1c136638885659fd55bf8a03b"
+offset = 0x13cb50
+oid = 24608
+orig_word = "a95e4ff4"
+why = "the game's own layout class's build main+0x13c94c, done (ldp x20,x19,[sp,#0x1e0]: x19 is still the layout); the root pane at +0x18"

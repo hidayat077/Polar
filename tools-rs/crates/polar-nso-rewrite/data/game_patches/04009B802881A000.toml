@@ -1,0 +1,72 @@
+# Declarative game patches migrated from dm/games/04009B802881A000/patches.py (Phase 5 WU-5C.1).
+title_id = "04009B802881A000"
+
+[[obs]]
+build_id = "2b5b50dd34e74ff21c7488a7507523bd"
+offset = 0xa45978
+oid = 301
+orig_word = "1e601824"
+why = "render-size fit: logical height/width division (fdiv d4,d1,d0) in the getter; dividend d1 scaled by 16:9 over the picture shape"
+
+[[obs]]
+build_id = "2b5b50dd34e74ff21c7488a7507523bd"
+offset = 0xa459a8
+oid = 8493
+orig_word = "1e611800"
+why = "render-size fit: logical width/height division (fdiv d0,d0,d1) in the getter; divisor d1 adjusted so the ratio becomes the picture shape"
+
+[[obs]]
+build_id = "2b5b50dd34e74ff21c7488a7507523bd"
+offset = 0xa43b28
+oid = 301
+orig_word = "1e601824"
+why = "resize: logical height/width division (fdiv d4,d1,d0) for the render size; dividend d1 scaled by 16:9 over the picture shape"
+
+[[obs]]
+build_id = "2b5b50dd34e74ff21c7488a7507523bd"
+offset = 0xa43b58
+oid = 8493
+orig_word = "1e611800"
+why = "resize: logical width/height division (fdiv d0,d0,d1) for the render size; divisor d1 adjusted so the ratio becomes the picture shape"
+
+[[obs]]
+build_id = "2b5b50dd34e74ff21c7488a7507523bd"
+offset = 0xa43ba0
+oid = 301
+orig_word = "1e601824"
+why = "resize: logical height/width division (fdiv d4,d1,d0) for the logical rect; dividend d1 scaled by 16:9 over the picture shape"
+
+[[obs]]
+build_id = "2b5b50dd34e74ff21c7488a7507523bd"
+offset = 0xa43bdc
+oid = 8493
+orig_word = "1e611800"
+why = "resize: logical width/height division (fdiv d0,d0,d1) for the logical rect; divisor d1 adjusted so the ratio becomes the picture shape"
+
+[[obs]]
+build_id = "2b5b50dd34e74ff21c7488a7507523bd"
+offset = 0xa42454
+oid = 16685
+orig_word = "1a88b122"
+why = "window creation height selection (csel w2,w9,w8,lt before bl SDL_CreateWindow, selected width in w1); width widened to selected height * picture shape on a frame shape"
+
+[[obs]]
+build_id = "2b5b50dd34e74ff21c7488a7507523bd"
+offset = 0xa42358
+oid = 26669
+orig_word = "f9060a68"
+why = "init window-size store (str x8,[x19,#0xc10], packed 1920x1080); width half widened to height * picture shape on a frame shape"
+
+[[obs]]
+build_id = "2b5b50dd34e74ff21c7488a7507523bd"
+offset = 0x7b2e4c
+oid = 34861
+orig_word = "f905ea68"
+why = "constructor logical width store (str x8,[x19,#0xbd0], 1280.0 double beside the 720.0 height at +0xbd8); width widened to the picture shape"
+
+[[obs]]
+build_id = "2b5b50dd34e74ff21c7488a7507523bd"
+offset = 0xa422c4
+oid = 43053
+orig_word = "f9060e68"
+why = "render-scale store (str x8,[x19,#0xc18]); the 0.75 perf default restored to 1.0 so the viewport fills the widened window"

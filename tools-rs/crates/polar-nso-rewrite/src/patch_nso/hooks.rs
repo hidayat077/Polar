@@ -14,7 +14,8 @@ use crate::engine::ue::{self, UeCvarEntry, UeFixedRate, UeMalloc, UeRegion};
 use crate::engine::unity::{self, UnityFps};
 use crate::engine::{monolith, patches_cuts, re_snowdrop, EngineStubMatches};
 use crate::fps_target;
-use crate::match_ir::MatchImage;
+use crate::game_patches::GamePatchRegistry;
+use crate::match_ir::{self, MatchImage};
 use crate::patch_nso::emit::{ObsEntry, StubCtx};
 use crate::patch_nso::scan::{rd32, wr32};
 use crate::patch_nso::PatchHooks;
@@ -86,6 +87,7 @@ pub struct DefaultPatchHooks {
     cryengine_fps: Option<(usize, Option<usize>)>,
     monolith_interval: Option<usize>,
     engine_stubs: EngineStubMatches,
+    game_registry: Option<GamePatchRegistry>,
     extra_caps: Vec<String>,
 }
 
@@ -93,9 +95,21 @@ impl DefaultPatchHooks {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Construct hooks with a preloaded [`GamePatchRegistry`].
+    pub fn with_registry(registry: GamePatchRegistry) -> Self {
+        Self {
+            game_registry: Some(registry),
+            ..Self::default()
+        }
+    }
 }
 
 impl PatchHooks for DefaultPatchHooks {
+    fn required_scratch_bytes(&self) -> usize {
+        self.engine_stubs.required_scratch_bytes()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn pre_rewrite_cuts(
         &mut self,
@@ -110,11 +124,15 @@ impl PatchHooks for DefaultPatchHooks {
         env: &EnvOverlay,
         log: &LogSink,
     ) -> Result<Vec<(usize, String, String, String)>> {
+        if self.game_registry.is_none() {
+            self.game_registry = Some(GamePatchRegistry::load_default(env, None)?);
+        }
         let mut cuts: Vec<(usize, String, String, String)> = Vec::new();
         let mut touched: BTreeSet<usize> = BTreeSet::new();
 
-        // 1. Registered SDK CUTS vs SDK/engine MATCH_CUTS (matching patch_nso.py:217-244).
-        let has_reg_cuts = if let Some(reg) = sdk_patches::registered_cuts(build_id) {
+        // 1. Registered SDK/game CUTS (build-ID gated) vs MATCH_CUTS (unknown builds only).
+        let mut has_reg_cuts = false;
+        if let Some(reg) = sdk_patches::registered_cuts(build_id) {
             for c in reg {
                 let byte_len = c.old_hex.len() / 2;
                 for o in c.offset..c.offset + byte_len {
@@ -122,15 +140,88 @@ impl PatchHooks for DefaultPatchHooks {
                 }
                 cuts.push((c.offset, c.old_hex, c.new_hex, c.reason));
             }
-            true
-        } else {
-            false
-        };
+            has_reg_cuts = true;
+        }
+        if let Some(ref game_reg) = self.game_registry {
+            if let Some(gc) = game_reg.cuts_for(build_id) {
+                for c in gc {
+                    let off = c.offset as usize;
+                    let byte_len = c.old.len() / 2;
+                    for o in off..off + byte_len {
+                        touched.insert(o);
+                    }
+                    cuts.push((off, c.old.clone(), c.new.clone(), c.reason.clone()));
+                }
+                has_reg_cuts = true;
+            }
+            if let Some(caps) = game_reg.capabilities_for(build_id) {
+                for cap in caps {
+                    if !self.extra_caps.contains(cap) {
+                        self.extra_caps.push(cap.clone());
+                    }
+                }
+            }
+            if let Some(variant) = env.get_non_empty("DM_PATCH_VARIANT") {
+                if let Some(vc) = game_reg.variant_cuts_for(variant, build_id) {
+                    for c in vc {
+                        let off = c.offset as usize;
+                        let byte_len = c.old.len() / 2;
+                        for o in off..off + byte_len {
+                            if touched.contains(&o) {
+                                return Err(polar_core::PolarError::InvalidInput(format!(
+                                    "variant {variant} cuts overlap the build's own CUTS at {o:#x}"
+                                )));
+                            }
+                        }
+                        for o in off..off + byte_len {
+                            touched.insert(o);
+                        }
+                        cuts.push((off, c.old.clone(), c.new.clone(), c.reason.clone()));
+                    }
+                    let _ = log.emit_line(&format!(
+                        "{name}: variant {variant}: {} cuts added",
+                        vc.len()
+                    ));
+                }
+            }
+        }
 
-        // Pre-cut MatchImage for SDK/engine MATCH_CUTS and MATCH_STUBS.
+        // Pre-cut MatchImage for profile/SDK/engine MATCH_CUTS and MATCH_STUBS.
         let mut pre_match = MatchImage::new(img, text_end).ok();
+        let profile = env
+            .get_non_empty("DM_GAME")
+            .and_then(|s| Path::new(s.trim_end_matches('/')).file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
         if !has_reg_cuts {
             if let Some(ref mut m) = pre_match {
+                let mut patch_outcomes: Vec<match_ir::CutOutcome> = Vec::new();
+                if !profile.is_empty() {
+                    if let Some(ref game_reg) = self.game_registry {
+                        let rules = game_reg.match_cuts_for(profile, name)?;
+                        if !rules.is_empty() {
+                            if let Ok(resolved) = match_ir::resolve(
+                                m,
+                                &rules,
+                                true,
+                                &mut |msg| {
+                                    let _ = log.emit_line(msg);
+                                },
+                                Some(&mut patch_outcomes),
+                                None,
+                                None,
+                            ) {
+                                for c in resolved {
+                                    let byte_len = c.old.len() / 2;
+                                    for o in c.offset..c.offset + byte_len {
+                                        touched.insert(o);
+                                    }
+                                    cuts.push((c.offset, c.old, c.new, c.reason));
+                                }
+                            }
+                        }
+                    }
+                }
                 let (sdk_cuts, sdk_outcomes) = sdk_patches::resolve_sdk_match_cuts(m, name);
                 for c in sdk_cuts {
                     let byte_len = c.old_hex.len() / 2;
@@ -139,11 +230,22 @@ impl PatchHooks for DefaultPatchHooks {
                     }
                     cuts.push((c.offset, c.old_hex, c.new_hex, c.reason));
                 }
-                if name == "sdk" && !sdk_outcomes.is_empty() {
+                if (!patch_outcomes.is_empty()) || (name == "sdk" && !sdk_outcomes.is_empty()) {
                     let _ = fs::create_dir_all(outdir);
                     let mut tsv = format!(
                         "# {name} {build_id}: not a registered build. registered: build ID, display version, cuts; patch (the game profile's) or sdk (SDK-wide): name, cut offsets or -, implementation or why not\n"
                     );
+                    for o in &patch_outcomes {
+                        let offs = match &o.offsets {
+                            Some(list) if !list.is_empty() => list
+                                .iter()
+                                .map(|x| format!("{x:#x}"))
+                                .collect::<Vec<_>>()
+                                .join(","),
+                            _ => "-".to_owned(),
+                        };
+                        tsv.push_str(&format!("patch\t{}\t{offs}\t{}\n", o.name, o.why));
+                    }
                     for o in &sdk_outcomes {
                         let offs = if o.offsets.is_empty() {
                             "-".to_owned()
@@ -451,6 +553,27 @@ impl PatchHooks for DefaultPatchHooks {
         }
 
         Ok(cuts)
+    }
+
+    fn pre_region_obs(&self, _name: &str, build_id: &str) -> Vec<ObsEntry> {
+        let Some(ref game_reg) = self.game_registry else {
+            return Vec::new();
+        };
+        game_reg
+            .obs_for(build_id)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|o| ObsEntry {
+                        offset: o.offset as usize,
+                        oid: o.oid,
+                        orig_word_hex: o.orig_word.clone(),
+                        why: o.why.clone(),
+                        replay: o.replay,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn extra_region_obs_mut(

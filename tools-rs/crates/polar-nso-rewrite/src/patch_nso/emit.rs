@@ -1291,6 +1291,8 @@ pub struct StubCtx<'a, 'e> {
     pub windows: &'a [Vec<Arm64Insn>],
     pub cuts: &'a mut Vec<(usize, String, String, String)>,
     pub state_off: usize,
+    /// Optional zero-initialized writable scratch slot on `TIMING_PAGE` (e.g. HAL Basil 128 B).
+    pub scratch: usize,
     pub render_scale: u32,
     pub step_max: u32,
     pub base: usize,
