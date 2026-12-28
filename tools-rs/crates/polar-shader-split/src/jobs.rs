@@ -290,6 +290,19 @@ pub fn plan_scan_jobs(
     nros: &[(String, Vec<u8>)],
     ctx: &ScanContext,
 ) -> Result<(Vec<ScanJob>, Vec<ScanJob>)> {
+    plan_scan_jobs_with_ue_inner(files, want, None, mains, nros, ctx)
+}
+
+/// Like [`plan_scan_jobs`], additionally restricting UE inline `.pak` / `.utoc` scans to the
+/// inner entries recorded in `ue_inner` for targeted splits.
+pub fn plan_scan_jobs_with_ue_inner(
+    files: &[RomFileEntry],
+    want: Option<&HashSet<String>>,
+    ue_inner: Option<&HashMap<String, HashSet<String>>>,
+    mains: &[String],
+    nros: &[(String, Vec<u8>)],
+    ctx: &ScanContext,
+) -> Result<(Vec<ScanJob>, Vec<ScanJob>)> {
     let mut big: Vec<ScanJob> = Vec::new();
     let mut taken: HashSet<FileKey> = HashSet::new();
 
@@ -317,7 +330,7 @@ pub fn plan_scan_jobs(
     taken.extend(t);
 
     // 5. UE legacy / inline .pak + IoStore .utoc
-    let (js, t) = ue_legacy_jobs(files, 64, mains, ctx)?;
+    let (js, t) = ue_legacy_jobs(files, 64, mains, ctx, ue_inner)?;
     big.extend(js);
     taken.extend(t);
 
@@ -645,6 +658,7 @@ fn ue_legacy_jobs(
     parts: usize,
     mains: &[String],
     ctx: &ScanContext,
+    ue_inner: Option<&HashMap<String, HashSet<String>>>,
 ) -> Result<(Vec<ScanJob>, HashSet<FileKey>)> {
     let mut key_store = KeyStore::new(mains.to_vec(), ctx.env.clone());
     let mut paks: Vec<&RomFileEntry> = Vec::new();
@@ -766,9 +780,43 @@ fn ue_legacy_jobs(
     }
 
     let mut jobs = Vec::new();
-    // Legacy pak jobs
+    // Legacy pak jobs (apply targeted inner-entry filter after patch-pak overrides)
     {
-        let mut items: Vec<(&RomFileEntry, String, u64)> = view.into_values().collect();
+        let mut items: Vec<(&RomFileEntry, String, u64)> = if let Some(inner_map) = ue_inner {
+            let mut by_rel: BTreeMap<String, Vec<(String, &RomFileEntry, String, u64)>> =
+                BTreeMap::new();
+            for ((_, _, norm), (f, name, raw)) in view {
+                by_rel
+                    .entry(f.rel.clone())
+                    .or_default()
+                    .push((norm, f, name, raw));
+            }
+            let mut filtered = Vec::new();
+            for (rel, entries) in by_rel {
+                if let Some(wanted) = inner_map.get(&rel) {
+                    let matched: Vec<(&RomFileEntry, String, u64)> = entries
+                        .iter()
+                        .filter(|(norm, _, _, _)| {
+                            wanted.contains(&uepak::strip_leading_dotdot(norm))
+                        })
+                        .map(|(_, f, name, raw)| (*f, name.clone(), *raw))
+                        .collect();
+                    if !matched.is_empty() {
+                        let _ = ctx.log.emit_line(&format!(
+                            "targeted split: /{rel}: scanning {} of {} pak entries",
+                            matched.len(),
+                            entries.len()
+                        ));
+                        filtered.extend(matched);
+                        continue;
+                    }
+                }
+                filtered.extend(entries.into_iter().map(|(_, f, name, raw)| (f, name, raw)));
+            }
+            filtered
+        } else {
+            view.into_values().collect()
+        };
         items.sort_by(|a, b| a.0.rel.cmp(&b.0.rel).then(a.1.cmp(&b.1)));
         let total: u64 = items.iter().map(|x| x.2).sum();
         let step = (total as f64) / (parts as f64);
@@ -799,9 +847,60 @@ fn ue_legacy_jobs(
             });
         }
     }
-    // IoStore chunk jobs
+    // IoStore chunk jobs (apply targeted inner-entry filter after patch-container overrides)
     {
-        let mut items: Vec<(&RomFileEntry, usize, u64)> = chunks.into_values().collect();
+        let mut items: Vec<(&RomFileEntry, usize, u64)> = if let Some(inner_map) = ue_inner {
+            type IoFilterEntry<'a> = ([u8; 12], &'a RomFileEntry, usize, u64);
+            let mut by_rel: BTreeMap<String, Vec<IoFilterEntry<'_>>> = BTreeMap::new();
+            for ((_, _, cid), (f, idx, raw)) in chunks {
+                by_rel
+                    .entry(f.rel.clone())
+                    .or_default()
+                    .push((cid, f, idx, raw));
+            }
+            let mut filtered = Vec::new();
+            for (rel, entries) in by_rel {
+                if let Some(wanted) = inner_map.get(&rel) {
+                    if let Some((_, first_f, _, _)) = entries.first() {
+                        let key = pak_keys.get(&first_f.key()).copied();
+                        let names_map = Toc::open(&first_f.romfs, &first_f.rel_in_romfs, key)
+                            .ok()
+                            .and_then(|t| t.names().ok())
+                            .unwrap_or_default();
+                        let matched: Vec<(&RomFileEntry, usize, u64)> = entries
+                            .iter()
+                            .filter(|(cid, _, idx, _)| {
+                                if let Some(nm) = names_map.get(idx) {
+                                    if wanted.contains(nm.as_str()) {
+                                        return true;
+                                    }
+                                }
+                                let mut hex = String::with_capacity(24);
+                                for b in cid {
+                                    use std::fmt::Write as _;
+                                    let _ = write!(hex, "{b:02x}");
+                                }
+                                wanted.contains(&hex)
+                            })
+                            .map(|(_, f, idx, raw)| (*f, *idx, *raw))
+                            .collect();
+                        if !matched.is_empty() {
+                            let _ = ctx.log.emit_line(&format!(
+                                "targeted split: /{rel}: scanning {} of {} container chunks",
+                                matched.len(),
+                                entries.len()
+                            ));
+                            filtered.extend(matched);
+                            continue;
+                        }
+                    }
+                }
+                filtered.extend(entries.into_iter().map(|(_, f, idx, raw)| (f, idx, raw)));
+            }
+            filtered
+        } else {
+            chunks.into_values().collect()
+        };
         items.sort_by(|a, b| a.0.rel.cmp(&b.0.rel).then(a.1.cmp(&b.1)));
         let total: u64 = items.iter().map(|x| x.2).sum();
         let step = (total as f64) / (parts as f64);

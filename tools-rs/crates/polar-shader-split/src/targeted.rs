@@ -205,6 +205,55 @@ pub fn profile_files(
     Ok((Some(want), None))
 }
 
+/// Inner entry names referenced by `shader_map.tsv` for Unreal `.pak` and `.utoc` files
+/// (e.g. `Engine/GlobalShaderCache-SP_GLSL_SWITCH.bin` or `Engine/Content/.../Foo.uasset`).
+/// Files listed in `shader_files.tsv` are excluded so all of their inner entries are scanned.
+pub fn profile_ue_inner(game: &Game, rels: &HashSet<String>) -> HashMap<String, HashSet<String>> {
+    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    let map_path = game.table("shader_map.tsv");
+    let Ok(map_text) = fs::read_to_string(&map_path) else {
+        return out;
+    };
+    let mut full_rels: HashSet<String> = HashSet::new();
+    let fl = game.table("shader_files.tsv");
+    if fl.is_file() {
+        if let Ok(text) = fs::read_to_string(&fl) {
+            for ln in text.lines() {
+                if !ln.starts_with('#') && rels.contains(ln) {
+                    full_rels.insert(ln.to_owned());
+                }
+            }
+        }
+    }
+    for ln in map_text.lines() {
+        let cols: Vec<&str> = ln.split('\t').collect();
+        if cols.len() <= 4
+            || !cols[0].ends_with(".bin")
+            || !cols[4].starts_with('/')
+            || NOT_ROMFS.iter().any(|p| cols[4].starts_with(p))
+        {
+            continue;
+        }
+        let s = &cols[4][1..];
+        let Some((rel, rest)) = s.split_once('#') else {
+            continue;
+        };
+        if !(rel.ends_with(".pak") || rel.ends_with(".utoc"))
+            || !rels.contains(rel)
+            || full_rels.contains(rel)
+        {
+            continue;
+        }
+        let inner = rest.split_once('#').map(|(a, _)| a).unwrap_or(rest);
+        if !inner.is_empty() {
+            out.entry(rel.to_owned())
+                .or_default()
+                .insert(inner.to_owned());
+        }
+    }
+    out
+}
+
 /// Compare the tables produced by a targeted scan against the profile's tables byte-for-byte
 /// (ignoring `#` comment lines and handling `shader_optional.tsv` absent keys).
 /// Returns `None` on exact match, or `Some(reason)` on mismatch.
@@ -350,5 +399,54 @@ mod tests {
         let absent: HashSet<String> = ["1111111111111111".to_owned()].into_iter().collect();
         let got = absent_tables("shader_pairs.tsv", pairs, &absent);
         assert_eq!(got, "# header\n2222222222222222\tbbbbbbbbbbbbbbbb\n");
+    }
+
+    #[test]
+    fn profile_ue_inner_extracts_pak_and_utoc_entries_and_respects_shader_files() {
+        let dir = std::env::temp_dir().join(format!("polar_ue_inner_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).ok();
+        let map = "\
+package\tindex\tstage\tdm_ctl_sha16\tsource
+cs_g.bin\t0\tcompute\t0000000000000001\t/Paks/pak0.pak#Engine/GlobalShaderCache.bin#UE100
+ps_e.bin\t0\tpixel\t0000000000000002\t/Paks/pak0.utoc#Engine/Mat.uasset#UE200
+rt_e.bin\t0\trt\t0000000000000003\t/Paks/pak0.utoc#0123456789abcdef01234567#UE300#RT0
+ps_x.bin\t0\tpixel\t0000000000000004\t/Paks/pak1.pak#Game/SkipMe.uasset#UE400
+";
+        let _ = fs::write(dir.join("game.tsv"), "title_id\t0100000000000000\n");
+        let _ = fs::write(dir.join("shader_map.tsv"), map);
+        let _ = fs::write(dir.join("shader_files.tsv"), "Paks/pak1.pak\n");
+        let game = Game::from_dir(&dir).ok();
+        let rels: HashSet<String> = ["Paks/pak0.pak", "Paks/pak0.utoc", "Paks/pak1.pak"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let got = game
+            .as_ref()
+            .map(|g| profile_ue_inner(g, &rels))
+            .unwrap_or_default();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(game.is_some());
+        assert_eq!(got.len(), 2);
+        assert_eq!(
+            got.get("Paks/pak0.pak"),
+            Some(
+                &["Engine/GlobalShaderCache.bin".to_owned()]
+                    .into_iter()
+                    .collect()
+            )
+        );
+        assert_eq!(
+            got.get("Paks/pak0.utoc"),
+            Some(
+                &[
+                    "Engine/Mat.uasset".to_owned(),
+                    "0123456789abcdef01234567".to_owned(),
+                ]
+                .into_iter()
+                .collect()
+            )
+        );
+        assert!(!got.contains_key("Paks/pak1.pak"));
     }
 }
