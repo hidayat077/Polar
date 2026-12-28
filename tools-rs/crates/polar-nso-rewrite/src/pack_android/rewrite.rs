@@ -3,15 +3,17 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Instant;
 
 use polar_core::game::Game;
 use polar_core::{nup, CancelToken, EnvOverlay, LogSink, PolarError, Result};
+use sha2::{Digest, Sha256};
 
 use crate::arm32::{thumb, xlate_ffi::Arm32XlateLib};
 use crate::game_patches::GamePatchRegistry;
 use crate::pack_android::keys::{
-    is_arm32_profile, module_ready, nso_text_size, pack_nros, rewrite_key, rewrite_keys,
+    hex_lower, is_arm32_profile, module_ready, nso_text_size, pack_nros, rewrite_key, rewrite_keys,
     spec_basename, variants, write_key_atomic, ARM32_OUTPUT_EXTS,
 };
 use crate::patch_nso::hooks::DefaultPatchHooks;
@@ -119,19 +121,120 @@ fn rewrite_one_aarch64(
     Ok(())
 }
 
+fn ensure_arm32_xlate_lib(
+    out: &Path,
+    repo: &Path,
+    env: &EnvOverlay,
+    log: &LogSink,
+) -> Result<Arm32XlateLib> {
+    if env.get_non_empty("ARM32_XLATE_LIB").is_some() {
+        return Arm32XlateLib::load(None, env);
+    }
+    let first_err = match Arm32XlateLib::load(None, env) {
+        Ok(lib) => return Ok(lib),
+        Err(err) => err,
+    };
+    if cfg!(target_os = "android") {
+        return Err(first_err);
+    }
+    let src = repo.join("dm/tools/arm32_xlate.c");
+    let hdr = repo.join("dm/host/arm32.h");
+    if !src.is_file() || !hdr.is_file() {
+        return Err(first_err);
+    }
+    let workdir = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(out);
+    let lib_path = workdir.join("libarm32_xlate.so");
+    let key_path = workdir.join("libarm32_xlate.key");
+
+    let mut hasher = Sha256::new();
+    for rel in ["dm/tools/arm32_xlate.c", "dm/host/arm32.h"] {
+        let p = repo.join(rel);
+        let bytes = fs::read(&p).map_err(|e| PolarError::io(p.display().to_string(), e))?;
+        hasher.update(rel.as_bytes());
+        hasher.update([0u8]);
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+        hasher.update([0u8]);
+    }
+    let key = hex_lower(&hasher.finalize());
+    let cached = lib_path.is_file()
+        && key_path.is_file()
+        && fs::read_to_string(&key_path)
+            .map(|s| s.trim() == key)
+            .unwrap_or(false);
+    if !cached {
+        fs::create_dir_all(workdir)
+            .map_err(|e| PolarError::io(workdir.display().to_string(), e))?;
+        let tmp = workdir.join("libarm32_xlate.so.partial");
+        let _ = fs::remove_file(&tmp);
+        let _ = log.emit_line("  arm32_xlate: building libarm32_xlate.so with clang");
+        let inc_dir = repo.join("dm/host");
+        let output = Command::new("clang")
+            .args([
+                "-shared",
+                "-fPIC",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Wno-unused-function",
+            ])
+            .arg(format!("-I{}", inc_dir.display()))
+            .arg("-o")
+            .arg(&tmp)
+            .arg(&src)
+            .output()
+            .map_err(|e| {
+                PolarError::InvalidInput(format!(
+                    "arm32_xlate: failed to run clang ({e}); install clang or set ARM32_XLATE_LIB"
+                ))
+            })?;
+        if !output.status.success() {
+            let _ = fs::remove_file(&tmp);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail = stderr.trim();
+            return Err(PolarError::InvalidInput(format!(
+                "arm32_xlate build failed (clang exit {}){}",
+                output.status,
+                if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(":\n{tail}")
+                }
+            )));
+        }
+        fs::rename(&tmp, &lib_path)
+            .map_err(|e| PolarError::io(lib_path.display().to_string(), e))?;
+        write_key_atomic(&key_path, &key)?;
+    }
+    let path_str = lib_path.to_str().ok_or_else(|| {
+        PolarError::InvalidInput(format!(
+            "arm32_xlate: non-UTF-8 library path {}",
+            lib_path.display()
+        ))
+    })?;
+    Arm32XlateLib::load(Some(path_str), env)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn rewrite_one_arm32(
     src_file: &Path,
+    out: &Path,
     st: &Path,
     m: &str,
+    repo: &Path,
     log_path: &Path,
     env: &EnvOverlay,
+    log: &LogSink,
     cancel: &CancelToken,
 ) -> Result<()> {
     cancel.check()?;
     let _ = fs::remove_dir_all(st);
     fs::create_dir_all(st).map_err(|e| PolarError::io(st.display().to_string(), e))?;
 
-    let lib = Arm32XlateLib::load(None, env)?;
+    let lib = ensure_arm32_xlate_lib(out, repo, env, log)?;
     let nso_mod = polar_core::nso::read_file(src_file, env)?;
     let text = &nso_mod.image[..nso_mod.text_end()];
     let seen = thumb::decode(text)?;
@@ -271,7 +374,7 @@ pub fn rewrite_modules(
         run_env.set("DM_REWRITE_J", rw_j.to_string());
 
         if arm32 && !m.starts_with("nro") {
-            rewrite_one_arm32(&file, &st, &m, &log_path, &run_env, cancel)?;
+            rewrite_one_arm32(&file, out, &st, &m, repo, &log_path, &run_env, log, cancel)?;
         } else {
             let win = in_process.then_some((base, width));
             rewrite_one_aarch64(&file, &st, &m, &log_path, &run_env, log, win, cancel)?;
