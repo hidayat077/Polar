@@ -1032,6 +1032,28 @@ fn scan_single_file_inner(
     scan_whole(ctx, &fh, out_rel, &head, out)
 }
 
+/// Scan a decompressed `main` NSO image (mirrors `shader_split.py::main()`'s program scan).
+pub fn scan_main_image(ctx: &ScanContext, img: &[u8], label: &str) -> Result<Vec<ShaderItem>> {
+    let mut sh = Shaders::new_raw(ctx.key_skip, None);
+    scan_blob(ctx, img, label, &mut sh, 0, None, None)?;
+    // Preserve every item emitted by scan_blob in order (including duplicates with later
+    // `#var` labels, so `last_entries()` and `var_pairs()` match Python's plain `found` list).
+    let mut items = sh.raw_items.unwrap_or_default();
+    items.extend(glslc_shaders(img, label, false, &[], None, None)?);
+    items.extend(tfxo_streams(img, label)?);
+    items.extend(retro_main_forms(img, label)?);
+
+    let known: HashSet<Vec<u8>> = items
+        .iter()
+        .filter_map(|it| {
+            let own = le_u32(&it.ctl, 0x20)? as usize;
+            it.ctl.get(..own).map(|s| s.to_vec())
+        })
+        .collect();
+    items.extend(raw_shaders(img, label, &known, &ctx.log));
+    Ok(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1073,26 +1095,4 @@ mod tests {
             .flatten()
             .is_none());
     }
-}
-
-/// Scan a decompressed `main` NSO image (mirrors `shader_split.py::main()`'s program scan).
-pub fn scan_main_image(ctx: &ScanContext, img: &[u8], label: &str) -> Result<Vec<ShaderItem>> {
-    let mut sh = Shaders::new_raw(ctx.key_skip, None);
-    scan_blob(ctx, img, label, &mut sh, 0, None, None)?;
-    // Preserve every item emitted by scan_blob in order (including duplicates with later
-    // `#var` labels, so `last_entries()` and `var_pairs()` match Python's plain `found` list).
-    let mut items = sh.raw_items.unwrap_or_default();
-    items.extend(glslc_shaders(img, label, false, &[], None, None)?);
-    items.extend(tfxo_streams(img, label)?);
-    items.extend(retro_main_forms(img, label)?);
-
-    let known: HashSet<Vec<u8>> = items
-        .iter()
-        .filter_map(|it| {
-            let own = le_u32(&it.ctl, 0x20)? as usize;
-            it.ctl.get(..own).map(|s| s.to_vec())
-        })
-        .collect();
-    items.extend(raw_shaders(img, label, &known, &ctx.log));
-    Ok(items)
 }
