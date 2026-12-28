@@ -774,7 +774,7 @@ def build_pack_command(
     lz5_path: str | Path | None = None,
     require_all: bool = True,
 ) -> tuple[list[str], dict[str, str]]:
-    """Build command for scripts/pack_android.py (handles first-time split, code rewrite, shader build, pack.tsv)."""
+    """Build command for `polar-tool pack-android` (falling back to scripts/pack_android.py when `polar-tool` is not built)."""
     if not ctx.game_source:
         raise RuntimeError('Select a dump folder or .nup file; pack_android.py requires it')
     polar_env.apply()
@@ -789,7 +789,11 @@ def build_pack_command(
         env['DM_LZ5_DECODER'] = str(lz5_path)
     else:
         env.pop('DM_LZ5_DECODER', None)
-    cmd = [sys.executable, str(PACK_ANDROID), str(ctx.game_source), '--out', str(ctx.pack_dir), '-J', str(max(1, threads))]
+    pt = find_polar_tool()
+    if pt is not None:
+        cmd = [str(pt), 'pack-android', str(ctx.game_source), '--out', str(ctx.pack_dir), '-J', str(max(1, threads))]
+    else:
+        cmd = [sys.executable, str(PACK_ANDROID), str(ctx.game_source), '--out', str(ctx.pack_dir), '-J', str(max(1, threads))]
     if version is not None:
         cmd += ['--version', str(version)]
     if keep_code:

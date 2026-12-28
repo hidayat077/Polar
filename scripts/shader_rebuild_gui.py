@@ -235,7 +235,8 @@ class BuildWorker(QtCore.QThread):
                 self.finished_ok.emit(False, 'Build cancelled.')
                 return
             if rc != 0:
-                self.finished_ok.emit(False, f'vk_android_win.py failed (exit code {rc}).')
+                tool = 'polar-tool vk-build' if 'polar-tool' in Path(cmd[0]).name else 'vk_android_win.py'
+                self.finished_ok.emit(False, f'{tool} failed (exit code {rc}).')
                 return
 
             if p['sync_pack']:
@@ -351,9 +352,9 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
         fo_lay = QtWidgets.QHBoxLayout(self.full_opts)
         fo_lay.setContentsMargins(0, 0, 0, 0)
         fo_lay.setSpacing(16)
-        self.chk_pack_android = QtWidgets.QCheckBox('Run via pack_android.py (split + code rewrite + shaders + pack.tsv)')
+        self.chk_pack_android = QtWidgets.QCheckBox('Run full pack (split + code rewrite + shaders + pack.tsv)')
         self.chk_pack_android.setChecked(True)
-        self.chk_pack_android.setToolTip('Recommended for first-time setup or full pack refresh from a .nup or dump folder.')
+        self.chk_pack_android.setToolTip('Recommended for first-time setup or full pack refresh from a .nup or dump folder. Uses polar-tool pack-android when built, otherwise falls back to scripts/pack_android.py.')
         self.chk_keep_code = QtWidgets.QCheckBox('Keep rewritten code (--keep-code)')
         self.chk_keep_code.setToolTip('Skip NSO code rewriting if main.patched.bin is already up to date.')
         fo_lay.addWidget(self.chk_pack_android)
@@ -1061,14 +1062,14 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
         <ul>
           <li><b>First-Time / Full Build</b>: Use this when building shaders for a game for the first time, or when you want a clean rebuild of every shader.
             <ul>
-              <li><b>Run via pack_android.py</b>: Recommended when a <code>.nup</code> or dump folder is selected. Automatically splits shaders (if needed), rewrites NSO code, builds all shaders, copies the library to <code>android-pack/</code>, and writes <code>pack.tsv</code>.</li>
+              <li><b>Run full pack</b>: Recommended when a <code>.nup</code> or dump folder is selected. Uses <code>polar-tool pack-android</code> when built (falls back to <code>scripts/pack_android.py</code>) to split shaders (if needed), rewrite NSO code, build all shaders, copy the library to <code>android-pack/</code>, and write <code>pack.tsv</code>.</li>
               <li><b>Keep rewritten code (--keep-code)</b>: Check this if NSO modules (<code>main.patched.bin</code>, etc.) are already rewritten and you only want to rebuild shaders and refresh <code>pack.tsv</code>.</li>
             </ul>
           </li>
           <li><b>Fast Hack Rebuild</b>: Use this when an older <code>dmsh_vk.lib</code> already exists and a fix only affects specific shader categories.
             <ul>
               <li><b>Source library</b>: Automatically populated with older <code>dmsh_vk.lib</code> files found in <code>-work</code> (or click <b>Browse .lib…</b> to pick another one).</li>
-              <li>Unaffected shaders are migrated directly from the older <code>dmsh_vk.lib</code> (or compatible <code>results/*.r</code> files) into <code>v-&lt;target&gt;/results/</code>, so <code>vk_android_win.py</code> skips them and only translates the selected subset.</li>
+              <li>Unaffected shaders are migrated directly from the older <code>dmsh_vk.lib</code> (or compatible <code>results/*.r</code> files) into <code>v-&lt;target&gt;/results/</code>, so <code>polar-tool vk-build</code> (or fallback <code>vk_android_win.py</code>) skips them and only translates the selected subset.</li>
             </ul>
           </li>
         </ul>
@@ -1093,7 +1094,7 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
         <ul>
           <li><b>Threads (J)</b>: Number of parallel translator jobs. Use <code>2–4</code> on 2–4 core CPUs, or <code>8–12</code> on high-core-count CPUs.</li>
           <li><b>Copy to android-pack &amp; update pack.tsv</b>: Keep checked so the built <code>dmsh_vk.lib</code> and <code>inputs.tsv</code> are copied to <code>android-pack/shaders/v-.../</code> and <code>pack.tsv</code> points to the new library.</li>
-          <li><b>DMSH_VK_REQUIRE_ALL=1</b>: Keep checked so the build stops if any shader fails translation or <code>spirv-val</code> validation (forwarded to <code>pack_android.py</code> too; optional shaders from <code>shader_optional.tsv</code> are still handled automatically).</li>
+          <li><b>DMSH_VK_REQUIRE_ALL=1</b>: Keep checked so the build stops if any shader fails translation or <code>spirv-val</code> validation (forwarded to <code>pack-android</code> / <code>pack_android.py</code> too; optional shaders from <code>shader_optional.tsv</code> are still handled automatically).</li>
           <li><b>Audit On-Device</b>: Runs <code>scripts/test_ondevice_shaders.py --mode audit</code> (<code>&lt;1s</code>) on <code>android-shaders/</code> to verify <code>DMSH_VK_REQUIRE_ALL=1</code> vs <code>vk_delta.tsv</code>, <code>pkg/*.bin</code> headers, and <code>shader_map.tsv</code> parity.</li>
           <li><b>Smoke (AOT)</b>: Runs <code>scripts/test_ondevice_shaders.py --mode smoke</code> using the cached host NativeAOT <code>libdmsh_xlate.so</code>, <code>libSPIRV-Tools-shared.so</code>, and Python sub-interpreters on a smart-sampled shader subset.</li>
           <li><b>Start Build</b> / <b>Stop</b> / <b>Open Pack</b>: Start the job, cancel a running build cleanly, or open the output <code>android-pack/</code> folder.</li>
