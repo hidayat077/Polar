@@ -208,7 +208,7 @@ jobs:
         with:
           python-version: '3.14'
       - name: Install Python dependencies for parity tests
-        run: python -m pip install lz4
+        run: python -m pip install lz4 "capstone>=5,<6"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
