@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use polar_core::game::Game;
 use polar_core::romfs::{ReadAt, RomFs};
 use polar_core::{CancelToken, EnvOverlay, LogSink, PolarError, Result};
+use polar_nso_rewrite::pack_android::assets::map_keys;
 use polar_nso_rewrite::pack_android::keys::{
     hex_lower, pack_nros, part, write_lf_atomic, NRO_TOOLS,
 };
@@ -73,6 +74,53 @@ fn nro_key(
         part(&mut h, &wf.rel_path, wf.size.to_string().as_bytes());
     }
     Ok(hex_lower(&h.finalize()))
+}
+
+fn optional_keys(profile_dir: &Path) -> BTreeSet<String> {
+    let f = profile_dir.join("shader_optional.tsv");
+    let Ok(text) = fs::read_to_string(&f) else {
+        return BTreeSet::new();
+    };
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').next())
+        .filter(|k| !k.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn absent_optional(g: &Game, pkg_dir: &Path) -> BTreeSet<String> {
+    let opt = optional_keys(&g.dir);
+    if opt.is_empty() {
+        return BTreeSet::new();
+    }
+    let absent_file = pkg_dir.join("_absent.tsv");
+    if absent_file.is_file() {
+        let Ok(text) = fs::read_to_string(&absent_file) else {
+            return BTreeSet::new();
+        };
+        let keys: BTreeSet<String> = text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_owned)
+            .collect();
+        return if !keys.is_empty() && keys.is_subset(&opt) {
+            keys
+        } else {
+            BTreeSet::new()
+        };
+    }
+    let split_map = pkg_dir.parent().map(|p| p.join("shader_map.tsv"));
+    let profile_map = g.dir.join("shader_map.tsv");
+    if let (Some(sm), true) = (split_map.filter(|p| p.is_file()), profile_map.is_file()) {
+        if let (Ok(want), Ok(have)) = (map_keys(&profile_map), map_keys(&sm)) {
+            let keys: BTreeSet<String> = want.difference(&have).cloned().collect();
+            if !keys.is_empty() && keys.is_subset(&opt) {
+                return keys;
+            }
+        }
+    }
+    BTreeSet::new()
 }
 
 fn selected_keys(profile_dir: &Path) -> Result<Option<Vec<String>>> {
@@ -251,6 +299,32 @@ impl PackCallbacks for FullPackCallbacks {
             dlc_list: (!aoc.is_empty()).then(|| aoc.join(&LIST_SEP.to_string())),
         };
         run_split(&split_args, &senv, log, cancel)?;
+        let profile_map = g.dir.join("shader_map.tsv");
+        let split_map = tmp.join("shader_map.tsv");
+        if profile_map.is_file() && split_map.is_file() {
+            let want = map_keys(&profile_map)?;
+            let have = map_keys(&split_map)?;
+            let absent: BTreeSet<String> = want.difference(&have).cloned().collect();
+            if !absent.is_empty() {
+                let opt = optional_keys(&g.dir);
+                if absent.is_subset(&opt) {
+                    let mut text = String::new();
+                    for k in &absent {
+                        text.push_str(k);
+                        text.push('\n');
+                    }
+                    write_lf_atomic(&tmp.join("pkg/_absent.tsv"), &text)?;
+                    let _ = log.emit_line(&format!(
+                        "shaders: {} of the profile's shaders are not in this build of the game (shader_optional.tsv): listed in {}/_absent.tsv",
+                        absent.len(),
+                        pkg_dir
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("pkg")
+                    ));
+                }
+            }
+        }
         let _ = fs::remove_dir_all(pkg_dir);
         fs::rename(tmp.join("pkg"), pkg_dir)
             .map_err(|e| PolarError::io(pkg_dir.display().to_string(), e))?;
@@ -292,7 +366,18 @@ impl PackCallbacks for FullPackCallbacks {
             pkg_dir.display().to_string(),
             cache_dir.display().to_string(),
         ];
-        if let Some(keys) = selected_keys(&g.dir)? {
+        let absent = absent_optional(g, pkg_dir);
+        if !absent.is_empty() {
+            let _ = log.emit_line(&format!(
+                "shaders: {} of the profile's shaders are not in this build of the game (shader_optional.tsv); the library leaves them out (the [RED] \"not in the package\" line below counts them)",
+                absent.len()
+            ));
+            benv.set("DMSH_VK_REQUIRE_ALL", "0");
+        }
+        if let Some(mut keys) = selected_keys(&g.dir)? {
+            if !absent.is_empty() {
+                keys.retain(|k| !absent.contains(k));
+            }
             args.extend(keys);
         }
         let rc = polar_vk_build::run_cli(&args, &benv, log, cancel)?;
