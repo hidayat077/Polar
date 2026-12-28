@@ -487,7 +487,6 @@ pub fn run_pack(
             .map(|(m, _)| m.clone())
             .collect();
         if !zb.is_empty() {
-            // Confirm `polar-core::nso` can resolve ZBIC decoder up front when needed.
             let _ = log.emit_line(&format!(
                 "  ZBIC-compressed module(s): {} (requires libzbicdec / DM_ZBIC_LIB)",
                 zb.join(" ")
@@ -511,6 +510,10 @@ pub fn run_pack(
     }
     fs::create_dir_all(&out).map_err(|e| PolarError::io(out.display().to_string(), e))?;
     let mut work = work_dir(&out, app);
+
+    if !opts.keep_code && srcs.values().any(|s| nso_zbic(s, &run_env)) {
+        rewrite::ensure_zbic_lib(&out, &opts.repo_root, &mut run_env, log)?;
+    }
 
     let mut ids: BTreeMap<String, String> = BTreeMap::new();
     for m in &mods {

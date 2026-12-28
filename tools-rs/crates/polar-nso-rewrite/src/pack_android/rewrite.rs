@@ -218,6 +218,102 @@ fn ensure_arm32_xlate_lib(
     Arm32XlateLib::load(Some(path_str), env)
 }
 
+/// Ensure `DM_ZBIC_LIB` is available on non-Android hosts when rewriting ZBIC-compressed NSOs,
+/// building `dm/third_party/zstd-zbic` into `<out>/../libzbicdec.{so,dylib}` with SHA-256 caching.
+pub(crate) fn ensure_zbic_lib(
+    out: &Path,
+    repo: &Path,
+    run_env: &mut EnvOverlay,
+    log: &LogSink,
+) -> Result<()> {
+    if cfg!(target_os = "android") || run_env.get_non_empty("DM_ZBIC_LIB").is_some() {
+        return Ok(());
+    }
+    let script = repo.join("dm/third_party/zstd-zbic/build.sh");
+    if !script.is_file() {
+        return Ok(());
+    }
+    let workdir = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(out);
+    let lib_name = if cfg!(target_os = "macos") {
+        "libzbicdec.dylib"
+    } else {
+        "libzbicdec.so"
+    };
+    let lib_path = workdir.join(lib_name);
+    let key_path = workdir.join("libzbicdec.key");
+
+    const INPUTS: &[&str] = &[
+        "dm/third_party/zstd-zbic/build.sh",
+        "dm/third_party/zstd-zbic/zbic/zbic.c",
+        "dm/third_party/zstd-zbic/zbic/zbic_entropy.c",
+        "dm/third_party/zstd-zbic/zbic/zbic_frame.c",
+        "dm/third_party/zstd-zbic/zbic/zbic_ncount.c",
+        "dm/third_party/zstd-zbic/lib/decompress/zstd_decompress_block.c",
+    ];
+    let mut hasher = Sha256::new();
+    for rel in INPUTS {
+        let p = repo.join(rel);
+        if let Ok(bytes) = fs::read(&p) {
+            hasher.update(rel.as_bytes());
+            hasher.update([0u8]);
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+            hasher.update([0u8]);
+        }
+    }
+    let key = hex_lower(&hasher.finalize());
+    let cached = lib_path.is_file()
+        && key_path.is_file()
+        && fs::read_to_string(&key_path)
+            .map(|s| s.trim() == key)
+            .unwrap_or(false);
+    if !cached {
+        fs::create_dir_all(workdir)
+            .map_err(|e| PolarError::io(workdir.display().to_string(), e))?;
+        let tmp = workdir.join(format!("{lib_name}.partial"));
+        let _ = fs::remove_file(&tmp);
+        let _ = log.emit_line(&format!("  zbic: building {lib_name} via build.sh"));
+        let output = Command::new("sh")
+            .arg(&script)
+            .arg(&tmp)
+            .output()
+            .map_err(|e| {
+                PolarError::InvalidInput(format!(
+                    "zbic: failed to run {} ({e}); set DM_ZBIC_LIB manually",
+                    script.display()
+                ))
+            })?;
+        if !output.status.success() {
+            let _ = fs::remove_file(&tmp);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail = stderr.trim();
+            return Err(PolarError::InvalidInput(format!(
+                "zbic build failed (exit {}){}",
+                output.status,
+                if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(":\n{tail}")
+                }
+            )));
+        }
+        fs::rename(&tmp, &lib_path)
+            .map_err(|e| PolarError::io(lib_path.display().to_string(), e))?;
+        write_key_atomic(&key_path, &key)?;
+    }
+    let path_str = lib_path.to_str().ok_or_else(|| {
+        PolarError::InvalidInput(format!(
+            "zbic: non-UTF-8 library path {}",
+            lib_path.display()
+        ))
+    })?;
+    run_env.set("DM_ZBIC_LIB", path_str);
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rewrite_one_arm32(
     src_file: &Path,
