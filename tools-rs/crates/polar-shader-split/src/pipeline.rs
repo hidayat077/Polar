@@ -239,7 +239,7 @@ fn dlc_tag(romfs_arg: &str) -> String {
 fn load_nso_image(path: &str, env: &EnvOverlay) -> Result<Vec<u8>> {
     let fh = RomFile::open_path(path, env)?;
     let raw = fh.read_all()?;
-    let loaded = nso::load(&raw, path)?;
+    let loaded = nso::load_with_env(&raw, path, env)?;
     Ok(loaded.image)
 }
 
