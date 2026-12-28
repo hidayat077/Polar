@@ -62,6 +62,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "capstone-sys"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4e8087cab6731295f5a2a2bd82989ba4f41d3a428aab2e7c98d8f4db38aac05"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "cc"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -429,6 +438,7 @@ version = "0.1.0"
 dependencies = [
  "polar-containers",
  "polar-core",
+ "polar-nso-rewrite",
  "polar-shader-split",
  "polar-spv",
  "polar-vk-build",
@@ -472,6 +482,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "polar-nso-rewrite"
+version = "0.1.0"
+dependencies = [
+ "capstone-sys",
+ "memchr",
+ "polar-core",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "polar-parity"
 version = "0.1.0"
 dependencies = [
@@ -484,6 +509,7 @@ dependencies = [
  "polar-android-jni",
  "polar-containers",
  "polar-core",
+ "polar-nso-rewrite",
  "polar-shader-split",
  "polar-spv",
  "polar-vk-build",

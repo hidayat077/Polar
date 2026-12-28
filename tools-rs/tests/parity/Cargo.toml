@@ -19,6 +19,7 @@ lz4_flex.workspace = true
 polar-android-jni = { path = "../../crates/polar-android-jni" }
 polar-containers = { path = "../../crates/polar-containers" }
 polar-core = { path = "../../crates/polar-core" }
+polar-nso-rewrite = { path = "../../crates/polar-nso-rewrite" }
 polar-shader-split = { path = "../../crates/polar-shader-split" }
 polar-spv = { path = "../../crates/polar-spv" }
 polar-vk-build = { path = "../../crates/polar-vk-build" }

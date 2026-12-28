@@ -87,6 +87,11 @@ fn dispatch(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
         "test-ondevice-shaders" => cmd_test_ondevice_shaders(&args[1..], env, log),
         "xlate-tree" => cmd_xlate_tree(&args[1..], log),
         "dmsh-chain" => cmd_dmsh_chain(&args[1..], env, log),
+        "patch-nso" => cmd_patch_nso(&args[1..], env, log),
+        "loader-census" => cmd_loader_census(&args[1..], env, log),
+        "nso-code" => cmd_nso_code(&args[1..], env, log),
+        "nso-match" => cmd_nso_match(&args[1..], env, log),
+        "exefs-patch" => cmd_exefs_patch(&args[1..], log),
         other => Err(PolarError::InvalidInput(format!(
             "unknown subcommand '{other}' (run `polar-tool help`)"
         ))),
@@ -131,6 +136,13 @@ fn print_help(log: &LogSink) -> Result<()> {
     log.emit_line("  polar-tool test-ondevice-shaders [--mode audit|aot-check|smoke|full] --game <id> [<path>] [--split --dump <nup>]")?;
     log.emit_line("  polar-tool xlate-tree [--check-lib <libdmsh_xlate.so>]")?;
     log.emit_line("  polar-tool dmsh-chain [--inputs | --header]")?;
+    log.emit_line(
+        "  polar-tool patch-nso <NSO file> <output dir> <module name> [--target apple|android]",
+    )?;
+    log.emit_line("  polar-tool loader-census <NSO or image> [--sites name,...]")?;
+    log.emit_line("  polar-tool nso-code <NSO or image> [text_end]")?;
+    log.emit_line("  polar-tool nso-match <NSO> <offset> <old> <new> <name>")?;
+    log.emit_line("  polar-tool exefs-patch --dirs <spec> --bid <hex>")?;
     log.emit_line("  polar-tool check-env <KEY> [KEY...]")?;
     log.emit_line("  polar-tool smoke-echo --out <DIR> [--env-key <KEY>] [--stage <TEXT>] [--steps <N>] [--red <MSG>] [--exit <CODE>]")?;
     Ok(())
@@ -971,6 +983,186 @@ fn cmd_dmsh_chain(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i3
             "usage: polar-tool dmsh-chain [--inputs | --header]".to_owned(),
         )),
     }
+}
+
+fn cmd_patch_nso(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    use polar_nso_rewrite::patch_nso::{rewrite_file, NoopHooks, RewriteConfig, RewriteTarget};
+    let mut target = RewriteTarget::Apple;
+    let mut pos: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--target" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(PolarError::InvalidInput(
+                    "--target takes apple or android".to_owned(),
+                ));
+            };
+            target = match val.as_str() {
+                "apple" => RewriteTarget::Apple,
+                "android" => RewriteTarget::Android,
+                _ => {
+                    return Err(PolarError::InvalidInput(
+                        "--target takes apple or android".to_owned(),
+                    ));
+                }
+            };
+            i += 2;
+        } else {
+            pos.push(&args[i]);
+            i += 1;
+        }
+    }
+    if pos.len() != 3 {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool patch-nso <NSO file> <output dir> <module name> [--target apple|android]"
+                .to_owned(),
+        ));
+    }
+    let cfg = RewriteConfig {
+        src: PathBuf::from(pos[0]),
+        outdir: PathBuf::from(pos[1]),
+        name: pos[2].to_owned(),
+        target,
+    };
+    let cancel = CancelToken::new();
+    let mut hooks = NoopHooks;
+    rewrite_file(&cfg, &mut hooks, env, log, &cancel)?;
+    Ok(EXIT_OK)
+}
+
+fn cmd_loader_census(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    let mut want: Vec<String> = Vec::new();
+    let mut pos: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--sites" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(PolarError::InvalidInput(
+                    "usage: polar-tool loader-census <NSO or image> [--sites name,...]".to_owned(),
+                ));
+            };
+            want = val.split(',').map(ToOwned::to_owned).collect();
+            i += 2;
+        } else {
+            pos.push(&args[i]);
+            i += 1;
+        }
+    }
+    if pos.len() != 1 {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool loader-census <NSO or image> [--sites name,...]".to_owned(),
+        ));
+    }
+    let report = polar_nso_rewrite::loader_census::analyze_path(Path::new(pos[0]), env)?;
+    for line in report.format_lines(&want) {
+        log.emit_line(&line)?;
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_nso_code(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool nso-code <NSO or image> [text_end]".to_owned(),
+        ));
+    }
+    let path = &args[0];
+    let raw = fs::read(path).map_err(|e| PolarError::io(format!("reading {path}"), e))?;
+    let (img, text_end) = if raw.starts_with(b"NSO0") {
+        let m = nso::load_with_env(&raw, path, env)?;
+        let te = m.text_end();
+        (m.image, te)
+    } else {
+        let Some(te_str) = args.get(1) else {
+            return Err(PolarError::InvalidInput(
+                "raw image requires text_end argument".to_owned(),
+            ));
+        };
+        let te = if let Some(h) = te_str
+            .strip_prefix("0x")
+            .or_else(|| te_str.strip_prefix("0X"))
+        {
+            usize::from_str_radix(h, 16)
+        } else {
+            te_str.parse::<usize>()
+        }
+        .map_err(|_| PolarError::InvalidInput(format!("invalid text_end: {te_str}")))?;
+        (raw, te)
+    };
+    let mut md = polar_nso_rewrite::capstone::Arm64Disasm::new(false)?;
+    let blocks = polar_nso_rewrite::code::data_blocks(&img, text_end, &mut md)?;
+    let total_bytes: usize = blocks.iter().map(|(s, e)| e - s).sum();
+    log.emit_line(&format!(
+        "{path}: {} data blocks in text, {total_bytes} bytes",
+        blocks.len()
+    ))?;
+    for (s, e) in blocks {
+        log.emit_line(&format!("  {s:#x}..{e:#x} ({} bytes)", e - s))?;
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_nso_match(args: &[String], env: &EnvOverlay, log: &LogSink) -> Result<i32> {
+    if args.len() != 5 {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool nso-match <NSO> <offset> <old> <new> <name>".to_owned(),
+        ));
+    }
+    let m = nso::read_file(&args[0], env)?;
+    let off_str = &args[1];
+    let off = if let Some(h) = off_str
+        .strip_prefix("0x")
+        .or_else(|| off_str.strip_prefix("0X"))
+    {
+        usize::from_str_radix(h, 16)
+    } else {
+        off_str.parse::<usize>()
+    }
+    .map_err(|_| PolarError::InvalidInput(format!("invalid offset: {off_str}")))?;
+    let mut img = polar_nso_rewrite::match_ir::MatchImage::new(&m.image, m.text_end())
+        .map_err(|e| PolarError::InvalidInput(e.to_string()))?;
+    let rule = img
+        .recipe(off, &args[2], &args[3], &args[4])
+        .map_err(|e| PolarError::InvalidInput(e.to_string()))?;
+    let json = serde_json::to_string_pretty(&rule)
+        .map_err(|e| PolarError::InvalidInput(format!("json encode: {e}")))?;
+    log.emit_line(&json)?;
+    Ok(EXIT_OK)
+}
+
+fn cmd_exefs_patch(args: &[String], log: &LogSink) -> Result<i32> {
+    let mut dirs_spec = None;
+    let mut bid = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dirs" => {
+                dirs_spec = args.get(i + 1).map(String::as_str);
+                i += 2;
+            }
+            "--bid" => {
+                bid = args.get(i + 1).map(String::as_str);
+                i += 2;
+            }
+            _ => {
+                return Err(PolarError::InvalidInput(
+                    "usage: polar-tool exefs-patch --dirs <spec> --bid <hex>".to_owned(),
+                ));
+            }
+        }
+    }
+    let (Some(dirs_s), Some(bid_s)) = (dirs_spec, bid) else {
+        return Err(PolarError::InvalidInput(
+            "usage: polar-tool exefs-patch --dirs <spec> --bid <hex>".to_owned(),
+        ));
+    };
+    let dirs = polar_nso_rewrite::exefs_patch::split_dirs(Some(dirs_s));
+    let files = polar_nso_rewrite::exefs_patch::files_for(&dirs, bid_s)?;
+    for f in files {
+        let disp = polar_nso_rewrite::exefs_patch::display_name(&f.path, &dirs);
+        log.emit_line(&format!("{}\t{disp}\t{}", f.fnv64, f.records.len()))?;
+    }
+    Ok(EXIT_OK)
 }
 
 #[cfg(test)]

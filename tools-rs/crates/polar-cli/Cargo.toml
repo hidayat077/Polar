@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 polar-containers = { path = "../polar-containers" }
 polar-core = { path = "../polar-core" }
+polar-nso-rewrite = { path = "../polar-nso-rewrite" }
 polar-shader-split = { path = "../polar-shader-split" }
 polar-spv = { path = "../polar-spv" }
 polar-vk-build = { path = "../polar-vk-build" }
