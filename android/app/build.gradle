@@ -438,12 +438,14 @@ if (nxPackEngine == 'native') {
         into nxPack.map { it.dir('jni/arm64-v8a') }
     }
     def rewriterFiles = nxRewriter.split(' ').findAll { it }
+    def metaStage = nxPack.map { it.dir('meta_stage') }
     def metaManifest = tasks.register('nxPackMetaManifest') {
-        def outFile = nxPack.map { it.file('meta/manifest.tsv') }
-        outputs.file outFile
+        def outDir = metaStage
+        outputs.dir outDir
         doLast {
-            def f = outFile.get().asFile
-            f.parentFile.mkdirs()
+            def d = new File(outDir.get().asFile, 'meta')
+            d.mkdirs()
+            def f = new File(d, 'manifest.tsv')
             def rwMd = java.security.MessageDigest.getInstance('SHA-256')
             rewriterFiles.each { name ->
                 def p = new File(repo, "dm/tools/$name")
@@ -464,6 +466,7 @@ if (nxPackEngine == 'native') {
                 "rewriter_equiv\t${equivList.join(',')}",
             ]
             f.text = lines.join('\n') + '\n'
+            if (!f.isFile()) throw new GradleException("failed to write ${f}")
         }
     }
     def metaZip = tasks.register('nxPackMeta', Zip) {
@@ -492,11 +495,20 @@ if (nxPackEngine == 'native') {
             exclude '**/bin/**', '**/obj/**'
             exclude '**/__pycache__/**', '**/.DS_Store'
         }
-        from(metaManifest) { into 'meta' }
+        from(metaStage) { include 'meta/manifest.tsv' }
         archiveFileName = 'meta.zip'
         destinationDirectory = nxPack.map { it.dir('zips') }
         preserveFileTimestamps = false
         reproducibleFileOrder = true
+        doLast {
+            def mf = new File(metaStage.get().asFile, 'meta/manifest.tsv')
+            new java.util.zip.ZipFile(archiveFile.get().asFile).withCloseable { z ->
+                if (z.getEntry('meta/manifest.tsv') == null) {
+                    def nonDm = z.entries().toList().collect { it.name }.findAll { !it.startsWith('dm/') }
+                    throw new GradleException("meta.zip missing meta/manifest.tsv (mf=${mf} exists=${mf.isFile()} size=${mf.isFile() ? mf.length() : -1} nonDm=${nonDm})")
+                }
+            }
+        }
     }
     def assets = tasks.register('nxPackAssets') {
         dependsOn metaZip
