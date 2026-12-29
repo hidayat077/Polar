@@ -3,10 +3,12 @@
 //!
 //! Organized by Work Unit:
 //! - WU-7.4.1: `core`, `move_pred`, `bitwise`
-//! - WU-7.4.2a..7.4.5: float, integer, conversion/video, flow/warp/barrier/attr, memory/surface, texture
+//! - WU-7.4.2a: `float_ops`
+//! - WU-7.4.2b..7.4.5: integer, conversion/video, flow/warp/barrier/attr, memory/surface, texture
 
 pub mod bitwise;
 pub mod core;
+pub mod float_ops;
 pub mod move_pred;
 #[cfg(test)]
 mod tests;
@@ -148,6 +150,82 @@ pub fn emit_maxwell(context: &mut EmitterContext<'_>, op: InstOp) -> XlateResult
         MaxwellEmitter::PrmtI => bitwise::emit_prmt_i(context),
         MaxwellEmitter::PrmtC => bitwise::emit_prmt_c(context),
         MaxwellEmitter::PrmtRc => bitwise::emit_prmt_rc(context),
+
+        // ---- InstEmitFloatArithmetic.cs ----
+        MaxwellEmitter::DaddR => float_ops::emit_dadd_r(context),
+        MaxwellEmitter::DaddI => float_ops::emit_dadd_i(context),
+        MaxwellEmitter::DaddC => float_ops::emit_dadd_c(context),
+        MaxwellEmitter::DfmaR => float_ops::emit_dfma_r(context),
+        MaxwellEmitter::DfmaI => float_ops::emit_dfma_i(context),
+        MaxwellEmitter::DfmaC => float_ops::emit_dfma_c(context),
+        MaxwellEmitter::DfmaRc => float_ops::emit_dfma_rc(context),
+        MaxwellEmitter::DmulR => float_ops::emit_dmul_r(context),
+        MaxwellEmitter::DmulI => float_ops::emit_dmul_i(context),
+        MaxwellEmitter::DmulC => float_ops::emit_dmul_c(context),
+        MaxwellEmitter::FaddR => float_ops::emit_fadd_r(context),
+        MaxwellEmitter::FaddI => float_ops::emit_fadd_i(context),
+        MaxwellEmitter::FaddC => float_ops::emit_fadd_c(context),
+        MaxwellEmitter::Fadd32i => float_ops::emit_fadd32i(context),
+        MaxwellEmitter::FfmaR => float_ops::emit_ffma_r(context),
+        MaxwellEmitter::FfmaI => float_ops::emit_ffma_i(context),
+        MaxwellEmitter::FfmaC => float_ops::emit_ffma_c(context),
+        MaxwellEmitter::FfmaRc => float_ops::emit_ffma_rc(context),
+        MaxwellEmitter::Ffma32i => float_ops::emit_ffma32i(context),
+        MaxwellEmitter::FmulR => float_ops::emit_fmul_r(context),
+        MaxwellEmitter::FmulI => float_ops::emit_fmul_i(context),
+        MaxwellEmitter::FmulC => float_ops::emit_fmul_c(context),
+        MaxwellEmitter::Fmul32i => float_ops::emit_fmul32i(context),
+        MaxwellEmitter::Hadd2R => float_ops::emit_hadd2_r(context),
+        MaxwellEmitter::Hadd2I => float_ops::emit_hadd2_i(context),
+        MaxwellEmitter::Hadd2C => float_ops::emit_hadd2_c(context),
+        MaxwellEmitter::Hadd232i => float_ops::emit_hadd2_32i(context),
+        MaxwellEmitter::Hfma2R => float_ops::emit_hfma2_r(context),
+        MaxwellEmitter::Hfma2I => float_ops::emit_hfma2_i(context),
+        MaxwellEmitter::Hfma2C => float_ops::emit_hfma2_c(context),
+        MaxwellEmitter::Hfma2Rc => float_ops::emit_hfma2_rc(context),
+        MaxwellEmitter::Hfma232i => float_ops::emit_hfma2_32i(context),
+        MaxwellEmitter::Hmul2R => float_ops::emit_hmul2_r(context),
+        MaxwellEmitter::Hmul2I => float_ops::emit_hmul2_i(context),
+        MaxwellEmitter::Hmul2C => float_ops::emit_hmul2_c(context),
+        MaxwellEmitter::Hmul232i => float_ops::emit_hmul2_32i(context),
+
+        // ---- InstEmitFloatComparison.cs ----
+        MaxwellEmitter::DsetR => float_ops::emit_dset_r(context),
+        MaxwellEmitter::DsetI => float_ops::emit_dset_i(context),
+        MaxwellEmitter::DsetC => float_ops::emit_dset_c(context),
+        MaxwellEmitter::DsetpR => float_ops::emit_dsetp_r(context),
+        MaxwellEmitter::DsetpI => float_ops::emit_dsetp_i(context),
+        MaxwellEmitter::DsetpC => float_ops::emit_dsetp_c(context),
+        MaxwellEmitter::FcmpR => float_ops::emit_fcmp_r(context),
+        MaxwellEmitter::FcmpI => float_ops::emit_fcmp_i(context),
+        MaxwellEmitter::FcmpC => float_ops::emit_fcmp_c(context),
+        MaxwellEmitter::FcmpRc => float_ops::emit_fcmp_rc(context),
+        MaxwellEmitter::FsetR => float_ops::emit_fset_r(context),
+        MaxwellEmitter::FsetC => float_ops::emit_fset_c(context),
+        MaxwellEmitter::FsetI => float_ops::emit_fset_i(context),
+        MaxwellEmitter::FsetpR => float_ops::emit_fsetp_r(context),
+        MaxwellEmitter::FsetpI => float_ops::emit_fsetp_i(context),
+        MaxwellEmitter::FsetpC => float_ops::emit_fsetp_c(context),
+        MaxwellEmitter::Hset2R => float_ops::emit_hset2_r(context),
+        MaxwellEmitter::Hset2I => float_ops::emit_hset2_i(context),
+        MaxwellEmitter::Hset2C => float_ops::emit_hset2_c(context),
+        MaxwellEmitter::Hsetp2R => float_ops::emit_hsetp2_r(context),
+        MaxwellEmitter::Hsetp2I => float_ops::emit_hsetp2_i(context),
+        MaxwellEmitter::Hsetp2C => float_ops::emit_hsetp2_c(context),
+
+        // ---- InstEmitFloatMinMax.cs ----
+        MaxwellEmitter::DmnmxR => float_ops::emit_dmnmx_r(context),
+        MaxwellEmitter::DmnmxI => float_ops::emit_dmnmx_i(context),
+        MaxwellEmitter::DmnmxC => float_ops::emit_dmnmx_c(context),
+        MaxwellEmitter::FmnmxR => float_ops::emit_fmnmx_r(context),
+        MaxwellEmitter::FmnmxI => float_ops::emit_fmnmx_i(context),
+        MaxwellEmitter::FmnmxC => float_ops::emit_fmnmx_c(context),
+
+        // ---- InstEmitMultifunction.cs ----
+        MaxwellEmitter::RroR => float_ops::emit_rro_r(context),
+        MaxwellEmitter::RroI => float_ops::emit_rro_i(context),
+        MaxwellEmitter::RroC => float_ops::emit_rro_c(context),
+        MaxwellEmitter::Mufu => float_ops::emit_mufu(context),
 
         other => Err(XlateError::UnsupportedOpcode(format!(
             "Maxwell emitter {other:?} ({:?}) at 0x{:x} not yet implemented",

@@ -5,11 +5,11 @@
 //! `spirv-val` → `xlate-diff` pipeline before WU-7.4.1..7.4.5 populate the complete Maxwell
 //! emitter tables.
 
-use polar_xlate_decoders::inst_decoders::{Ccc, InstExit, InstFadd32i, InstFaddI, InstFaddR};
+use polar_xlate_decoders::inst_decoders::{Ccc, InstExit};
 use polar_xlate_decoders::{EmitterKind, InstOp, MaxwellEmitter};
-use polar_xlate_ir::{Instruction, RegisterType, XlateError};
+use polar_xlate_ir::XlateError;
 
-use crate::maxwell::{core::imm20_to_float, emit_maxwell};
+use crate::maxwell::emit_maxwell;
 use crate::EmitterContext;
 
 /// Emit IR for one Maxwell instruction supported by the WU-7.3.4 vertical slice plus all
@@ -29,56 +29,6 @@ pub fn emit_vertical_slice_maxwell(
     };
 
     match emitter {
-        MaxwellEmitter::FaddR => {
-            let dec = InstFaddR(op.raw_opcode);
-            if dec.write_cc() {
-                return Err(XlateError::UnsupportedOpcode(
-                    "FADD.CC not supported in vertical slice".to_owned(),
-                ));
-            }
-            let src_a = context.register_parts(dec.src_a(), RegisterType::Gpr);
-            let src_b = context.register_parts(dec.src_b(), RegisterType::Gpr);
-            let a = context.fp_abs_neg_t(src_a, dec.abs_a(), dec.neg_a(), Instruction::FP32);
-            let b = context.fp_abs_neg_t(src_b, dec.abs_b(), dec.neg_b(), Instruction::FP32);
-            let sum = context.fp_add(a, b);
-            let res = context.fp_saturate_cond_t(sum, dec.sat(), Instruction::FP32);
-            let dst = context.register_parts(dec.dest(), RegisterType::Gpr);
-            context.copy(dst, res);
-            Ok(())
-        }
-        MaxwellEmitter::FaddI => {
-            let dec = InstFaddI(op.raw_opcode);
-            if dec.write_cc() {
-                return Err(XlateError::UnsupportedOpcode(
-                    "FADD.I.CC not supported in vertical slice".to_owned(),
-                ));
-            }
-            let src_a = context.register_parts(dec.src_a(), RegisterType::Gpr);
-            let src_b = context.const_i32(imm20_to_float(dec.imm20()));
-            let a = context.fp_abs_neg_t(src_a, dec.abs_a(), dec.neg_a(), Instruction::FP32);
-            let b = context.fp_abs_neg_t(src_b, dec.abs_b(), dec.neg_b(), Instruction::FP32);
-            let sum = context.fp_add(a, b);
-            let res = context.fp_saturate_cond_t(sum, dec.sat(), Instruction::FP32);
-            let dst = context.register_parts(dec.dest(), RegisterType::Gpr);
-            context.copy(dst, res);
-            Ok(())
-        }
-        MaxwellEmitter::Fadd32i => {
-            let dec = InstFadd32i(op.raw_opcode);
-            if dec.write_cc() {
-                return Err(XlateError::UnsupportedOpcode(
-                    "FADD32I.CC not supported in vertical slice".to_owned(),
-                ));
-            }
-            let src_a = context.register_parts(dec.src_a(), RegisterType::Gpr);
-            let src_b = context.const_i32(dec.imm32());
-            let a = context.fp_abs_neg_t(src_a, dec.abs_a(), dec.neg_a(), Instruction::FP32);
-            let b = context.fp_abs_neg_t(src_b, dec.abs_b(), dec.neg_b(), Instruction::FP32);
-            let res = context.fp_add(a, b);
-            let dst = context.register_parts(dec.dest(), RegisterType::Gpr);
-            context.copy(dst, res);
-            Ok(())
-        }
         MaxwellEmitter::Exit => {
             let dec = InstExit(op.raw_opcode);
             if context.is_non_main {

@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use polar_xlate_decoders::inst_decoders::{Ccc, HalfSwizzle, OFmt, PMode, PixMode, SReg};
+use polar_xlate_decoders::inst_decoders::{
+    Ccc, FComp, HalfSwizzle, MufuOp, OFmt, PMode, PixMode, SReg,
+};
 use polar_xlate_decoders::{
     DecodedFunction, DecodedProgram, EmitterKind, InstName, InstOp, MaxwellEmitter,
 };
@@ -22,6 +24,7 @@ use crate::maxwell::core::{
     imm20_to_sint, imm24_to_sint, negate_long, set_zn_flags,
 };
 use crate::maxwell::emit_maxwell;
+use crate::maxwell::float_ops::get_fp_comparison;
 use crate::resources::ResourceManager;
 use crate::{EmitEnv, EmitterContext};
 
@@ -740,4 +743,174 @@ fn shift_bitfield_and_predicate_emitters_smoke() {
             "emitter {emitter:?} emitted no IR"
         );
     }
+}
+
+#[test]
+fn nx067_unordered_fp_comparisons_lower_to_single_negated_ordered_compare() {
+    let cases = [
+        (FComp::LTU, Instruction::COMPARE_GREATER_OR_EQUAL),
+        (FComp::LEU, Instruction::COMPARE_GREATER),
+        (FComp::GTU, Instruction::COMPARE_LESS_OR_EQUAL),
+        (FComp::NEU, Instruction::COMPARE_EQUAL),
+        (FComp::GEU, Instruction::COMPARE_LESS),
+    ];
+
+    for (cond, expected_ordered) in cases {
+        let mut arena = IrArena::new();
+        let mut ctx = EmitterContext::new_standalone(&mut arena);
+        let a = ctx.register_parts(0, RegisterType::Gpr);
+        let b = ctx.register_parts(1, RegisterType::Gpr);
+
+        let res = get_fp_comparison(&mut ctx, cond, a, b, Instruction::FP32);
+        assert!(res.is_ok(), "comparison {cond:?} failed");
+
+        let insts: Vec<Instruction> = ctx
+            .operations()
+            .iter()
+            .filter_map(|&n| ctx.arena.op(n).map(|op| op.inst))
+            .collect();
+        assert_eq!(
+            insts,
+            vec![
+                expected_ordered | Instruction::FP32,
+                Instruction::BITWISE_NOT
+            ],
+            "NX-067 lowering mismatch for {cond:?}"
+        );
+    }
+
+    // EQU is the sole exception: emits CompareEqual | FP32 + IsNan checks (skipping non-NaN constants).
+    let mut arena = IrArena::new();
+    let mut ctx = EmitterContext::new_standalone(&mut arena);
+    let a = ctx.register_parts(0, RegisterType::Gpr);
+    let c = ctx.const_f32(1.0);
+    assert!(get_fp_comparison(&mut ctx, FComp::EQU, a, c, Instruction::FP32).is_ok());
+    let insts: Vec<Instruction> = ctx
+        .operations()
+        .iter()
+        .filter_map(|&n| ctx.arena.op(n).map(|op| op.inst))
+        .collect();
+    assert_eq!(
+        insts,
+        vec![
+            Instruction::COMPARE_EQUAL | Instruction::FP32,
+            Instruction::IS_NAN | Instruction::FP32,
+            Instruction::BITWISE_OR,
+        ]
+    );
+}
+
+#[test]
+fn float_arithmetic_fmz_scale_mufu_and_min_max() {
+    let mut arena = IrArena::new();
+    let mut gpu = MockGpuAccessor::default();
+    let defs = ShaderDefinitions::new_compute(ShaderStage::Compute, 1, 1, 1);
+    let opts = default_options();
+    let attr = AttributeUsage::default();
+    let mut rm = ResourceManager::new(ShaderStage::Compute, None);
+    let program = empty_program();
+    let env = EmitEnv {
+        gpu_accessor: &mut gpu,
+        definitions: &defs,
+        options: &opts,
+        attribute_usage: &attr,
+        uses_direct_cbe: false,
+        uses_viewport_mask: false,
+    };
+    let mut ctx = EmitterContext::new(&mut arena, env, &mut rm, &program, false, false);
+
+    // MUFU: test all 9 valid ops + 1 invalid op (15) logging diagnostic.
+    let valid_mufu = [
+        (MufuOp::COS, Instruction::FP32 | Instruction::COSINE),
+        (MufuOp::SIN, Instruction::FP32 | Instruction::SINE),
+        (MufuOp::EX2, Instruction::FP32 | Instruction::EXPONENT_B2),
+        (MufuOp::LG2, Instruction::FP32 | Instruction::LOGARITHM_B2),
+        (MufuOp::RCP, Instruction::FP32 | Instruction::DIVIDE),
+        (
+            MufuOp::RSQ,
+            Instruction::FP32 | Instruction::RECIPROCAL_SQUARE_ROOT,
+        ),
+        (MufuOp::RCP64H, Instruction::FP64 | Instruction::DIVIDE),
+        (
+            MufuOp::RSQ64H,
+            Instruction::FP64 | Instruction::RECIPROCAL_SQUARE_ROOT,
+        ),
+        (MufuOp::SQRT, Instruction::FP32 | Instruction::SQUARE_ROOT),
+    ];
+    for (op_kind, expected_inst) in valid_mufu {
+        let before = ctx.operations_count();
+        let raw = 1u64 | (2u64 << 8) | (u64::from(op_kind.raw()) << 20);
+        assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::Mufu, raw)).is_ok());
+        let emitted: Vec<Instruction> = ctx.operations()[before..]
+            .iter()
+            .filter_map(|&n| ctx.arena.op(n).map(|op| op.inst))
+            .collect();
+        assert!(
+            emitted.contains(&expected_inst),
+            "MUFU {op_kind:?} missing expected IR op {expected_inst:?}: {emitted:?}"
+        );
+    }
+
+    // Invalid MUFU op (15) logs error and still copies without panicking.
+    let raw_bad_mufu = 1u64 | (2u64 << 8) | (15u64 << 20);
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::Mufu, raw_bad_mufu)).is_ok());
+
+    // FMUL.R with FMZ (bits 44..45 = 2) and scale M2 (bits 41..43 = 6).
+    let before = ctx.operations_count();
+    let raw_fmul_fmz = 3u64 | (1u64 << 8) | (2u64 << 20) | (6u64 << 41) | (2u64 << 44);
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::FmulR, raw_fmul_fmz)).is_ok());
+    let emitted: Vec<Instruction> = ctx.operations()[before..]
+        .iter()
+        .filter_map(|&n| ctx.arena.op(n).map(|op| op.inst))
+        .collect();
+    assert!(emitted.contains(&(Instruction::FP32 | Instruction::COMPARE_EQUAL)));
+    assert!(emitted.contains(&Instruction::CONDITIONAL_SELECT));
+    assert_eq!(
+        emitted
+            .iter()
+            .filter(|&&i| i == (Instruction::FP32 | Instruction::MULTIPLY))
+            .count(),
+        2
+    );
+
+    // Representative smoke pass across FP64, FP32, FP16x2 arithmetic, comparison, min/max, RRO.
+    let float_emitters = [
+        (MaxwellEmitter::DaddR, 0x0000_0000_0020_0104),
+        (MaxwellEmitter::DfmaRc, 0x0000_0100_0000_0106),
+        (MaxwellEmitter::DmulI, 0x0000_0000_3f80_0108),
+        (MaxwellEmitter::FaddC, 0x0000_0000_0000_010a),
+        (MaxwellEmitter::Ffma32i, 0x0000_0000_3f80_010b),
+        (MaxwellEmitter::Fmul32i, 0x0000_0000_3f80_010c),
+        (MaxwellEmitter::Hadd2R, 0x0000_0000_0020_010d),
+        (MaxwellEmitter::Hadd2I, 0x0000_0000_0000_010e),
+        (MaxwellEmitter::Hadd232i, 0x0000_0000_3c00_010f),
+        (MaxwellEmitter::Hfma2R, 0x0000_0180_0020_0110),
+        (MaxwellEmitter::Hfma232i, 0x0000_0000_3c00_0111),
+        (MaxwellEmitter::Hmul2C, 0x0000_0000_0000_0112),
+        (MaxwellEmitter::DsetR, 0x0000_0000_0020_0113),
+        (MaxwellEmitter::DsetpI, 0x0000_0000_0000_0110),
+        (MaxwellEmitter::FcmpR, 0x0000_0180_0020_0114),
+        (MaxwellEmitter::FsetR, 0x0000_0000_0020_0115),
+        (MaxwellEmitter::FsetpC, 0x0000_0000_0000_0118),
+        (MaxwellEmitter::Hset2R, 0x0000_0000_0020_0116),
+        (MaxwellEmitter::Hsetp2I, 0x0000_0000_0000_0120),
+        (MaxwellEmitter::DmnmxR, 0x0000_0000_0020_0118),
+        (MaxwellEmitter::FmnmxI, 0x0000_0000_0000_011a),
+        (MaxwellEmitter::RroR, 0x0000_0000_0020_001b),
+    ];
+
+    for (emitter, raw) in float_emitters {
+        let before = ctx.operations_count();
+        assert!(
+            emit_maxwell(&mut ctx, make_inst_op(emitter, raw)).is_ok(),
+            "float emitter {emitter:?} failed"
+        );
+        assert!(
+            ctx.operations_count() > before,
+            "float emitter {emitter:?} emitted no IR"
+        );
+    }
+    drop(ctx);
+
+    assert_eq!(gpu.logs, vec!["Invalid MUFU operation \"15\".".to_owned()]);
 }
