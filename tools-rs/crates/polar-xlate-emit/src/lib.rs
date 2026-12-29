@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod ampere;
 pub mod context;
 pub mod definitions;
 pub mod maxwell;
@@ -17,6 +18,7 @@ pub mod vertical_slice;
 use polar_xlate_decoders::ShaderArchitecture;
 use polar_xlate_ir::{XlateError, XlateResult};
 
+pub use ampere::emit_ampere;
 pub use context::{AmpereWriteDeferrer, DeferredWrite, EmitEnv, EmitterContext};
 pub use definitions::{ResourceReservations, ShaderDefinitions};
 pub use maxwell::emit_maxwell;

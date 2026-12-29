@@ -244,7 +244,7 @@ const fn to_inst_fp_type(ty: DstFmt) -> Instruction {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_f2f(
+pub fn emit_f2f(
     context: &mut EmitterContext<'_>,
     src_type: DstFmt,
     dst_type: DstFmt,
@@ -284,7 +284,7 @@ fn emit_f2f(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_f2i(
+pub fn emit_f2i(
     context: &mut EmitterContext<'_>,
     src_type: DstFmt,
     dst_type: IDstFmt,
@@ -355,7 +355,7 @@ fn emit_f2i(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_i2f(
+pub fn emit_i2f(
     context: &mut EmitterContext<'_>,
     src_type: ISrcFmt,
     dst_type: DstFmt,

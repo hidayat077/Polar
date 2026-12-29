@@ -332,7 +332,7 @@ pub fn emit_sel_c(context: &mut EmitterContext<'_>) -> XlateResult<()> {
     Ok(())
 }
 
-fn emit_r2p(
+pub fn emit_r2p(
     context: &mut EmitterContext<'_>,
     value: OperandId,
     mask: OperandId,
@@ -457,7 +457,7 @@ pub fn emit_p2r_r(context: &mut EmitterContext<'_>) -> XlateResult<()> {
     Ok(())
 }
 
-fn emit_p2r(
+pub fn emit_p2r(
     context: &mut EmitterContext<'_>,
     src_a: OperandId,
     dest: OperandId,
