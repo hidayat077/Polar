@@ -6,6 +6,9 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod codegen;
+pub mod ctx;
+pub mod decl;
+pub mod io_map;
 pub mod structuring;
 pub mod writer;
 
