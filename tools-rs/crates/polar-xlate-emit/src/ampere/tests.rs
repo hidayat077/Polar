@@ -24,6 +24,7 @@ struct MockAmpereAccessor {
     stage_bank: i32,
     c0_layout: Option<Vec<i32>>,
     stage_memory: Option<Vec<i32>>,
+    subgroup_size: i32,
     texel_fetch_1d_handles: Vec<i32>,
     logs: Vec<String>,
 }
@@ -81,6 +82,14 @@ impl GpuAccessor for MockAmpereAccessor {
 
     fn record_texel_fetch_1d(&mut self, handle: i32) {
         self.texel_fetch_1d_handles.push(handle);
+    }
+
+    fn query_host_subgroup_size(&self) -> i32 {
+        if self.subgroup_size == 0 {
+            32
+        } else {
+            self.subgroup_size
+        }
     }
 }
 
@@ -258,6 +267,7 @@ fn run_with_stage(
         stage_bank,
         c0_layout,
         stage_memory: None,
+        subgroup_size: 32,
         texel_fetch_1d_handles: Vec::new(),
         logs: Vec::new(),
     };
@@ -858,6 +868,7 @@ fn test_map_c0_compute_layout_and_stage_bank_and_bindless() {
         stage_bank: 26,
         c0_layout: Some(layout),
         stage_memory: None,
+        subgroup_size: 32,
         texel_fetch_1d_handles: Vec::new(),
         logs: Vec::new(),
     };
@@ -1198,6 +1209,7 @@ fn test_nx056_pokopia_tld_1d_row_wrap_and_txd_uniform_handle() {
         stage_bank: -1,
         c0_layout: Some(vec![0, 0, 3, 0x40, 0]),
         stage_memory: None,
+        subgroup_size: 32,
         texel_fetch_1d_handles: Vec::new(),
         logs: Vec::new(),
     };
@@ -1299,4 +1311,293 @@ fn test_ldtram_per_vertex_attributes_and_rejection() {
         emit_standalone_op(AmpereTable::get_op(0, lo, hi)),
         Err(XlateError::UnsupportedOpcode(_))
     ));
+}
+
+// ============================================================================
+// WU-7.5.3: Tensor/Matrix (HMMA / IMMA / LDSM / MOVM), REDUX, MATCH, HSET2/HSETP2/HMNMX2
+// ============================================================================
+
+#[test]
+fn test_nx057_warp_shuffle_masks_32_lane_segment_on_64_lane_subgroup() {
+    // Compare warp_shuffle on 32-lane vs 64-lane host subgroup (Adreno 650).
+    let mut arena32 = IrArena::new();
+    let mut ctx32 = EmitterContext::new_standalone(&mut arena32);
+    let val32 = ctx32.register_parts(1, RegisterType::Gpr);
+    let idx32 = ctx32.const_i32(5);
+    let _ = super::tensor::warp_shuffle(&mut ctx32, val32, idx32, false);
+    let ops32 = ctx32.into_operations();
+    assert!(has_inst(&arena32, &ops32, Instruction::SHUFFLE));
+    assert!(!has_const_i32(&arena32, &ops32, !31));
+
+    let mut arena64 = IrArena::new();
+    let mut ctx64 = EmitterContext::new_standalone(&mut arena64);
+    let val64 = ctx64.register_parts(1, RegisterType::Gpr);
+    let idx64 = ctx64.const_i32(5);
+    let _ = super::tensor::warp_shuffle(&mut ctx64, val64, idx64, true);
+    let ops64 = ctx64.into_operations();
+    assert!(has_inst(&arena64, &ops64, Instruction::SHUFFLE));
+    assert!(has_const_i32(&arena64, &ops64, !31));
+    assert!(has_const_i32(
+        &arena64,
+        &ops64,
+        IoVariable::SubgroupLaneId as i32
+    ));
+}
+
+#[test]
+fn test_nx058_hmma_compute_matrix_multiply_add_and_per_lane_fallback() {
+    // HMMA.16816.F16 R4, R8, R12, R16 (opcode 0x23c, size=1 via bit 75=1, f32=0 bit 76=0)
+    let (mut lo, mut hi) = make_ampere_op(0x23c, 4, 8, 12, 16);
+    set_field(&mut lo, &mut hi, 75, 76, 1); // m16n8k16
+    let hmma_f16 = AmpereTable::get_op(0, lo, hi);
+
+    // Compute shader: lowers to MATRIX_MULTIPLY_ADD + allocates hmma_scratch (256 * 1 words for 32 threads)
+    let mut accessor = MockAmpereAccessor::default();
+    let defs = make_defs(ShaderStage::Compute);
+    let mut rm = ResourceManager::new(ShaderStage::Compute, None);
+    let attr = AttributeUsage::default();
+    let prog = empty_program();
+    let options = TranslationOptions::new(
+        TargetLanguage::Spirv,
+        TargetApi::Vulkan,
+        TranslationFlags::AMPERE | TranslationFlags::COMPUTE,
+    );
+    let mut arena = IrArena::new();
+    let env = EmitEnv {
+        gpu_accessor: &mut accessor,
+        definitions: &defs,
+        options: &options,
+        attribute_usage: &attr,
+        uses_direct_cbe: false,
+        uses_viewport_mask: false,
+    };
+    let mut ctx = EmitterContext::new(&mut arena, env, &mut rm, &prog, false, false);
+    let start = ctx.operations_count();
+    assert!(emit_ampere(&mut ctx, hmma_f16).is_ok());
+    let ops = ctx.into_operations().split_off(start);
+
+    assert_eq!(
+        count_inst(&arena, &ops, Instruction::MATRIX_MULTIPLY_ADD),
+        1
+    );
+    let mma = ops.iter().find_map(|&n| {
+        arena
+            .op(n)
+            .filter(|o| o.inst == Instruction::MATRIX_MULTIPLY_ADD)
+    });
+    assert_eq!(mma.map(|o| (o.dests.len(), o.sources.len())), Some((2, 11)));
+    assert!(has_copy_to_reg(&arena, &ops, 4, RegisterType::Gpr));
+    assert!(has_copy_to_reg(&arena, &ops, 5, RegisterType::Gpr));
+    assert!(rm.hmma_scratch_memory_id >= 0);
+
+    // Non-compute (Fragment) or F32-accumulator HMMA.16816: lowers per-lane with 64 FP32 FMAs
+    set_field(&mut lo, &mut hi, 76, 77, 1); // F32 accumulator
+    let hmma_f32 = AmpereTable::get_op(0, lo, hi);
+    let (arena_f, ops_f) = match run_with_stage(ShaderStage::Compute, hmma_f32, -1, None) {
+        Ok(r) => r,
+        Err(e) => panic!("HMMA.16816.F32 failed: {e}"),
+    };
+    assert_eq!(
+        count_inst(
+            &arena_f,
+            &ops_f,
+            Instruction::FP32 | Instruction::FUSED_MULTIPLY_ADD
+        ),
+        64
+    );
+    for reg in 4..8 {
+        assert!(has_copy_to_reg(&arena_f, &ops_f, reg, RegisterType::Gpr));
+    }
+}
+
+#[test]
+fn test_nx059_imma_16832_sat_and_fail_closed_validation() {
+    // IMMA.16832.S8.S8.SAT R4, R8.ROW, R12.COL, R16 (0x237)
+    // size=5: bit 75=1, bits 85..87=2; B.COL bit 74=1; aSigned bit 76=1; bSigned bit 78=1; SAT bit 82=1
+    let (mut lo, mut hi) = make_ampere_op(0x237, 4, 8, 12, 16);
+    set_field(&mut lo, &mut hi, 74, 75, 1); // B.COL
+    set_field(&mut lo, &mut hi, 75, 76, 1); // size bit 0
+    set_field(&mut lo, &mut hi, 76, 77, 1); // A signed
+    set_field(&mut lo, &mut hi, 78, 79, 1); // B signed
+    set_field(&mut lo, &mut hi, 82, 83, 1); // .SAT
+    set_field(&mut lo, &mut hi, 85, 87, 2); // size bits 1..2 -> 5 (m16n8k32)
+
+    let (arena, ops) = match emit_standalone_op(AmpereTable::get_op(0, lo, hi)) {
+        Ok(r) => r,
+        Err(e) => panic!("IMMA.16832.S8.S8.SAT failed: {e}"),
+    };
+    assert!(has_inst(&arena, &ops, Instruction::BITFIELD_EXTRACT_S32));
+    assert!(has_inst(&arena, &ops, Instruction::MULTIPLY));
+    assert!(has_const_i32(&arena, &ops, i32::MIN));
+    assert!(has_const_i32(&arena, &ops, i32::MAX));
+    for reg in 4..8 {
+        assert!(has_copy_to_reg(&arena, &ops, reg, RegisterType::Gpr));
+    }
+
+    // Fail-closed: sparse bit 72 rejected
+    let (lo_sp, mut hi_sp) = (lo, hi);
+    set_field(&mut { lo_sp }, &mut hi_sp, 72, 73, 1);
+    assert!(matches!(
+        emit_standalone_op(AmpereTable::get_op(0, lo_sp, hi_sp)),
+        Err(XlateError::UnsupportedOpcode(_))
+    ));
+
+    // Fail-closed: 4-bit source (bit 83) rejected
+    let (mut lo_4, mut hi_4) = (lo, hi);
+    set_field(&mut lo_4, &mut hi_4, 83, 84, 1);
+    assert!(matches!(
+        emit_standalone_op(AmpereTable::get_op(0, lo_4, hi_4)),
+        Err(XlateError::UnsupportedOpcode(_))
+    ));
+}
+
+#[test]
+fn test_nx060_nx061_ldsm_mt88_barriers_matrix_load_and_wide_subgroup() {
+    // LDSM.16.MT88.4 R20, [R3] (Donkey Kong Bananza upscaler 7629d857a0a93833 +0x1ce0)
+    let ldsm = decode_hi_lo(0, 0x000f_e200_0000_4200, 0x0000_0000_0314_783b);
+
+    // 1) Compute shader: SubgroupBarrier, 4x MatrixLoad (mode=1, m=0..3), SubgroupBarrier; NO stride shift on R3!
+    let (arena_c, ops_c) = match run_with_stage(ShaderStage::Compute, ldsm, -1, None) {
+        Ok(r) => r,
+        Err(e) => panic!("LDSM compute failed: {e}"),
+    };
+    assert_eq!(
+        count_inst(&arena_c, &ops_c, Instruction::SUBGROUP_BARRIER),
+        2
+    );
+    assert_eq!(count_inst(&arena_c, &ops_c, Instruction::MATRIX_LOAD), 4);
+    assert!(!has_inst(&arena_c, &ops_c, Instruction::SHIFT_LEFT));
+    let bar_positions: Vec<usize> = ops_c
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &n)| {
+            arena_c
+                .op(n)
+                .filter(|o| o.inst == Instruction::SUBGROUP_BARRIER)
+                .map(|_| idx)
+        })
+        .collect();
+    let load_positions: Vec<usize> = ops_c
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &n)| {
+            arena_c
+                .op(n)
+                .filter(|o| o.inst == Instruction::MATRIX_LOAD)
+                .map(|_| idx)
+        })
+        .collect();
+    assert!(bar_positions[0] < load_positions[0] && load_positions[3] < bar_positions[1]);
+
+    // 2) Non-compute with 64-lane subgroup: lowers directly via ldsm_lane with !31 warp-segment masking.
+    let mut accessor = MockAmpereAccessor {
+        stage_bank: -1,
+        c0_layout: None,
+        stage_memory: None,
+        subgroup_size: 64,
+        texel_fetch_1d_handles: Vec::new(),
+        logs: Vec::new(),
+    };
+    let defs = make_defs(ShaderStage::Fragment);
+    let mut rm = ResourceManager::new(ShaderStage::Fragment, None);
+    let attr = AttributeUsage::default();
+    let prog = empty_program();
+    let options = TranslationOptions::new(
+        TargetLanguage::Spirv,
+        TargetApi::Vulkan,
+        TranslationFlags::AMPERE,
+    );
+    let mut arena_f = IrArena::new();
+    let env = EmitEnv {
+        gpu_accessor: &mut accessor,
+        definitions: &defs,
+        options: &options,
+        attribute_usage: &attr,
+        uses_direct_cbe: false,
+        uses_viewport_mask: false,
+    };
+    let mut ctx = EmitterContext::new(&mut arena_f, env, &mut rm, &prog, false, false);
+    let start = ctx.operations_count();
+    assert!(emit_ampere(&mut ctx, ldsm).is_ok());
+    let ops_f = ctx.into_operations().split_off(start);
+    assert_eq!(
+        count_inst(&arena_f, &ops_f, Instruction::SUBGROUP_BARRIER),
+        2
+    );
+    assert_eq!(count_inst(&arena_f, &ops_f, Instruction::MATRIX_LOAD), 0);
+    assert!(has_inst(&arena_f, &ops_f, Instruction::SHUFFLE));
+    assert!(has_const_i32(&arena_f, &ops_f, !31));
+}
+
+#[test]
+fn test_movm_redux_match_and_half_compares_bf16_hmnmx2() {
+    // MOVM.16.MT88 R6, R7 (0x23a, mode=0)
+    let (lo, hi) = make_ampere_op(0x23a, 6, 7, 0, 0);
+    let (arena, ops) = match emit_standalone_op(AmpereTable::get_op(0, lo, hi)) {
+        Ok(r) => r,
+        Err(e) => panic!("MOVM failed: {e}"),
+    };
+    assert_eq!(count_inst(&arena, &ops, Instruction::SHUFFLE), 2);
+    assert!(has_copy_to_reg(&arena, &ops, 6, RegisterType::Gpr));
+
+    // REDUX.SUM UR4, R5 (0x3c4, op=3 at bits 78..81)
+    let (mut lo, mut hi) = make_ampere_op(0x3c4, 4, 5, 0, 0);
+    set_field(&mut lo, &mut hi, 78, 81, 3); // SUM
+    let (arena, ops) = match emit_standalone_op(AmpereTable::get_op(0, lo, hi)) {
+        Ok(r) => r,
+        Err(e) => panic!("REDUX.SUM failed: {e}"),
+    };
+    assert_eq!(count_inst(&arena, &ops, Instruction::SHUFFLE), 32);
+    assert!(has_copy_to_reg(&arena, &ops, 4, RegisterType::Uniform));
+
+    // MATCH.ALL R8, P1, R9 (0x3a1, any=0 bit 79=0, Pd=P1 at bits 81..84)
+    let (mut lo, mut hi) = make_ampere_op(0x3a1, 8, 9, 0, 0);
+    set_field(&mut lo, &mut hi, 81, 84, 1); // P1
+    let (arena, ops) = match emit_standalone_op(AmpereTable::get_op(0, lo, hi)) {
+        Ok(r) => r,
+        Err(e) => panic!("MATCH.ALL failed: {e}"),
+    };
+    assert_eq!(count_inst(&arena, &ops, Instruction::SHUFFLE), 32);
+    assert!(has_copy_to_reg(&arena, &ops, 8, RegisterType::Gpr));
+    assert!(has_copy_to_reg(&arena, &ops, 1, RegisterType::Predicate));
+
+    // HSETP2.LT.AND.H_AND.FTZ P0, P1, R2, R3, PT (form 1 = 0x234)
+    let (mut lo, mut hi) = make_ampere_op(0x234, 0, 2, 3, 0);
+    set_field(&mut lo, &mut hi, 69, 71, 0); // BoolOp::AND
+    set_field(&mut lo, &mut hi, 71, 72, 1); // .H_AND
+    set_field(&mut lo, &mut hi, 76, 80, 1); // FComp::LT
+    set_field(&mut lo, &mut hi, 80, 81, 1); // .FTZ
+    set_field(&mut lo, &mut hi, 81, 84, 0); // P0
+    set_field(&mut lo, &mut hi, 84, 87, 1); // P1
+    set_field(&mut lo, &mut hi, 87, 90, 7); // PT
+    let (arena, ops) = match emit_standalone_op(AmpereTable::get_op(0, lo, hi)) {
+        Ok(r) => r,
+        Err(e) => panic!("HSETP2 failed: {e}"),
+    };
+    assert!(has_copy_to_reg(&arena, &ops, 0, RegisterType::Predicate));
+    assert!(has_copy_to_reg(&arena, &ops, 1, RegisterType::Predicate));
+
+    // HSET2.BF.GT.AND R5, R2, R3, PT (form 1 = 0x233, bit 71=.BF -> 0x3c00)
+    let (mut lo, mut hi) = make_ampere_op(0x233, 5, 2, 3, 0);
+    set_field(&mut lo, &mut hi, 71, 72, 1); // .BF
+    set_field(&mut lo, &mut hi, 76, 80, 4); // FComp::GT
+    set_field(&mut lo, &mut hi, 87, 90, 7); // PT
+    let (arena, ops) = match emit_standalone_op(AmpereTable::get_op(0, lo, hi)) {
+        Ok(r) => r,
+        Err(e) => panic!("HSET2 failed: {e}"),
+    };
+    assert!(has_const_i32(&arena, &ops, 0x3c00));
+    assert!(has_copy_to_reg(&arena, &ops, 5, RegisterType::Gpr));
+
+    // HMNMX2.BF16_V2.NAN R6, R2, R3, P0 (form 1 = 0x240, bit 81=.NAN, bit 85=.BF16_V2)
+    let (mut lo, mut hi) = make_ampere_op(0x240, 6, 2, 3, 0);
+    set_field(&mut lo, &mut hi, 81, 82, 1); // .NAN
+    set_field(&mut lo, &mut hi, 85, 86, 1); // .BF16_V2
+    set_field(&mut lo, &mut hi, 87, 90, 0); // P0
+    let (arena, ops) = match emit_standalone_op(AmpereTable::get_op(0, lo, hi)) {
+        Ok(r) => r,
+        Err(e) => panic!("HMNMX2.BF16_V2.NAN failed: {e}"),
+    };
+    assert!(has_const_i32(&arena, &ops, 0x7fff_0000));
+    assert!(has_copy_to_reg(&arena, &ops, 6, RegisterType::Gpr));
 }

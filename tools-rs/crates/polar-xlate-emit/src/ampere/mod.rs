@@ -12,6 +12,7 @@
 
 pub mod alu;
 pub mod mem;
+pub mod tensor;
 #[cfg(test)]
 mod tests;
 
@@ -188,11 +189,16 @@ pub fn emit_ampere(context: &mut EmitterContext<'_>, op: InstOp) -> XlateResult<
         AmpereEmitter::ATex => mem::emit_tex(context),
         AmpereEmitter::ATxq => mem::emit_txq(context),
 
-        // ---- Deferred to WU-7.5.3 (InstEmitAmpereTensor.cs) ----
-        other => Err(a_fail(
-            context,
-            &format!("emitter {other:?} is not yet implemented"),
-        )),
+        // ---- InstEmitAmpereTensor.cs (WU-7.5.3) ----
+        AmpereEmitter::AHmma => tensor::emit_hmma(context),
+        AmpereEmitter::AImma => tensor::emit_imma(context),
+        AmpereEmitter::ALdsm => tensor::emit_ldsm(context),
+        AmpereEmitter::AMovm => tensor::emit_movm(context),
+        AmpereEmitter::AMatch => tensor::emit_match(context),
+        AmpereEmitter::ARedux => tensor::emit_redux(context),
+        AmpereEmitter::AHsetp2 => tensor::emit_hsetp2(context),
+        AmpereEmitter::AHset2 => tensor::emit_hset2(context),
+        AmpereEmitter::AHmnmx2 => tensor::emit_hmnmx2(context),
     }
 }
 
