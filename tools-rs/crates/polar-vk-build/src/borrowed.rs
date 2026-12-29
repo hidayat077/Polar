@@ -368,6 +368,13 @@ pub fn tf_json_to_spv_streams(val: &Value) -> Vec<Option<polar_spv::TfStream>> {
         .collect()
 }
 
+/// In-memory translator job prepared from a shader package record (`job_for_in_memory`).
+pub struct PreparedJob {
+    pub job: Map<String, Value>,
+    pub code: Vec<u8>,
+    pub c1: Vec<u8>,
+}
+
 /// Build the translator JSON job object and extract the `c1` constant buffer bytes
 /// (`dmsh_build.py::job_for`).
 pub fn job_for(
@@ -379,6 +386,23 @@ pub fn job_for(
     env: &EnvOverlay,
     log: Option<&LogSink>,
 ) -> Result<(Map<String, Value>, Vec<u8>)> {
+    let prep = job_for_in_memory(key, name, rec, Some(work_dir), facts, env, log)?;
+    Ok((prep.job, prep.c1))
+}
+
+/// Build the translator JSON job object, raw shader code bytes, and `c1` constant buffer bytes.
+///
+/// When `work_dir` is `None`, skips writing `<key>.bin` to disk (zero-disk path for
+/// `XlateRunner::InProcessRust`). When `Some(dir)`, writes `<dir>/<key>.bin` and sets `job["code"]`.
+pub fn job_for_in_memory(
+    key: &str,
+    name: &str,
+    rec: &[u8],
+    work_dir: Option<&Path>,
+    facts: &BTreeMap<String, Value>,
+    env: &EnvOverlay,
+    log: Option<&LogSink>,
+) -> Result<PreparedJob> {
     let ci = memmem::find(rec, &CTL_MAGIC_BYTES).ok_or_else(|| {
         PolarError::InvalidInput(format!(
             "{key}: control magic 0x98761234 not found in record"
@@ -484,14 +508,15 @@ pub fn job_for(
         c1 = c1_cur;
     }
 
-    let cp = work_dir.join(format!("{key}.bin"));
-    fs::write(&cp, &code_bytes)
-        .map_err(|e| PolarError::io(format!("writing {}", cp.display()), e))?;
-
     let mut j = Map::new();
     j.insert("key".to_owned(), Value::String(key.to_owned()));
     j.insert("stage".to_owned(), Value::String(stage.to_owned()));
-    j.insert("code".to_owned(), Value::String(cp.display().to_string()));
+    if let Some(dir) = work_dir {
+        let cp = dir.join(format!("{key}.bin"));
+        fs::write(&cp, &code_bytes)
+            .map_err(|e| PolarError::io(format!("writing {}", cp.display()), e))?;
+        j.insert("code".to_owned(), Value::String(cp.display().to_string()));
+    }
     j.insert("tex".to_owned(), Value::Object(Map::new()));
     j.insert("img".to_owned(), Value::Object(Map::new()));
     j.insert("attr".to_owned(), Value::Object(Map::new()));
@@ -516,7 +541,11 @@ pub fn job_for(
         }
         Some(_) => {}
     }
-    Ok((j, c1))
+    Ok(PreparedJob {
+        job: j,
+        code: code_bytes,
+        c1,
+    })
 }
 
 fn decode_tex_re() -> Option<&'static Regex> {

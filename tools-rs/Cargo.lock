@@ -592,6 +592,7 @@ dependencies = [
  "polar-core",
  "polar-shader-split",
  "polar-spv",
+ "polar-xlate",
  "rayon",
  "regex",
  "serde",

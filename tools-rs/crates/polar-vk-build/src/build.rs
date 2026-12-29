@@ -12,13 +12,14 @@ use std::time::{Duration, Instant, SystemTime};
 use polar_core::{game, CancelToken, EnvOverlay, LogSink, PolarError, Result, EXIT_ERR, EXIT_OK};
 use polar_shader_split::key::KeySkip;
 use polar_spv as spv;
+use polar_xlate::{XlateBackend, XlateError, ENV_XLATE_BACKEND, ENV_XLATE_FALLBACK};
 use rayon::prelude::*;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::abi::{DmshAbi, VkAbi, KIND_IMG_POOL};
 use crate::borrowed::{
-    build_keys, hex_lower, job_for, load_pairs, locate, tf_json_to_spv_streams, PackFile,
+    build_keys, hex_lower, job_for_in_memory, load_pairs, locate, tf_json_to_spv_streams, PackFile,
 };
 use crate::chain;
 use crate::delta::{
@@ -742,23 +743,43 @@ fn run_build(
     let validator = SpirvValidator::resolve(env)?;
     let val_id = validator.version().to_owned();
 
-    let default_xlate = tools_dir.join("dmsh_xlate_bin/dmsh_xlate");
-    let xlate_str = env
-        .get_non_empty("XLATE")
-        .map(str::to_owned)
-        .unwrap_or_else(|| default_xlate.to_string_lossy().into_owned());
-    let xlate = XlateRunner::open(&xlate_str, env)?;
+    let backend = XlateBackend::from_env_value(env.get(ENV_XLATE_BACKEND))
+        .map_err(|e| PolarError::InvalidInput(e.to_string()))?;
+    let fallback_enabled = polar_xlate::parse_fallback_env(env.get(ENV_XLATE_FALLBACK));
 
-    let bad_xlate =
-        tool_lock::check_translator(repo_root, xlate.as_lib(), Path::new(&xlate_str), env)?;
-    if !bad_xlate.is_empty() {
-        let joined = bad_xlate
-            .iter()
-            .map(|b| format!("translator does not match the lock file: {b}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Err(PolarError::InvalidInput(joined));
-    }
+    let open_csharp_xlate = || -> Result<XlateRunner> {
+        let default_xlate = tools_dir.join("dmsh_xlate_bin/dmsh_xlate");
+        let xlate_str = env
+            .get_non_empty("XLATE")
+            .map(str::to_owned)
+            .unwrap_or_else(|| default_xlate.to_string_lossy().into_owned());
+        let runner = XlateRunner::open(&xlate_str, env)?;
+        let bad_xlate =
+            tool_lock::check_translator(repo_root, runner.as_lib(), Path::new(&xlate_str), env)?;
+        if !bad_xlate.is_empty() {
+            let joined = bad_xlate
+                .iter()
+                .map(|b| format!("translator does not match the lock file: {b}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(PolarError::InvalidInput(joined));
+        }
+        Ok(runner)
+    };
+
+    let (xlate, csharp_fallback) = match backend {
+        XlateBackend::Rust => {
+            // Pure-Rust in-memory path: skip loading `libdmsh_xlate.so` and `tool_lock::check_translator()`
+            // unless `DMSH_VK_XLATE_FALLBACK=1` explicitly requests a C# safety net.
+            let fb = if fallback_enabled {
+                Some(open_csharp_xlate()?)
+            } else {
+                None
+            };
+            (XlateRunner::in_process_rust(), fb)
+        }
+        XlateBackend::CSharp | XlateBackend::Shadow => (open_csharp_xlate()?, None),
+    };
 
     let repo_games = repo_root.join("dm/games");
     let game_prof = game::load(None, env, &repo_games)?;
@@ -1132,6 +1153,7 @@ fn run_build(
     let xlate_gate = Arc::new(XlateGate::new(xlate_j));
     let workers_limit = Arc::new(WorkersLimit::new(max_workers, workers_file));
     let timers = StageTimers::default();
+    let backend_stats = XlateBackendStats::default();
 
     let ctx = BuildCtx {
         abi,
@@ -1139,7 +1161,10 @@ fn run_build(
         env,
         log,
         cancel,
+        backend,
         xlate: &xlate,
+        csharp_fallback: csharp_fallback.as_ref(),
+        backend_stats: &backend_stats,
         validator: &validator,
         xlate_gate: &xlate_gate,
         workers_limit: &workers_limit,
@@ -1475,8 +1500,45 @@ fn run_build(
         vk,
         log,
     );
+    if let Some(line) = backend_stats.format_line(backend) {
+        let _ = log.emit_line(&line);
+    }
     let _ = log.emit_line(&timers.format_line());
     Ok(EXIT_OK)
+}
+
+#[derive(Default)]
+struct XlateBackendStats {
+    rust_ok: AtomicUsize,
+    rust_err: AtomicUsize,
+    fallback_used: AtomicUsize,
+    shadow_match: AtomicUsize,
+    shadow_mismatch: AtomicUsize,
+    shadow_rust_err: AtomicUsize,
+}
+
+impl XlateBackendStats {
+    fn format_line(&self, backend: XlateBackend) -> Option<String> {
+        match backend {
+            XlateBackend::CSharp => None,
+            XlateBackend::Rust => {
+                let ok = self.rust_ok.load(Ordering::Relaxed);
+                let err = self.rust_err.load(Ordering::Relaxed);
+                let fb = self.fallback_used.load(Ordering::Relaxed);
+                Some(format!(
+                    "xlate backend=rust: {ok} ok, {err} err, {fb} fallback"
+                ))
+            }
+            XlateBackend::Shadow => {
+                let m = self.shadow_match.load(Ordering::Relaxed);
+                let mm = self.shadow_mismatch.load(Ordering::Relaxed);
+                let re = self.shadow_rust_err.load(Ordering::Relaxed);
+                Some(format!(
+                    "xlate backend=shadow: {m} match, {mm} mismatch, {re} rust-err"
+                ))
+            }
+        }
+    }
 }
 
 struct BuildCtx<'a> {
@@ -1485,7 +1547,10 @@ struct BuildCtx<'a> {
     env: &'a EnvOverlay,
     log: &'a LogSink,
     cancel: &'a CancelToken,
+    backend: XlateBackend,
     xlate: &'a XlateRunner,
+    csharp_fallback: Option<&'a XlateRunner>,
+    backend_stats: &'a XlateBackendStats,
     validator: &'a SpirvValidator,
     xlate_gate: &'a Arc<XlateGate>,
     workers_limit: &'a Arc<WorkersLimit>,
@@ -1865,6 +1930,7 @@ fn run_batches_parallel(
 
 fn translate_jobs(
     ctx: &BuildCtx<'_>,
+    runner: &XlateRunner,
     jobs_list: &[Map<String, Value>],
     bd: &Path,
     tag: &str,
@@ -1876,8 +1942,190 @@ fn translate_jobs(
     fs::write(&jp, json_bytes)
         .map_err(|e| PolarError::io(format!("writing {}", jp.display()), e))?;
     let _permit = ctx.xlate_gate.acquire(ctx.cancel)?;
-    ctx.xlate
-        .translate(&jp, bd, &bd.join(format!("log_{tag}.txt")))
+    runner.translate(&jp, bd, &bd.join(format!("log_{tag}.txt")))
+}
+
+fn translate_one_in_memory(
+    ctx: &BuildCtx<'_>,
+    key: &str,
+    code: &[u8],
+    job: &Map<String, Value>,
+) -> Result<std::result::Result<(Vec<u8>, Value), String>> {
+    ctx.cancel.check()?;
+    let res = {
+        let _permit = ctx.xlate_gate.acquire(ctx.cancel)?;
+        XlateRunner::translate_in_memory(code, job)
+    };
+    match res {
+        Ok(out) => {
+            ctx.backend_stats.rust_ok.fetch_add(1, Ordering::Relaxed);
+            let mut raw = Vec::with_capacity(out.spirv_words.len() * 4);
+            for w in out.spirv_words {
+                raw.extend_from_slice(&w.to_le_bytes());
+            }
+            Ok(Ok((raw, out.res_json)))
+        }
+        Err(err) => {
+            let allow_fb = matches!(
+                err,
+                XlateError::UnsupportedOpcode(_) | XlateError::UnimplementedStage(_)
+            );
+            if allow_fb {
+                if let Some(fb) = ctx.csharp_fallback {
+                    ctx.backend_stats
+                        .fallback_used
+                        .fetch_add(1, Ordering::Relaxed);
+                    let fb_tmp = tempfile::Builder::new()
+                        .prefix("fb_")
+                        .tempdir_in(ctx.work_dir)
+                        .map_err(|e| PolarError::io("creating fallback temp dir", e))?;
+                    let fb_dir = fb_tmp.path();
+                    let cp = fb_dir.join(format!("{key}.bin"));
+                    fs::write(&cp, code)
+                        .map_err(|e| PolarError::io(format!("writing {}", cp.display()), e))?;
+                    let mut fb_job = job.clone();
+                    fb_job.insert("code".to_owned(), Value::String(cp.display().to_string()));
+                    let done = translate_jobs(
+                        ctx,
+                        fb,
+                        std::slice::from_ref(&fb_job),
+                        fb_dir,
+                        &format!("fb_{key}"),
+                    )?;
+                    let sp_path = fb_dir.join(format!("{key}.spv"));
+                    let res_path = fb_dir.join(format!("{key}.res.json"));
+                    if done.returncode == 0 && sp_path.exists() && res_path.exists() {
+                        let raw = fs::read(&sp_path).map_err(|e| {
+                            PolarError::io(format!("reading {}", sp_path.display()), e)
+                        })?;
+                        let res_bytes = fs::read(&res_path).map_err(|e| {
+                            PolarError::io(format!("reading {}", res_path.display()), e)
+                        })?;
+                        let res_val: Value = serde_json::from_slice(&res_bytes)
+                            .map_err(|e| PolarError::InvalidInput(format!("ValueError: {e}")))?;
+                        return Ok(Ok((raw, res_val)));
+                    }
+                    let msg: String = done
+                        .stderr
+                        .lines()
+                        .find_map(|ln| ln.strip_prefix("[RED] "))
+                        .unwrap_or(done.stderr.trim())
+                        .chars()
+                        .take(160)
+                        .collect();
+                    return Ok(Err(if msg.is_empty() {
+                        "fallback translation failed".to_owned()
+                    } else {
+                        msg
+                    }));
+                }
+            }
+            ctx.backend_stats.rust_err.fetch_add(1, Ordering::Relaxed);
+            let msg: String = err
+                .to_string()
+                .lines()
+                .next()
+                .unwrap_or("translation failed")
+                .chars()
+                .take(160)
+                .collect();
+            Ok(Err(msg))
+        }
+    }
+}
+
+fn shadow_compare_one(
+    ctx: &BuildCtx<'_>,
+    key: &str,
+    code: &[u8],
+    job: &Map<String, Value>,
+    bd: &Path,
+    csharp_err: Option<&str>,
+    vh: &mut ValidatorHandle,
+) -> Result<()> {
+    ctx.cancel.check()?;
+    let rust_res = XlateRunner::translate_in_memory(code, job);
+    match (csharp_err, rust_res) {
+        (Some(_), Err(_)) => {
+            ctx.backend_stats
+                .shadow_match
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        (Some(ce), Ok(_)) => {
+            ctx.backend_stats
+                .shadow_mismatch
+                .fetch_add(1, Ordering::Relaxed);
+            let _ = ctx.log.emit_red(&format!(
+                "shadow {key}: csharp failed ({ce}), rust succeeded"
+            ));
+        }
+        (None, Err(re)) => {
+            ctx.backend_stats
+                .shadow_rust_err
+                .fetch_add(1, Ordering::Relaxed);
+            let first = re.to_string();
+            let msg = first.lines().next().unwrap_or("rust error");
+            let _ = ctx
+                .log
+                .emit_red(&format!("shadow {key}: rust error ({msg}) while csharp ok"));
+        }
+        (None, Ok(out)) => {
+            let mut rust_spv = Vec::with_capacity(out.spirv_words.len() * 4);
+            for w in out.spirv_words {
+                rust_spv.extend_from_slice(&w.to_le_bytes());
+            }
+            if let Some(val_err) = vh.validate(&rust_spv) {
+                ctx.backend_stats
+                    .shadow_mismatch
+                    .fetch_add(1, Ordering::Relaxed);
+                let _ = ctx
+                    .log
+                    .emit_red(&format!("shadow {key}: rust spirv-val failed: {val_err}"));
+                return Ok(());
+            }
+            let res_path = bd.join(format!("{key}.res.json"));
+            let csharp_res: Option<Value> = fs::read(&res_path)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok());
+            if csharp_res.as_ref() != Some(&out.res_json) {
+                ctx.backend_stats
+                    .shadow_mismatch
+                    .fetch_add(1, Ordering::Relaxed);
+                let _ = ctx.log.emit_red(&format!(
+                    "shadow {key}: res.json differs between csharp and rust"
+                ));
+            } else {
+                ctx.backend_stats
+                    .shadow_match
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    Ok(())
+}
+
+enum TranslatedPayload {
+    InMemory {
+        raw_spv: Vec<u8>,
+        res_val: Value,
+        code: Vec<u8>,
+    },
+    OnDisk {
+        bd: PathBuf,
+        shadow_code: Option<Vec<u8>>,
+    },
+    Failed(String),
+}
+
+fn populate_vk_job_fields(ctx: &BuildCtx<'_>, stage: &str, job: &mut Map<String, Value>) {
+    job.insert("subgroup_size".to_owned(), json!(ctx.vk.subgroup_size));
+    job.insert("ssbo_align".to_owned(), json!(ctx.vk.ssbo_align));
+    job.insert("gs_passthrough".to_owned(), Value::Bool(false));
+    job.insert("shared_max".to_owned(), json!(ctx.vk.shared_max));
+    job.insert("gather_bias".to_owned(), json!(GATHER_BIAS));
+    if stage == "ms" {
+        job.insert("gl_depth_spec".to_owned(), json!(ctx.vk.spec_gl_depth));
+    }
 }
 
 fn run_batch(
@@ -1890,13 +2138,21 @@ fn run_batch(
     count: bool,
 ) -> Result<()> {
     ctx.cancel.check()?;
-    let bd_tmp = tempfile::Builder::new()
-        .prefix("b_")
-        .tempdir_in(ctx.work_dir)
-        .map_err(|e| PolarError::io("creating batch work dir", e))?;
-    let bd = bd_tmp.path();
+    let in_memory_rust = ctx.xlate.is_rust();
+    let bd_tmp = if in_memory_rust {
+        None
+    } else {
+        Some(
+            tempfile::Builder::new()
+                .prefix("b_")
+                .tempdir_in(ctx.work_dir)
+                .map_err(|e| PolarError::io("creating batch work dir", e))?,
+        )
+    };
+    let bd_opt: Option<&Path> = bd_tmp.as_ref().map(|d| d.path());
 
     let mut jobs: Vec<Map<String, Value>> = Vec::with_capacity(batch.len());
+    let mut codes: Vec<Vec<u8>> = Vec::with_capacity(batch.len());
     let mut c1s: Vec<Vec<u8>> = Vec::with_capacity(batch.len());
     let mut tmodes: Vec<Option<TessMode>> = Vec::with_capacity(batch.len());
 
@@ -1910,57 +2166,95 @@ fn run_batch(
             .get(name)
             .ok_or_else(|| PolarError::InvalidInput(format!("{key}: package {name} not open")))?;
         let rec = pf.read_record(*rec_idx)?;
-        let (mut job, c1) = job_for(key, name, &rec, bd, ctx.facts, ctx.env, Some(ctx.log))?;
+        let mut prep =
+            job_for_in_memory(key, name, &rec, bd_opt, ctx.facts, ctx.env, Some(ctx.log))?;
         let stage = ctx.stage_of.get(key).map(String::as_str).unwrap_or("");
         let tm = tess_mode_of(stage, &rec, Some(ctx.log));
-        job.insert("subgroup_size".to_owned(), json!(ctx.vk.subgroup_size));
-        job.insert("ssbo_align".to_owned(), json!(ctx.vk.ssbo_align));
-        job.insert("gs_passthrough".to_owned(), Value::Bool(false));
-        job.insert("shared_max".to_owned(), json!(ctx.vk.shared_max));
-        job.insert("gather_bias".to_owned(), json!(GATHER_BIAS));
-        if stage == "ms" {
-            job.insert("gl_depth_spec".to_owned(), json!(ctx.vk.spec_gl_depth));
-        }
-        jobs.push(job);
-        c1s.push(c1);
+        populate_vk_job_fields(ctx, stage, &mut prep.job);
+        jobs.push(prep.job);
+        codes.push(prep.code);
+        c1s.push(prep.c1);
         tmodes.push(tm);
     }
     StageTimers::add(&ctx.timers.pkg_ns, t_pkg);
 
-    let t_xlate = Instant::now();
-    let r = translate_jobs(ctx, &jobs, bd, &batch[0])?;
-    StageTimers::add(&ctx.timers.xlate_ns, t_xlate);
     let mut xerr: HashMap<String, String> = HashMap::new();
-    for ln in r.stderr.lines() {
-        if let Some(rest) = ln.strip_prefix("[RED] ") {
-            if let Some((k, msg)) = rest.split_once(": ") {
-                if !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                    let cut: String = msg.chars().take(160).collect();
-                    xerr.insert(k.to_owned(), cut);
+    let mut payloads: Vec<TranslatedPayload> = Vec::with_capacity(batch.len());
+
+    let t_xlate = Instant::now();
+    if in_memory_rust {
+        for i in 0..batch.len() {
+            let key = &batch[i];
+            let code = std::mem::take(&mut codes[i]);
+            match translate_one_in_memory(ctx, key, &code, &jobs[i])? {
+                Ok((raw_spv, res_val)) => {
+                    payloads.push(TranslatedPayload::InMemory {
+                        raw_spv,
+                        res_val,
+                        code,
+                    });
+                }
+                Err(err) => {
+                    xerr.insert(key.clone(), err.clone());
+                    payloads.push(TranslatedPayload::Failed(err));
                 }
             }
         }
+    } else if let Some(bd) = bd_opt {
+        let r = translate_jobs(ctx, ctx.xlate, &jobs, bd, &batch[0])?;
+        for ln in r.stderr.lines() {
+            if let Some(rest) = ln.strip_prefix("[RED] ") {
+                if let Some((k, msg)) = rest.split_once(": ") {
+                    if !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                        let cut: String = msg.chars().take(160).collect();
+                        xerr.insert(k.to_owned(), cut);
+                    }
+                }
+            }
+        }
+        if r.returncode != 0 && r.returncode != 1 {
+            let last_line = r
+                .stderr
+                .trim()
+                .lines()
+                .last()
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect::<String>();
+            return Err(PolarError::InvalidInput(format!(
+                "translator exit code {} on {} shaders from {}: {last_line}",
+                r.returncode,
+                batch.len(),
+                batch[0]
+            )));
+        }
+        for i in 0..batch.len() {
+            let shadow_code = if ctx.backend == XlateBackend::Shadow {
+                let code = std::mem::take(&mut codes[i]);
+                shadow_compare_one(
+                    ctx,
+                    &batch[i],
+                    &code,
+                    &jobs[i],
+                    bd,
+                    xerr.get(&batch[i]).map(String::as_str),
+                    vh,
+                )?;
+                Some(code)
+            } else {
+                None
+            };
+            payloads.push(TranslatedPayload::OnDisk {
+                bd: bd.to_path_buf(),
+                shadow_code,
+            });
+        }
     }
-    if r.returncode != 0 && r.returncode != 1 {
-        let last_line = r
-            .stderr
-            .trim()
-            .lines()
-            .last()
-            .unwrap_or("")
-            .chars()
-            .take(200)
-            .collect::<String>();
-        return Err(PolarError::InvalidInput(format!(
-            "translator exit code {} on {} shaders from {}: {last_line}",
-            r.returncode,
-            batch.len(),
-            batch[0]
-        )));
-    }
+    StageTimers::add(&ctx.timers.xlate_ns, t_xlate);
 
     let mut tmps: Vec<(PathBuf, String)> = Vec::with_capacity(batch.len());
-    for i in 0..batch.len() {
+    for (i, payload) in payloads.into_iter().enumerate() {
         if ctx.cancel.is_cancelled() {
             for (tmp, _) in &tmps {
                 let _ = fs::remove_file(tmp);
@@ -1976,7 +2270,7 @@ fn run_batch(
             stage,
             name,
             *rec_idx,
-            bd,
+            payload,
             &jobs[i],
             &c1s[i],
             &xerr,
@@ -2054,7 +2348,7 @@ fn finish_one(
     stage: &str,
     pkg_name: &str,
     rec_idx: usize,
-    bd: &Path,
+    payload: TranslatedPayload,
     job_in: &Map<String, Value>,
     c1: &[u8],
     xerr: &HashMap<String, String>,
@@ -2063,31 +2357,51 @@ fn finish_one(
     vh: &mut ValidatorHandle,
 ) -> Result<(String, String, Option<String>, Vec<(u8, u32, Vec<u8>, u8)>)> {
     let t_spv = Instant::now();
-    let sp_path = bd.join(format!("{key}.spv"));
-    if let Some(err) = xerr.get(key) {
-        return Ok((
-            "translation failed".to_owned(),
-            err.clone(),
-            None,
-            Vec::new(),
-        ));
-    }
-    if !sp_path.exists() {
-        return Ok((
-            "translation failed".to_owned(),
-            "no spv".to_owned(),
-            None,
-            Vec::new(),
-        ));
-    }
-
-    let res_path = bd.join(format!("{key}.res.json"));
-    let mut res_bytes = fs::read(&res_path)
-        .map_err(|e| PolarError::io(format!("reading {}", res_path.display()), e))?;
-    let mut res_val: Value = serde_json::from_slice(&res_bytes)
-        .map_err(|e| PolarError::InvalidInput(format!("ValueError: {e}")))?;
-    let mut raw = fs::read(&sp_path)
-        .map_err(|e| PolarError::io(format!("reading {}", sp_path.display()), e))?;
+    let (mut raw, mut res_val, mut res_bytes, disk_ctx, in_mem_code) = match payload {
+        TranslatedPayload::Failed(err) => {
+            return Ok(("translation failed".to_owned(), err, None, Vec::new()));
+        }
+        TranslatedPayload::InMemory {
+            raw_spv,
+            res_val,
+            code,
+        } => {
+            let res_bytes = if stage == "ms" {
+                serde_json::to_vec(&res_val)
+                    .map_err(|e| PolarError::InvalidInput(format!("ValueError: {e}")))?
+            } else {
+                Vec::new()
+            };
+            (raw_spv, res_val, res_bytes, None, Some(code))
+        }
+        TranslatedPayload::OnDisk { bd, shadow_code } => {
+            let sp_path = bd.join(format!("{key}.spv"));
+            if let Some(err) = xerr.get(key) {
+                return Ok((
+                    "translation failed".to_owned(),
+                    err.clone(),
+                    None,
+                    Vec::new(),
+                ));
+            }
+            if !sp_path.exists() {
+                return Ok((
+                    "translation failed".to_owned(),
+                    "no spv".to_owned(),
+                    None,
+                    Vec::new(),
+                ));
+            }
+            let res_path = bd.join(format!("{key}.res.json"));
+            let res_bytes = fs::read(&res_path)
+                .map_err(|e| PolarError::io(format!("reading {}", res_path.display()), e))?;
+            let res_val: Value = serde_json::from_slice(&res_bytes)
+                .map_err(|e| PolarError::InvalidInput(format!("ValueError: {e}")))?;
+            let raw = fs::read(&sp_path)
+                .map_err(|e| PolarError::io(format!("reading {}", sp_path.display()), e))?;
+            (raw, res_val, res_bytes, Some((bd, shadow_code)), None)
+        }
+    };
 
     let mut job = job_in.clone();
     if stage == "vs" {
@@ -2115,21 +2429,51 @@ fn finish_one(
             }
             job.insert("attr".to_owned(), Value::Object(new_attr));
             let tx = Instant::now();
-            let rx = translate_jobs(ctx, std::slice::from_ref(&job), bd, &format!("int_{key}"))?;
-            StageTimers::add(&ctx.timers.xlate_ns, tx);
-            if rx.returncode != 0 || !sp_path.exists() {
-                let err_msg: String = format!("integer-input retranslation: {}", rx.stderr.trim())
-                    .chars()
-                    .take(160)
-                    .collect();
-                return Ok(("translation failed".to_owned(), err_msg, None, Vec::new()));
+            if let Some(code) = in_mem_code {
+                let re_res = translate_one_in_memory(ctx, key, &code, &job)?;
+                StageTimers::add(&ctx.timers.xlate_ns, tx);
+                match re_res {
+                    Ok((new_raw, new_res_val)) => {
+                        raw = new_raw;
+                        res_val = new_res_val;
+                    }
+                    Err(e) => {
+                        let err_msg: String = format!("integer-input retranslation: {e}")
+                            .chars()
+                            .take(160)
+                            .collect();
+                        return Ok(("translation failed".to_owned(), err_msg, None, Vec::new()));
+                    }
+                }
+            } else if let Some((bd, shadow_code)) = disk_ctx {
+                let sp_path = bd.join(format!("{key}.spv"));
+                let res_path = bd.join(format!("{key}.res.json"));
+                let rx = translate_jobs(
+                    ctx,
+                    ctx.xlate,
+                    std::slice::from_ref(&job),
+                    &bd,
+                    &format!("int_{key}"),
+                )?;
+                StageTimers::add(&ctx.timers.xlate_ns, tx);
+                if rx.returncode != 0 || !sp_path.exists() {
+                    let err_msg: String =
+                        format!("integer-input retranslation: {}", rx.stderr.trim())
+                            .chars()
+                            .take(160)
+                            .collect();
+                    return Ok(("translation failed".to_owned(), err_msg, None, Vec::new()));
+                }
+                if let Some(code) = shadow_code {
+                    shadow_compare_one(ctx, key, &code, &job, &bd, None, vh)?;
+                }
+                res_bytes = fs::read(&res_path)
+                    .map_err(|e| PolarError::io(format!("reading {}", res_path.display()), e))?;
+                res_val = serde_json::from_slice(&res_bytes)
+                    .map_err(|e| PolarError::InvalidInput(format!("ValueError: {e}")))?;
+                raw = fs::read(&sp_path)
+                    .map_err(|e| PolarError::io(format!("reading {}", sp_path.display()), e))?;
             }
-            res_bytes = fs::read(&res_path)
-                .map_err(|e| PolarError::io(format!("reading {}", res_path.display()), e))?;
-            res_val = serde_json::from_slice(&res_bytes)
-                .map_err(|e| PolarError::InvalidInput(format!("ValueError: {e}")))?;
-            raw = fs::read(&sp_path)
-                .map_err(|e| PolarError::io(format!("reading {}", sp_path.display()), e))?;
         }
     }
 
@@ -3307,4 +3651,67 @@ fn emit_summary(
     let _ = log.emit_line(&format!(
         "library: game {game_id}, inputs {inputs_dig}, chain {chain_ver}, vk chain {vkv}{same_note}"
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use polar_core::EXIT_INTERRUPTED;
+
+    #[test]
+    fn xlate_gate_cancels_immediately_with_exit_130() {
+        let cancel = CancelToken::new();
+        let gate = XlateGate::new(1);
+        let _held = gate
+            .acquire(&cancel)
+            .unwrap_or_else(|e| panic!("first acquire: {e}"));
+        cancel.cancel();
+        let t0 = Instant::now();
+        let err = match gate.acquire(&cancel) {
+            Ok(_) => panic!("expected cancellation error"),
+            Err(e) => e,
+        };
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(err.is_interrupted());
+        assert_eq!(err.exit_code(), EXIT_INTERRUPTED);
+    }
+
+    #[test]
+    fn workers_limit_reads_and_clamps_dmsh_vk_workers_file() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let wf = tmp.path().join("workers.txt");
+        fs::write(&wf, "2\n").unwrap_or_else(|e| panic!("write workers: {e}"));
+        let lim = WorkersLimit::new(6, Some(wf.clone()));
+        assert_eq!(lim.active_limit(), 2);
+
+        // Clamped to 1..=max_workers.
+        fs::write(&wf, "99\n").unwrap_or_else(|e| panic!("write workers: {e}"));
+        let lim2 = WorkersLimit::new(4, Some(wf.clone()));
+        assert_eq!(lim2.active_limit(), 4);
+
+        fs::write(&wf, "0\n").unwrap_or_else(|e| panic!("write workers: {e}"));
+        let lim3 = WorkersLimit::new(4, Some(wf));
+        assert_eq!(lim3.active_limit(), 1);
+    }
+
+    #[test]
+    fn xlate_backend_stats_formats_rust_and_shadow_summaries() {
+        let stats = XlateBackendStats::default();
+        stats.rust_ok.store(42, Ordering::Relaxed);
+        stats.rust_err.store(1, Ordering::Relaxed);
+        stats.fallback_used.store(2, Ordering::Relaxed);
+        stats.shadow_match.store(100, Ordering::Relaxed);
+        stats.shadow_mismatch.store(0, Ordering::Relaxed);
+        stats.shadow_rust_err.store(0, Ordering::Relaxed);
+
+        assert!(stats.format_line(XlateBackend::CSharp).is_none());
+        assert_eq!(
+            stats.format_line(XlateBackend::Rust).as_deref(),
+            Some("xlate backend=rust: 42 ok, 1 err, 2 fallback")
+        );
+        assert_eq!(
+            stats.format_line(XlateBackend::Shadow).as_deref(),
+            Some("xlate backend=shadow: 100 match, 0 mismatch, 0 rust-err")
+        );
+    }
 }

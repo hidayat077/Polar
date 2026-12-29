@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 use libloading::Library;
 use polar_core::{EnvOverlay, PolarError, Result};
+use polar_xlate::{XlateError, XlateJob, XlateOutput};
+use serde_json::{Map, Value};
 
 use crate::tool_lock::{which_in_env, xlate_command};
 
@@ -110,10 +112,12 @@ impl XlateLib {
     }
 }
 
-/// Unified translator runner: either in-process `libdmsh_xlate.so` or external CLI (`dotnet dmsh_xlate.dll`).
+/// Unified translator runner: in-process C# `libdmsh_xlate.so`, external CLI
+/// (`dotnet dmsh_xlate.dll`), or pure-Rust in-memory `polar-xlate` (`InProcessRust`).
 pub enum XlateRunner {
     Lib(XlateLib),
     Program { cmd: Vec<String>, env: EnvOverlay },
+    InProcessRust,
 }
 
 impl XlateRunner {
@@ -129,15 +133,34 @@ impl XlateRunner {
         }
     }
 
+    /// Construct a pure-Rust in-memory translator runner (does not load `libdmsh_xlate.so`).
+    #[inline]
+    pub const fn in_process_rust() -> Self {
+        Self::InProcessRust
+    }
+
     pub fn as_lib(&self) -> Option<&XlateLib> {
         match self {
             Self::Lib(l) => Some(l),
-            Self::Program { .. } => None,
+            Self::Program { .. } | Self::InProcessRust => None,
         }
     }
 
     pub fn is_lib(&self) -> bool {
         matches!(self, Self::Lib(_))
+    }
+
+    pub fn is_rust(&self) -> bool {
+        matches!(self, Self::InProcessRust)
+    }
+
+    /// Translate one shader completely in RAM using `polar-xlate` (zero disk I/O).
+    pub fn translate_in_memory(
+        code: &[u8],
+        job: &Map<String, Value>,
+    ) -> std::result::Result<XlateOutput, XlateError> {
+        let xlate_job = XlateJob::from_json_object(job)?;
+        polar_xlate::translate_job_in_memory(code, &xlate_job)
     }
 
     pub fn translate(
@@ -168,6 +191,90 @@ impl XlateRunner {
                     returncode: out.status.code().unwrap_or(-1),
                     stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
                     stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                })
+            }
+            Self::InProcessRust => {
+                let text = fs::read_to_string(job_json_path).map_err(|e| {
+                    PolarError::io(format!("reading {}", job_json_path.display()), e)
+                })?;
+                let val: Value = serde_json::from_str(&text).map_err(|e| {
+                    PolarError::InvalidInput(format!("parsing {}: {e}", job_json_path.display()))
+                })?;
+                let jobs = val.as_array().ok_or_else(|| {
+                    PolarError::InvalidInput(format!(
+                        "{}: expected JSON array",
+                        job_json_path.display()
+                    ))
+                })?;
+                fs::create_dir_all(out_dir)
+                    .map_err(|e| PolarError::io(format!("creating {}", out_dir.display()), e))?;
+
+                let mut ok = 0usize;
+                let mut bad = 0usize;
+                let mut stderr = String::new();
+                for entry in jobs {
+                    let Some(obj) = entry.as_object() else {
+                        bad += 1;
+                        stderr.push_str("[RED] unknown: job entry is not a JSON object\n");
+                        continue;
+                    };
+                    let key = obj.get("key").and_then(Value::as_str).unwrap_or("unknown");
+                    let code_path = match obj.get("code").and_then(Value::as_str) {
+                        Some(p) => p,
+                        None => {
+                            bad += 1;
+                            stderr.push_str(&format!("[RED] {key}: missing 'code' path\n"));
+                            continue;
+                        }
+                    };
+                    let code = match fs::read(code_path) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            bad += 1;
+                            stderr.push_str(&format!("[RED] {key}: IOError: {e}\n"));
+                            continue;
+                        }
+                    };
+                    match Self::translate_in_memory(&code, obj) {
+                        Ok(out) => {
+                            let spv_bytes: Vec<u8> = out
+                                .spirv_words
+                                .iter()
+                                .flat_map(|w| w.to_le_bytes())
+                                .collect();
+                            fs::write(out_dir.join(format!("{key}.spv")), spv_bytes)
+                                .map_err(|e| PolarError::io(format!("writing {key}.spv"), e))?;
+                            if let Some(reader) = out.reader_spirv_words {
+                                let reader_bytes: Vec<u8> =
+                                    reader.iter().flat_map(|w| w.to_le_bytes()).collect();
+                                fs::write(out_dir.join(format!("{key}.reader.spv")), reader_bytes)
+                                    .map_err(|e| {
+                                        PolarError::io(format!("writing {key}.reader.spv"), e)
+                                    })?;
+                            }
+                            let res_text =
+                                serde_json::to_string_pretty(&out.res_json).map_err(|e| {
+                                    PolarError::InvalidInput(format!(
+                                        "serializing {key}.res.json: {e}"
+                                    ))
+                                })?;
+                            fs::write(out_dir.join(format!("{key}.res.json")), res_text).map_err(
+                                |e| PolarError::io(format!("writing {key}.res.json"), e),
+                            )?;
+                            ok += 1;
+                        }
+                        Err(e) => {
+                            bad += 1;
+                            let first_line = e.to_string();
+                            let msg = first_line.lines().next().unwrap_or("translation failed");
+                            stderr.push_str(&format!("[RED] {key}: {msg}\n"));
+                        }
+                    }
+                }
+                Ok(XlateDone {
+                    returncode: if bad == 0 { 0 } else { 1 },
+                    stdout: format!("translated: {ok} ok, {bad} failed\n"),
+                    stderr,
                 })
             }
         }
@@ -624,5 +731,70 @@ mod tests {
             let err = sess.validate(&[0x03, 0x02, 0x23, 0x07, 0, 0, 0, 0]);
             assert!(err.is_some());
         }
+    }
+
+    #[test]
+    fn in_process_rust_translates_in_memory_and_to_dir_without_so() {
+        let runner = XlateRunner::in_process_rust();
+        assert!(runner.is_rust());
+        assert!(!runner.is_lib());
+        assert!(runner.as_lib().is_none());
+
+        // Minimal Maxwell compute shader: schedule word 0 + EXIT.ALWAYS.
+        let mut code = Vec::with_capacity(16);
+        code.extend_from_slice(&0u64.to_le_bytes());
+        code.extend_from_slice(&0xe300_0000_0007_000fu64.to_le_bytes());
+
+        let mut job = Map::new();
+        job.insert(
+            "key".to_owned(),
+            Value::String("000000000000c500".to_owned()),
+        );
+        job.insert("stage".to_owned(), Value::String("cs".to_owned()));
+        job.insert("local".to_owned(), serde_json::json!([1, 1, 1]));
+        job.insert("subgroup_size".to_owned(), serde_json::json!(64));
+        job.insert("ssbo_align".to_owned(), serde_json::json!(64));
+        job.insert("gs_passthrough".to_owned(), Value::Bool(false));
+        job.insert("debug".to_owned(), Value::Bool(false));
+
+        // 1. Pure zero-disk in-memory translation.
+        let out = XlateRunner::translate_in_memory(&code, &job)
+            .unwrap_or_else(|e| panic!("in-memory rust translate failed: {e}"));
+        assert_eq!(out.spirv_words.first().copied(), Some(0x0723_0203));
+        assert_eq!(out.res_json["key"], "000000000000c500");
+        assert_eq!(out.res_json["stage"], "cs");
+
+        if let Some(lib) = find_spirv_val_lib() {
+            let mut sess = lib.session().unwrap_or_else(|e| panic!("session: {e}"));
+            let bytes: Vec<u8> = out
+                .spirv_words
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            assert_eq!(sess.validate(&bytes), None);
+        }
+
+        // 2. Directory-mode `XlateRunner::translate` compatibility.
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let code_path = tmp.path().join("000000000000c500.bin");
+        fs::write(&code_path, &code).unwrap_or_else(|e| panic!("write bin: {e}"));
+        job.insert(
+            "code".to_owned(),
+            Value::String(code_path.display().to_string()),
+        );
+        let job_path = tmp.path().join("jobs.json");
+        fs::write(
+            &job_path,
+            serde_json::to_vec(&vec![Value::Object(job)])
+                .unwrap_or_else(|e| panic!("serialize jobs: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("write jobs: {e}"));
+        let out_dir = tmp.path().join("out");
+        let done = runner
+            .translate(&job_path, &out_dir, &tmp.path().join("log.txt"))
+            .unwrap_or_else(|e| panic!("runner translate: {e}"));
+        assert_eq!(done.returncode, 0, "stderr: {}", done.stderr);
+        assert!(out_dir.join("000000000000c500.spv").is_file());
+        assert!(out_dir.join("000000000000c500.res.json").is_file());
     }
 }

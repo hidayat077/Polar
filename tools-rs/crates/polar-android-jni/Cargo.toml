@@ -9,6 +9,10 @@ publish.workspace = true
 name = "nxpack"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+ampere-mesh-gpl = ["polar-vk-build/ampere-mesh-gpl"]
+
 [dependencies]
 jni.workspace = true
 libc.workspace = true
