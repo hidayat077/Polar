@@ -76,12 +76,14 @@ pub const INPUT_TABLES: &[&str] = &[
     "dual_want.tsv",
 ];
 
-/// Locate the repository root containing `dm/gfx/nvn/dmsh_chain_vk.h` or `dm/gfx/tools/dmsh_chain.py`.
+/// Locate the repository root containing `dm/gfx/nvn/dmsh_chain_vk.h`,
+/// `dm/gfx/tools/dmsh_chain.py`, or `meta/manifest.tsv` (unpacked Android `meta.zip`).
 pub fn default_repo_root() -> PathBuf {
     if let Ok(cwd) = std::env::current_dir() {
         for anc in cwd.ancestors() {
             if anc.join("dm/gfx/nvn/dmsh_chain_vk.h").is_file()
                 || anc.join("dm/gfx/tools/dmsh_chain.py").is_file()
+                || anc.join("meta/manifest.tsv").is_file()
             {
                 return fs::canonicalize(anc).unwrap_or_else(|_| anc.to_path_buf());
             }
@@ -91,6 +93,7 @@ pub fn default_repo_root() -> PathBuf {
         for anc in exe.ancestors() {
             if anc.join("dm/gfx/nvn/dmsh_chain_vk.h").is_file()
                 || anc.join("dm/gfx/tools/dmsh_chain.py").is_file()
+                || anc.join("meta/manifest.tsv").is_file()
             {
                 return fs::canonicalize(anc).unwrap_or_else(|_| anc.to_path_buf());
             }
@@ -225,10 +228,39 @@ pub fn dmsh_chain_header_text(v: &str) -> String {
 }
 
 /// Rust crate source roots hashed into `tools_digest()` (`RUST_VK_FILES`) when present.
+/// Covers the SPIR-V post-passes (`polar-spv`), Vulkan library builder (`polar-vk-build`),
+/// and the pure-Rust Maxwell/Ampere shader translator stack (`polar-xlate*`).
 pub const RUST_VK_ROOTS: &[&str] = &[
     "tools-rs/crates/polar-spv/src",
     "tools-rs/crates/polar-vk-build/src",
+    "tools-rs/crates/polar-xlate-ir/src",
+    "tools-rs/crates/polar-xlate-decoders/src",
+    "tools-rs/crates/polar-xlate-emit/src",
+    "tools-rs/crates/polar-xlate-mesh-gpl/src",
+    "tools-rs/crates/polar-xlate-opt/src",
+    "tools-rs/crates/polar-xlate-spv/src",
+    "tools-rs/crates/polar-xlate/src",
 ];
+
+/// Read `<key>` from `<repo>/meta/manifest.tsv` (present in unpacked Android `meta.zip`,
+/// absent in desktop source checkouts).
+pub fn meta_manifest_value(repo: &Path, key: &str) -> Option<String> {
+    let text = fs::read_to_string(repo.join("meta/manifest.tsv")).ok()?;
+    for line in text.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('\t') {
+            if k == key {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
 
 fn collect_rs_files(repo: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
     let entries =
@@ -273,7 +305,23 @@ pub fn rust_vk_files(repo: &Path) -> Result<Vec<String>> {
 }
 
 /// Compute `tools_digest()` (`vk_android_build.py::tools_digest()`, 12 hex chars).
+///
+/// When running on Android from an unpacked `meta.zip` (no `tools-rs/` sources on disk,
+/// `<repo>/meta/manifest.tsv` present with `dmsh_vk_chain`), returns the APK's stamped
+/// `dmsh_vk_chain` so result caches and `dmsh_chain_vk.h` checks stay in sync with the
+/// compiled Rust translator instead of falling back to the Python-only digest.
 pub fn tools_digest(gfx_dir: &Path, env: &EnvOverlay) -> Result<String> {
+    let rust_files = if let Some(repo) = gfx_dir.parent().and_then(Path::parent) {
+        let files = rust_vk_files(repo)?;
+        if files.is_empty() {
+            if let Some(manifest_vk) = meta_manifest_value(repo, "dmsh_vk_chain") {
+                return Ok(manifest_vk);
+            }
+        }
+        Some((repo, files))
+    } else {
+        None
+    };
     let chain = dmsh_chain_version(gfx_dir, env)?;
     let mut h = Sha256::new();
     h.update(b"dmsh_chain\0");
@@ -288,8 +336,8 @@ pub fn tools_digest(gfx_dir: &Path, env: &EnvOverlay) -> Result<String> {
         h.update(&data);
         h.update(b"\0");
     }
-    if let Some(repo) = gfx_dir.parent().and_then(Path::parent) {
-        for f in rust_vk_files(repo)? {
+    if let Some((repo, files)) = rust_files {
+        for f in files {
             let p = repo.join(&f);
             let data =
                 fs::read(&p).map_err(|e| PolarError::io(format!("reading {}", p.display()), e))?;
@@ -322,7 +370,17 @@ pub fn same_rows(tools_dir: &Path) -> Result<BTreeMap<String, String>> {
 }
 
 /// Compute `DMSH_VK_CHAIN` (`vk_android_build.py::vk_version()`).
+///
+/// On unpacked Android `meta.zip` (where `tools-rs/` is absent and `meta/manifest.tsv`
+/// carries `dmsh_vk_chain`), returns `dmsh_vk_chain` directly.
 pub fn vk_version(gfx_dir: &Path, env: &EnvOverlay) -> Result<String> {
+    if let Some(repo) = gfx_dir.parent().and_then(Path::parent) {
+        if rust_vk_files(repo)?.is_empty() {
+            if let Some(manifest_vk) = meta_manifest_value(repo, "dmsh_vk_chain") {
+                return Ok(manifest_vk);
+            }
+        }
+    }
     let d = tools_digest(gfx_dir, env)?;
     let rows = same_rows(&gfx_dir.join("tools"))?;
     Ok(rows.get(&d).cloned().unwrap_or(d))
@@ -361,4 +419,39 @@ pub fn committed_version(header_path: &Path, name: &str) -> Option<String> {
     re.captures(&text)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpacked_meta_zip_reads_dmsh_vk_chain_from_manifest() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let repo = tmp.path();
+        let gfx = repo.join("dm/gfx");
+        fs::create_dir_all(&gfx).unwrap_or_else(|e| panic!("mkdir gfx: {e}"));
+        fs::create_dir_all(repo.join("meta")).unwrap_or_else(|e| panic!("mkdir meta: {e}"));
+        fs::write(
+            repo.join("meta/manifest.tsv"),
+            "# comment\nformat\t1\ndmsh_chain\t3b38de60f53b\ndmsh_vk_chain\tdeadbeef1234\ndmsh_vk_abi\tabd0416b2496\n",
+        )
+        .unwrap_or_else(|e| panic!("write manifest: {e}"));
+
+        assert_eq!(
+            meta_manifest_value(repo, "dmsh_vk_chain").as_deref(),
+            Some("deadbeef1234")
+        );
+        assert_eq!(meta_manifest_value(repo, "missing_key"), None);
+
+        let env = EnvOverlay::empty();
+        assert_eq!(
+            tools_digest(&gfx, &env).unwrap_or_else(|e| panic!("tools_digest: {e}")),
+            "deadbeef1234"
+        );
+        assert_eq!(
+            vk_version(&gfx, &env).unwrap_or_else(|e| panic!("vk_version: {e}")),
+            "deadbeef1234"
+        );
+    }
 }

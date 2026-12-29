@@ -4,7 +4,7 @@
 //! - `shader-sample` vs `dm/gfx/tools/shader_sample.py` (exact PRNG + exit codes 0/10/11/12/130)
 //! - `shader-seed` vs `dm/gfx/tools/shader_seed.py`
 //! - `test-ondevice-shaders` vs `scripts/test_ondevice_shaders.py`
-//! - `RUST_VK_FILES` & `vk_android_same.tsv` alias (`DMSH_VK_CHAIN == c457ee91e324` with and without `tools-rs/`)
+//! - `RUST_VK_FILES` & unpacked `meta.zip` (`meta/manifest.tsv` `dmsh_vk_chain` parity)
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -790,12 +790,13 @@ fn parity_test_ondevice_shaders_audit_matches_python() {
 }
 
 #[test]
-fn parity_rust_vk_files_and_vk_android_same_alias_with_and_without_tools_rs() {
+fn parity_rust_vk_files_and_unpacked_meta_zip_manifest() {
     let repo = repo_root();
     let committed =
         chain::committed_version(&repo.join("dm/gfx/nvn/dmsh_chain_vk.h"), "DMSH_VK_CHAIN")
             .expect("DMSH_VK_CHAIN in dmsh_chain_vk.h");
-    assert_eq!(committed, "c457ee91e324");
+    assert_eq!(committed.len(), 12);
+    assert!(committed.chars().all(|c| c.is_ascii_hexdigit()));
 
     // 1. In repo (with tools-rs/): Python and Rust agree on both --digest and --version == committed.
     let (py_v_rc, py_v, _) = py_cmd("dm/gfx/tools/vk_android_build.py", &["--version"], &[]);
@@ -815,9 +816,9 @@ fn parity_rust_vk_files_and_vk_android_same_alias_with_and_without_tools_rs() {
     assert_eq!(py_v.trim(), committed);
     assert_eq!(rs_v.trim(), committed);
 
-    // 2. Simulate Android tools.zip (repo tree WITHOUT tools-rs/): DMSH_VK_CHAIN must STILL stay c457ee91e324!
+    // 2. Without tools-rs/ and without meta/manifest.tsv: tools_digest differs (RUST_VK_FILES contributes).
     let tmp = TempDir::new().unwrap();
-    let fake_repo = tmp.path().join("tools_zip_repo");
+    let fake_repo = tmp.path().join("no_tools_rs_repo");
     fs::create_dir_all(fake_repo.join("dm")).unwrap();
     symlink(repo.join("dm/gfx"), fake_repo.join("dm/gfx")).unwrap();
     symlink(repo.join("dm/ios"), fake_repo.join("dm/ios")).unwrap();
@@ -826,31 +827,31 @@ fn parity_rust_vk_files_and_vk_android_same_alias_with_and_without_tools_rs() {
         fake_repo.join("dm/third_party"),
     )
     .unwrap();
-    // Note: intentionally NO `tools-rs/` under `fake_repo`!
     let env = EnvOverlay::empty();
     let rs_no_rust_digest = chain::tools_digest(&fake_repo.join("dm/gfx"), &env).unwrap();
-    let rs_no_rust_ver = chain::vk_version(&fake_repo.join("dm/gfx"), &env).unwrap();
-    assert_eq!(
-        rs_no_rust_ver, committed,
-        "vk_version without tools-rs/ (tools.zip simulation) must still map to {committed} (digest {rs_no_rust_digest})"
-    );
     assert_ne!(
         rs_no_rust_digest,
         rs_d.trim(),
         "RUST_VK_FILES must contribute to tools_digest when tools-rs/ is present"
     );
 
-    // Verify Python inside fake_repo (using a real directory for dm/gfx/tools so __file__ resolves inside fake_repo).
-    let py_fake = tmp.path().join("py_tools_zip");
-    fs::create_dir_all(py_fake.join("dm/gfx/tools")).unwrap();
-    fs::create_dir_all(py_fake.join("dm/gfx/nvn")).unwrap();
-    symlink(repo.join("dm/ios"), py_fake.join("dm/ios")).unwrap();
-    symlink(repo.join("dm/third_party"), py_fake.join("dm/third_party")).unwrap();
+    // 3. Simulate unpacked Android meta.zip (NO tools-rs/, WITH meta/manifest.tsv):
+    //    both Rust and Python read dmsh_vk_chain == committed from meta/manifest.tsv.
+    let meta_repo = tmp.path().join("unpacked_meta_zip");
+    fs::create_dir_all(meta_repo.join("dm/gfx/tools")).unwrap();
+    fs::create_dir_all(meta_repo.join("dm/gfx/nvn")).unwrap();
+    fs::create_dir_all(meta_repo.join("meta")).unwrap();
+    symlink(repo.join("dm/ios"), meta_repo.join("dm/ios")).unwrap();
+    symlink(
+        repo.join("dm/third_party"),
+        meta_repo.join("dm/third_party"),
+    )
+    .unwrap();
     for entry in fs::read_dir(repo.join("dm/gfx/tools")).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name();
         let src = entry.path();
-        let dst = py_fake.join("dm/gfx/tools").join(&name);
+        let dst = meta_repo.join("dm/gfx/tools").join(&name);
         if name == "vk_android_build.py" {
             fs::copy(&src, &dst).unwrap();
         } else {
@@ -861,35 +862,55 @@ fn parity_rust_vk_files_and_vk_android_same_alias_with_and_without_tools_rs() {
         let entry = entry.unwrap();
         symlink(
             entry.path(),
-            py_fake.join("dm/gfx/nvn").join(entry.file_name()),
+            meta_repo.join("dm/gfx/nvn").join(entry.file_name()),
         )
         .unwrap();
     }
-    let out_py_v = Command::new("python3")
-        .arg(py_fake.join("dm/gfx/tools/vk_android_build.py"))
-        .arg("--version")
-        .output()
-        .expect("run python3 in tools.zip sim");
-    let out_py_d = Command::new("python3")
-        .arg(py_fake.join("dm/gfx/tools/vk_android_build.py"))
-        .arg("--digest")
-        .output()
-        .expect("run python3 digest in tools.zip sim");
-    assert!(out_py_v.status.success());
-    assert!(out_py_d.status.success());
+    fs::write(
+        meta_repo.join("meta/manifest.tsv"),
+        format!("format\t1\ndmsh_vk_chain\t{committed}\n"),
+    )
+    .unwrap();
+
     assert_eq!(
-        String::from_utf8_lossy(&out_py_d.stdout).trim(),
-        rs_no_rust_digest
+        chain::tools_digest(&meta_repo.join("dm/gfx"), &env).unwrap(),
+        committed
     );
     assert_eq!(
-        String::from_utf8_lossy(&out_py_v.stdout).trim(),
-        committed,
-        "Python vk_android_build.py --version without tools-rs/ must remain {committed}"
+        chain::vk_version(&meta_repo.join("dm/gfx"), &env).unwrap(),
+        committed
     );
 
-    // Ensure RUST_VK_FILES list is non-empty and sorted.
+    let out_py_v = Command::new("python3")
+        .arg(meta_repo.join("dm/gfx/tools/vk_android_build.py"))
+        .arg("--version")
+        .output()
+        .expect("run python3 in unpacked meta.zip sim");
+    let out_py_d = Command::new("python3")
+        .arg(meta_repo.join("dm/gfx/tools/vk_android_build.py"))
+        .arg("--digest")
+        .output()
+        .expect("run python3 digest in unpacked meta.zip sim");
+    assert!(out_py_v.status.success());
+    assert!(out_py_d.status.success());
+    assert_eq!(String::from_utf8_lossy(&out_py_d.stdout).trim(), committed);
+    assert_eq!(String::from_utf8_lossy(&out_py_v.stdout).trim(), committed);
+
+    // 4. Ensure RUST_VK_FILES covers polar-spv, polar-vk-build, and polar-xlate*, and is sorted.
     let rfiles = chain::rust_vk_files(&repo).unwrap();
     assert!(!rfiles.is_empty());
+    assert!(rfiles
+        .iter()
+        .any(|f| f.starts_with("tools-rs/crates/polar-spv/src/")));
+    assert!(rfiles
+        .iter()
+        .any(|f| f.starts_with("tools-rs/crates/polar-vk-build/src/")));
+    assert!(rfiles
+        .iter()
+        .any(|f| f.starts_with("tools-rs/crates/polar-xlate/src/")));
+    assert!(rfiles
+        .iter()
+        .any(|f| f.starts_with("tools-rs/crates/polar-xlate-spv/src/")));
     let sorted: BTreeSet<String> = rfiles.iter().cloned().collect();
     let sorted_vec: Vec<String> = sorted.into_iter().collect();
     assert_eq!(

@@ -31,15 +31,16 @@ packer tooling.
   `f89cce7ee07794c212425efbd970b77ce004fd0e34c0f303b4b19eeae11a7fa9`). `polar-nso-rewrite`
   reproduces Python's Android rewrites byte-for-byte on *Octopath Traveler 0*
   (`main.patched.bin`, `sdk.patched.bin`, and `subsdk0.patched.bin`). Both Python and
-  Rust `tools_digest()` hash `RUST_VK_FILES` (`polar-spv/src/**/*.rs` and
-  `polar-vk-build/src/**/*.rs`) when `tools-rs/` is present and map to `DMSH_VK_CHAIN`
-  via [vk_android_same.tsv](../dm/gfx/tools/vk_android_same.tsv) so player shader
-  libraries remain valid without forcing rebuilds.
-- **Phase 7 (in progress — `WU-7.0.1`):** Pure-Rust Maxwell/Ampere-to-SPIR-V shader
-  translator workspace scaffold (`polar-xlate-ir`, `polar-xlate-decoders`,
-  `polar-xlate-emit`, `polar-xlate-mesh-gpl` [`GPL-3.0-or-later`], `polar-xlate-opt`,
-  `polar-xlate-spv`, and `polar-xlate`), gated behind `DMSH_VK_XLATE_BACKEND` (`csharp`
-  default until cutover).
+  Rust `tools_digest()` hash `RUST_VK_FILES` (`polar-spv/src/**/*.rs`,
+  `polar-vk-build/src/**/*.rs`, and `polar-xlate*/src/**/*.rs`) when `tools-rs/` is
+  present, or read `dmsh_vk_chain` from `meta/manifest.tsv` when running on Android from
+  an unpacked `meta.zip`, keeping caches isolated whenever `DMSH_VK_CHAIN` bumps.
+- **Phase 7 (in progress — `WU-7.9.3`):** Pure-Rust Maxwell/Ampere-to-SPIR-V shader
+  translator stack (`polar-xlate-ir`, `polar-xlate-decoders`, `polar-xlate-emit`,
+  `polar-xlate-mesh-gpl` [`GPL-3.0-or-later`], `polar-xlate-opt`, `polar-xlate-spv`, and
+  `polar-xlate`) integrated in-memory into `polar-vk-build` behind
+  `DMSH_VK_XLATE_BACKEND` (`csharp` default | `shadow` | `rust`) and verified across
+  Layer B (707/707) and Layer C full-game shadow audits.
 
 ## Workspace Layout
 
