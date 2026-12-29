@@ -427,38 +427,86 @@ mod tests {
         assert_eq!(AmpereTable::get_op(0, 0xfff, 0).name, InstName::Invalid);
     }
 
-    /// Gated Layer B corpus CFG smoke test: decodes all 707 Maxwell + Ampere SM86 shaders
-    /// in `/mnt/hdd/polar-xlate-corpus/layer_b/` when present on the dev machine.
-    /// Automatically skipped in CI where the external corpus is absent.
+    fn parse_hex_bytes(hex: &str) -> Vec<u8> {
+        let bytes = hex.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len() / 2);
+        let mut i = 0;
+        while i + 1 < bytes.len() {
+            let hi = (bytes[i] as char).to_digit(16).unwrap_or(0) as u8;
+            let lo = (bytes[i + 1] as char).to_digit(16).unwrap_or(0) as u8;
+            out.push((hi << 4) | lo);
+            i += 2;
+        }
+        out
+    }
+
+    /// Stage 7.2 differential gate: verifies 0-diff parity against C# `Decoder.Decode` /
+    /// `Decoder.DecodeAmpere` on 100% of the Layer B corpus (487 Maxwell + 220 Ampere SM86)
+    /// for `(addr, InstName, raw_lo, raw_hi)`, CFG blocks, edges, sync targets, and usage metadata.
+    /// Automatically skipped in CI when `/mnt/hdd/polar-xlate-corpus/layer_b/decode_truth.txt` is absent.
     #[test]
-    fn layer_b_corpus_cfg_decode_smoke_when_present() {
+    fn layer_b_corpus_differential_decode_parity_when_present() {
+        use std::fmt::Write as _;
+        use std::io::{BufRead, BufReader};
+
         let corpus = std::path::Path::new("/mnt/hdd/polar-xlate-corpus/layer_b");
-        let manifest = corpus.join("manifest.tsv");
-        if !manifest.exists() {
+        let truth_path = corpus.join("decode_truth.txt");
+        if !truth_path.exists() {
             return;
         }
 
-        let text = match std::fs::read_to_string(&manifest) {
-            Ok(t) => t,
-            Err(_) => return,
+        let file = match std::fs::File::open(&truth_path) {
+            Ok(f) => f,
+            Err(e) => panic!("failed to open {}: {e}", truth_path.display()),
         };
+        let mut reader = BufReader::new(file);
+        let mut line = String::new();
 
-        let mut decoded_maxwell = 0usize;
-        let mut decoded_ampere = 0usize;
+        let mut verified_maxwell = 0usize;
+        let mut verified_ampere = 0usize;
+        let mut total_insts = 0usize;
+        let mut total_blocks = 0usize;
 
-        for line in text.lines().skip(1) {
-            let cols: Vec<&str> = line.split('\t').collect();
-            if cols.len() < 5 {
+        loop {
+            line.clear();
+            let n = match reader.read_line(&mut line) {
+                Ok(n) => n,
+                Err(e) => panic!("read error: {e}"),
+            };
+            if n == 0 {
+                break;
+            }
+            let header_line = line.trim_end_matches(['\r', '\n']).to_owned();
+            if !header_line.starts_with("SHADER\t") {
                 continue;
             }
-            let key = cols[0];
-            let arch_str = cols[2];
-            let stage_str = cols[3];
+
+            let cols: Vec<&str> = header_line.split('\t').collect();
+            assert!(cols.len() == 10, "malformed SHADER line: {header_line}");
+            let key = cols[1].to_owned();
+            let arch_str = cols[2].to_owned();
+            let stage_str = cols[3].to_owned();
+            let c1_hex = cols[4].to_owned();
+
+            let mut expected_lines: Vec<String> = vec![header_line];
+            loop {
+                line.clear();
+                let m = match reader.read_line(&mut line) {
+                    Ok(m) => m,
+                    Err(e) => panic!("read error for {key}: {e}"),
+                };
+                assert!(m > 0, "unexpected EOF inside shader {key}");
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if trimmed == "END" {
+                    break;
+                }
+                expected_lines.push(trimmed.to_owned());
+            }
 
             let code_path = corpus.join("code").join(format!("{key}.bin"));
             let code = match std::fs::read(&code_path) {
                 Ok(b) => b,
-                Err(_) => continue,
+                Err(e) => panic!("failed to read {}: {e}", code_path.display()),
             };
 
             let is_ampere = arch_str == "sm86";
@@ -479,7 +527,10 @@ mod tests {
                 }
             };
 
-            let job = XlateJob::default();
+            let job = XlateJob {
+                c1: parse_hex_bytes(&c1_hex),
+                ..Default::default()
+            };
             let mut acc = PolarAccessor::new(&code, &job, None, None);
             let mut stage_info = DecodeStageInfo::with_output_words(stage, output_words);
             let arch = if is_ampere {
@@ -488,30 +539,95 @@ mod tests {
                 ShaderArchitecture::Maxwell
             };
 
-            let prog = decode(arch, &mut stage_info, &mut acc, start_addr);
-            assert!(
-                prog.is_ok(),
-                "CFG decode failed for {key} ({arch_str}/{stage_str}): {prog:?}"
-            );
-            let prog = prog.unwrap_or_else(|_| unreachable!());
-            assert!(
-                !prog.main_function().ordered_blocks().is_empty(),
-                "empty main CFG for {key}"
-            );
+            let prog = match decode(arch, &mut stage_info, &mut acc, start_addr) {
+                Ok(p) => p,
+                Err(e) => panic!("Rust decode failed for {key} ({arch_str}/{stage_str}): {e}"),
+            };
+
+            let mut actual_lines: Vec<String> = Vec::with_capacity(expected_lines.len());
+            actual_lines.push(format!(
+                "SHADER\t{key}\t{arch_str}\t{stage_str}\t{c1_hex}\t{:x}\t{:x}\t{}\t{:x}\t{:x}",
+                prog.used_features.bits(),
+                prog.clip_distances_written,
+                prog.cb1_data_size,
+                prog.attribute_usage.used_input_attributes as u32,
+                prog.attribute_usage.used_output_attributes as u32,
+            ));
+
+            for func in prog.functions() {
+                actual_lines.push(format!(
+                    "FUNC\t{:x}\t{}",
+                    func.address,
+                    func.ordered_blocks().len()
+                ));
+                for blk in func.iter_blocks() {
+                    total_blocks += 1;
+                    let mut preds = String::new();
+                    for (i, &pid) in blk.predecessors.iter().enumerate() {
+                        if i > 0 {
+                            preds.push(',');
+                        }
+                        let _ = write!(preds, "{:x}", func.block(pid).address);
+                    }
+                    let mut succs = String::new();
+                    for (i, &sid) in blk.successors.iter().enumerate() {
+                        if i > 0 {
+                            succs.push(',');
+                        }
+                        let _ = write!(succs, "{:x}", func.block(sid).address);
+                    }
+                    let mut syncs = String::new();
+                    for (i, &(push_addr, st)) in blk.sync_targets.iter().enumerate() {
+                        if i > 0 {
+                            syncs.push(',');
+                        }
+                        let _ = write!(syncs, "{push_addr:x}:{}", st.push_op_id);
+                    }
+                    actual_lines.push(format!(
+                        "BLK\t{:x}\t{:x}\t[{preds}]\t[{succs}]\t[{syncs}]\t{}",
+                        blk.address,
+                        blk.end_address,
+                        blk.opcodes.len()
+                    ));
+                    for op in &blk.opcodes {
+                        total_insts += 1;
+                        actual_lines.push(format!(
+                            "OP\t{:x}\t{:?}\t{:016x}\t{:016x}",
+                            op.address, op.name, op.raw_opcode, op.raw_opcode_hi
+                        ));
+                    }
+                }
+            }
+
+            if actual_lines != expected_lines {
+                let first_diff = actual_lines
+                    .iter()
+                    .zip(expected_lines.iter())
+                    .enumerate()
+                    .find(|(_, (a, e))| a != e);
+                match first_diff {
+                    Some((idx, (a, e))) => panic!(
+                        "differential decode mismatch on {key} ({arch_str}/{stage_str}) at line {idx}:\n  expected (C#): {e}\n  actual (Rust): {a}"
+                    ),
+                    None => panic!(
+                        "differential decode length mismatch on {key} ({arch_str}/{stage_str}): expected {} lines, got {}",
+                        expected_lines.len(),
+                        actual_lines.len()
+                    ),
+                }
+            }
 
             if is_ampere {
-                decoded_ampere += 1;
+                verified_ampere += 1;
             } else {
-                decoded_maxwell += 1;
+                verified_maxwell += 1;
             }
         }
 
-        assert!(
-            decoded_maxwell > 0 && decoded_ampere > 0,
-            "expected both Maxwell ({decoded_maxwell}) and Ampere ({decoded_ampere}) shaders in Layer B"
-        );
+        assert_eq!(verified_maxwell, 487, "expected 487 Maxwell shaders");
+        assert_eq!(verified_ampere, 220, "expected 220 Ampere SM86 shaders");
         eprintln!(
-            "Layer B CFG smoke decoded {decoded_maxwell} Maxwell + {decoded_ampere} Ampere shaders cleanly"
+            "Stage 7.2 differential gate PASSED: 707/707 shaders (487 Maxwell + 220 Ampere SM86), {total_blocks} blocks, {total_insts} instructions, 0 diffs!"
         );
     }
 }

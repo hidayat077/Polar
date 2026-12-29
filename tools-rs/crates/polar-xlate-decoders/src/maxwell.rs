@@ -318,7 +318,7 @@ fn fill_block_maxwell(
                 context.set_used_feature(FeatureFlags::SHUFFLE);
             }
             InstName::S2r => {
-                set_direct_cbe_uses(stage_info, context, InstS2r(raw_opcode).sreg());
+                set_direct_cbe_uses(stage_info, context, InstS2r(raw_opcode).s_reg());
             }
             InstName::Ldl | InstName::Stl => {
                 context.set_used_feature(FeatureFlags::LOCAL_MEMORY);
@@ -393,11 +393,23 @@ fn set_user_attribute_uses_maxwell(
     let (offset, count, is_store, indexed, per_patch) = match name {
         InstName::Ast => {
             let op = InstAst(raw_opcode);
-            (op.imm11(), op.al_size() + 1, true, op.phys(), op.p())
+            (
+                op.imm11(),
+                (op.al_size().raw() as i32) + 1,
+                true,
+                op.phys(),
+                op.p(),
+            )
         }
         InstName::Ald => {
             let op = InstAld(raw_opcode);
-            (op.imm11(), op.al_size() + 1, op.o(), op.phys(), op.p())
+            (
+                op.imm11(),
+                (op.al_size().raw() as i32) + 1,
+                op.o(),
+                op.phys(),
+                op.p(),
+            )
         }
         _ => {
             let op = InstIpa(raw_opcode);

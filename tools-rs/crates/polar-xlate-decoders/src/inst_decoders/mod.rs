@@ -7,17 +7,23 @@
 //! - [`maxwell_bitwise`] — Bitwise, Shift, Permute, BFE/BFI, LOP/LOP3, FLO, POPC (WU-7.2.2a)
 //! - [`maxwell_mem`] — Memory, Cache Control, Load/Store, Atomic (WU-7.2.2b)
 //! - [`maxwell_tex`] — Texture & Surface (TEX/TLD/TLD4/TXD/TXQ/TMML/SULD/SUST/SUATOM/SURED) (WU-7.2.2b)
+//! - [`maxwell_flow`] — Control Flow, Warp Shuffle/Vote, Barrier (WU-7.2.2c)
+//! - [`maxwell_misc`] — Attribute, Geometry Out, Special Registers, Misc (WU-7.2.2c)
 
 pub mod enums;
 pub mod maxwell_alu;
 pub mod maxwell_bitwise;
+pub mod maxwell_flow;
 pub mod maxwell_mem;
+pub mod maxwell_misc;
 pub mod maxwell_tex;
 
 pub use enums::*;
 pub use maxwell_alu::*;
 pub use maxwell_bitwise::*;
+pub use maxwell_flow::*;
 pub use maxwell_mem::*;
+pub use maxwell_misc::*;
 pub use maxwell_tex::*;
 
 #[cfg(test)]
@@ -319,5 +325,78 @@ mod tests {
         assert_eq!(suatom.size(), SuatomSize::S32);
         assert_eq!(suatom.src_c(), 12);
         assert_eq!(suatom.clamp(), Clamp::IGN);
+    }
+
+    #[test]
+    fn flow_warp_barrier_and_attr_misc_bitfields() {
+        // InstBra: Ccc=0..4, Ca=bit5, Lmt=bit6, U=bit7, Pred=16..18, PredInv=bit19, Imm24=20..43
+        let bra = InstBra((Ccc::T as u64) | (1u64 << 7) | (7u64 << 16) | (0x0000_0040u64 << 20));
+        assert_eq!(bra.ccc(), Ccc::T);
+        assert!(bra.u());
+        assert!(!bra.ca());
+        assert_eq!(bra.pred(), 7);
+        assert_eq!(bra.imm24(), 0x40);
+
+        // InstShfl: BFixShfl=bit28, CFixShfl=bit29, ShflMode=30..31, SrcBImm=20..24, SrcCImm=34..46, DestPred=48..50
+        let shfl = InstShfl(
+            2u64 | (3u64 << 8)
+                | (15u64 << 20)
+                | (1u64 << 28)
+                | (1u64 << 29)
+                | ((ShflMode::BFLY.raw() as u64) << 30)
+                | (0x1fu64 << 34)
+                | (4u64 << 48),
+        );
+        assert_eq!(shfl.dest(), 2);
+        assert_eq!(shfl.src_a(), 3);
+        assert_eq!(shfl.src_b_imm(), 15);
+        assert!(shfl.b_fix_shfl());
+        assert!(shfl.c_fix_shfl());
+        assert_eq!(shfl.shfl_mode(), ShflMode::BFLY);
+        assert_eq!(shfl.src_c_imm(), 0x1f);
+        assert_eq!(shfl.dest_pred(), 4);
+
+        // InstVote: SrcPred=39..41, SrcPredInv=bit42, VpDest=45..47, VoteMode=48..49
+        let vote = InstVote(
+            1u64 | (2u64 << 39)
+                | (1u64 << 42)
+                | (3u64 << 45)
+                | ((VoteMode::ANY.raw() as u64) << 48),
+        );
+        assert_eq!(vote.dest(), 1);
+        assert_eq!(vote.src_pred(), 2);
+        assert!(vote.src_pred_inv());
+        assert_eq!(vote.vp_dest(), 3);
+        assert_eq!(vote.vote_mode(), VoteMode::ANY);
+
+        // InstAld / InstAst Phys computation (!P && Imm11 == 0 && SrcA != 255)
+        let ald_phys = InstAld(1u64 | (5u64 << 8) | (2u64 << 47));
+        assert!(ald_phys.phys());
+        assert_eq!(ald_phys.al_size(), AlSize::_96);
+        let ald_rz = InstAld(1u64 | (255u64 << 8));
+        assert!(!ald_rz.phys());
+        let ald_patch = InstAld(1u64 | (5u64 << 8) | (1u64 << 31));
+        assert!(!ald_patch.phys());
+        assert!(ald_patch.p());
+
+        // InstIpa: Imm10=28..37, Idx=bit38, Msi=52..53, IpaOp=54..55
+        let ipa = InstIpa(
+            (0x80u64 << 28) | (1u64 << 38) | (2u64 << 52) | ((IpaOp::MULTIPLY.raw() as u64) << 54),
+        );
+        assert_eq!(ipa.imm10(), 0x80);
+        assert!(ipa.idx());
+        assert_eq!(ipa.msi(), 2);
+        assert_eq!(ipa.ipa_op(), IpaOp::MULTIPLY);
+
+        // InstOutR: OutType=39..40
+        let out_r = InstOutR(
+            1u64 | (2u64 << 8) | (3u64 << 20) | ((OutType::EMIT_THEN_CUT.raw() as u64) << 39),
+        );
+        assert_eq!(out_r.out_type(), OutType::EMIT_THEN_CUT);
+
+        // InstS2r: SReg resolution
+        let s2r = InstS2r(4u64 | ((SReg::DirectCbeWriteAddressLow as u64) << 20));
+        assert_eq!(s2r.dest(), 4);
+        assert_eq!(s2r.s_reg(), Some(SReg::DirectCbeWriteAddressLow));
     }
 }
