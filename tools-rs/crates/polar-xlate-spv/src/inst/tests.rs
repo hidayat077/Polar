@@ -269,6 +269,7 @@ fn inst_compute_shared_spill_barriers_bounded_uniform_and_bounded_storage_passes
     let spv_main = ctx
         .module
         .function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+    assert!(ctx.module.add_function(spv_main).is_ok());
     let iface = ctx.get_main_interface();
     ctx.module
         .add_entry_point(ExecutionModel::GLCompute, spv_main, "main", &iface);
@@ -385,6 +386,7 @@ fn inst_compute_physical_pointers_and_raw_vector_load_passes_spirv_val() {
     let spv_main = ctx
         .module
         .function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+    assert!(ctx.module.add_function(spv_main).is_ok());
     ctx.module
         .add_entry_point(ExecutionModel::GLCompute, spv_main, "main", &[]);
     ctx.module.add_execution_mode(
@@ -627,6 +629,7 @@ fn inst_compute_texture_buffer_bias_dynamic_offsets_and_metal_image_atomics_pass
     let spv_main = ctx
         .module
         .function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+    assert!(ctx.module.add_function(spv_main).is_ok());
     ctx.module
         .add_entry_point(ExecutionModel::GLCompute, spv_main, "main", &[]);
     ctx.module.add_execution_mode(
@@ -725,6 +728,7 @@ fn inst_metal_64bit_rg32ui_wide_image_atomic_nx018_passes_spv13() {
     let spv_main = ctx
         .module
         .function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+    assert!(ctx.module.add_function(spv_main).is_ok());
     ctx.module
         .add_entry_point(ExecutionModel::GLCompute, spv_main, "main", &[]);
     ctx.module.add_execution_mode(
@@ -903,6 +907,7 @@ fn inst_fragment_indexed_inputs_switch_and_ldtram_per_vertex_passes_spirv_val() 
     let spv_main = ctx
         .module
         .function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+    assert!(ctx.module.add_function(spv_main).is_ok());
     let iface = ctx.get_main_interface();
     ctx.module
         .add_entry_point(ExecutionModel::Fragment, spv_main, "main", &iface);

@@ -257,6 +257,7 @@ fn decl_compute_shared_spill_separate_memory_array_and_rg32ui_image_passes_spirv
     let spv_main = ctx
         .module
         .function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+    assert!(ctx.module.add_function(spv_main).is_ok());
     let iface = ctx.get_main_interface();
     ctx.module
         .add_entry_point(ExecutionModel::GLCompute, spv_main, "main", &iface);
@@ -386,6 +387,7 @@ fn decl_fragment_indexed_inputs_and_per_vertex_ldtram_passes_spirv_val() {
     let spv_main = ctx
         .module
         .function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+    assert!(ctx.module.add_function(spv_main).is_ok());
     let iface = ctx.get_main_interface();
     assert!(iface.len() >= 18); // 16 indexed inputs + 1 per-vertex + 1 frag color output
     ctx.module

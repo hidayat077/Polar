@@ -391,15 +391,20 @@ impl ModuleBuilder {
 
     // ---- Functions & Variables ----
 
+    /// Declare an `OpFunction` with a fresh result ID without appending it to Section 11 yet.
+    /// Call [`ModuleBuilder::add_function`] when beginning emission of the function body
+    /// (`CoreGrammar.Function` + `CoreGrammar.AddFunction`).
     pub fn function(
         &mut self,
         result_type: InstHandle,
         function_control: FunctionControlMask,
         function_type: InstHandle,
     ) -> InstHandle {
-        self.emit_value_inst(
+        let id = self.next_id();
+        self.alloc_inst(
             Op::Function,
-            result_type,
+            id,
+            Some(result_type),
             vec![
                 SpvOperand::U32(function_control.bits()),
                 SpvOperand::Ref(function_type),

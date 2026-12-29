@@ -70,7 +70,8 @@ fn module_type_and_constant_bit_pattern_dedup_and_unbound_error() {
     // Unbound label referenced in a branch returns Err instead of panicking.
     let t_void = m.type_void();
     let t_fn = m.type_function(t_void, &[]);
-    let _func = m.function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+    let func = m.function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+    assert!(m.add_function(func).is_ok());
     let entry = m.new_label();
     assert!(m.add_label(entry).is_ok());
     let unbound = m.new_label();
@@ -120,6 +121,7 @@ fn spirv_val_fragment_with_barycentric_spec_const_and_control_flow() {
         let zero_v4 = m.constant_null(t_vec4);
 
         let main_fn = m.function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+        assert!(m.add_function(main_fn).is_ok());
         m.name(main_fn, "main");
         m.add_entry_point(
             ExecutionModel::Fragment,
@@ -219,6 +221,7 @@ fn spirv_val_compute_with_ssbo_workgroup_atomic_and_subgroup() {
     let ptr_wg_u32 = m.type_pointer(StorageClass::Workgroup, t_u32);
 
     let main_fn = m.function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+    assert!(m.add_function(main_fn).is_ok());
     m.add_entry_point(ExecutionModel::GLCompute, main_fn, "main", &[]);
     m.add_execution_mode(
         main_fn,
@@ -268,6 +271,7 @@ fn spirv_val_task_ext_and_mesh_ext_shaders() {
         assert!(m.add_global_variable(payload_var).is_ok());
 
         let main_fn = m.function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+        assert!(m.add_function(main_fn).is_ok());
         let globals = m.global_variables().to_vec();
         m.add_entry_point(ExecutionModel::TaskEXT, main_fn, "main", &globals);
         m.add_execution_mode(
@@ -348,6 +352,7 @@ fn spirv_val_task_ext_and_mesh_ext_shaders() {
         let ptr_out_bool = m.type_pointer(StorageClass::Output, t_bool);
 
         let main_fn = m.function(t_void, FunctionControlMask::MASK_NONE, t_fn);
+        assert!(m.add_function(main_fn).is_ok());
         let globals = m.global_variables().to_vec();
         m.add_entry_point(ExecutionModel::MeshEXT, main_fn, "main", &globals);
         m.add_execution_mode(

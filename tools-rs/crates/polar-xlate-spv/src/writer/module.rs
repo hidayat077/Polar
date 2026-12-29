@@ -444,6 +444,24 @@ impl ModuleBuilder {
         handle
     }
 
+    /// Append a previously declared `OpFunction` instruction to Section 11 (`Module.AddFunction`).
+    pub fn add_function(&mut self, function: InstHandle) -> XlateResult<()> {
+        let slot = function
+            .index()
+            .and_then(|i| self.insts.get(i))
+            .ok_or_else(|| {
+                XlateError::Internal(format!("Invalid SPIR-V function handle {function:?}."))
+            })?;
+        if slot.opcode != Op::Function {
+            return Err(XlateError::Internal(format!(
+                "add_function called on non-Function instruction {:?}.",
+                slot.opcode
+            )));
+        }
+        self.function_definitions.push(function);
+        Ok(())
+    }
+
     /// Allocate a deferred `OpLabel` without assigning its ID or placing it yet (`Module.Label`).
     pub fn new_label(&mut self) -> InstHandle {
         self.alloc_inst(Op::Label, SpvId::INVALID, None, Vec::new())
