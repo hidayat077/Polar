@@ -35,7 +35,7 @@ void arm32_runtime_init(void) {
         die("arm32: mprotect aux pool failed (errno %d)", errno);
     // Commit 4 MiB for the main thread's guest stack at the start of ARM32_STACK_START
     dm_fault_hook_register(arm32_fault_hook);
-    if (mprotect(g_guest32_base + ARM32_STACK_START, 0x00400000u, PROT_READ | PROT_WRITE))
+    if (mprotect(g_guest32_base + ARM32_STACK_START, ARM32_MAIN_STACK_SIZE, PROT_READ | PROT_WRITE))
         die("arm32: mprotect main stack failed (errno %d)", errno);
     LOG("arm32: reserved 4 GiB guest window at %p", g_guest32_base);
 }

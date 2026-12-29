@@ -25,7 +25,7 @@ static void guest_main(void) {
     uint32_t hmain = svc_thread_main_init();   // Main thread handle: x0 of nnosInitialize (stored in an sdk global, used by ThreadManagerImplByHorizon); x1 = pointer to the argument area
     if (g_is_arm32) {
         // The same Start steps on a 32-bit guest: its stack and argv live in the guest32 window (arm32_thread_init / arm32_alloc_aux), every call goes through the translator
-        uint32_t main_stk_top = ARM32_STACK_START + 0x00400000u;
+        uint32_t main_stk_top = ARM32_STACK_START + ARM32_MAIN_STACK_SIZE;
         arm32_thread_init(main_stk_top);
         uint32_t argv32 = arm32_alloc_aux((size_t)(g_argc + 1) * 4, 16);
         uint32_t *av = (uint32_t *)arm32_ptr(argv32);

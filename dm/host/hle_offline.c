@@ -196,7 +196,7 @@ HLE_FORCE("_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKN
         const char *es = getenv("DM_OFFLINE_PAGE_REASON"), *en = getenv("DM_OFFLINE_PAGE_NUMBER");
         uint64_t reason = es ? strtoull(es, NULL, 0) : 3;
         char url[64];
-        snprintf(url, sizeof url, "012345678901234567890%s", en ? en : "1");
+        snprintf(url, sizeof url, "012345678901234567890%s", en ? en : "0");
         memset(rv, 0, 8 + 0x1000 + 8);
         *(uint64_t *)rv = reason;
         snprintf((char *)rv + 8, 0x1000, "%s", url);

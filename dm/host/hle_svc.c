@@ -95,6 +95,7 @@ static __attribute__((unused)) size_t alias_android_floor(size_t extra_heap) {  
     want &= ~(ALIAS_ALIGN - 1);
     return want > (uint64_t)DM_GAME_MEM_ALIAS ? (size_t)want : (size_t)DM_GAME_MEM_ALIAS;
 }
+static void map_add(uint64_t b, uint64_t n, uint64_t src, uint32_t st);
 static void mem_init_once(void) {
     size_t pg = (size_t)getpagesize();
     if (g_is_arm32) {
@@ -102,6 +103,8 @@ static void mem_init_once(void) {
         g_as = g_guest32_base;
         g_reserve = 0x100000000ULL;
         g_stack = g_as + ARM32_STACK_START; g_stack_cap = ARM32_STACK_SIZE;
+        // Reserve the committed ARM32 main-thread stack in g_map (src = 0: not a borrowed MapMemory source) so QueryMemory reports it as Stack and MapMemory never overlaps it.
+        map_add((uintptr_t)g_stack, ARM32_MAIN_STACK_SIZE, 0, 0x0B /*Stack*/);
         g_alias = g_as + ARM32_ALIAS_START; g_alias_cap = ARM32_ALIAS_SIZE;
         g_heap  = g_as + ARM32_HEAP_START;  g_heap_cap  = ARM32_HEAP_SIZE;
         if (!(g_alias_bits = calloc((g_alias_cap >> 18) + 1, sizeof *g_alias_bits))) die("alias region page bitmap calloc");
@@ -542,7 +545,7 @@ static uint32_t map_arguments(uint64_t dst, uint64_t src, uint64_t size) {
 }
 static int map_source_busy(uint64_t addr, uint64_t size) { // g_map_lock held; nonwrapping ranges
     for (int i = 0; i < g_nmap; ++i)
-        if (addr < g_map[i].src + g_map[i].size && g_map[i].src < addr + size) return 1;
+        if (g_map[i].src && addr < g_map[i].src + g_map[i].size && g_map[i].src < addr + size) return 1;
     return 0;
 }
 // Diagnostic (hle_uemalloc.c, DM_UE_FREE_CHECK): [addr, addr+size) overlaps the source of a live MapMemory (a moved thread stack); its source's base and size in *s, *n
@@ -550,7 +553,7 @@ int dm_map_source_overlap(uint64_t addr, uint64_t size, uint64_t *s, uint64_t *n
     pthread_mutex_lock(&g_map_lock);
     int r = 0;
     for (int i = 0; i < g_nmap && !r; ++i)
-        if (g_map[i].state == 0x0B && addr < g_map[i].src + g_map[i].size && g_map[i].src < addr + size) { *s = g_map[i].src; *n = g_map[i].size; r = 1; }
+        if (g_map[i].src && g_map[i].state == 0x0B && addr < g_map[i].src + g_map[i].size && g_map[i].src < addr + size) { *s = g_map[i].src; *n = g_map[i].size; r = 1; }
     pthread_mutex_unlock(&g_map_lock);
     return r;
 }
@@ -587,7 +590,7 @@ int svc_nro_deactivate(module_t *m) {
     pthread_mutex_lock(&g_map_lock);
     uint64_t base = (uintptr_t)m->base;
     for (int i = 0; i < g_nmap; i++)
-        if (g_map[i].src < base + m->size && base < g_map[i].src + g_map[i].size) {
+        if (g_map[i].src && g_map[i].src < base + m->size && base < g_map[i].src + g_map[i].size) {
             pthread_mutex_unlock(&g_map_lock); return 0;
         }
     m->loaded = 0;
@@ -596,6 +599,7 @@ int svc_nro_deactivate(module_t *m) {
 static void map_source_query(uint64_t addr, uint64_t *base, uint64_t *size, uint32_t *attr, uint64_t *perm) {
     uint64_t lo = *base, remaining = *size; // the final free page can end at 2^64
     for (int i = 0; i < g_nmap; ++i) {
+        if (!g_map[i].src) continue;
         uint64_t src = g_map[i].src, end = src + g_map[i].size;
         uint64_t lower = lo, upper = remaining;
         if (addr >= src && addr < end) {
@@ -1027,7 +1031,7 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         if (result) { regs[0] = result; return 0; }
         pthread_mutex_lock(&g_map_lock);
         int k = map_find(dst, size);
-        if (!k || g_map[k - 1].base != dst || g_map[k - 1].size != size || g_map[k - 1].src != src) {
+        if (!k || !src || g_map[k - 1].base != dst || g_map[k - 1].size != size || g_map[k - 1].src != src) {
             pthread_mutex_unlock(&g_map_lock); LOG("UnmapMemory does not match a mapping %#llx+%#llx", dst, size); regs[0] = 0xD401; return 0; }
         dm_guest_write_prepare((void *)src, size);
         memcpy((void *)src, (void *)dst, size);
