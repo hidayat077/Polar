@@ -632,6 +632,9 @@ impl Operand {
 
     #[inline]
     pub const fn register(&self) -> Option<Register> {
+        if !matches!(self.ty, OperandType::Register) {
+            return None;
+        }
         let Some(ty) = RegisterType::from_i32(self.value >> 24) else {
             return None;
         };
