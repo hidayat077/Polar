@@ -8,16 +8,17 @@ which is MIT-licensed ([LICENSE](../LICENSE)).
 [`dm/gfx/vk_android/lsfg`](../dm/gfx/vk_android/lsfg/LICENSE.md), licensed GPL-3.0-or-later. An APK or `libnxhost.so` built with it is therefore distributed as a
 whole under the GNU General Public License, version 3 or later ([COPYING](../dm/gfx/vk_android/lsfg/COPYING)); whoever passes such an APK on must offer its
 complete source (this repository at the commit in the build tag). The MIT files keep their MIT license on their own; the rest of nxnative (the Mac and iPhone
-builds) stays MIT. `./gradlew apk -PnxLsfg=false` builds an APK without LSFG; it is still GPL-3.0-or-later as a whole when it carries the on-device packer, whose translator is GPL too (below).
+builds) stays MIT. `./gradlew apk -PnxLsfg=false` builds an APK without LSFG; `libnxhost.so` is still GPL-3.0-or-later as a whole due to compute mesh emulation (below).
 
-**The shader translator is GPL-3.0-or-later as a whole.** It translates Switch 2 task and mesh programs with
+**The on-device shader translator is pure-Rust `polar-xlate` (MIT + optional GPL-3.0-or-later).** Android APKs no longer bundle the .NET NativeAOT `libdmsh_xlate.so` binary.
+Shader translation runs in-memory inside `libnxpack.so` via `polar-xlate` (`tools-rs/crates/polar-xlate*`): the six core crates (`polar-xlate-ir`, `polar-xlate-decoders`,
+`polar-xlate-emit`, `polar-xlate-opt`, `polar-xlate-spv`, and `polar-xlate`) are MIT-licensed. The optional `polar-xlate-mesh-gpl` crate (Switch 2 Ampere task/mesh opcodes,
+gated behind the opt-in Cargo feature `ampere-mesh-gpl`, default off) is licensed GPL-3.0-or-later ([COPYING.GPL-3.0](../dm/third_party/ryujinx/COPYING.GPL-3.0)). The legacy
+C# translator (`dm/gfx/tools/dmsh_xlate_bin`) retained for macOS and iPhone shader builds still compiles
 [`InstEmitAmpereMesh.cs`](../dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMesh.cs), ported from
-[switch2mac](https://github.com/azmasm/switch2mac)'s `nx2_lower` (from [Eglantine](https://github.com/djihads80/eglantine)), GPL-3.0-or-later
-([COPYING.GPL-3.0](../dm/third_party/ryujinx/COPYING.GPL-3.0)). The on-phone translator `libdmsh_xlate.so` and the Mac `dmsh_xlate_bin` are built with it, so
-they are combined works under the GPL (see [dm/third_party/ryujinx/README.md](../dm/third_party/ryujinx/README.md)); the shader libraries they produce are the
-games' own shaders translated, not part of this code. The other translator files keep their MIT license. Every APK that carries the on-device packer (`libdmsh_xlate.so`) is
-therefore a GPL-3.0-or-later work whatever `nxLsfg` says, and the Mac and iPhone builds stay MIT only as apps: the committed translator `dm/gfx/tools/dmsh_xlate_bin` they run to
-build shader libraries is the same GPL combined work.
+[switch2mac](https://github.com/azmasm/switch2mac)'s `nx2_lower` (from [Eglantine](https://github.com/djihads80/eglantine)), GPL-3.0-or-later, so that desktop binary remains a
+combined work under the GPL (see [dm/third_party/ryujinx/README.md](../dm/third_party/ryujinx/README.md)); the shader libraries either translator produces are the games' own
+shaders translated, not part of this code.
 
 **Mesh draws through compute are GPL-3.0-or-later.** On a device without `VK_EXT_mesh_shader` the host draws NVN2 task and mesh programs through compute with
 [`dm/gfx/vk_android/vka_memu.c`](../dm/gfx/vk_android/vka_memu.c), `vka_memu_spv.c`, `vka_memu_draw.inc`, `vka_memu_abi.h` and the passes in `memu/`, after

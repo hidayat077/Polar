@@ -672,14 +672,13 @@ public final class PackService extends Service {
             }
         }
         PackEngine.setenv("DM_NUP_FD", nupFd);
-        // vk_android_build.py: the per-shader results (kept until the job is done: a rerun resumes from them), the translator and SPIRV-Tools from the APK's lib/
-        // (bare names: the linker finds them in the APK, as System.loadLibrary does; ctypes loads them in this process)
+        // vk_android_build.py: the per-shader results (kept until the job is done: a rerun resumes from them); translation runs in-memory via pure-Rust polar-xlate
+        // inside libnxpack.so, and SPIRV-Tools validation loads libSPIRV-Tools-shared.so from the APK's lib/ (bare name: the linker finds it in the APK).
         PackEngine.setenv("DMSH_VK_RESULTS", xlate.getPath());
         // the delta update: entries of the pack's older libraries that the profile's manifest has unchanged are kept, only the rest translated (android/SHADERS.md#delta-updates)
         // and the library the run-time shader layer built for the game (<pack>/shaders/layer/lib/v-<V>, LayerService): its entries are taken only at the manifest's hash like any
         // older library's, so a full-build entry the layer holds is kept and any other (a vertex entry padded for a request-only pair differs) is translated; no manifest row, no reuse
         PackEngine.setenv("DMSH_VK_DELTA_FROM", new File(pack, "shaders").getPath() + File.pathSeparator + new File(pack, "shaders/layer/lib").getPath());
-        PackEngine.setenv("XLATE", "libdmsh_xlate.so");
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
         // a library without every shader is a failed step, never a finished one; with Try anyway (the player's choice, warned that parts may not show) it is written
         PackEngine.setenv("DMSH_VK_REQUIRE_ALL", j.tryAnyway() ? "0" : "1");

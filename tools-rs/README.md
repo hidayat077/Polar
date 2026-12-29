@@ -17,9 +17,10 @@ packer tooling.
   `python.zip`, `tools.zip`, and the 4 duplicate C accelerators (`libcra.so`,
   `libdmsh_spv.so`, `libueaes.so`, `libpatchnso.so`) have been removed from the APK and
   replaced by lightweight `assets/pack/meta.zip` (`meta/manifest.tsv` and `version.txt`).
-  The native FFI libraries still bundled in the APK are `libnxpack.so`,
-  `libdmsh_xlate.so`, `libSPIRV-Tools-shared.so`, `libzbicdec.so`, `libzstdlegacy.so`,
-  and `libarm32_xlate.so` (plus `bin/dm_pack_cli` for `adb shell` testing).
+  The native FFI libraries still bundled in the APK are `libnxpack.so` (including
+  in-memory `polar-xlate`), `libSPIRV-Tools-shared.so`, `libzbicdec.so`,
+  `libzstdlegacy.so`, and `libarm32_xlate.so` (plus `bin/dm_pack_cli` for `adb shell`
+  testing); `libdmsh_xlate.so` is no longer bundled.
   On desktop PCs, host Python scripts (`dm/tools/`, `dm/gfx/tools/`, `scripts/`) remain
   in the repository for desktop workflows, CI `Linux checks`, and parity tests;
   [shader_fast_rebuild.py](../scripts/shader_fast_rebuild.py) delegates Vulkan shader

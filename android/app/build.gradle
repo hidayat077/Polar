@@ -37,11 +37,11 @@ def gitOut = { List<String> a -> try { providers.exec { commandLine(['git'] + a)
 def commit = gitOut(['rev-parse', '--short=12', 'HEAD'])
 def branch = gitOut(['rev-parse', '--abbrev-ref', 'HEAD'])
 def dirty = gitOut(['status', '--porcelain', '--untracked-files=no']) ? '+dirty' : ''
-// Lossless Scaling frame generation (GPL-3.0-or-later, dm/gfx/vk_android/lsfg): in by default, which makes the APK GPL-3.0-or-later; -PnxLsfg=false builds without it (the packer's libdmsh_xlate.so is GPL-3.0-or-later too: android/NOTICE.md)
+// Lossless Scaling frame generation (GPL-3.0-or-later, dm/gfx/vk_android/lsfg): in by default, which makes the APK GPL-3.0-or-later; -PnxLsfg=false builds without it (android/NOTICE.md)
 def nxLsfg = providers.gradleProperty('nxLsfg').getOrElse('true') != 'false'
 def nxCcache = providers.gradleProperty('nxCcache').getOrElse('false') == 'true' || System.getenv('NX_CCACHE') == '1'
 // Preparing the game on the phone (android/ONDEVICE.md): "+ Add game" on a dump without a usable pack offers Prepare, which runs PackService (a foreground service
-// in :pack) with the embedded packer: CPython 3.14 with the repository's tools, the translator (libdmsh_xlate.so) and SPIRV-Tools (libSPIRV-Tools-shared.so). Part of
+// in :pack) with the pure-Rust packer (libnxpack.so, including polar-xlate) and SPIRV-Tools (libSPIRV-Tools-shared.so). Part of
 // every APK (test and play). -PnxPackStage=<android/ondevice/build.sh work dir>/stage (or NX_PACK_STAGE) names the native side's stage; -PnxPackEngine=fake builds a
 // simulated engine instead (FakeEngine: the flow without the tools, for UI work; no stage needed, the pack it makes is a placeholder that is never started)
 def nxPackEngine = providers.gradleProperty('nxPackEngine').getOrElse('native')
@@ -404,8 +404,8 @@ tasks.register('apk', Copy) {
 
 // The on-device packer's native side (android/ONDEVICE.md "In the APK"; not with -PnxPackEngine=fake). android/ondevice/build.sh makes its stage;
 // -PnxPackStage=<that stage> (or the environment's NX_PACK_STAGE) names it. Into the APK go:
-//   lib/arm64-v8a/libnxpack.so                              (pure-Rust packer & shader pipeline JNI library, loaded in the :pack process only)
-//   lib/arm64-v8a/libdmsh_xlate.so, libSPIRV-Tools-shared.so   the translator and SPIRV-Tools validator, loaded through FFI by polar-vk-build
+//   lib/arm64-v8a/libnxpack.so                              (pure-Rust packer, shader pipeline, and polar-xlate JNI library, loaded in the :pack process only)
+//   lib/arm64-v8a/libSPIRV-Tools-shared.so                  SPIRV-Tools validator, loaded through FFI by polar-vk-build
 //   lib/arm64-v8a/libzbicdec.so                             the ZBIC decoder (dm/third_party/zstd-zbic), loaded through FFI for system 22.0.0+ modules
 //   lib/arm64-v8a/libzstdlegacy.so                          the zstd 0.4 legacy decoder, loaded through FFI for pre-standard frames
 //   lib/arm64-v8a/libarm32_xlate.so                         the ARM32 AOT translator, loaded through FFI by polar-nso-rewrite for 32-bit profiles
@@ -416,25 +416,10 @@ if (nxPackEngine == 'native') {
     if (!stageProp) throw new GradleException('The APK carries the on-device packer: pass -PnxPackStage=<android/ondevice/build.sh work dir>/stage (or set NX_PACK_STAGE); -PnxPackEngine=fake builds a simulated one instead')
     def stage = file(stageProp)
     def nxPack = layout.buildDirectory.dir('nxpack')
-    def need = ['lib/libnxpack.so', 'lib/libzbicdec.so', 'lib/libzstdlegacy.so', 'lib/libdmsh_xlate.so', 'lib/libarm32_xlate.so', 'lib/libSPIRV-Tools-shared.so']
+    def need = ['lib/libnxpack.so', 'lib/libzbicdec.so', 'lib/libzstdlegacy.so', 'lib/libarm32_xlate.so', 'lib/libSPIRV-Tools-shared.so']
     need.each { if (!new File(stage, it).isFile()) throw new GradleException("$stage has no $it: run android/ondevice/build.sh <work dir> (it makes <work dir>/stage)") }
-    // The stage's translator must be built from this tree: vk_android_build.py check_translator refuses any other on the phone, so an APK with a stale one fails
-    // every Prepare at the shaders step (2026-11-10: a stage made before a translator change). xlate_tree.py --check-lib reads the digests the library embeds
-    // (it is arm64 Android code: it does not run here); it runs at every build, as the stage can be rebuilt between two builds
-    def xlateCheck = tasks.register('nxPackXlateCheck') {
-        def lib = new File(stage, 'lib/libdmsh_xlate.so'), tool = new File(repo, 'dm/gfx/tools/xlate_tree.py')
-        doLast {
-            def p
-            try { p = new ProcessBuilder('python3', tool.path, '--check-lib', lib.path).redirectErrorStream(true).start() }
-            catch (IOException e) { throw new GradleException("python3 is needed to check $lib against this tree (dm/gfx/tools/xlate_tree.py --check-lib): $e.message") }
-            def out = p.inputStream.text.trim()
-            if (p.waitFor() != 0) throw new GradleException("The stage's translator was not built from this tree; the APK would fail every Prepare at the shaders step:\n$out")
-            logger.lifecycle(out)
-        }
-    }
     def jni = tasks.register('nxPackJni', Sync) {
-        dependsOn xlateCheck
-        from(new File(stage, 'lib')) { include 'libnxpack.so', 'libzbicdec.so', 'libzstdlegacy.so', 'libdmsh_xlate.so', 'libarm32_xlate.so', 'libSPIRV-Tools-shared.so' }
+        from(new File(stage, 'lib')) { include 'libnxpack.so', 'libzbicdec.so', 'libzstdlegacy.so', 'libarm32_xlate.so', 'libSPIRV-Tools-shared.so' }
         into nxPack.map { it.dir('jni/arm64-v8a') }
     }
     def rewriterFiles = nxRewriter.split(' ').findAll { it }

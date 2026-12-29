@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # Builds the on-device packer's pure-Rust native stage (android/ONDEVICE.md) on Linux or macOS,
 # producing the stage the APK takes (build.gradle -PnxPackStage=<work dir>/stage):
-#   nxpack: libnxpack.so (tools-rs/crates/polar-android-jni: pure-Rust packer and shader-pipeline
-#           library with statically linked Capstone 5) and bin/dm_pack_cli (dm_pack_cli.c)
+#   nxpack: libnxpack.so (tools-rs/crates/polar-android-jni: pure-Rust packer, shader pipeline,
+#           and polar-xlate translator with statically linked Capstone 5) and bin/dm_pack_cli (dm_pack_cli.c)
 #   zbic:   libzbicdec.so (dm/third_party/zstd-zbic) and libzstdlegacy.so (zstd 0.4 legacy decoder)
-#   tools:  the translator (dm/gfx/tools/dmsh_xlate_android/build.sh lib: libdmsh_xlate.so, NativeAOT, .NET 10 SDK),
-#           SPIRV-Tools' validator (build_spirv_tools.sh: libSPIRV-Tools-shared.so), and libarm32_xlate.so
+#   tools:  SPIRV-Tools' validator (build_spirv_tools.sh: libSPIRV-Tools-shared.so) and libarm32_xlate.so
 #           (dm/tools/arm32_xlate.c), which polar-vk-build and polar-nso-rewrite load through FFI on the phone.
 # Usage: build.sh <work dir> [all|nxpack|zbic|tools]   (default all; intermediate files go into the work dir)
 # → <work dir>/stage/
-#     lib/libnxpack.so, libzbicdec.so, libzstdlegacy.so, libdmsh_xlate.so, libarm32_xlate.so, libSPIRV-Tools-shared.so   the app's jniLibs (arm64-v8a)
-#     bin/dm_pack_cli                                                                                                   the adb shell test runner (dm_pack_cli.c)
+#     lib/libnxpack.so, libzbicdec.so, libzstdlegacy.so, libarm32_xlate.so, libSPIRV-Tools-shared.so   the app's jniLibs (arm64-v8a)
+#     bin/dm_pack_cli                                                                                  the adb shell test runner (dm_pack_cli.c)
 set -euo pipefail
 shopt -s nullglob
 
@@ -90,10 +89,8 @@ fi
 if [[ "$WHAT" == all || "$WHAT" == tools ]]; then
   [ -d "$S/lib" ] || { echo "[RED] $S has no lib/: run build.sh $W all first"; exit 1; }
   G="$HERE/../../dm/gfx/tools/dmsh_xlate_android"
-  zsh "$G/build.sh" "$W/xlate" lib > "$W/xlate.log" 2>&1 || { tail -20 "$W/xlate.log"; echo "[RED] the translator did not build (log: $W/xlate.log)"; exit 1; }
   zsh "$G/build_spirv_tools.sh" "$W/spvtools" > "$W/spvtools.log" 2>&1 || { tail -20 "$W/spvtools.log"; echo "[RED] SPIRV-Tools did not build (log: $W/spvtools.log)"; exit 1; }
-  cp "$W/xlate/lib/libdmsh_xlate.so" "$W/spvtools/libSPIRV-Tools-shared.so" "$S/lib/"
-  python3 "$HERE/../../dm/gfx/tools/xlate_tree.py" --check-lib "$S/lib/libdmsh_xlate.so" || exit 1
+  cp "$W/spvtools/libSPIRV-Tools-shared.so" "$S/lib/"
   # libarm32_xlate.so (dm/tools/arm32_xlate.c, export arm32_xlate_nso): ARM32 AOT translator loaded via FFI for 32-bit profiles
   "${CC[@]}" -shared -fPIC -O2 -Wall -Wextra -Wno-unused-function -I"$HERE/../../dm/host" -o "$S/lib/libarm32_xlate.so" "$HERE/../../dm/tools/arm32_xlate.c" -Wl,-z,max-page-size=16384
   "$BIN/llvm-strip" --strip-debug "$S/lib/libarm32_xlate.so"

@@ -114,14 +114,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.temp }}/pack/stage/lib/libdmsh_xlate.so
             ${{ runner.temp }}/pack/stage/lib/libSPIRV-Tools-shared.so
             ${{ runner.temp }}/pack/stage/lib/libarm32_xlate.so
-          key: packer-tools-${{ hashFiles('android/ondevice/build.sh', 'dm/gfx/tools/xlate_tree.py', 'dm/gfx/tools/dmsh_xlate/**', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/gfx/tools/*.cs', 'dm/third_party/ryujinx/**', 'dm/tools/arm32_xlate.c', 'dm/host/arm32.h') }}
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        if: steps.pack-tools.outputs.cache-hit != 'true'
-        with:
-          dotnet-version: '10.0.x'
+          key: packer-tools-${{ hashFiles('android/ondevice/build.sh', 'dm/gfx/tools/dmsh_xlate_android/build_spirv_tools.sh', 'dm/tools/arm32_xlate.c', 'dm/host/arm32.h') }}
       - name: Packer stage (tools)
         if: steps.pack-tools.outputs.cache-hit != 'true'
         run: |
@@ -171,7 +166,8 @@ jobs:
             "$STAGE/lib/libcra.so" \
             "$STAGE/lib/libdmsh_spv.so" \
             "$STAGE/lib/libueaes.so" \
-            "$STAGE/lib/libpatchnso.so"; do
+            "$STAGE/lib/libpatchnso.so" \
+            "$STAGE/lib/libdmsh_xlate.so"; do
             if [ -e "$removed" ]; then
               echo "::error::legacy artifact must not exist in stage: $removed"
               exit 1
