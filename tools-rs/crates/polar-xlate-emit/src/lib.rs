@@ -15,10 +15,10 @@ pub mod maxwell;
 pub mod resources;
 pub mod vertical_slice;
 
-use polar_xlate_decoders::ShaderArchitecture;
+use polar_xlate_decoders::{InstOp, ShaderArchitecture};
 use polar_xlate_ir::{XlateError, XlateResult};
 
-pub use ampere::emit_ampere;
+pub use ampere::{emit_ampere, emit_ampere_with_mesh};
 pub use context::{AmpereWriteDeferrer, DeferredWrite, EmitEnv, EmitterContext};
 pub use definitions::{ResourceReservations, ShaderDefinitions};
 pub use maxwell::emit_maxwell;
@@ -29,16 +29,19 @@ pub use vertical_slice::emit_vertical_slice_maxwell;
 /// enabled via the `ampere-mesh-gpl` Cargo feature) to supply Ampere task/mesh stage-memory
 /// instruction lowering without introducing GPL code into MIT crates.
 pub trait AmpereMeshDispatch: Send + Sync {
-    /// Return whether this dispatcher handles the given Ampere opcode.
+    /// Return whether this dispatcher handles the given Ampere 12-bit opcode.
     fn handles_opcode(&self, opcode: u16) -> bool;
 
-    /// Emit IR for a single Ampere task/mesh stage-memory instruction word pair.
-    fn emit_stage_memory(&self, opcode: u16, word_lo: u64, word_hi: u64) -> XlateResult<()>;
+    /// Emit IR for a single Ampere task/mesh stage-memory instruction into `context`.
+    fn emit_stage_memory(&self, context: &mut EmitterContext<'_>, op: InstOp) -> XlateResult<()>;
 }
 
 /// Return whether full instruction emitters are wired for `arch`.
 pub fn emitter_ready(arch: ShaderArchitecture) -> bool {
-    matches!(arch, ShaderArchitecture::Maxwell)
+    matches!(
+        arch,
+        ShaderArchitecture::Maxwell | ShaderArchitecture::AmpereSm86
+    )
 }
 
 /// Default error returned when Ampere task/mesh lowering is requested without the
@@ -56,7 +59,7 @@ mod tests {
     #[test]
     fn emitter_readiness_tracks_implemented_architectures() {
         assert!(emitter_ready(ShaderArchitecture::Maxwell));
-        assert!(!emitter_ready(ShaderArchitecture::AmpereSm86));
+        assert!(emitter_ready(ShaderArchitecture::AmpereSm86));
         assert!(unsupported_mesh_stage_error(0x000).is_fallback_eligible());
     }
 }

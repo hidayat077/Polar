@@ -113,7 +113,7 @@ pub fn translation_flags_for_job(job: &XlateJob) -> TranslationFlags {
 /// SPIR-V writer; Stages 7.4–7.8 expand this in place to full Maxwell/Ampere parity.
 pub fn translate_job_in_memory(code: &[u8], job: &XlateJob) -> XlateResult<XlateOutput> {
     #[cfg(feature = "ampere-mesh-gpl")]
-    let _mesh_dispatcher = mesh_gpl::AmpereMeshEmitter::new();
+    let mesh_dispatcher = mesh_gpl::AmpereMeshEmitter::new();
 
     let flags = translation_flags_for_job(job);
     let options = TranslationOptions::new(TargetLanguage::Spirv, TargetApi::Vulkan, flags);
@@ -127,7 +127,19 @@ pub fn translate_job_in_memory(code: &[u8], job: &XlateJob) -> XlateResult<Xlate
         if emit_error.is_some() {
             return;
         }
-        if let Err(err) = emit::emit_vertical_slice_maxwell(ectx, op) {
+        let res = if op.is_ampere {
+            #[cfg(feature = "ampere-mesh-gpl")]
+            {
+                emit::emit_ampere_with_mesh(ectx, op, Some(&mesh_dispatcher))
+            }
+            #[cfg(not(feature = "ampere-mesh-gpl"))]
+            {
+                emit::emit_ampere(ectx, op)
+            }
+        } else {
+            emit::emit_maxwell(ectx, op)
+        };
+        if let Err(err) = res {
             emit_error = Some(err);
         }
     };

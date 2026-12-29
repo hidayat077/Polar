@@ -24,7 +24,7 @@ use polar_xlate_ir::{
     register_consts, Instruction, OperandId, RegisterType, StorageKind, XlateError, XlateResult,
 };
 
-use crate::EmitterContext;
+use crate::{AmpereMeshDispatch, EmitterContext};
 
 /// Source operand kind for an Ampere SM86 ALU instruction (`AKind` in `InstEmitAmpere.cs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +74,35 @@ impl ASrc {
     }
 }
 
+/// Dispatch and emit IR for a single decoded Ampere SM86 instruction, routing to
+/// `mesh_dispatch` first when provided and `mesh_dispatch.handles_opcode(opcode)` is `true`.
+pub fn emit_ampere_with_mesh(
+    context: &mut EmitterContext<'_>,
+    op: InstOp,
+    mesh_dispatch: Option<&dyn AmpereMeshDispatch>,
+) -> XlateResult<()> {
+    if !op.is_ampere {
+        return Err(XlateError::UnsupportedOpcode(format!(
+            "Ampere emitter expects Ampere opcode, got {:?} at 0x{:x}",
+            op.name, op.address
+        )));
+    }
+
+    if let Some(dispatcher) = mesh_dispatch {
+        let opcode12 = (op.raw_opcode & 0xfff) as u16;
+        if dispatcher.handles_opcode(opcode12) {
+            context.curr_op = Some(op);
+            return dispatcher.emit_stage_memory(context, op);
+        }
+    }
+
+    emit_ampere(context, op)
+}
+
 /// Dispatch and emit IR for a single decoded MIT Ampere SM86 instruction.
 ///
 /// Updates `context.curr_op` to `Some(op)` before dispatching. Returns
-/// `Err(XlateError::UnsupportedOpcode)` for unsupported opcodes or emitters scheduled for later
-/// WUs (WU-7.5.2 memory/surface/texture/geometry, WU-7.5.3 tensor/half-compare).
+/// `Err(XlateError::UnsupportedOpcode)` for unsupported or non-Ampere opcodes.
 pub fn emit_ampere(context: &mut EmitterContext<'_>, op: InstOp) -> XlateResult<()> {
     let EmitterKind::Ampere(emitter) = op.emitter else {
         return Err(XlateError::UnsupportedOpcode(format!(
