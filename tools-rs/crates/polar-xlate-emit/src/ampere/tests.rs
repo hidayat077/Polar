@@ -23,6 +23,8 @@ use crate::{EmitEnv, EmitterContext, ResourceManager, ShaderDefinitions};
 struct MockAmpereAccessor {
     stage_bank: i32,
     c0_layout: Option<Vec<i32>>,
+    stage_memory: Option<Vec<i32>>,
+    texel_fetch_1d_handles: Vec<i32>,
     logs: Vec<String>,
 }
 
@@ -71,6 +73,14 @@ impl GpuAccessor for MockAmpereAccessor {
 
     fn query_ampere_compute_c0_layout(&self) -> Option<&[i32]> {
         self.c0_layout.as_deref()
+    }
+
+    fn query_ampere_stage_memory(&self) -> Option<&[i32]> {
+        self.stage_memory.as_deref()
+    }
+
+    fn record_texel_fetch_1d(&mut self, handle: i32) {
+        self.texel_fetch_1d_handles.push(handle);
     }
 }
 
@@ -247,6 +257,8 @@ fn run_with_stage(
     let mut accessor = MockAmpereAccessor {
         stage_bank,
         c0_layout,
+        stage_memory: None,
+        texel_fetch_1d_handles: Vec::new(),
         logs: Vec::new(),
     };
     let defs = make_defs(stage);
@@ -845,6 +857,8 @@ fn test_map_c0_compute_layout_and_stage_bank_and_bindless() {
     let mut accessor = MockAmpereAccessor {
         stage_bank: 26,
         c0_layout: Some(layout),
+        stage_memory: None,
+        texel_fetch_1d_handles: Vec::new(),
         logs: Vec::new(),
     };
     let defs = make_defs(ShaderStage::Compute);
@@ -960,4 +974,329 @@ fn test_control_flow_bra_kill_exit_ret() {
     assert!(emit_ampere(&mut ctx, ret_op).is_ok());
     let ops = ctx.into_operations();
     assert!(has_inst(&arena, &ops, Instruction::RETURN));
+}
+
+// ============================================================================
+// WU-7.5.2: Ported tests from dm/gfx/tests/test_dmsh_ampere_mem.py
+// ============================================================================
+
+#[test]
+fn test_dmsh_ampere_mem_ldg_reads_address_before_false_guard_zeroing() {
+    // LDG.!P0 R5, [R5 + UR4] (Unreal Engine 5.4 bounds-checked scene data read)
+    let ldg = decode_hi_lo(0, 0x000e_a200_081e_890f, 0x0000_0004_0505_7981);
+    let (arena, ops) = match emit_standalone_op(ldg) {
+        Ok(r) => r,
+        Err(e) => panic!("LDG.!P0 failed: {e}"),
+    };
+
+    // Locate first IADD (address computation UR4 + R5), first COPY to R5 with Const(0), and LOAD.
+    let iadd_pos = ops
+        .iter()
+        .position(|&n| arena.op(n).is_some_and(|op| op.inst == Instruction::ADD));
+    let zero_r5_pos = ops.iter().position(|&n| {
+        let Some(op) = arena.op(n) else {
+            return false;
+        };
+        if op.inst != Instruction::COPY {
+            return false;
+        }
+        let dst_r5 = arena
+            .operand(op.dest())
+            .and_then(|o| o.register())
+            .is_some_and(|r| r.index == 5 && r.ty == RegisterType::Gpr);
+        let src_zero = op
+            .get_source(0)
+            .and_then(|s| arena.operand(s))
+            .is_some_and(|o| o.ty == OperandType::Constant && o.value == 0);
+        dst_r5 && src_zero
+    });
+    let branch_pos = ops.iter().position(|&n| {
+        arena
+            .op(n)
+            .is_some_and(|op| op.inst == Instruction::BRANCH_IF_FALSE)
+    });
+    let load_pos = ops.iter().position(|&n| {
+        arena.op(n).is_some_and(|op| {
+            op.inst == Instruction::LOAD && op.storage_kind == StorageKind::GlobalMemory
+        })
+    });
+
+    assert!(iadd_pos.is_some(), "expected address IADD");
+    assert!(zero_r5_pos.is_some(), "expected R5 = 0 before branch");
+    assert!(branch_pos.is_some(), "expected predicated BranchIfFalse");
+    assert!(load_pos.is_some(), "expected GlobalMemory LOAD");
+    assert!(
+        iadd_pos < zero_r5_pos && zero_r5_pos < branch_pos && branch_pos < load_pos,
+        "address must be computed and snapshotted BEFORE R5 is zeroed"
+    );
+}
+
+#[test]
+fn test_dmsh_ampere_mem_ldg128_tags_global_vector_group() {
+    // LDG.E.128 R4, [R8.64] (0x381, size=6 B128, bit 72 = raPair)
+    let (mut lo, mut hi) = make_ampere_op(0x381, 4, 8, 0, 0);
+    set_field(&mut lo, &mut hi, 72, 73, 1); // 64-bit Ra pair
+    set_field(&mut lo, &mut hi, 73, 76, 6); // LsSize::B128
+    let (arena, ops) = match emit_standalone_op(AmpereTable::get_op(0, lo, hi)) {
+        Ok(r) => r,
+        Err(e) => panic!("LDG.128 failed: {e}"),
+    };
+
+    let loads: Vec<(i32, i32, i32)> = ops
+        .iter()
+        .filter_map(|&n| arena.op(n))
+        .filter(|op| op.inst == Instruction::LOAD && op.storage_kind == StorageKind::GlobalMemory)
+        .map(|op| {
+            (
+                op.global_vector_count,
+                op.global_vector_word,
+                op.global_vector_group,
+            )
+        })
+        .collect();
+    assert_eq!(loads, vec![(4, 0, 1), (4, 1, 1), (4, 2, 1), (4, 3, 1)]);
+}
+
+#[test]
+fn test_dmsh_ampere_mem_atomg_cas_0x3a9_and_rejects_64bit() {
+    // ATOMG.CAS R30, [R38.64], R30, R31 (0x3a9, Zelda OoT foliage compute)
+    let cas = decode_hi_lo(0, 0x000e_a400_001e_e11f, 0x0000_001e_261e_73a9);
+    let (arena, ops) = match emit_standalone_op(cas) {
+        Ok(r) => r,
+        Err(e) => panic!("ATOMG.CAS failed: {e}"),
+    };
+    assert!(ops.iter().any(|&n| {
+        arena.op(n).is_some_and(|op| {
+            op.inst == Instruction::ATOMIC_COMPARE_AND_SWAP
+                && op.storage_kind == StorageKind::GlobalMemory
+        })
+    }));
+    assert!(has_copy_to_reg(&arena, &ops, 30, RegisterType::Gpr));
+
+    // 64-bit ATOMG.CAS (hi | (1 << 9) sets size bits 73..76 != 0) must be rejected.
+    let cas64 = decode_hi_lo(
+        0,
+        0x000e_a400_001e_e11f | (1u64 << 9),
+        0x0000_001e_261e_73a9,
+    );
+    assert!(matches!(
+        emit_standalone_op(cas64),
+        Err(XlateError::UnsupportedOpcode(_))
+    ));
+}
+
+#[test]
+fn test_dmsh_ampere_mem_suatom_and_sured_and_c0_image_mapping() {
+    // SUATOM.ADD.U32 R12, [R3], R12 on c[0] word 12 (Donkey Kong Bananza)
+    let suatom = decode_hi_lo(0, 0x002e_a200_001e_e000, 0x0000_0c0c_030c_7593);
+    // Layout [0, 0, 3, 0x40, 0] and [0, 0, 1, 0x40, 0, 1, 1] both map word 12 -> image slot 1.
+    for layout in [vec![0, 0, 3, 0x40, 0], vec![0, 0, 1, 0x40, 0, 1, 1]] {
+        let (arena, ops) = match run_with_stage(ShaderStage::Compute, suatom, -1, Some(layout)) {
+            Ok(r) => r,
+            Err(e) => panic!("SUATOM failed: {e}"),
+        };
+        assert!(ops.iter().any(|&n| {
+            arena
+                .op(n)
+                .is_some_and(|op| op.inst == Instruction::IMAGE_ATOMIC)
+        }));
+        assert!(has_copy_to_reg(&arena, &ops, 12, RegisterType::Gpr));
+    }
+
+    // SURED.ADD.U32 [R4], R0 on 2D image (Mario Kart World 1.8.0)
+    let sured = decode_hi_lo(0, 0x000f_e200_0010_e000, 0x6000_0c00_0400_759f);
+    let (arena, ops) = match run_with_stage(
+        ShaderStage::Compute,
+        sured,
+        -1,
+        Some(vec![0, 0, 3, 0x40, 0]),
+    ) {
+        Ok(r) => r,
+        Err(e) => panic!("SURED failed: {e}"),
+    };
+    assert!(ops.iter().any(|&n| {
+        arena
+            .op(n)
+            .is_some_and(|op| op.inst == Instruction::IMAGE_ATOMIC)
+    }));
+}
+
+#[test]
+fn test_dmsh_ampere_mem_shared_stride_atoms_cas_hist_inc_and_membar() {
+    // STS.U32 [R2 * 4], R3 (stride=1 -> << 2, plus 1 SHIFT_LEFT in emit_store's get_bit_offset)
+    let sts4 = decode_hi_lo(0, 0x000f_e800_0000_4800, 0x0000_0003_0202_7388);
+    let (arena, ops) = match emit_standalone_op(sts4) {
+        Ok(r) => r,
+        Err(e) => panic!("STS scaled 4 failed: {e}"),
+    };
+    assert_eq!(count_inst(&arena, &ops, Instruction::SHIFT_LEFT), 2);
+    assert!(has_const_i32(&arena, &ops, 2));
+
+    // STS.U64 [R2 * 8], R3:R4 (stride=2 -> << 3)
+    let sts8 = decode_hi_lo(0, 0x000f_e800_0000_8a00, 0x0000_0003_0202_7388);
+    let (arena, ops) = match emit_standalone_op(sts8) {
+        Ok(r) => r,
+        Err(e) => panic!("STS scaled 8 failed: {e}"),
+    };
+    assert_eq!(count_inst(&arena, &ops, Instruction::SHIFT_LEFT), 3);
+    assert!(has_const_i32(&arena, &ops, 3));
+
+    // STS.U32 [R2 * 16], R3 (stride=3 -> << 4, Pokemon Pokopia)
+    let sts16 = decode_hi_lo(0, 0x0001_e400_0000_c800, 0x0000_0003_0202_7388);
+    let (arena, ops) = match emit_standalone_op(sts16) {
+        Ok(r) => r,
+        Err(e) => panic!("STS scaled 16 failed: {e}"),
+    };
+    assert_eq!(count_inst(&arena, &ops, Instruction::SHIFT_LEFT), 2);
+    assert!(has_const_i32(&arena, &ops, 4));
+
+    // STS.U32 [R2], R3 (stride=0 -> no stride SHIFT_LEFT, only emit_store's get_bit_offset)
+    let sts_bytes = decode_hi_lo(0, 0x000f_e800_0000_0800, 0x0000_0003_0202_7388);
+    let (arena, ops) = match emit_standalone_op(sts_bytes) {
+        Ok(r) => r,
+        Err(e) => panic!("STS bytes failed: {e}"),
+    };
+    assert_eq!(count_inst(&arena, &ops, Instruction::SHIFT_LEFT), 1);
+
+    // ATOMS.CAS R1, [RZ + 4], R0, R1 (Fire Emblem Fortune's Weave)
+    let atoms_cas = decode_hi_lo(0, 0x000e_6400_0180_0001, 0x0000_0400_ff01_738d);
+    let (arena, ops) = match emit_standalone_op(atoms_cas) {
+        Ok(r) => r,
+        Err(e) => panic!("ATOMS.CAS failed: {e}"),
+    };
+    assert!(ops.iter().any(|&n| {
+        arena.op(n).is_some_and(|op| {
+            op.inst == Instruction::ATOMIC_COMPARE_AND_SWAP
+                && op.storage_kind == StorageKind::SharedMemory
+        })
+    }));
+
+    // ATOMS.POPC.INC (0xf8c, Pokemon Pokopia luminance histogram hist[R3]++)
+    let hist_inc = decode_hi_lo(0, 0x0011_e400_0d00_403f, 0x0000_0000_03ff_7f8c);
+    let (arena, ops) = match emit_standalone_op(hist_inc) {
+        Ok(r) => r,
+        Err(e) => panic!("ATOMS.POPC.INC failed: {e}"),
+    };
+    assert!(has_inst(&arena, &ops, Instruction::ATOMIC_ADD));
+    assert!(has_const_i32(&arena, &ops, 1));
+    assert!(has_inst(&arena, &ops, Instruction::SHIFT_LEFT));
+
+    // MEMBAR (0x992) -> MEMORY_BARRIER
+    let membar = decode_hi_lo(0, 0x000f_ec00_0000_5000, 0x0000_0000_0000_7992);
+    let (arena, ops) = match emit_standalone_op(membar) {
+        Ok(r) => r,
+        Err(e) => panic!("MEMBAR failed: {e}"),
+    };
+    assert!(has_inst(&arena, &ops, Instruction::MEMORY_BARRIER));
+}
+
+#[test]
+fn test_nx056_pokopia_tld_1d_row_wrap_and_txd_uniform_handle() {
+    // TLD.1D.LZ R12, R12, texture slot 0 (c0 word 4 -> c2 word 8 via AMapC0)
+    let tld_1d = decode_hi_lo(0, 0x000f_e200_009e_01ff, 0x1000_04ff_0c0c_7b66);
+    let mut accessor = MockAmpereAccessor {
+        stage_bank: -1,
+        c0_layout: Some(vec![0, 0, 3, 0x40, 0]),
+        stage_memory: None,
+        texel_fetch_1d_handles: Vec::new(),
+        logs: Vec::new(),
+    };
+    let defs = make_defs(ShaderStage::Compute);
+    let mut rm = ResourceManager::new(ShaderStage::Compute, None);
+    let attr = AttributeUsage::default();
+    let prog = empty_program();
+    let options = TranslationOptions::new(
+        TargetLanguage::Spirv,
+        TargetApi::Vulkan,
+        TranslationFlags::AMPERE | TranslationFlags::COMPUTE,
+    );
+    let mut arena = IrArena::new();
+    let env = EmitEnv {
+        gpu_accessor: &mut accessor,
+        definitions: &defs,
+        options: &options,
+        attribute_usage: &attr,
+        uses_direct_cbe: false,
+        uses_viewport_mask: false,
+    };
+    let mut ctx = EmitterContext::new(&mut arena, env, &mut rm, &prog, false, false);
+    let start = ctx.operations_count();
+    assert!(emit_ampere(&mut ctx, tld_1d).is_ok());
+    let ops = ctx.into_operations().split_off(start);
+
+    assert!(has_inst(&arena, &ops, Instruction::BITWISE_AND));
+    assert!(has_const_i32(&arena, &ops, 0x3fff));
+    assert!(has_inst(&arena, &ops, Instruction::SHIFT_RIGHT_U32));
+    assert!(has_const_i32(&arena, &ops, 14));
+    assert!(ops.iter().any(|&n| {
+        arena.op(n).is_some_and(|op| {
+            op.inst == Instruction::TEXTURE_SAMPLE
+                && op
+                    .texture
+                    .is_some_and(|m| m.ty == polar_xlate_ir::SamplerType::TEXTURE_2D)
+        })
+    }));
+    assert_eq!(accessor.texel_fetch_1d_handles, vec![8]);
+
+    // TXD through uniform register UR4 (0xf6c) keeps bindless handle in source 0
+    let txd = decode_hi_lo(0, 0x0001_4200_0c1e_03ff, 0x2000_0404_0016_7f6c);
+    let (arena_t, ops_t) = match emit_standalone_op(txd) {
+        Ok(r) => r,
+        Err(e) => panic!("TXD bindless UR4 failed: {e}"),
+    };
+    let tex_node = ops_t
+        .iter()
+        .find_map(|&n| arena_t.op(n).filter(|op| op.texture.is_some()));
+    let Some(tex_op) = tex_node else {
+        panic!("expected TextureOperation for TXD");
+    };
+    assert_eq!(tex_op.inst, Instruction::TEXTURE_SAMPLE);
+    let Some(meta) = tex_op.texture else {
+        panic!("expected TextureOpMeta");
+    };
+    assert!(meta.flags.contains(polar_xlate_ir::TextureFlags::BINDLESS));
+    assert!(meta
+        .flags
+        .contains(polar_xlate_ir::TextureFlags::DERIVATIVES));
+}
+
+#[test]
+fn test_ldtram_per_vertex_attributes_and_rejection() {
+    // LDTRAM.AB R4, a[0x84] -> attr 0 (location 0, component 1), loads vertices 0 and 1 into R4, R5
+    let mut lo = 0u64;
+    let mut hi = 0u64;
+    set_field(&mut lo, &mut hi, 0, 12, 0x3ad);
+    set_field(&mut lo, &mut hi, 12, 15, 7);
+    set_field(&mut lo, &mut hi, 16, 24, 4); // Rd = R4
+    set_field(&mut lo, &mut hi, 64, 72, 0x84 >> 2); // word addr
+    set_field(&mut lo, &mut hi, 72, 73, 0); // .AB
+    let (arena, ops) = match emit_standalone_op(AmpereTable::get_op(0, lo, hi)) {
+        Ok(r) => r,
+        Err(e) => panic!("LDTRAM.AB failed: {e}"),
+    };
+    assert_eq!(count_inst(&arena, &ops, Instruction::LOAD), 2);
+    assert!(has_const_i32(
+        &arena,
+        &ops,
+        IoVariable::UserDefinedPerVertex as i32
+    ));
+    assert!(has_copy_to_reg(&arena, &ops, 4, RegisterType::Gpr));
+    assert!(has_copy_to_reg(&arena, &ops, 5, RegisterType::Gpr));
+
+    // LDTRAM.C R6, a[0x84] -> loads vertex 2 only into R6
+    set_field(&mut lo, &mut hi, 16, 24, 6);
+    set_field(&mut lo, &mut hi, 72, 73, 1); // .C
+    let (arena, ops) = match emit_standalone_op(AmpereTable::get_op(0, lo, hi)) {
+        Ok(r) => r,
+        Err(e) => panic!("LDTRAM.C failed: {e}"),
+    };
+    assert_eq!(count_inst(&arena, &ops, Instruction::LOAD), 1);
+    assert!(has_copy_to_reg(&arena, &ops, 6, RegisterType::Gpr));
+
+    // Non-user attribute (e.g. a[0x70] Position) rejected
+    set_field(&mut lo, &mut hi, 64, 72, 0x70 >> 2);
+    assert!(matches!(
+        emit_standalone_op(AmpereTable::get_op(0, lo, hi)),
+        Err(XlateError::UnsupportedOpcode(_))
+    ));
 }

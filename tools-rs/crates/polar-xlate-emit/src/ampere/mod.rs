@@ -11,6 +11,7 @@
 //! isolated in the separate `polar-xlate-mesh-gpl` crate (`GPL-3.0-or-later`).
 
 pub mod alu;
+pub mod mem;
 #[cfg(test)]
 mod tests;
 
@@ -160,7 +161,34 @@ pub fn emit_ampere(context: &mut EmitterContext<'_>, op: InstOp) -> XlateResult<
         AmpereEmitter::AVote => alu::emit_vote(context),
         AmpereEmitter::AShfl => alu::emit_shfl(context),
 
-        // ---- Deferred to WU-7.5.2 (InstEmitAmpereMem.cs) & WU-7.5.3 (InstEmitAmpereTensor.cs) ----
+        // ---- InstEmitAmpereMem.cs (WU-7.5.2) ----
+        AmpereEmitter::AIpa => mem::emit_ipa(context),
+        AmpereEmitter::ALdTram => mem::emit_ld_tram(context),
+        AmpereEmitter::AAld => mem::emit_ald(context),
+        AmpereEmitter::AAst => mem::emit_ast(context),
+        AmpereEmitter::AAl2p => mem::emit_al2p(context),
+        AmpereEmitter::AOut => mem::emit_a_out(context),
+        AmpereEmitter::AIsberd => mem::emit_isberd(context),
+        AmpereEmitter::ALepc => mem::emit_lepc(context),
+        AmpereEmitter::ALdg => mem::emit_ldg(context),
+        AmpereEmitter::AStg => mem::emit_stg(context),
+        AmpereEmitter::ARed => mem::emit_red(context),
+        AmpereEmitter::AAtomg => mem::emit_atomg(context),
+        AmpereEmitter::AAtomgCas => mem::emit_atomg_cas(context),
+        AmpereEmitter::AMembar => mem::emit_membar(context),
+        AmpereEmitter::AAtomsCas => mem::emit_atoms_cas(context),
+        AmpereEmitter::ALdLocalShared => mem::emit_ld_local_shared(context),
+        AmpereEmitter::AStLocalShared => mem::emit_st_local_shared(context),
+        AmpereEmitter::AAtoms => mem::emit_atoms(context),
+        AmpereEmitter::ASurface => mem::emit_surface(context),
+        AmpereEmitter::ASured => mem::emit_sured(context),
+        AmpereEmitter::ASuatom => mem::emit_suatom(context),
+        AmpereEmitter::ASuatomCas => mem::emit_suatom_cas(context),
+        AmpereEmitter::ABar => mem::emit_bar(context),
+        AmpereEmitter::ATex => mem::emit_tex(context),
+        AmpereEmitter::ATxq => mem::emit_txq(context),
+
+        // ---- Deferred to WU-7.5.3 (InstEmitAmpereTensor.cs) ----
         other => Err(a_fail(
             context,
             &format!("emitter {other:?} is not yet implemented"),

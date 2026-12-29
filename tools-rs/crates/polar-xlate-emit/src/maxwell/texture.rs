@@ -1185,7 +1185,7 @@ pub fn emit_texture_sample(
     context.texture_sample(ty, flags, set_and_binding, component_mask, dests, sources);
 }
 
-fn convert_sampler_type_dim(dimensions: TexDim) -> XlateResult<SamplerType> {
+pub fn convert_sampler_type_dim(dimensions: TexDim) -> XlateResult<SamplerType> {
     match dimensions {
         TexDim::_1D => Ok(SamplerType::TEXTURE_1D),
         TexDim::ARRAY1D => Ok(SamplerType::TEXTURE_1D | SamplerType::ARRAY),

@@ -1210,7 +1210,7 @@ pub fn emit_out_c(context: &mut EmitterContext<'_>) -> XlateResult<()> {
     Ok(())
 }
 
-fn emit_out(context: &mut EmitterContext<'_>, emit: bool, cut: bool) {
+pub fn emit_out(context: &mut EmitterContext<'_>, emit: bool, cut: bool) {
     if !(emit || cut) {
         context.log("Invalid OUT encoding.");
     }
