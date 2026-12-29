@@ -6,8 +6,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod accessor;
+pub mod arena;
+pub mod block;
+pub mod cfg;
 pub mod flags;
 pub mod handle;
+pub mod ir;
 pub mod state;
 pub mod types;
 
@@ -15,6 +19,14 @@ use std::fmt;
 
 pub use accessor::{
     format_sampler_type_csharp, nvn_c2, GpuAccessor, ImageSlotFact, PolarAccessor, XlateJob,
+};
+pub use arena::IrArena;
+pub use block::BasicBlock;
+pub use cfg::IrFunction;
+pub use ir::{
+    ir_consts, register_consts, Instruction, IoVariable, IrNodeKind, IrNodeSlot, Operand,
+    OperandType, OperationData, PhiNodeData, PhiSource, Register, RegisterType, StorageKind,
+    TextureFlags, TextureOpMeta,
 };
 
 pub use flags::{
