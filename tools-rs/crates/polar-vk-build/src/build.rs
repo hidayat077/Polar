@@ -2075,13 +2075,23 @@ fn shadow_compare_one(
                 rust_spv.extend_from_slice(&w.to_le_bytes());
             }
             if let Some(val_err) = vh.validate(&rust_spv) {
-                ctx.backend_stats
-                    .shadow_mismatch
-                    .fetch_add(1, Ordering::Relaxed);
-                let _ = ctx
-                    .log
-                    .emit_red(&format!("shadow {key}: rust spirv-val failed: {val_err}"));
-                return Ok(());
+                // Pre-`polar-spv` modules (e.g. formatless storage images before
+                // `formatless_storage_caps`) can fail raw `spirv-val` identically on both C# and
+                // Rust. Only report a shadow mismatch when C#'s raw module passes while Rust fails.
+                let cs_spv_path = bd.join(format!("{key}.spv"));
+                let csharp_also_invalid = fs::read(&cs_spv_path)
+                    .ok()
+                    .and_then(|b| vh.validate(&b))
+                    .is_some();
+                if !csharp_also_invalid {
+                    ctx.backend_stats
+                        .shadow_mismatch
+                        .fetch_add(1, Ordering::Relaxed);
+                    let _ = ctx
+                        .log
+                        .emit_red(&format!("shadow {key}: rust spirv-val failed: {val_err}"));
+                    return Ok(());
+                }
             }
             let res_path = bd.join(format!("{key}.res.json"));
             let csharp_res: Option<Value> = fs::read(&res_path)
@@ -2091,8 +2101,20 @@ fn shadow_compare_one(
                 ctx.backend_stats
                     .shadow_mismatch
                     .fetch_add(1, Ordering::Relaxed);
+                let diff_keys = match (&csharp_res, &out.res_json) {
+                    (Some(Value::Object(a)), Value::Object(b)) => {
+                        let mut ks: BTreeSet<&str> = BTreeSet::new();
+                        for k in a.keys().chain(b.keys()) {
+                            if a.get(k) != b.get(k) {
+                                ks.insert(k.as_str());
+                            }
+                        }
+                        ks.into_iter().collect::<Vec<_>>().join(",")
+                    }
+                    _ => "root".to_owned(),
+                };
                 let _ = ctx.log.emit_red(&format!(
-                    "shadow {key}: res.json differs between csharp and rust"
+                    "shadow {key}: res.json differs between csharp and rust ({diff_keys})"
                 ));
             } else {
                 ctx.backend_stats
