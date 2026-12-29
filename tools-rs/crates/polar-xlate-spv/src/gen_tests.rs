@@ -11,16 +11,16 @@ use polar_xlate_ir::ast::{
 use polar_xlate_ir::{
     AggregateType, AstNodeId, AttributeUsage, BufferDefinition, BufferLayout, GpuAccessor,
     GpuGraphicsState, ImapPixelType, InputTopology, Instruction, IoDefinition, IoVariable, IrArena,
-    IrFunction, MeshShaderInfo, OperandId, OperandType, OutputTopology, SetBindingPair,
-    ShaderLogger, ShaderProperties, ShaderStage, SharedSpillInfo, StorageKind, StructureField,
-    StructureType, TargetApi, TargetLanguage, TessPatchType, TessSpacing, TransformFeedbackOutput,
-    XlateError,
+    IrFunction, MemoryDefinition, MeshShaderInfo, OperandId, OperandType, OutputTopology,
+    SetBindingPair, ShaderLogger, ShaderProperties, ShaderStage, SharedSpillInfo, StorageKind,
+    StructureField, StructureType, TargetApi, TargetLanguage, TessPatchType, TessSpacing,
+    TransformFeedbackOutput,
 };
 use polar_xlate_opt::structuring::make_structured_program;
 use polar_xlate_opt::HostCapabilities;
 
 use crate::ctx::CodeGenParameters;
-use crate::gen::{generate_bytes, generate_words};
+use crate::gen::generate_bytes;
 
 struct DummyLogger;
 
@@ -883,29 +883,34 @@ fn gen_end_to_end_from_structured_program_passes_spirv_val() {
 }
 
 #[test]
-fn gen_nx041_mesh_hook_defers_to_wu784() {
+fn gen_nx041_mesh_entry_wraps_function_0_and_passes_spirv_val() {
     let mut info = StructuredProgramInfo::new();
     let main_block = info.arena.alloc_block(AstBlockType::Main, AstNodeId::NONE);
     info.functions.push(StructuredFunction::new(
         main_block,
-        "main",
+        "mesh_body",
         AggregateType::VOID,
         vec![],
         vec![],
     ));
 
+    let mut mesh = MeshShaderInfo::new(false, &[64, 64, 0], 3)
+        .unwrap_or_else(|e| panic!("MeshShaderInfo::new failed: {e}"));
+    let mut props = ShaderProperties::default();
+    let prim_id = props.add_shared_memory(MemoryDefinition::new(
+        "mesh_primitives",
+        AggregateType::ARRAY | AggregateType::U32,
+        mesh.primitive_words,
+        false,
+    ));
+    mesh.primitive_memory_id = prim_id;
+    props.mesh = Some(mesh);
+
     let defs = ShaderDefinitions::new_compute(ShaderStage::Compute, 32, 1, 1);
     let attr = AttributeUsage::default();
-    let props = ShaderProperties {
-        mesh: Some(
-            MeshShaderInfo::new(false, &[64, 64, 0], 3)
-                .unwrap_or_else(|e| panic!("MeshShaderInfo::new failed: {e}")),
-        ),
-        ..Default::default()
-    };
     let mut logger = DummyLogger;
 
-    let res = generate_words(
+    let spv = generate_bytes(
         &mut info,
         CodeGenParameters {
             attribute_usage: &attr,
@@ -915,6 +920,11 @@ fn gen_nx041_mesh_hook_defers_to_wu784() {
             logger: &mut logger,
             target_api: TargetApi::Vulkan,
         },
-    );
-    assert!(matches!(res, Err(XlateError::UnimplementedStage(_))));
+    )
+    .unwrap_or_else(|e| panic!("mesh generate_bytes failed: {e}"));
+
+    run_spirv_val(&spv);
+    let dis = run_spirv_dis(&spv);
+    assert!(dis.contains("MeshEXT"));
+    assert!(dis.contains("OpSetMeshOutputsEXT"));
 }

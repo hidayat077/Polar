@@ -11,6 +11,7 @@ pub mod decl;
 pub mod gen;
 pub mod inst;
 pub mod io_map;
+pub mod mesh_entry;
 pub mod structuring;
 pub mod writer;
 

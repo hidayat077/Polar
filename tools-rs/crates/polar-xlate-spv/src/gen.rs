@@ -87,11 +87,9 @@ pub fn generate_words<'a>(
     }
 
     // Polar nxnative (NX-041): a Switch 2 task / mesh program's entry point wraps function 0
-    // (`SpirvMeshEntry.cs`, wired in WU-7.8.4).
-    if context.properties.mesh.is_some() {
-        return Err(XlateError::UnimplementedStage(
-            "SpirvMeshEntry (NX-041) is implemented in WU-7.8.4".to_string(),
-        ));
+    // (`SpirvMeshEntry.cs`).
+    if let Some(mesh) = context.properties.mesh.clone() {
+        crate::mesh_entry::generate(&mut context, &mesh)?;
     }
 
     context.module.generate_words()
