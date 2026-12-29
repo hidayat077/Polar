@@ -19,7 +19,7 @@ use polar_xlate_ir::{
 };
 
 use super::context::StructuredProgramContext;
-use super::{goto_elim, loop_cohort};
+use super::{ast_opt, goto_elim, loop_cohort};
 
 // TODO: Eventually allow per-parameter types instead of S32 for all function parameters.
 const FUNC_PARAMETER_TYPE: AggregateType = AggregateType::S32;
@@ -111,22 +111,12 @@ pub fn make_structured_program(
         };
         loop_cohort::apply(&mut context.info.arena, main_block, &callee_check)?;
 
-        // WU-7.7.3 hooks `ast_opt::optimize(&mut context, target_language)` here.
-        optimize_ast(&mut context, target_language)?;
+        ast_opt::optimize(&mut context, target_language)?;
 
         context.leave_function();
     }
 
     Ok(context.info)
-}
-
-/// Placeholder for WU-7.7.3 (`AstOptimizer.Optimize`).
-#[inline]
-fn optimize_ast(
-    _context: &mut StructuredProgramContext<'_>,
-    _target_language: TargetLanguage,
-) -> XlateResult<()> {
-    Ok(())
 }
 
 fn add_operation(

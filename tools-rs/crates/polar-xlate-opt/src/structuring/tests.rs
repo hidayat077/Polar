@@ -138,6 +138,7 @@ fn structured_program_if_and_do_while_with_phi() {
     let (defs, mut rm) = make_compute_rm(TranslationFlags::NONE, &mut acc_gpu);
     let attr = AttributeUsage::default();
 
+    // Use debug_mode=true so dead assignments stay intact for AST node inspection.
     let info = make_structured_program(
         &mut arena,
         &[f0],
@@ -146,7 +147,7 @@ fn structured_program_if_and_do_while_with_phi() {
         &mut rm,
         &mut acc_gpu,
         TargetLanguage::Spirv,
-        false,
+        true,
     );
     assert!(info.is_ok());
     let Ok(info) = info else {
@@ -440,6 +441,7 @@ fn structured_program_nx096_nx097_nx098_bounds_and_features() {
     let f0 = arena.alloc_function(IrFunction::new(vec![b0], "main", false, 0, 0));
     let attr = AttributeUsage::default();
 
+    // Use debug_mode=true so dead assignments stay intact for AST node inspection.
     let info = make_structured_program(
         &mut arena,
         &[f0],
@@ -448,7 +450,7 @@ fn structured_program_nx096_nx097_nx098_bounds_and_features() {
         &mut rm,
         &mut acc_gpu,
         TargetLanguage::Spirv,
-        false,
+        true,
     );
     assert!(info.is_ok());
     let Ok(info) = info else {
@@ -567,6 +569,7 @@ fn gp_passthrough_populates_io_definitions() {
     let mut attr = AttributeUsage::default();
     attr.passthrough_attributes = (1 << 1) | (1 << 4);
 
+    // Use debug_mode=true so dead assignments stay intact for AST node inspection.
     let info = make_structured_program(
         &mut arena,
         &[f0],
@@ -575,7 +578,7 @@ fn gp_passthrough_populates_io_definitions() {
         &mut rm,
         &mut acc_gpu,
         TargetLanguage::Spirv,
-        false,
+        true,
     );
     assert!(info.is_ok());
     let Ok(info) = info else {
@@ -599,4 +602,416 @@ fn gp_passthrough_populates_io_definitions() {
         0,
         0
     )));
+}
+
+#[test]
+fn ast_opt_propagates_single_use_and_unary_and_respects_debug_mode() {
+    let build_and_run = |debug_mode: bool| {
+        let mut acc = TestAccessor::new();
+        let (defs, mut rm) = make_compute_rm(TranslationFlags::NONE, &mut acc);
+        let attr = AttributeUsage::default();
+        let mut ctx =
+            super::StructuredProgramContext::new(&attr, &defs, &mut rm, &mut acc, debug_mode);
+        ctx.enter_function(1, "main", AggregateType::VOID, Vec::new(), Vec::new());
+
+        let c1 = ctx.info.arena.const_operand(1);
+        let c2 = ctx.info.arena.const_operand(2);
+        let t_single = ctx.new_temp(AggregateType::S32);
+        let t_unary = ctx.new_temp(AggregateType::S32);
+        let t_multi = ctx.new_temp(AggregateType::S32);
+        let dead = ctx.new_temp(AggregateType::S32);
+
+        // Single-use binary op -> should propagate and be removed.
+        let add1 = ctx
+            .info
+            .arena
+            .alloc_op_simple(Instruction::ADD, vec![c1, c2]);
+        let asg_single = ctx.info.arena.assign(t_single, add1);
+        assert!(ctx.add_node(asg_single).is_ok());
+
+        // Multi-use unary op on operand -> worth propagating into both uses and removing.
+        let neg = ctx
+            .info
+            .arena
+            .alloc_op_simple(Instruction::NEGATE, vec![c1]);
+        let asg_unary = ctx.info.arena.assign(t_unary, neg);
+        assert!(ctx.add_node(asg_unary).is_ok());
+
+        // Multi-use binary op -> NOT propagated.
+        let add_m = ctx
+            .info
+            .arena
+            .alloc_op_simple(Instruction::ADD, vec![t_single, c2]);
+        let asg_multi = ctx.info.arena.assign(t_multi, add_m);
+        assert!(ctx.add_node(asg_multi).is_ok());
+
+        // Dead pure assignment -> removed.
+        let dead_op = ctx
+            .info
+            .arena
+            .alloc_op_simple(Instruction::ADD, vec![c1, c1]);
+        let asg_dead = ctx.info.arena.assign(dead, dead_op);
+        assert!(ctx.add_node(asg_dead).is_ok());
+
+        // Two separate Stores use t_unary and t_multi so each has 2 distinct use nodes.
+        let store1 = ctx.info.arena.alloc_op(
+            Instruction::STORE,
+            StorageKind::StorageBuffer,
+            false,
+            0,
+            vec![t_unary, t_multi],
+            2,
+        );
+        let store2 = ctx.info.arena.alloc_op(
+            Instruction::STORE,
+            StorageKind::StorageBuffer,
+            false,
+            0,
+            vec![t_unary, t_multi],
+            2,
+        );
+        assert!(ctx.add_node(store1).is_ok());
+        assert!(ctx.add_node(store2).is_ok());
+
+        assert!(super::ast_opt::optimize(&mut ctx, TargetLanguage::Spirv).is_ok());
+        ctx.leave_function();
+        (
+            ctx.info, add1, neg, asg_single, asg_unary, asg_multi, asg_dead, store1, store2,
+        )
+    };
+
+    // Normal mode: t_single, t_unary, and dead are eliminated; t_multi stays.
+    let (info, add1, neg, asg_single, asg_unary, asg_multi, asg_dead, store1, store2) =
+        build_and_run(false);
+    let children = info.arena.block_children(info.functions[0].main_block);
+    assert!(!children.contains(&asg_single));
+    assert!(!children.contains(&asg_unary));
+    assert!(children.contains(&asg_multi));
+    assert!(!children.contains(&asg_dead));
+    assert_eq!(
+        info.arena
+            .assignment(asg_multi)
+            .and_then(|a| info.arena.operation(a.source))
+            .and_then(|o| o.get_source(0)),
+        Some(add1)
+    );
+    assert_eq!(
+        info.arena.operation(store1).and_then(|o| o.get_source(0)),
+        Some(neg)
+    );
+    assert_eq!(
+        info.arena.operation(store2).and_then(|o| o.get_source(0)),
+        Some(neg)
+    );
+
+    // Debug mode: no propagation or dead-assignment removal.
+    let (dbg_info, _, _, dbg_single, dbg_unary, dbg_multi, dbg_dead, _, _) = build_and_run(true);
+    let dbg_children = dbg_info
+        .arena
+        .block_children(dbg_info.functions[0].main_block);
+    assert!(dbg_children.contains(&dbg_single));
+    assert!(dbg_children.contains(&dbg_unary));
+    assert!(dbg_children.contains(&dbg_multi));
+    assert!(dbg_children.contains(&dbg_dead));
+}
+
+#[test]
+fn ast_opt_pr77_preserves_side_effects_and_never_propagates_them() {
+    let mut acc = TestAccessor::new();
+    let (defs, mut rm) = make_compute_rm(TranslationFlags::NONE, &mut acc);
+    let attr = AttributeUsage::default();
+    let mut ctx = super::StructuredProgramContext::new(&attr, &defs, &mut rm, &mut acc, false);
+    ctx.enter_function(1, "main", AggregateType::VOID, Vec::new(), Vec::new());
+
+    let c0 = ctx.info.arena.const_operand(0);
+    let c1 = ctx.info.arena.const_operand(1);
+
+    // 1. Used-once AtomicAdd must NOT be propagated (Pokémon Legends: Z-A double-atomic fix).
+    let used_atomic = ctx.new_temp(AggregateType::U32);
+    let at_op1 = ctx.info.arena.alloc_op(
+        Instruction::ATOMIC_ADD,
+        StorageKind::StorageBuffer,
+        false,
+        0,
+        vec![c0, c0, c1],
+        3,
+    );
+    let asg_used_at = ctx.info.arena.assign(used_atomic, at_op1);
+    assert!(ctx.add_node(asg_used_at).is_ok());
+    let sink_store = ctx.info.arena.alloc_op(
+        Instruction::STORE,
+        StorageKind::StorageBuffer,
+        false,
+        0,
+        vec![c0, c1, used_atomic],
+        3,
+    );
+    assert!(ctx.add_node(sink_store).is_ok());
+
+    // 2. Unused AtomicAdd must NOT be eliminated (TotK visibility counter fix).
+    let dead_atomic = ctx.new_temp(AggregateType::U32);
+    let at_op2 = ctx.info.arena.alloc_op(
+        Instruction::ATOMIC_ADD,
+        StorageKind::StorageBuffer,
+        false,
+        0,
+        vec![c0, c0, c1],
+        3,
+    );
+    let asg_dead_at = ctx.info.arena.assign(dead_atomic, at_op2);
+    assert!(ctx.add_node(asg_dead_at).is_ok());
+
+    // 3. Unused Call and ImageAtomic must NOT be eliminated either.
+    let dead_call = ctx.new_temp(AggregateType::S32);
+    let call_op = ctx.info.arena.alloc_op_simple(Instruction::CALL, vec![c1]);
+    let asg_dead_call = ctx.info.arena.assign(dead_call, call_op);
+    assert!(ctx.add_node(asg_dead_call).is_ok());
+
+    let dead_img_at = ctx.new_temp(AggregateType::S32);
+    let img_at_op = ctx
+        .info
+        .arena
+        .alloc_op_simple(Instruction::IMAGE_ATOMIC, vec![c0, c1]);
+    let asg_dead_img_at = ctx.info.arena.assign(dead_img_at, img_at_op);
+    assert!(ctx.add_node(asg_dead_img_at).is_ok());
+
+    assert!(super::ast_opt::optimize(&mut ctx, TargetLanguage::Spirv).is_ok());
+    ctx.leave_function();
+
+    let children = ctx
+        .info
+        .arena
+        .block_children(ctx.info.functions[0].main_block);
+    assert!(children.contains(&asg_used_at));
+    assert!(children.contains(&asg_dead_at));
+    assert!(children.contains(&asg_dead_call));
+    assert!(children.contains(&asg_dead_img_at));
+    // Verify `sink_store` still reads `used_atomic`, NOT `at_op1`.
+    assert_eq!(
+        ctx.info
+            .arena
+            .operation(sink_store)
+            .and_then(|o| o.get_source(2)),
+        Some(used_atomic)
+    );
+}
+
+#[test]
+fn ast_opt_pr77_never_propagates_writable_memory_loads_but_propagates_cbuf() {
+    let mut acc = TestAccessor::new();
+    let (defs, mut rm) = make_compute_rm(TranslationFlags::NONE, &mut acc);
+    let attr = AttributeUsage::default();
+    let mut ctx = super::StructuredProgramContext::new(&attr, &defs, &mut rm, &mut acc, false);
+    ctx.enter_function(1, "main", AggregateType::VOID, Vec::new(), Vec::new());
+
+    let c0 = ctx.info.arena.const_operand(0);
+    let c1 = ctx.info.arena.const_operand(1);
+
+    // Writable memory loads: StorageBuffer, SharedMemory, ImageLoad -> NOT propagated (FFR radix sort).
+    let t_ssbo = ctx.new_temp(AggregateType::S32);
+    let ld_ssbo = ctx.info.arena.alloc_op(
+        Instruction::LOAD,
+        StorageKind::StorageBuffer,
+        false,
+        0,
+        vec![c0, c0],
+        2,
+    );
+    let asg_ssbo = ctx.info.arena.assign(t_ssbo, ld_ssbo);
+    assert!(ctx.add_node(asg_ssbo).is_ok());
+
+    let t_shared = ctx.new_temp(AggregateType::S32);
+    let ld_shared = ctx.info.arena.alloc_op(
+        Instruction::LOAD,
+        StorageKind::SharedMemory,
+        false,
+        0,
+        vec![c0, c0],
+        2,
+    );
+    let asg_shared = ctx.info.arena.assign(t_shared, ld_shared);
+    assert!(ctx.add_node(asg_shared).is_ok());
+
+    let t_img = ctx.new_temp(AggregateType::FP32);
+    let ld_img = ctx
+        .info
+        .arena
+        .alloc_op_simple(Instruction::IMAGE_LOAD, vec![c0]);
+    let asg_img = ctx.info.arena.assign(t_img, ld_img);
+    assert!(ctx.add_node(asg_img).is_ok());
+
+    // Read-only ConstantBuffer load -> IS propagated.
+    let t_cb = ctx.new_temp(AggregateType::S32);
+    let ld_cb = ctx.info.arena.alloc_op(
+        Instruction::LOAD,
+        StorageKind::ConstantBuffer,
+        false,
+        0,
+        vec![c0, c0, c0, c0],
+        4,
+    );
+    let asg_cb = ctx.info.arena.assign(t_cb, ld_cb);
+    assert!(ctx.add_node(asg_cb).is_ok());
+
+    let sink = ctx.info.arena.alloc_op(
+        Instruction::STORE,
+        StorageKind::StorageBuffer,
+        false,
+        0,
+        vec![t_ssbo, t_shared, t_img, t_cb, c1],
+        5,
+    );
+    assert!(ctx.add_node(sink).is_ok());
+
+    assert!(super::ast_opt::optimize(&mut ctx, TargetLanguage::Spirv).is_ok());
+    ctx.leave_function();
+
+    let children = ctx
+        .info
+        .arena
+        .block_children(ctx.info.functions[0].main_block);
+    assert!(children.contains(&asg_ssbo));
+    assert!(children.contains(&asg_shared));
+    assert!(children.contains(&asg_img));
+    assert!(!children.contains(&asg_cb));
+
+    assert_eq!(
+        ctx.info.arena.operation(sink).and_then(|o| o.get_source(0)),
+        Some(t_ssbo)
+    );
+    assert_eq!(
+        ctx.info.arena.operation(sink).and_then(|o| o.get_source(1)),
+        Some(t_shared)
+    );
+    assert_eq!(
+        ctx.info.arena.operation(sink).and_then(|o| o.get_source(2)),
+        Some(t_img)
+    );
+    assert_eq!(
+        ctx.info.arena.operation(sink).and_then(|o| o.get_source(3)),
+        Some(ld_cb)
+    );
+}
+
+#[test]
+fn ast_opt_pr77_remove_empty_blocks_and_spirv_else_if_guard() {
+    let run_for_target = |target: TargetLanguage| {
+        let mut acc = TestAccessor::new();
+        let (defs, mut rm) = make_compute_rm(TranslationFlags::NONE, &mut acc);
+        let attr = AttributeUsage::default();
+        let mut ctx = super::StructuredProgramContext::new(&attr, &defs, &mut rm, &mut acc, true);
+        ctx.enter_function(1, "main", AggregateType::VOID, Vec::new(), Vec::new());
+
+        let c1 = ctx.new_temp(AggregateType::BOOL);
+        let c2 = ctx.new_temp(AggregateType::BOOL);
+        let c3 = ctx.new_temp(AggregateType::BOOL);
+
+        // Pattern A: Empty If followed by non-empty Else -> Else becomes If(!c1).
+        let empty_if = ctx.info.arena.alloc_block(AstBlockType::If, c1);
+        let else_after_empty = ctx
+            .info
+            .arena
+            .alloc_block(AstBlockType::Else, AstNodeId::NONE);
+        let s_a = ctx.info.arena.alloc_comment("from_else");
+        assert!(ctx.info.arena.block_add(else_after_empty, s_a).is_ok());
+        assert!(ctx.add_node(empty_if).is_ok());
+        assert!(ctx.add_node(else_after_empty).is_ok());
+
+        // Pattern B: Non-empty If followed by Else { If(c2) { s2 } Else { s3 } }.
+        let outer_if = ctx.info.arena.alloc_block(AstBlockType::If, c3);
+        let s1 = ctx.info.arena.alloc_comment("s1");
+        assert!(ctx.info.arena.block_add(outer_if, s1).is_ok());
+
+        let outer_else = ctx
+            .info
+            .arena
+            .alloc_block(AstBlockType::Else, AstNodeId::NONE);
+        let inner_if = ctx.info.arena.alloc_block(AstBlockType::If, c2);
+        let s2 = ctx.info.arena.alloc_comment("s2");
+        assert!(ctx.info.arena.block_add(inner_if, s2).is_ok());
+        let inner_else = ctx
+            .info
+            .arena
+            .alloc_block(AstBlockType::Else, AstNodeId::NONE);
+        let s3 = ctx.info.arena.alloc_comment("s3");
+        assert!(ctx.info.arena.block_add(inner_else, s3).is_ok());
+        assert!(ctx.info.arena.block_add(outer_else, inner_if).is_ok());
+        assert!(ctx.info.arena.block_add(outer_else, inner_else).is_ok());
+
+        // Pattern C: Trailing empty Else -> removed.
+        let empty_else = ctx
+            .info
+            .arena
+            .alloc_block(AstBlockType::Else, AstNodeId::NONE);
+        assert!(ctx.add_node(outer_if).is_ok());
+        assert!(ctx.add_node(outer_else).is_ok());
+        assert!(ctx.add_node(empty_else).is_ok());
+
+        assert!(super::ast_opt::optimize(&mut ctx, target).is_ok());
+        ctx.leave_function();
+        (
+            ctx.info,
+            empty_if,
+            else_after_empty,
+            outer_if,
+            outer_else,
+            inner_if,
+            inner_else,
+            empty_else,
+        )
+    };
+
+    // SPIR-V: must NOT hoist `inner_if` out of `outer_else` into `ElseIf` (Xenoblade 3 fix).
+    let (
+        spv_info,
+        spv_empty_if,
+        spv_else_a,
+        spv_outer_if,
+        spv_outer_else,
+        spv_inner_if,
+        spv_inner_else,
+        spv_empty_else,
+    ) = run_for_target(TargetLanguage::Spirv);
+    let spv_top = spv_info
+        .arena
+        .block_children(spv_info.functions[0].main_block);
+    assert!(!spv_top.contains(&spv_empty_if));
+    assert!(!spv_top.contains(&spv_empty_else));
+    assert_eq!(spv_top, vec![spv_else_a, spv_outer_if, spv_outer_else]);
+    assert_eq!(
+        spv_info.arena.block(spv_else_a).map(|b| b.ty),
+        Some(AstBlockType::If)
+    );
+    assert_eq!(
+        spv_info.arena.block(spv_inner_if).map(|b| b.ty),
+        Some(AstBlockType::If)
+    );
+    assert_eq!(
+        spv_info.arena.block_children(spv_outer_else),
+        vec![spv_inner_if, spv_inner_else]
+    );
+
+    // GLSL: hoists `inner_if` into `ElseIf`, moves `inner_else` after it, removes `outer_else`.
+    let (
+        glsl_info,
+        _,
+        glsl_else_a,
+        glsl_outer_if,
+        glsl_outer_else,
+        glsl_inner_if,
+        glsl_inner_else,
+        _,
+    ) = run_for_target(TargetLanguage::Glsl);
+    let glsl_top = glsl_info
+        .arena
+        .block_children(glsl_info.functions[0].main_block);
+    assert!(!glsl_top.contains(&glsl_outer_else));
+    assert_eq!(
+        glsl_top,
+        vec![glsl_else_a, glsl_outer_if, glsl_inner_if, glsl_inner_else]
+    );
+    assert_eq!(
+        glsl_info.arena.block(glsl_inner_if).map(|b| b.ty),
+        Some(AstBlockType::ElseIf)
+    );
 }

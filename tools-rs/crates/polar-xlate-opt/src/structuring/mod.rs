@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! CFG-to-AST structuring passes (`StructuredIr/{StructuredProgram,StructuredProgramContext,GotoElimination,LoopExitCohort}.cs`).
+//! CFG-to-AST structuring and AST optimization passes
+//! (`StructuredIr/{StructuredProgram,StructuredProgramContext,GotoElimination,LoopExitCohort,AstOptimizer}.cs`).
 
+pub mod ast_opt;
 pub mod context;
 pub mod goto_elim;
 pub mod loop_cohort;
