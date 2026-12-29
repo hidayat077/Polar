@@ -44,20 +44,18 @@ fn run_spirv_val(spv: &[u8]) {
         .unwrap_or_else(|e| panic!("failed waiting on spirv-val: {e}"));
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let dis = run_spirv_dis(spv);
+        let dis = run_spirv_dis(spv).unwrap_or_else(|| String::from("(spirv-dis unavailable)"));
         panic!("spirv-val failed:\n{stderr}\n--- spirv-dis ---\n{dis}");
     }
 }
 
-fn run_spirv_dis(spv: &[u8]) -> String {
-    let Ok(mut child) = Command::new("spirv-dis")
+fn run_spirv_dis(spv: &[u8]) -> Option<String> {
+    let mut child = Command::new("spirv-dis")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-    else {
-        return String::from("(spirv-dis unavailable)");
-    };
+        .ok()?;
 
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(spv);
@@ -66,7 +64,7 @@ fn run_spirv_dis(spv: &[u8]) -> String {
     let out = child
         .wait_with_output()
         .unwrap_or_else(|e| panic!("failed waiting on spirv-dis: {e}"));
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[test]
@@ -128,7 +126,9 @@ fn mesh_entry_task_ext_passes_spirv_val() {
     .unwrap_or_else(|e| panic!("task generate_bytes failed: {e}"));
 
     run_spirv_val(&spv);
-    let dis = run_spirv_dis(&spv);
+    let Some(dis) = run_spirv_dis(&spv) else {
+        return;
+    };
     assert!(dis.contains("MeshShadingEXT"));
     assert!(dis.contains("SPV_EXT_mesh_shader"));
     assert!(dis.contains("TaskEXT"));
@@ -249,7 +249,9 @@ fn mesh_entry_triangles_copied_planes_gl_depth_and_per_primitive_passes_spirv_va
     .unwrap_or_else(|e| panic!("mesh triangle generate_bytes failed: {e}"));
 
     run_spirv_val(&spv);
-    let dis = run_spirv_dis(&spv);
+    let Some(dis) = run_spirv_dis(&spv) else {
+        return;
+    };
     assert!(dis.contains("MeshEXT"));
     assert!(dis.contains("OutputVertices 64"));
     assert!(dis.contains("OutputPrimitivesEXT 64"));
@@ -324,7 +326,9 @@ fn mesh_entry_points_cull_primitive_passes_spirv_val() {
     .unwrap_or_else(|e| panic!("mesh points generate_bytes failed: {e}"));
 
     run_spirv_val(&spv);
-    let dis = run_spirv_dis(&spv);
+    let Some(dis) = run_spirv_dis(&spv) else {
+        return;
+    };
     assert!(dis.contains("OutputPoints"));
     assert!(dis.contains("PrimitivePointIndicesEXT"));
     assert!(dis.contains("CullPrimitiveEXT"));
@@ -412,7 +416,9 @@ fn mesh_entry_direct_scatter_fallback_when_over_shared_budget_passes_spirv_val()
     .unwrap_or_else(|e| panic!("mesh direct scatter generate_bytes failed: {e}"));
 
     run_spirv_val(&spv);
-    let dis = run_spirv_dis(&spv);
+    let Some(dis) = run_spirv_dis(&spv) else {
+        return;
+    };
     assert!(dis.contains("mesh_position_zw"));
     assert!(!dis.contains("mesh_vertex_copy"));
     assert!(dis.contains("mesh_plane_store"));

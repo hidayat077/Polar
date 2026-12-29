@@ -115,20 +115,18 @@ fn run_spirv_val(spv: &[u8]) {
         .unwrap_or_else(|e| panic!("failed waiting on spirv-val: {e}"));
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let dis = run_spirv_dis(spv);
+        let dis = run_spirv_dis(spv).unwrap_or_else(|| String::from("(spirv-dis unavailable)"));
         panic!("spirv-val failed:\n{stderr}\n--- spirv-dis ---\n{dis}");
     }
 }
 
-fn run_spirv_dis(spv: &[u8]) -> String {
-    let Ok(mut child) = Command::new("spirv-dis")
+fn run_spirv_dis(spv: &[u8]) -> Option<String> {
+    let mut child = Command::new("spirv-dis")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-    else {
-        return String::from("(spirv-dis unavailable)");
-    };
+        .ok()?;
 
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(spv);
@@ -137,7 +135,7 @@ fn run_spirv_dis(spv: &[u8]) -> String {
     let out = child
         .wait_with_output()
         .unwrap_or_else(|e| panic!("failed waiting on spirv-dis: {e}"));
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn graphics_defs(stage: ShaderStage, state: GpuGraphicsState) -> ShaderDefinitions {
@@ -269,7 +267,9 @@ fn gen_fragment_if_else_and_execution_modes_pass_spirv_val() {
     .unwrap_or_else(|e| panic!("generate_bytes failed: {e}"));
 
     run_spirv_val(&spv);
-    let dis = run_spirv_dis(&spv);
+    let Some(dis) = run_spirv_dis(&spv) else {
+        return;
+    };
     assert!(dis.contains("OriginUpperLeft"));
     assert!(dis.contains("DepthReplacing"));
     assert!(dis.contains("EarlyFragmentTests"));
@@ -375,7 +375,9 @@ fn gen_compute_do_while_break_continue_and_shared_spill_pass_spirv_val() {
     .unwrap_or_else(|e| panic!("generate_bytes failed: {e}"));
 
     run_spirv_val(&spv);
-    let dis = run_spirv_dis(&spv);
+    let Some(dis) = run_spirv_dis(&spv) else {
+        return;
+    };
     assert!(dis.contains("LocalSize 8 4 1"));
     assert!(dis.contains("OpLoopMerge"));
     assert!(dis.contains("SubgroupLocalInvocationId"));
@@ -431,7 +433,9 @@ fn gen_nx037_physical_storage_buffer_64_passes_spirv_val() {
     .unwrap_or_else(|e| panic!("generate_bytes failed: {e}"));
 
     run_spirv_val(&spv);
-    let dis = run_spirv_dis(&spv);
+    let Some(dis) = run_spirv_dis(&spv) else {
+        return;
+    };
     assert!(dis.contains("PhysicalStorageBufferAddresses"));
     assert!(dis.contains("SPV_KHR_physical_storage_buffer"));
     assert!(dis.contains("PhysicalStorageBuffer64"));
@@ -548,7 +552,9 @@ fn gen_nx038_sample_id_and_nx039_barycentric_pass_spirv_val() {
     .unwrap_or_else(|e| panic!("generate_bytes failed: {e}"));
 
     run_spirv_val(&spv);
-    let dis = run_spirv_dis(&spv);
+    let Some(dis) = run_spirv_dis(&spv) else {
+        return;
+    };
     assert!(dis.contains("SampleRateShading"));
     assert!(dis.contains("SPV_KHR_fragment_shader_barycentric"));
     assert!(dis.contains("FragmentBarycentricKHR"));
@@ -637,7 +643,9 @@ fn gen_nx040_dmsh_helper_keeps_op_name_and_multi_function_call() {
     .unwrap_or_else(|e| panic!("generate_bytes failed: {e}"));
 
     run_spirv_val(&spv);
-    let dis = run_spirv_dis(&spv);
+    let Some(dis) = run_spirv_dis(&spv) else {
+        return;
+    };
     assert!(dis.contains("\"dmsh_hmma16816_f16\""));
     assert!(!dis.contains("\"fun_plain\""));
 }
@@ -686,11 +694,12 @@ fn gen_vertex_tess_geometry_execution_modes_pass_spirv_val() {
         .unwrap_or_else(|e| panic!("vertex generate_bytes failed: {e}"));
 
         run_spirv_val(&spv);
-        let dis = run_spirv_dis(&spv);
-        assert!(dis.contains("DrawParameters"));
-        assert!(dis.contains("ShaderViewportIndexLayerEXT"));
-        assert!(dis.contains("TransformFeedback"));
-        assert!(dis.contains("Xfb"));
+        if let Some(dis) = run_spirv_dis(&spv) {
+            assert!(dis.contains("DrawParameters"));
+            assert!(dis.contains("ShaderViewportIndexLayerEXT"));
+            assert!(dis.contains("TransformFeedback"));
+            assert!(dis.contains("Xfb"));
+        }
     }
 
     // 2. TessellationControl (OutputVertices 3)
@@ -723,8 +732,9 @@ fn gen_vertex_tess_geometry_execution_modes_pass_spirv_val() {
         .unwrap_or_else(|e| panic!("tcs generate_bytes failed: {e}"));
 
         run_spirv_val(&spv);
-        let dis = run_spirv_dis(&spv);
-        assert!(dis.contains("OutputVertices 3"));
+        if let Some(dis) = run_spirv_dis(&spv) {
+            assert!(dis.contains("OutputVertices 3"));
+        }
     }
 
     // 3. TessellationEvaluation (Quads, SpacingFractionalEven, Vulkan tess_cw=true -> VertexOrderCcw)
@@ -760,10 +770,11 @@ fn gen_vertex_tess_geometry_execution_modes_pass_spirv_val() {
         .unwrap_or_else(|e| panic!("tes generate_bytes failed: {e}"));
 
         run_spirv_val(&spv);
-        let dis = run_spirv_dis(&spv);
-        assert!(dis.contains("Quads"));
-        assert!(dis.contains("SpacingFractionalEven"));
-        assert!(dis.contains("VertexOrderCcw"));
+        if let Some(dis) = run_spirv_dis(&spv) {
+            assert!(dis.contains("Quads"));
+            assert!(dis.contains("SpacingFractionalEven"));
+            assert!(dis.contains("VertexOrderCcw"));
+        }
     }
 
     // 4. Geometry (Triangles, Invocations 3, OutputTriangleStrip, OutputVertices 16)
@@ -797,11 +808,12 @@ fn gen_vertex_tess_geometry_execution_modes_pass_spirv_val() {
         .unwrap_or_else(|e| panic!("gs generate_bytes failed: {e}"));
 
         run_spirv_val(&spv);
-        let dis = run_spirv_dis(&spv);
-        assert!(dis.contains("Triangles"));
-        assert!(dis.contains("Invocations 3"));
-        assert!(dis.contains("OutputTriangleStrip"));
-        assert!(dis.contains("OutputVertices 16"));
+        if let Some(dis) = run_spirv_dis(&spv) {
+            assert!(dis.contains("Triangles"));
+            assert!(dis.contains("Invocations 3"));
+            assert!(dis.contains("OutputTriangleStrip"));
+            assert!(dis.contains("OutputVertices 16"));
+        }
     }
 }
 
@@ -928,7 +940,9 @@ fn gen_nx041_mesh_entry_wraps_function_0_and_passes_spirv_val() {
     .unwrap_or_else(|e| panic!("mesh generate_bytes failed: {e}"));
 
     run_spirv_val(&spv);
-    let dis = run_spirv_dis(&spv);
+    let Some(dis) = run_spirv_dis(&spv) else {
+        return;
+    };
     assert!(dis.contains("MeshEXT"));
     assert!(dis.contains("OpSetMeshOutputsEXT"));
 }
