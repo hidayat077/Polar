@@ -661,6 +661,7 @@ dependencies = [
  "polar-xlate-emit",
  "polar-xlate-ir",
  "polar-xlate-opt",
+ "serde_json",
 ]
 
 [[package]]

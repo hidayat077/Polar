@@ -11,6 +11,7 @@
 pub mod context;
 pub mod definitions;
 pub mod resources;
+pub mod vertical_slice;
 
 use polar_xlate_decoders::ShaderArchitecture;
 use polar_xlate_ir::{XlateError, XlateResult};
@@ -18,6 +19,7 @@ use polar_xlate_ir::{XlateError, XlateResult};
 pub use context::{AmpereWriteDeferrer, DeferredWrite, EmitEnv, EmitterContext};
 pub use definitions::{ResourceReservations, ShaderDefinitions};
 pub use resources::{ResourceManager, GMEM_MAP_CB_SLOT};
+pub use vertical_slice::emit_vertical_slice_maxwell;
 
 /// Extension hook allowing an external crate (specifically `polar-xlate-mesh-gpl` when
 /// enabled via the `ampere-mesh-gpl` Cargo feature) to supply Ampere task/mesh stage-memory

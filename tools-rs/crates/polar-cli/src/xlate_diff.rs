@@ -25,7 +25,7 @@ use polar_vk_build::{
         classify, dim_byte, drv_reads, facts_of, place, ps_variants, storage_slots, BindingRecord,
     },
 };
-use polar_xlate::ShaderArchitecture;
+use polar_xlate::{translate_job_in_memory, XlateJob};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -532,11 +532,31 @@ fn run_rust_candidate(jobs: &[Map<String, Value>]) -> Result<RunArtifacts> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let arch = match job.get("arch").and_then(Value::as_str) {
-            Some("sm86") => ShaderArchitecture::AmpereSm86,
-            _ => ShaderArchitecture::Maxwell,
+        let code_path = match job.get("code").and_then(Value::as_str) {
+            Some(p) => p,
+            None => {
+                bad += 1;
+                per_key_err.insert(key, "job missing 'code' path".to_owned());
+                continue;
+            }
         };
-        match polar_xlate::translate_job(arch) {
+        let code = match fs::read(code_path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                bad += 1;
+                per_key_err.insert(key, format!("reading {code_path}: {e}"));
+                continue;
+            }
+        };
+        let xlate_job = match XlateJob::from_json_object(job) {
+            Ok(j) => j,
+            Err(e) => {
+                bad += 1;
+                per_key_err.insert(key, e.to_string());
+                continue;
+            }
+        };
+        match translate_job_in_memory(&code, &xlate_job) {
             Ok(out) => {
                 let spv_bytes: Vec<u8> = out
                     .spirv_words
@@ -551,6 +571,11 @@ fn run_rust_candidate(jobs: &[Map<String, Value>]) -> Result<RunArtifacts> {
                     fs::write(out_dir.join(format!("{key}.reader.spv")), reader_bytes)
                         .map_err(|e| PolarError::io(format!("writing {key}.reader.spv"), e))?;
                 }
+                let res_text = serde_json::to_string_pretty(&out.res_json).map_err(|e| {
+                    PolarError::InvalidInput(format!("serializing {key}.res.json: {e}"))
+                })?;
+                fs::write(out_dir.join(format!("{key}.res.json")), res_text)
+                    .map_err(|e| PolarError::io(format!("writing {key}.res.json"), e))?;
             }
             Err(err) => {
                 bad += 1;

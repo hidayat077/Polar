@@ -18,7 +18,10 @@ pub use polar_xlate_spv as spv;
 pub use polar_xlate_mesh_gpl as mesh_gpl;
 
 pub use polar_xlate_decoders::ShaderArchitecture;
-pub use polar_xlate_ir::{BlockId, FuncId, NodeId, OperandId, XlateError, XlateResult, NONE};
+pub use polar_xlate_ir::{
+    BlockId, FuncId, NodeId, OperandId, PolarAccessor, TargetApi, TargetLanguage, TranslationFlags,
+    TranslationOptions, XlateError, XlateJob, XlateResult, NONE,
+};
 pub use polar_xlate_spv::XlateOutput;
 
 /// Environment switch selecting which shader translator backend `polar-vk-build` uses
@@ -80,7 +83,82 @@ pub const fn has_ampere_mesh_gpl() -> bool {
     cfg!(feature = "ampere-mesh-gpl")
 }
 
-/// Placeholder in-memory shader translation entrypoint (implemented in WU-7.3.4 and WU-7.8.5).
+/// Compute `TranslationFlags` for a shader job matching `dm/gfx/tools/dmsh_xlate/Program.cs`.
+pub fn translation_flags_for_job(job: &XlateJob) -> TranslationFlags {
+    let mut flags = TranslationFlags::METAL_IMAGE_ATOMICS;
+    if job.ssbo_align.is_none() {
+        flags |= TranslationFlags::METAL_UNIFORM_BOUNDS
+            | TranslationFlags::METAL_BUFFER_IMAGE_BIAS
+            | TranslationFlags::METAL_STORAGE_BOUNDS;
+    }
+    if job.debug {
+        flags |= TranslationFlags::DEBUG_MODE;
+    }
+    match job.stage.as_str() {
+        "cs" => flags |= TranslationFlags::COMPUTE,
+        "ts" => flags |= TranslationFlags::COMPUTE | TranslationFlags::TASK_SHADER,
+        "ms" => flags |= TranslationFlags::COMPUTE | TranslationFlags::MESH_SHADER,
+        _ => {}
+    }
+    if job.arch.as_deref() == Some("sm86") {
+        flags |= TranslationFlags::AMPERE;
+    }
+    flags
+}
+
+/// Translate a single shader job completely in-memory (`PolarAccessor` → `TranslatorContext` →
+/// CFG/SSA → `polar-xlate-spv` → [`XlateOutput`]).
+///
+/// Currently backed by the WU-7.3.4 Maxwell vertical slice (`MOV`/`FADD`/`EXIT`) and straight-line
+/// SPIR-V writer; Stages 7.4–7.8 expand this in place to full Maxwell/Ampere parity.
+pub fn translate_job_in_memory(code: &[u8], job: &XlateJob) -> XlateResult<XlateOutput> {
+    #[cfg(feature = "ampere-mesh-gpl")]
+    let _mesh_dispatcher = mesh_gpl::AmpereMeshEmitter::new();
+
+    let flags = translation_flags_for_job(job);
+    let options = TranslationOptions::new(TargetLanguage::Spirv, TargetApi::Vulkan, flags);
+    let geometry = job.geometry_topology.is_some();
+
+    let mut accessor = PolarAccessor::new(code, job, None, None);
+    let mut ctx = opt::TranslatorContext::create(0, &mut accessor, options)?;
+
+    let mut emit_error: Option<XlateError> = None;
+    let mut emitter = |ectx: &mut emit::EmitterContext<'_>, op: decoders::InstOp| {
+        if emit_error.is_some() {
+            return;
+        }
+        if let Err(err) = emit::emit_vertical_slice_maxwell(ectx, op) {
+            emit_error = Some(err);
+        }
+    };
+
+    let mut hooks = opt::PipelineHooks::with_emitter(&mut emitter);
+    let translated = ctx.emit_and_lower(&mut accessor, geometry, &mut hooks)?;
+    if let Some(err) = emit_error {
+        return Err(err);
+    }
+
+    let geometry_stride = if geometry {
+        ctx.get_resource_reservations(&accessor)
+            .output_size_per_invocation
+    } else {
+        0
+    };
+    let fetch1d: Vec<i32> = accessor.fetch1d.iter().copied().collect();
+    let shared_spill = accessor.shared_spill;
+    let notes = std::mem::take(&mut accessor.notes);
+
+    spv::generate_vertical_slice(
+        &translated,
+        job,
+        notes,
+        shared_spill,
+        &fetch1d,
+        geometry_stride,
+    )
+}
+
+/// Legacy placeholder entrypoint kept for backward-compatibility tests.
 pub fn translate_job(arch: ShaderArchitecture) -> XlateResult<XlateOutput> {
     #[cfg(feature = "ampere-mesh-gpl")]
     let _mesh_dispatcher = mesh_gpl::AmpereMeshEmitter::new();
@@ -90,7 +168,51 @@ pub fn translate_job(arch: ShaderArchitecture) -> XlateResult<XlateOutput> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
+
+    fn build_maxwell_ps_micro_shader() -> Vec<u8> {
+        // 0x50-byte Maxwell Fragment SPH: stage=5 (Fragment), omap_targets=0xf (RT0 RGBA).
+        let mut code = vec![0u8; ir::MAXWELL_HEADER_SIZE];
+        let w0: u32 = 5 << 10;
+        code[0..4].copy_from_slice(&w0.to_le_bytes());
+        code[0x48..0x4c].copy_from_slice(&0x0000_000f_u32.to_le_bytes());
+
+        let pt = 7u64 << 16;
+        let mov32i = |rd: u64, val: f32| -> u64 {
+            0x0100_0000_0000_0000_u64 | pt | rd | (0xf_u64 << 12) | (u64::from(val.to_bits()) << 20)
+        };
+        let fadd_r = |rd: u64, ra: u64, rb: u64| -> u64 {
+            0x5c58_0000_0000_0000_u64 | pt | rd | (ra << 8) | (rb << 20)
+        };
+        let mov_r = |rd: u64, ra: u64| -> u64 {
+            0x5c98_0000_0000_0000_u64 | pt | rd | (ra << 20) | (0xf_u64 << 39)
+        };
+        let fadd32i = |rd: u64, ra: u64, val: f32| -> u64 {
+            0x0800_0000_0000_0000_u64 | pt | rd | (ra << 8) | (u64::from(val.to_bits()) << 20)
+        };
+        let exit = 0xe300_0000_0007_000f_u64;
+
+        // Maxwell bundles: 1 schedule word + 3 instruction words per 32-byte block.
+        let bundle0 = [
+            0u64,
+            mov32i(0, 0.25), // R0 = 0.25
+            mov32i(1, 0.5),  // R1 = 0.5
+            fadd_r(0, 0, 1), // R0 = R0 + R1 = 0.75
+        ];
+        let bundle1 = [
+            0u64,
+            mov_r(2, 0),         // R2 = R0
+            fadd32i(3, 2, 0.25), // R3 = R2 + 0.25 = 1.0
+            exit,                // EXIT -> writes out_color0 = (R0, R1, R2, R3)
+        ];
+
+        for word in bundle0.into_iter().chain(bundle1) {
+            code.extend_from_slice(&word.to_le_bytes());
+        }
+        code
+    }
 
     #[test]
     fn backend_env_parsing_defaults_and_validates() {
@@ -134,5 +256,60 @@ mod tests {
         let res = translate_job(ShaderArchitecture::Maxwell);
         assert!(matches!(res, Err(XlateError::UnimplementedStage(_))));
         assert_eq!(has_ampere_mesh_gpl(), cfg!(feature = "ampere-mesh-gpl"));
+    }
+
+    #[test]
+    fn vertical_slice_maxwell_mov_fadd_exit_passes_spirv_val() {
+        let code = build_maxwell_ps_micro_shader();
+        let job = XlateJob {
+            key: "vertical_slice_ps".to_owned(),
+            stage: "ps".to_owned(),
+            ssbo_align: Some(16),
+            debug: false,
+            ..Default::default()
+        };
+
+        let out = match translate_job_in_memory(&code, &job) {
+            Ok(o) => o,
+            Err(e) => panic!("vertical slice translation failed: {e}"),
+        };
+
+        assert_eq!(out.spirv_words.first().copied(), Some(spv::SPV_MAGIC));
+        assert_eq!(out.spirv_words.get(1).copied(), Some(spv::SPV_VERSION_1_3));
+        assert!(out.notes.is_empty());
+        assert_eq!(out.res_json["key"], "vertical_slice_ps");
+        assert_eq!(out.res_json["stage"], "ps");
+        assert_eq!(out.res_json["frag_out_map"], 0xf);
+        assert_eq!(out.res_json["uses_frag_coord"], false);
+
+        // Validate generated SPIR-V with spirv-val if available on the host.
+        if let Ok(status) = Command::new("spirv-val").arg("--version").output() {
+            if status.status.success() {
+                let tmp = std::env::temp_dir().join("polar_xlate_vertical_slice_test.spv");
+                let bytes: Vec<u8> = out
+                    .spirv_words
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect();
+                if std::fs::write(&tmp, &bytes).is_ok() {
+                    let val = Command::new("spirv-val")
+                        .arg("--target-env")
+                        .arg("vulkan1.3")
+                        .arg(&tmp)
+                        .output();
+                    let _ = std::fs::remove_file(&tmp);
+                    match val {
+                        Ok(o) => {
+                            assert!(
+                                o.status.success(),
+                                "spirv-val failed: {}",
+                                String::from_utf8_lossy(&o.stderr)
+                            );
+                        }
+                        Err(e) => panic!("failed to invoke spirv-val: {e}"),
+                    }
+                }
+            }
+        }
     }
 }
