@@ -5,20 +5,20 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
-pub mod definitions;
 pub mod helpers;
-pub mod resources;
 pub mod ssa;
 
 use polar_xlate_decoders::ShaderArchitecture;
 use polar_xlate_emit::emitter_ready;
 use polar_xlate_ir::{XlateError, XlateResult};
 
-pub use definitions::{ResourceReservations, ShaderDefinitions};
 pub use helpers::{
     HelperFunctionManager, HelperFunctionName, HMMA_IN_ARGUMENTS, SHARED_FENCE_NAME,
 };
-pub use resources::{ResourceManager, GMEM_MAP_CB_SLOT};
+pub use polar_xlate_emit::{
+    definitions, resources, ResourceManager, ResourceReservations, ShaderDefinitions,
+    GMEM_MAP_CB_SLOT,
+};
 pub use ssa::{
     find_dominance_frontiers, find_dominators, fixup_calls, rename_ssa, run_register_usage,
     AttributeUsage, ControlFlowGraph, FunctionRegisterUsage, IoUsage,

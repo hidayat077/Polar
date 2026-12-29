@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Maxwell and Ampere (non-GPL) instruction emitters and `EmitterContext`.
+//! Maxwell and Ampere (non-GPL) instruction emitters, `EmitterContext`, shader definitions,
+//! and resource manager.
 //!
 //! This crate is strictly MIT-licensed and intentionally excludes NVN2 Ampere task/mesh
 //! stage-memory opcode decoding (isolated in `polar-xlate-mesh-gpl`).
@@ -7,8 +8,16 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod context;
+pub mod definitions;
+pub mod resources;
+
 use polar_xlate_decoders::ShaderArchitecture;
 use polar_xlate_ir::{XlateError, XlateResult};
+
+pub use context::{AmpereWriteDeferrer, DeferredWrite, EmitEnv, EmitterContext};
+pub use definitions::{ResourceReservations, ShaderDefinitions};
+pub use resources::{ResourceManager, GMEM_MAP_CB_SLOT};
 
 /// Extension hook allowing an external crate (specifically `polar-xlate-mesh-gpl` when
 /// enabled via the `ampere-mesh-gpl` Cargo feature) to supply Ampere task/mesh stage-memory
@@ -21,7 +30,7 @@ pub trait AmpereMeshDispatch: Send + Sync {
     fn emit_stage_memory(&self, opcode: u16, word_lo: u64, word_hi: u64) -> XlateResult<()>;
 }
 
-/// Placeholder emitter check until WU-7.3.3a / WU-7.4 / WU-7.5 populate the emitter tables.
+/// Placeholder emitter check until WU-7.4 / WU-7.5 populate the emitter tables.
 pub fn emitter_ready(_arch: ShaderArchitecture) -> bool {
     false
 }
