@@ -68,6 +68,13 @@ impl HelperFunctionManager {
     }
 
     #[inline]
+    pub fn set_function(&mut self, index: usize, func_id: FuncId) {
+        if let Some(slot) = self.function_list.get_mut(index) {
+            *slot = func_id;
+        }
+    }
+
+    #[inline]
     pub fn into_functions(self) -> Vec<FuncId> {
         self.function_list
     }

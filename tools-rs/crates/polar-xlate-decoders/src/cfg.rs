@@ -265,7 +265,7 @@ impl DecodedFunction {
     }
 
     /// Allocate a new block in this function's arena.
-    pub(crate) fn alloc_block(&mut self, address: u64) -> DecodedBlockId {
+    pub fn alloc_block(&mut self, address: u64) -> DecodedBlockId {
         let id = DecodedBlockId(self.block_arena.len() as u32);
         self.block_arena.push(DecodedBlock::new(id, address));
         id
@@ -320,7 +320,7 @@ impl DecodedFunction {
     }
 
     /// Set the finalized sorted block order.
-    pub(crate) fn set_ordered_blocks(&mut self, blocks: Vec<DecodedBlockId>) {
+    pub fn set_ordered_blocks(&mut self, blocks: Vec<DecodedBlockId>) {
         self.ordered_blocks = blocks;
     }
 

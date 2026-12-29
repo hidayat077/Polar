@@ -5,8 +5,12 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod func_match;
 pub mod helpers;
 pub mod ssa;
+pub mod translator;
+#[cfg(test)]
+mod translator_tests;
 
 use polar_xlate_decoders::ShaderArchitecture;
 use polar_xlate_emit::emitter_ready;
@@ -22,6 +26,10 @@ pub use polar_xlate_emit::{
 pub use ssa::{
     find_dominance_frontiers, find_dominators, fixup_calls, rename_ssa, run_register_usage,
     AttributeUsage, ControlFlowGraph, FunctionRegisterUsage, IoUsage,
+};
+pub use translator::{
+    combine_functions, get_transform_feedback_outputs, FunctionCode, HostCapabilities,
+    LoweringPassContext, PipelineHooks, TranslatedIr, TranslatorContext, SHARED_SPILL_CB_OFFSET,
 };
 
 /// Placeholder optimization pipeline entrypoint (implemented across WU-7.3, WU-7.6, and WU-7.7).
