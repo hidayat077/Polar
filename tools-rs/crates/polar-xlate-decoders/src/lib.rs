@@ -6,6 +6,7 @@
 
 pub mod ampere;
 pub mod cfg;
+pub mod inst_decoders;
 pub mod maxwell;
 pub mod reg;
 pub mod table;

@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: MIT
+//! Maxwell (SM50/SM53) 64-bit instruction bitfield decoders ported from `Decoders/InstDecoders.cs`.
+//!
+//! Organized by subsystem:
+//! - [`enums`] — all 78 Maxwell bitfield enums (lossless for sparse/flag encodings)
+//! - [`maxwell_alu`] — ALU, Move, Predicate, Conversion, Video, Half/Double, XMAD (WU-7.2.2a)
+//! - [`maxwell_bitwise`] — Bitwise, Shift, Permute, BFE/BFI, LOP/LOP3, FLO, POPC (WU-7.2.2a)
+
+pub mod enums;
+pub mod maxwell_alu;
+pub mod maxwell_bitwise;
+
+pub use enums::*;
+pub use maxwell_alu::*;
+pub use maxwell_bitwise::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imm20_split_bit_and_imm32_wrapping_sign_parity() {
+        // Maxwell Imm20 packs bit 19 at opcode bit 56 and bits 0..18 at opcode bits 20..38.
+        let word_neg_imm20 = (1u64 << 56) | (0x7_ffffu64 << 20) | (5u64 << 8) | 3u64;
+        let shl = InstShlI(word_neg_imm20);
+        assert_eq!(shl.dest(), 3);
+        assert_eq!(shl.src_a(), 5);
+        assert_eq!(shl.imm20(), 0xf_ffff); // full 20-bit unsigned mask = 1_048_575
+
+        let imnmx = InstImnmxI(word_neg_imm20 | (7u64 << 39) | (1u64 << 48));
+        assert_eq!(imnmx.imm20(), 0xf_ffff);
+        assert_eq!(imnmx.src_pred(), 7);
+        assert!(imnmx.signed());
+
+        // Maxwell Imm32 packs signed/wrapping 32-bit payload at opcode bits 20..51.
+        let payload: i32 = -0x1234_5678;
+        let word_imm32 = ((payload as u32 as u64) << 20) | (12u64 << 8) | 9u64;
+        let fadd32i = InstFadd32i(word_imm32);
+        assert_eq!(fadd32i.dest(), 9);
+        assert_eq!(fadd32i.src_a(), 12);
+        assert_eq!(fadd32i.imm32(), payload);
+
+        let mov32i = InstMov32i(word_imm32);
+        assert_eq!(mov32i.imm32(), payload);
+
+        let lop32i = InstLop32i(word_imm32);
+        assert_eq!(lop32i.imm32(), payload);
+
+        // Edge case: i32::MIN (0x8000_0000) and -1 (0xffff_ffff) wrap cleanly without overflow.
+        let min_word = (0x8000_0000u64 << 20) | 1;
+        assert_eq!(InstIadd32i(min_word).imm32(), i32::MIN);
+        let ones_word = (0xffff_ffffu64 << 20) | 1;
+        assert_eq!(InstIadd32i(ones_word).imm32(), -1);
+    }
+
+    #[test]
+    fn split_bit_conversion_enums_and_sparse_flags_parity() {
+        // InstI2fR: ISrcFmt = ((_opcode >> 11) & 0x4) | ((_opcode >> 10) & 0x3)
+        let i2f_s32 = InstI2fR((1u64 << 13) | (2u64 << 10));
+        assert_eq!(i2f_s32.i_src_fmt(), ISrcFmt::S32);
+        let i2f_u64 = InstI2fR(3u64 << 10);
+        assert_eq!(i2f_u64.i_src_fmt(), ISrcFmt::U64);
+
+        // InstI2iR: IDstFmt = ((_opcode >> 10) & 0x4) | ((_opcode >> 8) & 0x3)
+        //           ISrcFmt = ((_opcode >> 11) & 0x4) | ((_opcode >> 10) & 0x3)
+        let i2i = InstI2iR((1u64 << 12) | (1u64 << 8) | (1u64 << 13) | (2u64 << 10));
+        assert_eq!(i2i.i_dst_fmt(), ISrcDstFmt::S16);
+        assert_eq!(i2i.i_src_fmt(), ISrcDstFmt::S32);
+
+        // Sparse enum XMode preserves raw 0 (no mode) without panic or data loss.
+        let imnmx_plain = InstImnmxI(0);
+        assert_eq!(imnmx_plain.x_mode(), XMode(0));
+        assert_ne!(imnmx_plain.x_mode(), XMode::XLO);
+        let imnmx_xlo = InstImnmxI(1u64 << 43);
+        assert_eq!(imnmx_xlo.x_mode(), XMode::XLO);
+
+        // [Flags] VectorSelect supports bitwise composition and containment queries.
+        let vs = VectorSelect::U8_B1 | VectorSelect::U8_B2;
+        assert!(vs.contains(VectorSelect::U8_B1));
+        assert!(vs.contains(VectorSelect::U8_B2));
+        assert!(!vs.contains(VectorSelect::S8_B0));
+        assert_eq!(vs.raw(), 0b0011);
+
+        // InstCs2r resolves known and unknown SReg encodings safely without panicking.
+        let cs2r_clock = InstCs2r((SReg::ClockLo as u64) << 20);
+        assert_eq!(cs2r_clock.s_reg(), Some(SReg::ClockLo));
+        let cs2r_unknown = InstCs2r(0xffu64 << 20);
+        assert_eq!(cs2r_unknown.s_reg(), None);
+        assert_eq!(cs2r_unknown.s_reg_raw(), 0xff);
+    }
+
+    #[test]
+    fn bitwise_shift_lop3_bfe_bfi_prmt_shf_bitfields() {
+        // InstLop3I: Dest=0..7, SrcA=8..15, Imm20=(bit56<<19)|20..38, SrcC=39..46, Imm(LUT)=48..55
+        let lop3_word =
+            5u64 | (6u64 << 8) | (0x123u64 << 20) | (7u64 << 39) | (0xCAu64 << 48) | (1u64 << 56);
+        let lop3 = InstLop3I(lop3_word);
+        assert_eq!(lop3.dest(), 5);
+        assert_eq!(lop3.src_a(), 6);
+        assert_eq!(lop3.src_c(), 7);
+        assert_eq!(lop3.imm20(), 0x8_0123);
+        assert_eq!(lop3.imm(), 0xCA);
+
+        // InstBfeR: Dest=0..7, SrcA=8..15, SrcB=20..27, Brev=bit40, Signed=bit48
+        let bfe = InstBfeR(2 | (3 << 8) | (4 << 20) | (1u64 << 40) | (1u64 << 48));
+        assert_eq!(bfe.dest(), 2);
+        assert_eq!(bfe.src_a(), 3);
+        assert_eq!(bfe.src_b(), 4);
+        assert!(bfe.brev());
+        assert!(bfe.signed());
+
+        // InstShfLR: Dest=0..7, SrcA=8..15, SrcB=20..27, SrcC=39..46, MaxShift=37..38, XModeShf=48..49
+        let shf = InstShfLR(10 | (11 << 8) | (12 << 20) | (13 << 39) | (3u64 << 37) | (1u64 << 48));
+        assert_eq!(shf.dest(), 10);
+        assert_eq!(shf.src_a(), 11);
+        assert_eq!(shf.src_b(), 12);
+        assert_eq!(shf.src_c(), 13);
+        assert_eq!(shf.max_shift(), MaxShift::S64);
+        assert_eq!(shf.x_mode_shf(), XModeShf::HI);
+
+        // InstPrmtR: PMode at bits 48..51
+        let prmt = InstPrmtR(1 | (2 << 8) | (3 << 20) | (4 << 39) | (6u64 << 48));
+        assert_eq!(prmt.dest(), 1);
+        assert_eq!(prmt.src_a(), 2);
+        assert_eq!(prmt.src_b(), 3);
+        assert_eq!(prmt.src_c(), 4);
+        assert_eq!(prmt.p_mode(), PMode::RC16);
+    }
+
+    #[test]
+    fn alu_xmad_half_and_predicate_bitfields() {
+        // InstXmadR: Dest, SrcA, SrcB, SrcC, Psl=bit36, Mrg=bit37, HiloA=bit53, XmadCop=50..52
+        let xmad = InstXmadR(
+            1 | (2 << 8)
+                | (3 << 20)
+                | (4 << 39)
+                | (1u64 << 36)
+                | (1u64 << 37)
+                | (1u64 << 53)
+                | (4u64 << 50),
+        );
+        assert_eq!(xmad.dest(), 1);
+        assert_eq!(xmad.src_a(), 2);
+        assert_eq!(xmad.src_b(), 3);
+        assert_eq!(xmad.src_c(), 4);
+        assert!(xmad.psl());
+        assert!(xmad.mrg());
+        assert!(xmad.hilo_a());
+        assert_eq!(xmad.xmad_cop(), XmadCop::CBCC);
+
+        // InstHfma2R: ASwizzle (bits 47..48), Sat (bit 32)
+        let hfma2 = InstHfma2R(2 | (3 << 8) | (4 << 20) | (5 << 39) | (1u64 << 32) | (2u64 << 47));
+        assert_eq!(hfma2.dest(), 2);
+        assert_eq!(hfma2.src_a(), 3);
+        assert_eq!(hfma2.src_b(), 4);
+        assert_eq!(hfma2.src_c(), 5);
+        assert!(hfma2.sat());
+        assert_eq!(hfma2.a_swizzle(), HalfSwizzle::H0_H0);
+
+        // InstPsetp: DestPred=3..5, DestPredInv=0..2, Src2Pred=12..14, Src1Pred=29..31, BoolOpC=45..46
+        let psetp = InstPsetp((3u64 << 3) | 4u64 | (1u64 << 12) | (2u64 << 29) | (1u64 << 45));
+        assert_eq!(psetp.dest_pred(), 3);
+        assert_eq!(psetp.dest_pred_inv(), 4);
+        assert_eq!(psetp.src2_pred(), 1);
+        assert_eq!(psetp.src1_pred(), 2);
+        assert_eq!(psetp.bool_op_c(), BoolOp::OR);
+    }
+}
