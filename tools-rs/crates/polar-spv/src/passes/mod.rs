@@ -121,6 +121,18 @@ pub fn input_builtin(m: &mut SpvModule, builtin: u32, ty: u32) -> SpvResult<u32>
     Ok(v)
 }
 
+/// Word index of the literal `ImageOperandsMask` bitfield for SPIR-V image sample, fetch,
+/// gather, read, and write instructions (matches `vk_android_spv.py::_MAYBE_IDS_MASK_AT`).
+#[inline]
+pub const fn image_operands_mask_at(op: u32) -> Option<usize> {
+    match op {
+        87 | 88 | 91 | 92 | 95 | 98 => Some(5),
+        89 | 90 | 93 | 94 | 96 | 97 => Some(6),
+        99 => Some(4),
+        _ => None,
+    }
+}
+
 /// Return the words of a function-body instruction that may be SSA IDs (matches `vk_android_spv.py::maybe_ids`).
 pub fn maybe_ids(x: &[u32]) -> Vec<u32> {
     if x.len() <= 1 {
@@ -161,13 +173,7 @@ pub fn maybe_ids(x: &[u32]) -> Vec<u32> {
         }
         return out;
     }
-    let mask_at = match op {
-        87 | 88 | 91 | 92 | 95 | 98 => Some(5usize),
-        89 | 90 | 93 | 94 | 96 | 97 => Some(6usize),
-        99 => Some(4usize),
-        _ => None,
-    };
-    if let Some(ma) = mask_at {
+    if let Some(ma) = image_operands_mask_at(op) {
         if x.len() > ma {
             let mut out = Vec::with_capacity(x.len() - 2);
             out.extend_from_slice(&x[1..ma]);
@@ -214,13 +220,21 @@ pub fn remap_operands_map(x: &mut [u32], remap: &HashMap<u32, u32>) {
             }
         }
     } else if is_no_result_op(op) {
-        for w in x.iter_mut().skip(1) {
+        let mask_at = image_operands_mask_at(op);
+        for (i, w) in x.iter_mut().enumerate().skip(1) {
+            if mask_at == Some(i) {
+                continue;
+            }
             if let Some(&v) = remap.get(w) {
                 *w = v;
             }
         }
     } else {
-        for w in x.iter_mut().skip(3) {
+        let mask_at = image_operands_mask_at(op);
+        for (i, w) in x.iter_mut().enumerate().skip(3) {
+            if mask_at == Some(i) {
+                continue;
+            }
             if let Some(&v) = remap.get(w) {
                 *w = v;
             }
@@ -395,5 +409,33 @@ impl BlockValues {
 impl Default for BlockValues {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remap_operands_preserves_image_operands_mask_literal() {
+        let mut remap = HashMap::new();
+        remap.insert(64, 999);
+        remap.insert(8, 888);
+        remap.insert(100, 200);
+        remap.insert(99, 299);
+        remap.insert(7, 17);
+
+        // OpImageFetch (95): mask word at index 5 (`0x40 = 64`, Sample) must stay literal.
+        let mut fetch = [op_word(7, OP_IMAGE_FETCH), 10, 11, 100, 99, 64, 7];
+        remap_operands_map(&mut fetch, &remap);
+        assert_eq!(
+            fetch,
+            [op_word(7, OP_IMAGE_FETCH), 10, 11, 200, 299, 64, 17]
+        );
+
+        // OpImageWrite (99, no-result op): mask word at index 4 (`0x08 = 8`, ConstOffset) must stay literal.
+        let mut write = [op_word(6, OP_IMAGE_WRITE), 100, 99, 7, 8, 64];
+        remap_operands_map(&mut write, &remap);
+        assert_eq!(write, [op_word(6, OP_IMAGE_WRITE), 200, 299, 17, 8, 999]);
     }
 }

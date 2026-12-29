@@ -99,14 +99,22 @@ fn remap_operands_flat(x: &mut [u32], prom_flags: &[u8], remap_to: &[u32], bound
             }
         }
     } else if is_no_result_op(op) {
-        for w in x.iter_mut().skip(1) {
+        let mask_at = crate::passes::image_operands_mask_at(op);
+        for (i, w) in x.iter_mut().enumerate().skip(1) {
+            if mask_at == Some(i) {
+                continue;
+            }
             let v = *w;
             if v < bound && (prom_flags[v as usize] & PR_HAS_REMAP) != 0 {
                 *w = remap_to[v as usize];
             }
         }
     } else {
-        for w in x.iter_mut().skip(3) {
+        let mask_at = crate::passes::image_operands_mask_at(op);
+        for (i, w) in x.iter_mut().enumerate().skip(3) {
+            if mask_at == Some(i) {
+                continue;
+            }
             let v = *w;
             if v < bound && (prom_flags[v as usize] & PR_HAS_REMAP) != 0 {
                 *w = remap_to[v as usize];

@@ -1299,11 +1299,15 @@ def _remap_operands(x, remap):
         v = g(x[1])
         if v is not None: x[1] = v
     elif op in NO_RESULT_OPS:
+        mask_at = _MAYBE_IDS_MASK_AT.get(op)
         for i in range(1, len(x)):
+            if i == mask_at: continue
             v = g(x[i])
             if v is not None: x[i] = v
     else:
+        mask_at = _MAYBE_IDS_MASK_AT.get(op)
         for i in range(3, len(x)):
+            if i == mask_at: continue
             v = g(x[i])
             if v is not None: x[i] = v
 
