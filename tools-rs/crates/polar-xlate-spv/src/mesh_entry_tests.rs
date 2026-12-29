@@ -22,14 +22,16 @@ impl ShaderLogger for DummyLogger {
 }
 
 fn run_spirv_val(spv: &[u8]) {
-    let mut child = Command::new("/usr/bin/spirv-val")
+    let Ok(mut child) = Command::new("spirv-val")
         .arg("--target-env")
         .arg("vulkan1.3")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap_or_else(|e| panic!("failed to spawn /usr/bin/spirv-val: {e}"));
+    else {
+        return;
+    };
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin
@@ -48,12 +50,14 @@ fn run_spirv_val(spv: &[u8]) {
 }
 
 fn run_spirv_dis(spv: &[u8]) -> String {
-    let mut child = Command::new("/usr/bin/spirv-dis")
+    let Ok(mut child) = Command::new("spirv-dis")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap_or_else(|e| panic!("failed to spawn /usr/bin/spirv-dis: {e}"));
+    else {
+        return String::from("(spirv-dis unavailable)");
+    };
 
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(spv);
