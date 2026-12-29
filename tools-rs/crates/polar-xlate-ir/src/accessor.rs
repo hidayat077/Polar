@@ -92,6 +92,15 @@ pub trait GpuAccessor: ShaderLogger {
         Some(u64::from_le_bytes(bytes))
     }
 
+    /// Read a little-endian 128-bit instruction pair `(lo, hi)` at byte `address`, or `None` if out of bounds.
+    #[inline]
+    fn read_code_u64_pair(&self, address: u64) -> Option<(u64, u64)> {
+        let slice = self.get_code_bytes(address);
+        let lo_bytes: [u8; 8] = slice.get(..8)?.try_into().ok()?;
+        let hi_bytes: [u8; 8] = slice.get(8..16)?.try_into().ok()?;
+        Some((u64::from_le_bytes(lo_bytes), u64::from_le_bytes(hi_bytes)))
+    }
+
     /// Allocate a descriptor set/binding for a constant buffer.
     fn create_constant_buffer_binding(&mut self, index: i32) -> SetBindingPair;
 

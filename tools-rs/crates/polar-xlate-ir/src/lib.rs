@@ -15,6 +15,7 @@ pub mod header;
 pub mod ir;
 pub mod state;
 pub mod types;
+pub mod usage;
 
 use std::fmt;
 
@@ -48,6 +49,7 @@ pub use types::{
     ShaderStage, StructureField, StructureType, TargetApi, TargetLanguage, TessPatchType,
     TessSpacing, TextureDescriptor, TextureFormat, TranslationOptions,
 };
+pub use usage::{attribute_consts, AttributeUsage, FeatureFlags, IoUsage};
 
 /// Sentinel value representing an absent handle in dense arena storage.
 pub const NONE: u32 = u32::MAX;
