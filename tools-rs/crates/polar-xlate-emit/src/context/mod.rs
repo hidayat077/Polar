@@ -194,6 +194,47 @@ impl<'a> EmitterContext<'a> {
         self.resource_manager.as_deref_mut()
     }
 
+    /// Allocate or return the binding for constant buffer `slot` using the bound
+    /// `ResourceManager` and `GpuAccessor`.
+    pub fn get_constant_buffer_binding(&mut self, slot: i32) -> i32 {
+        if let (Some(rm), Some(env)) = (self.resource_manager.as_deref_mut(), self.env.as_mut()) {
+            rm.get_constant_buffer_binding(env.gpu_accessor, slot)
+        } else {
+            slot
+        }
+    }
+
+    /// Allocate or return the set/binding pair for a texture or image handle using the bound
+    /// `ResourceManager` and `GpuAccessor`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_texture_or_image_binding(
+        &mut self,
+        inst: Instruction,
+        ty: SamplerType,
+        format: TextureFormat,
+        flags: TextureFlags,
+        cbuf_slot: i32,
+        handle: i32,
+        array_length: i32,
+        separate: bool,
+    ) -> SetBindingPair {
+        if let (Some(rm), Some(env)) = (self.resource_manager.as_deref_mut(), self.env.as_mut()) {
+            rm.get_texture_or_image_binding(
+                env.gpu_accessor,
+                inst,
+                ty,
+                format,
+                flags,
+                cbuf_slot,
+                handle,
+                array_length,
+                separate,
+            )
+        } else {
+            SetBindingPair::default()
+        }
+    }
+
     #[inline]
     pub fn program(&self) -> Option<&'a DecodedProgram> {
         self.program

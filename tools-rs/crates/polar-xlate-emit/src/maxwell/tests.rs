@@ -1235,3 +1235,191 @@ fn wu743_flow_warp_barrier_and_attribute_emitters() {
         vec!["Invalid return on main function.".to_owned()]
     );
 }
+
+#[test]
+fn wu744_memory_nx068_fp32_atomic_add_and_nx069_ldg_vector_groups() {
+    let mut arena = IrArena::new();
+    let mut gpu = MockGpuAccessor::default();
+    let defs = ShaderDefinitions::new_compute(ShaderStage::Compute, 1, 1, 1);
+    let opts = default_options();
+    let attr = AttributeUsage::default();
+    let mut rm = ResourceManager::new(ShaderStage::Compute, None);
+    let program = empty_program();
+    let env = EmitEnv {
+        gpu_accessor: &mut gpu,
+        definitions: &defs,
+        options: &opts,
+        attribute_usage: &attr,
+        uses_direct_cbe: false,
+        uses_viewport_mask: false,
+    };
+    let mut ctx = EmitterContext::new(&mut arena, env, &mut rm, &program, false, false);
+
+    // NX-068: ATOM.ADD.F32.FTZ.RN (op=0 at 52..55, size=3 at 49..51, dest=R1, src_a=R2, src_b=R3)
+    let raw_atom_f32 = 1u64 | (2u64 << 8) | (3u64 << 20) | (3u64 << 49);
+    let before = ctx.operations_count();
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::Atom, raw_atom_f32)).is_ok());
+    let insts: Vec<Instruction> = ctx.operations()[before..]
+        .iter()
+        .filter_map(|&n| ctx.arena.op(n).map(|op| op.inst))
+        .collect();
+    assert!(insts.contains(&Instruction::MARK_LABEL));
+    assert!(insts.contains(&Instruction::LOAD));
+    assert!(insts.contains(&(Instruction::FP32 | Instruction::ADD)));
+    assert!(insts.contains(&Instruction::ATOMIC_COMPARE_AND_SWAP));
+    assert!(insts.contains(&Instruction::BRANCH_IF_TRUE));
+
+    // NX-069: LDG.128 (ls_size=6 at 48..50, dest=R4, src_a=R2, e=1 at bit 45) marks all 4 loads.
+    let raw_ldg_128 = 4u64 | (2u64 << 8) | (1u64 << 45) | (6u64 << 48);
+    let before = ctx.operations_count();
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::Ldg, raw_ldg_128)).is_ok());
+    let vec_loads: Vec<(i32, i32, i32)> = ctx.operations()[before..]
+        .iter()
+        .filter_map(|&n| ctx.arena.op(n))
+        .filter(|op| op.inst == Instruction::LOAD && op.storage_kind == StorageKind::GlobalMemory)
+        .map(|op| {
+            (
+                op.global_vector_count,
+                op.global_vector_word,
+                op.global_vector_group,
+            )
+        })
+        .collect();
+    assert_eq!(vec_loads, vec![(4, 0, 1), (4, 1, 1), (4, 2, 1), (4, 3, 1)]);
+
+    // Representative smoke pass across ATOMS, LDC, LDL, LDS, RED, STG, STL, STS.
+    let mem_emitters = [
+        (MaxwellEmitter::Atoms, 1u64 | (2u64 << 8) | (3u64 << 20)),
+        (MaxwellEmitter::Ldc, 2u64 | (1u64 << 8) | (4u64 << 48)),
+        (MaxwellEmitter::Ldl, 3u64 | (1u64 << 8) | (4u64 << 48)),
+        (MaxwellEmitter::Lds, 4u64 | (1u64 << 8)),
+        (MaxwellEmitter::Red, 1u64 | (2u64 << 8)),
+        (MaxwellEmitter::Stg, 5u64 | (2u64 << 8) | (5u64 << 48)),
+        (MaxwellEmitter::Stl, 6u64 | (2u64 << 8) | (2u64 << 48)),
+        (MaxwellEmitter::Sts, 7u64 | (2u64 << 8)),
+    ];
+    for (emitter, raw) in mem_emitters {
+        let before = ctx.operations_count();
+        assert!(
+            emit_maxwell(&mut ctx, make_inst_op(emitter, raw)).is_ok(),
+            "memory emitter {emitter:?} failed"
+        );
+        assert!(
+            ctx.operations_count() > before,
+            "memory emitter {emitter:?} emitted no IR"
+        );
+    }
+}
+
+#[test]
+fn wu744_surface_nx072_metal_u64_and_nx073_nx074_cbuf_bank() {
+    use crate::maxwell::surface::{emit_suatom_inner, emit_sured_inner};
+    use polar_xlate_decoders::inst_decoders::{Clamp, RedOp, SuDim, SuatomOp, SuatomSize};
+
+    let mut arena = IrArena::new();
+    let mut gpu = MockGpuAccessor::default();
+    let defs = ShaderDefinitions::new_compute(ShaderStage::Compute, 1, 1, 1);
+    let opts = TranslationOptions::new(
+        TargetLanguage::Spirv,
+        TargetApi::Vulkan,
+        TranslationFlags::METAL_IMAGE_ATOMICS,
+    );
+    let attr = AttributeUsage::default();
+    let mut rm = ResourceManager::new(ShaderStage::Compute, None);
+    let program = empty_program();
+    let env = EmitEnv {
+        gpu_accessor: &mut gpu,
+        definitions: &defs,
+        options: &opts,
+        attribute_usage: &attr,
+        uses_direct_cbe: false,
+        uses_viewport_mask: false,
+    };
+    let mut ctx = EmitterContext::new(&mut arena, env, &mut rm, &program, false, false);
+
+    // NX-072 + NX-073: Metal 64-bit U64 MAX with discarded result (RZ) on 2D image in non-c2 bank 3 succeeds.
+    let before = ctx.operations_count();
+    let ok_u64 = emit_suatom_inner(
+        &mut ctx,
+        SuDim::_2D,
+        Clamp::IGN,
+        SuatomOp::MAX,
+        SuatomSize::U64,
+        0x10,
+        2,
+        4,
+        0,
+        register_consts::REGISTER_ZERO_INDEX,
+        false,
+        false,
+        false,
+        false,
+        3,
+    );
+    assert!(ok_u64.is_ok());
+    let has_atomic = ctx.operations()[before..]
+        .iter()
+        .filter_map(|&n| ctx.arena.op(n))
+        .any(|op| op.inst == Instruction::IMAGE_ATOMIC && op.sources_count() == 4);
+    assert!(
+        has_atomic,
+        "NX-072 U64 2D atomic must pass (x, y, val_lo, val_hi)"
+    );
+
+    // NX-072: Metal 64-bit U64 ADD or non-RZ dest must be rejected.
+    let bad_u64 = emit_suatom_inner(
+        &mut ctx,
+        SuDim::_2D,
+        Clamp::IGN,
+        SuatomOp::ADD,
+        SuatomSize::U64,
+        0x10,
+        2,
+        4,
+        0,
+        register_consts::REGISTER_ZERO_INDEX,
+        false,
+        false,
+        false,
+        false,
+        3,
+    );
+    assert!(bad_u64.is_err());
+
+    // NX-074: SURED with non-c2 bank 3 propagates bank to ResourceManager binding.
+    let ok_sured = emit_sured_inner(
+        &mut ctx,
+        SuDim::_2D,
+        Clamp::IGN,
+        RedOp::ADD,
+        SuatomSize::U32,
+        0x14,
+        2,
+        4,
+        0,
+        false,
+        false,
+        3,
+    );
+    assert!(ok_sured.is_ok());
+
+    // Verify SULD / SUST / SUATOM / SURED dispatchers smoke cleanly.
+    // 2D dim = 3 at bits 33..35; SULD.D.2D.U32 (size=4 at 20..22, dest=R1, src_a=R2)
+    let raw_suld_d = 1u64 | (2u64 << 8) | (4u64 << 20) | (3u64 << 33);
+    let raw_sust_d = 1u64 | (2u64 << 8) | (4u64 << 20) | (3u64 << 33);
+    let raw_suld_b = 1u64 | (2u64 << 8) | (0xfu64 << 20) | (3u64 << 33) | (5u64 << 39);
+    let raw_sust_b = 1u64 | (2u64 << 8) | (0xfu64 << 20) | (3u64 << 33) | (5u64 << 39);
+    for (emitter, raw) in [
+        (MaxwellEmitter::SuldD, raw_suld_d),
+        (MaxwellEmitter::SuldB, raw_suld_b),
+        (MaxwellEmitter::SustD, raw_sust_d),
+        (MaxwellEmitter::SustB, raw_sust_b),
+    ] {
+        let before = ctx.operations_count();
+        assert!(
+            emit_maxwell(&mut ctx, make_inst_op(emitter, raw)).is_ok(),
+            "surface emitter {emitter:?} failed"
+        );
+        assert!(ctx.operations_count() > before);
+    }
+}

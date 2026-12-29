@@ -28,6 +28,9 @@ use crate::EmitterContext;
 const FLT_MIN_NORMAL_BITS: i32 = 0x0080_0000;
 const FLT_MIN_NORMAL: f32 = f32::from_bits(FLT_MIN_NORMAL_BITS as u32);
 
+/// Treat 1D textures/images as 2D (`InstEmit.Sample1DAs2D = true`).
+pub const SAMPLE_1D_AS_2D: bool = true;
+
 // ============================================================================
 // InstEmitNop.cs & InstEmit.cs unimplemented stubs
 // ============================================================================

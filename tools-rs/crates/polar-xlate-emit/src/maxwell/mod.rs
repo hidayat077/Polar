@@ -6,7 +6,8 @@
 //! - WU-7.4.2a: `float_ops`
 //! - WU-7.4.2b: `int_ops`, `conv_video`
 //! - WU-7.4.3: `flow`, `warp_barrier`, `attr`
-//! - WU-7.4.4..7.4.5: memory/surface, texture
+//! - WU-7.4.4: `memory`, `surface`
+//! - WU-7.4.5: texture
 
 pub mod attr;
 pub mod bitwise;
@@ -15,7 +16,9 @@ pub mod core;
 pub mod float_ops;
 pub mod flow;
 pub mod int_ops;
+pub mod memory;
 pub mod move_pred;
+pub mod surface;
 #[cfg(test)]
 mod tests;
 pub mod warp_barrier;
@@ -334,6 +337,35 @@ pub fn emit_maxwell(context: &mut EmitterContext<'_>, op: InstOp) -> XlateResult
         MaxwellEmitter::OutR => attr::emit_out_r(context),
         MaxwellEmitter::OutI => attr::emit_out_i(context),
         MaxwellEmitter::OutC => attr::emit_out_c(context),
+
+        // ---- InstEmitMemory.cs ----
+        MaxwellEmitter::Atom => memory::emit_atom(context),
+        MaxwellEmitter::Atoms => memory::emit_atoms(context),
+        MaxwellEmitter::Ldc => memory::emit_ldc(context),
+        MaxwellEmitter::Ldg => memory::emit_ldg(context),
+        MaxwellEmitter::Ldl => memory::emit_ldl(context),
+        MaxwellEmitter::Lds => memory::emit_lds(context),
+        MaxwellEmitter::Red => memory::emit_red(context),
+        MaxwellEmitter::Stg => memory::emit_stg(context),
+        MaxwellEmitter::Stl => memory::emit_stl(context),
+        MaxwellEmitter::Sts => memory::emit_sts(context),
+
+        // ---- InstEmitSurface.cs ----
+        MaxwellEmitter::SuatomB => surface::emit_suatom_b(context),
+        MaxwellEmitter::Suatom => surface::emit_suatom(context),
+        MaxwellEmitter::SuatomB2 => surface::emit_suatom_b2(context),
+        MaxwellEmitter::SuatomCasB => surface::emit_suatom_cas_b(context),
+        MaxwellEmitter::SuatomCas => surface::emit_suatom_cas(context),
+        MaxwellEmitter::SuldDB => surface::emit_suld_db(context),
+        MaxwellEmitter::SuldD => surface::emit_suld_d(context),
+        MaxwellEmitter::SuldB => surface::emit_suld_b(context),
+        MaxwellEmitter::Suld => surface::emit_suld(context),
+        MaxwellEmitter::SuredB => surface::emit_sured_b(context),
+        MaxwellEmitter::Sured => surface::emit_sured(context),
+        MaxwellEmitter::SustDB => surface::emit_sust_db(context),
+        MaxwellEmitter::SustD => surface::emit_sust_d(context),
+        MaxwellEmitter::SustB => surface::emit_sust_b(context),
+        MaxwellEmitter::Sust => surface::emit_sust(context),
 
         other => Err(XlateError::UnsupportedOpcode(format!(
             "Maxwell emitter {other:?} ({:?}) at 0x{:x} not yet implemented",
