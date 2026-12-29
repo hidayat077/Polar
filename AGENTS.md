@@ -33,7 +33,10 @@ Read the relevant guide before modifying a subsystem:
 - **Fix root causes, not symptoms:** Avoid brittle workarounds. Any title-specific workaround or patch must be strictly **build-ID gated** so it cannot silently affect other builds or titles.
 - **Respect 8 GB RAM & Adreno 650 constraints:** Watch virtual memory, descriptor pool sizes, shader cache growth, and staging allocations. Test or reason carefully about both Turnip and stock Adreno driver quirks.
 - **Keep `DM_*` switches synchronized:** `android/app/build.gradle` bakes `docs/env_switches.tsv` into `BuildConfig.NX_ENV_SWITCHES`, and the launcher flags unregistered switches with `[RED]`. Whenever you add or rename a `DM_*` environment variable, update `docs/env_switches.tsv` and run `dm/tools/env_switches.py`.
-- **Keep the repo clean:** Place scratch files, dumps, and temporary extracts outside the repository (e.g., `/tmp`). Never commit game assets, keys, dumps, or build artifacts.
+- **Keep the repo clean:** Place small scratch files in `/tmp` and large dumps, extracts, or corpora on disk outside the repository (avoid filling RAM-backed `tmpfs`). Never commit game assets, keys, dumps, or build artifacts.
+- **Targeted search & reads:** Prefer `rg` over `grep` (use `grep` in portable CI scripts). Locate symbols first and read only relevant line ranges—never dump multi-thousand-line files or unrelated docs into context.
+- **Verify local code, not upstream memory:** Always inspect actual local files (including `nxnative:` markers, headers, and tests) before editing or porting; never assume upstream behavior.
+- **Minimal, clean diffs:** Keep edits strictly within task scope—do not reformat unrelated code or touch pre-existing warnings outside the task. Run `git status --short` and `git diff --check` before finishing.
 - **Adding a new title:** Prefer inspecting `.nup` files in-place with `dm/tools/nup.py`. When registering a new title ID, keep all of the following in sync:
   1. `dm/games/README.md`
   2. `readiness.tsv`
@@ -50,7 +53,7 @@ Read the relevant guide before modifying a subsystem:
   - *Direct repo work (maintainer/agent):* After modifying shader chain tools, regenerate and commit the updated chain header (`vk_android_build.py --header` / `dmsh_chain.py --header`).
   - *External PRs:* Source changes only—do not include `dmsh_chain.lock` or generated chain headers (see `CONTRIBUTING.md` and `docs/agents/07-pr-review.md`).
 - **Linux & CI verification:**
-  - Run local checks available on Linux: `clang -fsyntax-only` for edited C/C++ files, `dm/tools/tests` (especially `test_docs.py` and `test_android_*.py`), `CARGO_BUILD_JOBS=2 cargo {fmt --check,clippy --workspace --all-targets -- -D warnings,test --workspace}` on `tools-rs/Cargo.toml` when touching Rust crates, and `python3 dm/tools/ui_strings.py --check` when touching UI or strings.
+  - **Iterate narrowly, verify once:** During iteration, run scoped checks (`cargo check/test -p <crate>`, single `unittest` file, `clang -fsyntax-only` on edited C/C++ files) with `CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0` (no local LTO or local APK builds). Before committing, run full checks once for touched areas only: `CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0 cargo {fmt --check,clippy --workspace --all-targets -- -D warnings,test --workspace}` on `tools-rs/Cargo.toml`, relevant `dm/tools/tests` (especially `test_docs.py` and `test_android_*.py`), and `python3 dm/tools/ui_strings.py --check` for UI/strings; skip untouched test suites.
   - On-device `:pack` uses pure-Rust `libnxpack.so` (`tools-rs/crates/polar-android-jni`, built by `android/ondevice/build.sh`, 16 KB ELF aligned) with `assets/pack/meta.zip` (`meta/manifest.tsv`, `version.txt`): all 6 packer tools (`pack_android.py`, `shader_split.py`, `vk_android_build.py`, `shader_layer.py`, `shader_sample.py`, `shader_seed.py`) run natively in Rust with no CPython, `python.zip`, `tools.zip`, or duplicate C accelerators in the APK. Host Python scripts remain in-repo for desktop workflows, CI `Linux checks`, and parity tests.
   - Linux Android unit tests, Rust checks, and doc checks run in CI via `.github/workflows/android-linux-ci.yml`; legacy macOS-dependent host C tests remain in `.github/workflows/tests.yml`.
   - APK builds run in CI via `.github/workflows/build-apk.yml` or `.github/workflows/build-apk-experiment.yml`.
@@ -63,3 +66,4 @@ Read the relevant guide before modifying a subsystem:
 - Never state a numeric or written count of supported titles; always point to `dm/games/README.md#games`.
 - Verify all relative Markdown links and `#anchors` exist by running `test_docs.py` after documentation edits.
 - Keep commits focused, descriptive, and free of upstream-only publishing assumptions.
+- Keep final reports concise: list only changed files, exact verification commands with pass/fail counts, and any open risks.
