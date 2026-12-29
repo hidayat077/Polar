@@ -20,6 +20,9 @@ pub mod branch;
 pub mod cbe;
 pub mod const_fold;
 pub mod fp64;
+pub mod global_to_storage;
+#[cfg(test)]
+mod gts_tests;
 pub mod simplify;
 #[cfg(test)]
 mod tests;
@@ -36,8 +39,9 @@ use polar_xlate_ir::{
 
 use crate::translator::LoweringPassContext;
 
-/// Callback for `GlobalToStorage.RunPass` (WU-7.6.3).
-pub type GlobalToStorageHook<'a> = &'a mut dyn FnMut(&mut LoweringPassContext<'_>);
+/// Callback for `GlobalToStorage.RunPass` (override hook for tests).
+pub type GlobalToStorageHook<'a> =
+    &'a mut dyn FnMut(&mut LoweringPassContext<'_>) -> XlateResult<()>;
 
 /// Callback for `BindlessToArray.RunPass` / `RunPassOgl` per block (override hook for tests).
 pub type BindlessToArrayHook<'a> =
@@ -92,7 +96,21 @@ pub fn run_pass_with_hooks(
     }
 
     if let Some(run_gts) = extra.global_to_storage.as_deref_mut() {
-        run_gts(ctx);
+        run_gts(ctx)?;
+    } else {
+        let ampere = ctx
+            .options
+            .flags
+            .contains(polar_xlate_ir::TranslationFlags::AMPERE);
+        global_to_storage::run_pass(
+            ctx.arena,
+            ctx.hfm,
+            ctx.blocks,
+            ctx.resource_manager,
+            ctx.gpu_accessor,
+            ctx.options.target_language,
+            ampere,
+        )?;
     }
 
     let host_supports_fp64 = ctx.gpu_accessor.query_host_supports_shader_float64();
