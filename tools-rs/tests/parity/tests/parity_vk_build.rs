@@ -602,6 +602,7 @@ fn end_to_end_vk_build_0_byte_diff_vs_python_with_resume_delta_check_and_workers
         ("DM_GAME", game_id),
         ("XLATE", xlate_s.as_str()),
         ("DOTNET_ROOT", dotnet_s.as_str()),
+        ("DMSH_VK_XLATE_BACKEND", "csharp"),
         ("DMSH_VK_ZSTD_LEVEL", "1"),
         ("DMSH_VK_BATCH", "2"),
         ("J", "2"),

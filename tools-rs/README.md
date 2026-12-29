@@ -35,12 +35,13 @@ packer tooling.
   `polar-vk-build/src/**/*.rs`, and `polar-xlate*/src/**/*.rs`) when `tools-rs/` is
   present, or read `dmsh_vk_chain` from `meta/manifest.tsv` when running on Android from
   an unpacked `meta.zip`, keeping caches isolated whenever `DMSH_VK_CHAIN` bumps.
-- **Phase 7 (in progress — `WU-7.9.3`):** Pure-Rust Maxwell/Ampere-to-SPIR-V shader
-  translator stack (`polar-xlate-ir`, `polar-xlate-decoders`, `polar-xlate-emit`,
+- **Phase 7 (cutover in progress — `WU-7.10.1`):** Pure-Rust Maxwell/Ampere-to-SPIR-V
+  shader translator stack (`polar-xlate-ir`, `polar-xlate-decoders`, `polar-xlate-emit`,
   `polar-xlate-mesh-gpl` [`GPL-3.0-or-later`], `polar-xlate-opt`, `polar-xlate-spv`, and
-  `polar-xlate`) integrated in-memory into `polar-vk-build` behind
-  `DMSH_VK_XLATE_BACKEND` (`csharp` default | `shadow` | `rust`) and verified across
-  Layer B (707/707) and Layer C full-game shadow audits.
+  `polar-xlate`) is now the default backend in `polar-vk-build`
+  (`DMSH_VK_XLATE_BACKEND=rust` default | `shadow` | `csharp`), verified across Layer B
+  (707/707), Layer C (7 full games / 66,652 shaders), and physical Snapdragon 870 testing
+  (*Octopath Traveler 0* + *The Witcher 3: Wild Hunt*).
 
 ## Workspace Layout
 

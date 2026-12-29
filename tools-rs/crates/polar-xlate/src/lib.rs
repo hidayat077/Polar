@@ -35,17 +35,17 @@ pub const ENV_XLATE_FALLBACK: &str = "DMSH_VK_XLATE_FALLBACK";
 /// Runtime translator backend selected by [`ENV_XLATE_BACKEND`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum XlateBackend {
-    /// Production C# translator (`libdmsh_xlate.so` / `dmsh_xlate`). Default during Stages 7.0–7.9.
-    #[default]
+    /// Legacy C# translator (`libdmsh_xlate.so` / `dmsh_xlate`). Opt-in via `DMSH_VK_XLATE_BACKEND=csharp`.
     CSharp,
     /// Run both C# and Rust translators on each shader, compare outputs, and keep the C# result.
     Shadow,
-    /// Run pure-Rust `polar-xlate` in-memory without `libdmsh_xlate.so`.
+    /// Run pure-Rust `polar-xlate` in-memory without `libdmsh_xlate.so` (default since Stage 7.10).
+    #[default]
     Rust,
 }
 
 impl XlateBackend {
-    /// Parse a `DMSH_VK_XLATE_BACKEND` value (case-insensitive). Empty/unset defaults to `CSharp`.
+    /// Parse a `DMSH_VK_XLATE_BACKEND` value (case-insensitive). Empty/unset defaults to `Rust`.
     pub fn from_env_value(raw: Option<&str>) -> XlateResult<Self> {
         let Some(value) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(Self::default());
@@ -183,10 +183,10 @@ mod tests {
 
     #[test]
     fn backend_env_parsing_defaults_and_validates() {
-        assert_eq!(XlateBackend::from_env_value(None), Ok(XlateBackend::CSharp));
+        assert_eq!(XlateBackend::from_env_value(None), Ok(XlateBackend::Rust));
         assert_eq!(
             XlateBackend::from_env_value(Some("")),
-            Ok(XlateBackend::CSharp)
+            Ok(XlateBackend::Rust)
         );
         assert_eq!(
             XlateBackend::from_env_value(Some("csharp")),

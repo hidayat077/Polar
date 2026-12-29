@@ -19,6 +19,7 @@ use std::time::Instant;
 use memchr::memmem;
 use polar_core::{game, pack_dump, CancelToken, EnvOverlay, LogSink, PolarError, Result};
 use polar_shader_split::pipeline::{run_split, SplitArgs, LIST_SEP};
+use polar_xlate::{XlateBackend, ENV_XLATE_BACKEND, ENV_XLATE_FALLBACK};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -960,12 +961,15 @@ pub fn select_smoke_keys(
     Ok(chosen)
 }
 
-/// Build an [`EnvOverlay`] matching `PackService.java` lines 601–648.
+/// Build an [`EnvOverlay`] matching `PackService.java`.
+///
+/// When `xlate_lib` is `None` (default `DMSH_VK_XLATE_BACKEND=rust`), `XLATE` is left unset so
+/// `polar-vk-build` runs completely in-memory with zero dependency on `libdmsh_xlate.so`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_ondevice_env(
     base: &EnvOverlay,
     game_id: &str,
-    xlate_lib: &Path,
+    xlate_lib: Option<&Path>,
     spirv_lib: &str,
     results_dir: &Path,
     procs: usize,
@@ -977,7 +981,9 @@ pub fn build_ondevice_env(
 ) -> EnvOverlay {
     let mut env = base.clone();
     env.set("DM_GAME", game_id);
-    env.set("XLATE", xlate_lib.display().to_string());
+    if let Some(xl) = xlate_lib {
+        env.set("XLATE", xl.display().to_string());
+    }
     env.set("SPIRV_VAL", spirv_lib);
     env.set("DMSH_VK_RESULTS", results_dir.display().to_string());
     env.set("DMSH_VK_REQUIRE_ALL", if require_all { "1" } else { "0" });
@@ -1384,7 +1390,19 @@ pub fn run_cli(
     }
 
     // smoke or full
-    let xlate_lib = build_or_get_nativeaot_xlate(&repo, &cache_dir, rebuild_xlate, log)?;
+    let backend = XlateBackend::from_env_value(env.get(ENV_XLATE_BACKEND))
+        .map_err(|e| PolarError::InvalidInput(e.to_string()))?;
+    let fallback_enabled = polar_xlate::parse_fallback_env(env.get(ENV_XLATE_FALLBACK));
+    let xlate_lib = if backend != XlateBackend::Rust || fallback_enabled {
+        Some(build_or_get_nativeaot_xlate(
+            &repo,
+            &cache_dir,
+            rebuild_xlate,
+            log,
+        )?)
+    } else {
+        None
+    };
     let Some(spirv_lib) = find_spirv_tools_lib() else {
         log.emit_red("libSPIRV-Tools-shared.so not found (needed to mirror APK SpirvValLib)")?;
         return Ok(2);
@@ -1492,7 +1510,7 @@ pub fn run_cli(
     let sim_env = build_ondevice_env(
         env,
         &gid,
-        &xlate_lib,
+        xlate_lib.as_deref(),
         &spirv_lib,
         &results_dir,
         procs,
