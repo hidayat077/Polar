@@ -631,6 +631,9 @@ dependencies = [
 [[package]]
 name = "polar-xlate-ir"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "polar-xlate-mesh-gpl"

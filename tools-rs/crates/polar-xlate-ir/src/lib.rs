@@ -5,12 +5,17 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod accessor;
 pub mod flags;
 pub mod handle;
 pub mod state;
 pub mod types;
 
 use std::fmt;
+
+pub use accessor::{
+    format_sampler_type_csharp, nvn_c2, GpuAccessor, ImageSlotFact, PolarAccessor, XlateJob,
+};
 
 pub use flags::{
     AggregateType, AttributeType, BufferUsageFlags, SamplerType, TextureUsageFlags,
