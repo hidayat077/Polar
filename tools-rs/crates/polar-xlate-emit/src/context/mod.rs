@@ -99,6 +99,9 @@ pub struct EmitterContext<'a> {
     /// Last `Operation.global_vector_group` handed out (`InstEmitAmpereMem.ALdg`,
     /// `InstEmitMemory.EmitLoad`); `0` means no vector access (`NX-100`).
     pub global_vector_groups: i32,
+    /// Layer output attribute offset recorded when host lacks vertex/tess layer support
+    /// (`TranslatorContext.SetLayerOutputAttribute`).
+    pub layer_output_attribute: i32,
 
     operations: Vec<NodeId>,
     labels: BTreeMap<u64, BlockLabel>,
@@ -119,6 +122,7 @@ impl<'a> EmitterContext<'a> {
             curr_block_id: None,
             curr_op: None,
             global_vector_groups: 0,
+            layer_output_attribute: 0,
             operations: Vec::new(),
             labels: BTreeMap::new(),
             sync_locals: BTreeMap::new(),
@@ -146,6 +150,7 @@ impl<'a> EmitterContext<'a> {
             curr_block_id: None,
             curr_op: None,
             global_vector_groups: 0,
+            layer_output_attribute: 0,
             operations: Vec::new(),
             labels: BTreeMap::new(),
             sync_locals: BTreeMap::new(),
@@ -170,6 +175,13 @@ impl<'a> EmitterContext<'a> {
         if let Some(env) = self.env.as_mut() {
             env.gpu_accessor.log(message);
         }
+    }
+
+    /// Record a remapped vertex/tessellation layer output attribute offset
+    /// (`TranslatorContext.SetLayerOutputAttribute`).
+    #[inline]
+    pub fn set_layer_output_attribute(&mut self, attr: i32) {
+        self.layer_output_attribute = attr;
     }
 
     #[inline]
@@ -828,13 +840,10 @@ impl<'a> EmitterContext<'a> {
         }
     }
 
-    /// Emit vertex-stage return adjustments using the default attribute-load hook.
+    /// Emit vertex-stage return adjustments using [`crate::maxwell::attr::generate_attribute_load`].
     pub fn prepare_for_vertex_return(&mut self) {
         self.prepare_for_vertex_return_with(|ctx, offset| {
-            ctx.log(&format!(
-                "AttributeMap.GenerateAttributeLoad not yet wired for TFE offset 0x{offset:X}."
-            ));
-            ctx.const_i32(0)
+            crate::maxwell::attr::generate_attribute_load(ctx, None, offset, true, false)
         });
     }
 
@@ -888,10 +897,7 @@ impl<'a> EmitterContext<'a> {
     /// Save pre-transformed `Position.{x, y, z}` and apply [`Self::prepare_for_vertex_return`].
     pub fn prepare_for_vertex_return_saving_xyz(&mut self) -> (OperandId, OperandId, OperandId) {
         self.prepare_for_vertex_return_saving_xyz_with(|ctx, offset| {
-            ctx.log(&format!(
-                "AttributeMap.GenerateAttributeLoad not yet wired for TFE offset 0x{offset:X}."
-            ));
-            ctx.const_i32(0)
+            crate::maxwell::attr::generate_attribute_load(ctx, None, offset, true, false)
         })
     }
 
@@ -901,10 +907,7 @@ impl<'a> EmitterContext<'a> {
     /// and therefore needs no subsequent return instruction.
     pub fn prepare_for_return(&mut self) -> bool {
         self.prepare_for_return_with(|ctx, offset| {
-            ctx.log(&format!(
-                "AttributeMap.GenerateAttributeLoad not yet wired for TFE offset 0x{offset:X}."
-            ));
-            ctx.const_i32(0)
+            crate::maxwell::attr::generate_attribute_load(ctx, None, offset, true, false)
         })
     }
 

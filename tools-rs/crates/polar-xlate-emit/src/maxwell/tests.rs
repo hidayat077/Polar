@@ -1012,3 +1012,226 @@ fn int_arithmetic_comparison_conversion_and_video_emitters() {
         ]
     );
 }
+
+#[test]
+fn wu743_nxnative_attribute_map_ipa_and_isberd() {
+    use crate::maxwell::attr::{
+        create_output_store, emit_ipa_inner, generate_attribute_load, get_io_variable,
+        is_interpolated_float,
+    };
+    use polar_xlate_decoders::inst_decoders::IpaOp;
+    use polar_xlate_ir::attribute_consts;
+
+    // NX-066: is_interpolated_float includes Position..ViewportMask and BaryCoord ranges,
+    // excludes PrimitiveId/Layer/ViewportIndex/ViewportMask/FrontFacing.
+    assert!(!is_interpolated_float(attribute_consts::PRIMITIVE_ID));
+    assert!(!is_interpolated_float(attribute_consts::LAYER));
+    assert!(!is_interpolated_float(attribute_consts::VIEWPORT_INDEX));
+    assert!(is_interpolated_float(attribute_consts::POSITION_X));
+    assert!(is_interpolated_float(attribute_consts::USER_ATTRIBUTE_BASE));
+    assert!(!is_interpolated_float(attribute_consts::VIEWPORT_MASK));
+    assert!(is_interpolated_float(0x3a8)); // BaryCoordNoPersp.x
+    assert!(is_interpolated_float(attribute_consts::BARY_COORD_X + 8)); // BaryCoord.z
+    assert!(!is_interpolated_float(attribute_consts::FRONT_FACING));
+
+    // Fragment stage: test NX-052 (BaryCoordNoPersp & BaryCoord), NX-062/063/064 (IPA * w + offset DDX/DDY).
+    let mut arena = IrArena::new();
+    let mut gpu = MockGpuAccessor::default();
+    let defs = make_graphics_defs(ShaderStage::Fragment);
+    let opts = default_options();
+    let attr = AttributeUsage::default();
+    let mut rm = ResourceManager::new(ShaderStage::Fragment, None);
+    let program = empty_program();
+    let env = EmitEnv {
+        gpu_accessor: &mut gpu,
+        definitions: &defs,
+        options: &opts,
+        attribute_usage: &attr,
+        uses_direct_cbe: false,
+        uses_viewport_mask: false,
+    };
+    let mut ctx = EmitterContext::new(&mut arena, env, &mut rm, &program, false, false);
+
+    // NX-052: 0x3a8 loads BaryCoordNoPersp, 0x3b4 loads BaryCoord.
+    let before = ctx.operations_count();
+    let _no_persp = generate_attribute_load(&mut ctx, None, 0x3a8, false, false);
+    let _persp =
+        generate_attribute_load(&mut ctx, None, attribute_consts::BARY_COORD_X, false, false);
+    let loaded_vars: Vec<i32> = ctx.operations()[before..]
+        .iter()
+        .filter_map(|&n| ctx.arena.op(n))
+        .filter(|op| op.inst == Instruction::LOAD && op.storage_kind == StorageKind::Input)
+        .filter_map(|op| op.get_source(0).and_then(|s| ctx.arena.operand(s)))
+        .map(|opnd| opnd.value)
+        .collect();
+    assert_eq!(
+        loaded_vars,
+        vec![
+            IoVariable::BaryCoordNoPersp as i32,
+            IoVariable::BaryCoord as i32,
+        ]
+    );
+
+    // NX-062 + NX-063 + NX-064: IPA on BaryCoordX with offset operand `at` multiplies by
+    // FragmentCoord.w and emits DDX/DDY linear offset adjustment.
+    let at_reg = ctx.register_parts(5, RegisterType::Gpr);
+    let before = ctx.operations_count();
+    emit_ipa_inner(
+        &mut ctx,
+        None,
+        attribute_consts::BARY_COORD_X + 4,
+        IpaOp::PASS,
+        255,
+        false,
+        2,
+        Some(at_reg),
+    );
+    let insts: Vec<Instruction> = ctx.operations()[before..]
+        .iter()
+        .filter_map(|&n| ctx.arena.op(n).map(|op| op.inst))
+        .collect();
+    assert!(insts.contains(&(Instruction::FP32 | Instruction::MULTIPLY)));
+    assert!(insts.contains(&Instruction::DDX));
+    assert!(insts.contains(&Instruction::DDY));
+    assert!(insts.contains(&(Instruction::FP32 | Instruction::ADD)));
+    drop(ctx);
+
+    // NX-053 + NX-065: Hull shader (TessellationControl) DirectCbe: create_output_store and ISBERD.O.
+    let tcs_defs = make_graphics_defs(ShaderStage::TessellationControl);
+    let (io_var, loc) = get_io_variable(&tcs_defs, attribute_consts::USER_ATTRIBUTE_BASE + 16);
+    assert_eq!(io_var, IoVariable::UserDefined);
+    assert_eq!(loc, 1);
+
+    let inv_id = arena.local();
+    let val = arena.register_parts(3, RegisterType::Gpr);
+    let store_node = create_output_store(
+        &mut arena,
+        &tcs_defs,
+        &gpu,
+        attribute_consts::POSITION_X,
+        Some(inv_id),
+        val,
+    );
+    assert!(store_node.is_ok());
+    if let Ok(nid) = store_node {
+        let op = arena.op(nid);
+        assert_eq!(op.map(|o| o.inst), Some(Instruction::STORE));
+        assert_eq!(op.map(|o| o.storage_kind), Some(StorageKind::Output));
+    }
+    // Invalid offset returns Err with reason.
+    assert!(create_output_store(&mut arena, &tcs_defs, &gpu, 0x3e0, Some(inv_id), val).is_err());
+
+    let mut rm_tcs = ResourceManager::new(ShaderStage::TessellationControl, None);
+    let env_tcs = EmitEnv {
+        gpu_accessor: &mut gpu,
+        definitions: &tcs_defs,
+        options: &opts,
+        attribute_usage: &attr,
+        uses_direct_cbe: true,
+        uses_viewport_mask: false,
+    };
+    let mut ctx_tcs = EmitterContext::new(&mut arena, env_tcs, &mut rm_tcs, &program, false, false);
+    let before = ctx_tcs.operations_count();
+    // ISBERD with O=1 (bit 32), dest=R4, src_a=R1.
+    let raw_isberd_o = 4u64 | (1u64 << 8) | (1u64 << 32);
+    assert!(emit_maxwell(
+        &mut ctx_tcs,
+        make_inst_op(MaxwellEmitter::Isberd, raw_isberd_o)
+    )
+    .is_ok());
+    let loaded_isbe = ctx_tcs.operations()[before..]
+        .iter()
+        .filter_map(|&n| ctx_tcs.arena.op(n))
+        .any(|op| {
+            op.inst == Instruction::LOAD
+                && op.storage_kind == StorageKind::Input
+                && op
+                    .get_source(0)
+                    .and_then(|s| ctx_tcs.arena.operand(s))
+                    .is_some_and(|o| o.value == IoVariable::IsbeOutput as i32)
+        });
+    assert!(
+        loaded_isbe,
+        "NX-065 ISBERD.O must load IoVariable::IsbeOutput"
+    );
+}
+
+#[test]
+fn wu743_flow_warp_barrier_and_attribute_emitters() {
+    let mut arena = IrArena::new();
+    let mut gpu = MockGpuAccessor::with_subgroup_size(64);
+    let defs = make_graphics_defs(ShaderStage::Vertex);
+    let opts = default_options();
+    let mut attr = AttributeUsage::default();
+    attr.used_output_attributes = -1;
+    let mut rm = ResourceManager::new(ShaderStage::Vertex, None);
+    let program = empty_program();
+    let env = EmitEnv {
+        gpu_accessor: &mut gpu,
+        definitions: &defs,
+        options: &opts,
+        attribute_usage: &attr,
+        uses_direct_cbe: false,
+        uses_viewport_mask: false,
+    };
+    let mut ctx = EmitterContext::new(&mut arena, env, &mut rm, &program, false, false);
+
+    // Warp + Barrier + FlowControl + Attribute smoke tests.
+    // EXIT with Ccc::T (15 at bits 0..4)
+    let raw_exit_t = 15u64;
+    // EXIT with Ccc::F (0) -> no-op
+    let raw_exit_f = 0u64;
+    // SHFL.IDX (mode 0 at 30..31), dest=R1, dest_pred=P0, src_a=R2, b_fix/c_fix=1
+    let raw_shfl = 1u64 | (2u64 << 8) | (1u64 << 28) | (1u64 << 29);
+    // VOTE.ALL (mode 0 at 48..49, vp_dest 0 at 45..47) on 64-lane subgroup -> ballot emulation
+    let raw_vote_all = 3u64;
+    // BAR.SYNC (bar_op=0 at 32..34), MEMBAR.CTA (0 at 8..9), MEMBAR.GL (1 at 8..9)
+    let raw_bar_sync = 0u64;
+    let raw_membar_cta = 0u64;
+    let raw_membar_gl = 1u64 << 8;
+    // ALD VertexId (0x2fc at bits 20..30), src_b=RZ (255 at 39..46), dest=R4 -> VertexIndex on Vulkan
+    let raw_ald_vid = 4u64 | (0x2fcu64 << 20) | (255u64 << 39);
+    // AST Position.x (0x70 at bits 20..30), src_b=R4 (bits 0..7)
+    let raw_ast_pos = 4u64 | (0x70u64 << 20);
+    // OUT emit+cut (3 at 39..40)
+    let raw_out_emit_cut = 3u64 << 39;
+
+    let before_exit_f = ctx.operations_count();
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::Exit, raw_exit_f)).is_ok());
+    assert_eq!(ctx.operations_count(), before_exit_f);
+
+    for (emitter, raw) in [
+        (MaxwellEmitter::Exit, raw_exit_t),
+        (MaxwellEmitter::Kil, 0),
+        (MaxwellEmitter::Fswzadd, 0x0000_0000_0020_0105),
+        (MaxwellEmitter::Shfl, raw_shfl),
+        (MaxwellEmitter::Vote, raw_vote_all),
+        (MaxwellEmitter::Bar, raw_bar_sync),
+        (MaxwellEmitter::Membar, raw_membar_cta),
+        (MaxwellEmitter::Membar, raw_membar_gl),
+        (MaxwellEmitter::Al2p, 0x0000_0000_0040_0106),
+        (MaxwellEmitter::Ald, raw_ald_vid),
+        (MaxwellEmitter::Ast, raw_ast_pos),
+        (MaxwellEmitter::OutR, raw_out_emit_cut),
+    ] {
+        let before = ctx.operations_count();
+        assert!(
+            emit_maxwell(&mut ctx, make_inst_op(emitter, raw)).is_ok(),
+            "WU-7.4.3 emitter {emitter:?} failed"
+        );
+        assert!(
+            ctx.operations_count() > before,
+            "WU-7.4.3 emitter {emitter:?} emitted no IR"
+        );
+    }
+
+    // DEPBAR is a no-op; RET in main logs diagnostic.
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::Depbar, 0)).is_ok());
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::Ret, 0)).is_ok());
+    drop(ctx);
+
+    assert_eq!(
+        gpu.logs,
+        vec!["Invalid return on main function.".to_owned()]
+    );
+}

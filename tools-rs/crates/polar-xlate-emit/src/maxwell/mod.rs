@@ -5,16 +5,20 @@
 //! - WU-7.4.1: `core`, `move_pred`, `bitwise`
 //! - WU-7.4.2a: `float_ops`
 //! - WU-7.4.2b: `int_ops`, `conv_video`
-//! - WU-7.4.3..7.4.5: flow/warp/barrier/attr, memory/surface, texture
+//! - WU-7.4.3: `flow`, `warp_barrier`, `attr`
+//! - WU-7.4.4..7.4.5: memory/surface, texture
 
+pub mod attr;
 pub mod bitwise;
 pub mod conv_video;
 pub mod core;
 pub mod float_ops;
+pub mod flow;
 pub mod int_ops;
 pub mod move_pred;
 #[cfg(test)]
 mod tests;
+pub mod warp_barrier;
 
 use polar_xlate_decoders::{EmitterKind, InstOp, MaxwellEmitter};
 use polar_xlate_ir::{XlateError, XlateResult};
@@ -296,6 +300,40 @@ pub fn emit_maxwell(context: &mut EmitterContext<'_>, op: InstOp) -> XlateResult
         MaxwellEmitter::Vmad => conv_video::emit_vmad(context),
         MaxwellEmitter::Vmnmx => conv_video::emit_vmnmx(context),
         MaxwellEmitter::Vsetp => conv_video::emit_vsetp(context),
+
+        // ---- InstEmitFlowControl.cs ----
+        MaxwellEmitter::Bra => flow::emit_bra(context),
+        MaxwellEmitter::Brk => flow::emit_brk(context),
+        MaxwellEmitter::Brx => flow::emit_brx(context),
+        MaxwellEmitter::Cal => flow::emit_cal(context),
+        MaxwellEmitter::Cont => flow::emit_cont(context),
+        MaxwellEmitter::Exit => flow::emit_exit(context),
+        MaxwellEmitter::Kil => flow::emit_kil(context),
+        MaxwellEmitter::Pbk => flow::emit_pbk(context),
+        MaxwellEmitter::Pcnt => flow::emit_pcnt(context),
+        MaxwellEmitter::Ret => flow::emit_ret(context),
+        MaxwellEmitter::Ssy => flow::emit_ssy(context),
+        MaxwellEmitter::Sync => flow::emit_sync(context),
+
+        // ---- InstEmitWarp.cs ----
+        MaxwellEmitter::Fswzadd => warp_barrier::emit_fswzadd(context),
+        MaxwellEmitter::Shfl => warp_barrier::emit_shfl(context),
+        MaxwellEmitter::Vote => warp_barrier::emit_vote(context),
+
+        // ---- InstEmitBarrier.cs ----
+        MaxwellEmitter::Bar => warp_barrier::emit_bar(context),
+        MaxwellEmitter::Depbar => warp_barrier::emit_depbar(context),
+        MaxwellEmitter::Membar => warp_barrier::emit_membar(context),
+
+        // ---- InstEmitAttribute.cs ----
+        MaxwellEmitter::Al2p => attr::emit_al2p(context),
+        MaxwellEmitter::Ald => attr::emit_ald(context),
+        MaxwellEmitter::Ast => attr::emit_ast(context),
+        MaxwellEmitter::Ipa => attr::emit_ipa(context),
+        MaxwellEmitter::Isberd => attr::emit_isberd(context),
+        MaxwellEmitter::OutR => attr::emit_out_r(context),
+        MaxwellEmitter::OutI => attr::emit_out_i(context),
+        MaxwellEmitter::OutC => attr::emit_out_c(context),
 
         other => Err(XlateError::UnsupportedOpcode(format!(
             "Maxwell emitter {other:?} ({:?}) at 0x{:x} not yet implemented",
