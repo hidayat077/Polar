@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Register re-exports and core Maxwell bitfield decoders required by the CFG walker.
 //!
-//! `Ccc`, `SReg`, `InstConditional`, `InstImnmxI`, and `InstShlI` are unified with
-//! [`crate::inst_decoders`]. The remaining memory/flow/attribute views (`InstAld`,
-//! `InstAst`, `InstIpa`, `InstS2r`, `InstBrx`, `InstLdc`) will unify in WU-7.2.2b/c.
+//! `Ccc`, `SReg`, `InstConditional`, `InstImnmxI`, `InstLdc`, and `InstShlI` are unified with
+//! [`crate::inst_decoders`]. The remaining flow/attribute views (`InstAld`, `InstAst`,
+//! `InstIpa`, `InstS2r`, `InstBrx`) will unify in WU-7.2.2c.
 
 pub use polar_xlate_ir::{register_consts, Register, RegisterType};
 
-pub use crate::inst_decoders::{Ccc, InstConditional, InstImnmxI, InstShlI, SReg};
+pub use crate::inst_decoders::{Ccc, InstConditional, InstImnmxI, InstLdc, InstShlI, SReg};
 
 /// Maxwell `ALD` bitfield view used by attribute usage discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,31 +121,5 @@ impl InstBrx {
     #[inline]
     pub const fn src_a(self) -> i32 {
         ((self.0 >> 8) & 0xff) as i32
-    }
-}
-
-/// Maxwell `LDC` bitfield view used by `FindBrxTargetRange`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InstLdc(pub u64);
-
-impl InstLdc {
-    #[inline]
-    pub const fn src_a(self) -> i32 {
-        ((self.0 >> 8) & 0xff) as i32
-    }
-
-    #[inline]
-    pub const fn address_mode(self) -> i32 {
-        ((self.0 >> 44) & 0x3) as i32
-    }
-
-    #[inline]
-    pub const fn cbuf_slot(self) -> i32 {
-        ((self.0 >> 36) & 0x1f) as i32
-    }
-
-    #[inline]
-    pub const fn cbuf_offset(self) -> i32 {
-        ((self.0 >> 20) & 0xffff) as i32
     }
 }

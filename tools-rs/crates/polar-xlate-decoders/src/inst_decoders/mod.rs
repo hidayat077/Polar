@@ -5,14 +5,20 @@
 //! - [`enums`] — all 78 Maxwell bitfield enums (lossless for sparse/flag encodings)
 //! - [`maxwell_alu`] — ALU, Move, Predicate, Conversion, Video, Half/Double, XMAD (WU-7.2.2a)
 //! - [`maxwell_bitwise`] — Bitwise, Shift, Permute, BFE/BFI, LOP/LOP3, FLO, POPC (WU-7.2.2a)
+//! - [`maxwell_mem`] — Memory, Cache Control, Load/Store, Atomic (WU-7.2.2b)
+//! - [`maxwell_tex`] — Texture & Surface (TEX/TLD/TLD4/TXD/TXQ/TMML/SULD/SUST/SUATOM/SURED) (WU-7.2.2b)
 
 pub mod enums;
 pub mod maxwell_alu;
 pub mod maxwell_bitwise;
+pub mod maxwell_mem;
+pub mod maxwell_tex;
 
 pub use enums::*;
 pub use maxwell_alu::*;
 pub use maxwell_bitwise::*;
+pub use maxwell_mem::*;
+pub use maxwell_tex::*;
 
 #[cfg(test)]
 mod tests {
@@ -164,5 +170,154 @@ mod tests {
         assert_eq!(psetp.src2_pred(), 1);
         assert_eq!(psetp.src1_pred(), 2);
         assert_eq!(psetp.bool_op_c(), BoolOp::OR);
+    }
+
+    #[test]
+    fn memory_load_store_and_atomic_bitfields() {
+        // InstLdc: Dest=0..7, SrcA=8..15, CbufOffset=20..35, CbufSlot=36..40, AddressMode=44..45, LsSize2=48..50
+        let ldc = InstLdc(
+            4u64 | (5u64 << 8)
+                | (0x0120u64 << 20)
+                | (2u64 << 36)
+                | ((LsSize2::B64.raw() as u64) << 48),
+        );
+        assert_eq!(ldc.dest(), 4);
+        assert_eq!(ldc.src_a(), 5);
+        assert_eq!(ldc.cbuf_offset(), 0x0120);
+        assert_eq!(ldc.cbuf_slot(), 2);
+        assert_eq!(ldc.address_mode(), AddressMode(0));
+        assert_eq!(ldc.ls_size(), LsSize2::B64);
+
+        // InstLdg: Dest, SrcA, Imm24=20..43, E=bit45, CacheOpLd=46..47, LsSize=48..50
+        let ldg = InstLdg(
+            7u64 | (8u64 << 8)
+                | (0x0012_3456u64 << 20)
+                | (1u64 << 45)
+                | ((CacheOpLd::CG.raw() as u64) << 46)
+                | ((LsSize::B128.raw() as u64) << 48),
+        );
+        assert_eq!(ldg.dest(), 7);
+        assert_eq!(ldg.src_a(), 8);
+        assert_eq!(ldg.imm24(), 0x0012_3456);
+        assert!(ldg.e());
+        assert_eq!(ldg.cache_op(), CacheOpLd::CG);
+        assert_eq!(ldg.ls_size(), LsSize::B128);
+
+        // InstStg: CacheOpSt=46..47, LsSize2=48..50
+        let stg = InstStg(
+            9u64 | (10u64 << 8)
+                | (0x40u64 << 20)
+                | (1u64 << 45)
+                | ((CacheOpSt::WT.raw() as u64) << 46)
+                | ((LsSize2::B32.raw() as u64) << 48),
+        );
+        assert_eq!(stg.dest(), 9);
+        assert_eq!(stg.src_a(), 10);
+        assert_eq!(stg.imm24(), 0x40);
+        assert!(stg.e());
+        assert_eq!(stg.cache_op(), CacheOpSt::WT);
+        assert_eq!(stg.ls_size(), LsSize2::B32);
+
+        // InstAtom: Dest, SrcA, SrcB, Imm20=28..47, E=bit48, AtomSize=49..51, AtomOp=52..55
+        let atom = InstAtom(
+            1u64 | (2u64 << 8)
+                | (3u64 << 20)
+                | (0x1234u64 << 28)
+                | (1u64 << 48)
+                | ((AtomSize::U64.raw() as u64) << 49)
+                | ((AtomOp::EXCH.raw() as u64) << 52),
+        );
+        assert_eq!(atom.dest(), 1);
+        assert_eq!(atom.src_a(), 2);
+        assert_eq!(atom.src_b(), 3);
+        assert_eq!(atom.imm20(), 0x1234);
+        assert!(atom.e());
+        assert_eq!(atom.size(), AtomSize::U64);
+        assert_eq!(atom.op(), AtomOp::EXCH);
+    }
+
+    #[test]
+    fn texture_and_surface_bitfields() {
+        // InstTex: Dim=28..30, WMask=31..34, Ndv=bit35, TidB=36..48, Nodep=bit49, Dc=bit50,
+        //          DestPred=51..53, Aoffi=bit54, Lod=55..57, Lc=bit58
+        let tex = InstTex(
+            1u64 | (2u64 << 8)
+                | (3u64 << 20)
+                | ((TexDim::ARRAY2D.raw() as u64) << 28)
+                | (0xfu64 << 31)
+                | (1u64 << 35)
+                | (0x42u64 << 36)
+                | (1u64 << 50)
+                | (5u64 << 51)
+                | (1u64 << 54)
+                | ((Lod::LL.raw() as u64) << 55)
+                | (1u64 << 58),
+        );
+        assert_eq!(tex.dest(), 1);
+        assert_eq!(tex.src_a(), 2);
+        assert_eq!(tex.src_b(), 3);
+        assert_eq!(tex.dim(), TexDim::ARRAY2D);
+        assert_eq!(tex.w_mask(), 0xf);
+        assert!(tex.ndv());
+        assert_eq!(tex.tid_b(), 0x42);
+        assert!(tex.dc());
+        assert_eq!(tex.dest_pred(), 5);
+        assert!(tex.aoffi());
+        assert_eq!(tex.lod(), Lod::LL);
+        assert!(tex.lc());
+
+        // InstTld4: TexOffset=54..55, TexComp=56..57
+        let tld4 = InstTld4(
+            ((TexDim::_2D.raw() as u64) << 28)
+                | ((TexOffset::PTP.raw() as u64) << 54)
+                | ((TexComp::A.raw() as u64) << 56),
+        );
+        assert_eq!(tld4.dim(), TexDim::_2D);
+        assert_eq!(tld4.toff(), TexOffset::PTP);
+        assert_eq!(tld4.tex_comp(), TexComp::A);
+
+        // InstTxq: TexQuery=22..27, WMask=31..34, TidB=36..48
+        let txq = InstTxq(
+            ((TexQuery::TEX_HEADER_DIMENSION.raw() as u64) << 22)
+                | (0x7u64 << 31)
+                | (0x10u64 << 36),
+        );
+        assert_eq!(txq.tex_query(), TexQuery::TEX_HEADER_DIMENSION);
+        assert_eq!(txq.w_mask(), 0x7);
+        assert_eq!(txq.tid_b(), 0x10);
+
+        // InstSuldD: SuSize=20..22, Ba=bit23, CacheOpLd=24..25, DestPred2=30..32, SuDim=33..35, Clamp=49..50
+        let suld = InstSuldD(
+            ((SuSize::B128.raw() as u64) << 20)
+                | (1u64 << 23)
+                | ((CacheOpLd::CV.raw() as u64) << 24)
+                | (4u64 << 30)
+                | ((SuDim::_2D_ARRAY.raw() as u64) << 33)
+                | (0x25u64 << 36)
+                | ((Clamp::TRAP.raw() as u64) << 49),
+        );
+        assert_eq!(suld.size(), SuSize::B128);
+        assert!(suld.ba());
+        assert_eq!(suld.cache_op(), CacheOpLd::CV);
+        assert_eq!(suld.dest_pred2(), 4);
+        assert_eq!(suld.dim(), SuDim::_2D_ARRAY);
+        assert_eq!(suld.tid_b(), 0x25);
+        assert_eq!(suld.clamp(), Clamp::TRAP);
+
+        // InstSuatomB: Ba=bit28, SuatomOp=29..32, SuDim=33..35, SuatomSize=36..38, SrcC=39..46, Clamp=49..50
+        let suatom = InstSuatomB(
+            (1u64 << 28)
+                | ((SuatomOp::MAX.raw() as u64) << 29)
+                | ((SuDim::_3D.raw() as u64) << 33)
+                | ((SuatomSize::S32.raw() as u64) << 36)
+                | (12u64 << 39)
+                | ((Clamp::IGN.raw() as u64) << 49),
+        );
+        assert!(suatom.ba());
+        assert_eq!(suatom.op(), SuatomOp::MAX);
+        assert_eq!(suatom.dim(), SuDim::_3D);
+        assert_eq!(suatom.size(), SuatomSize::S32);
+        assert_eq!(suatom.src_c(), 12);
+        assert_eq!(suatom.clamp(), Clamp::IGN);
     }
 }

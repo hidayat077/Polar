@@ -621,7 +621,7 @@ fn find_brx_target_range(
     }
 
     let op_ldc = InstLdc(ldc_op.raw_opcode);
-    if op_ldc.cbuf_slot() != 1 || op_ldc.address_mode() != 0 {
+    if op_ldc.cbuf_slot() != 1 || op_ldc.address_mode().raw() != 0 {
         return (0, 0);
     }
 
