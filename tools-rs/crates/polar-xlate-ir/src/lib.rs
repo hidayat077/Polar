@@ -7,6 +7,7 @@
 
 pub mod accessor;
 pub mod arena;
+pub mod ast;
 pub mod block;
 pub mod cfg;
 pub mod flags;
@@ -24,6 +25,12 @@ pub use accessor::{
     format_sampler_type_csharp, nvn_c2, GpuAccessor, ImageSlotFact, PolarAccessor, XlateJob,
 };
 pub use arena::IrArena;
+pub use ast::{
+    phi_remove, AstArena, AstAssignmentData, AstBlockData, AstBlockEvent, AstBlockType,
+    AstBlockVisitor, AstNodeKind, AstNodeSlot, AstOperandData, AstOperationData, AstTextureOpData,
+    GotoStatement, HelperFunctionsMask, InstructionInfo, OperandInfo, StructuredFunction,
+    StructuredProgramInfo,
+};
 pub use block::BasicBlock;
 pub use cfg::IrFunction;
 pub use header::{
@@ -126,6 +133,10 @@ define_arena_id!(
 define_arena_id!(
     /// Dense arena index for a decoded or IR function.
     FuncId
+);
+define_arena_id!(
+    /// Dense arena index for a structured AST node.
+    AstNodeId
 );
 
 /// Error type returned by the `polar-xlate*` shader translation pipeline.
