@@ -465,8 +465,11 @@ dependencies = [
  "polar-shader-split",
  "polar-spv",
  "polar-vk-build",
+ "polar-xlate",
+ "serde",
  "serde_json",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]

@@ -75,7 +75,7 @@ tools-rs/
 |---|---|
 | Bring-up & dump inspection (Phase 1) | `nacp`, `cnmt`, `nsp`, `nup`, `nup-meta`, `romfs-image`, `pack-dump`, `nso`, `game`, `settings`, `profile-guess`, `issue-digest` |
 | Container & shader extraction (Phase 2) | `uepak`, `shader-split`, `nro-collect` |
-| SPIR-V & Vulkan shader libraries (Phase 3) | `spv-pass`, `vk-build`, `shader-layer`, `shader-sample`, `shader-seed`, `library-caps`, `test-ondevice-shaders`, `xlate-tree`, `dmsh-chain` |
+| SPIR-V & Vulkan shader libraries (Phase 3) | `spv-pass`, `vk-build`, `shader-layer`, `shader-sample`, `shader-seed`, `library-caps`, `test-ondevice-shaders`, `xlate-tree`, `xlate-diff`, `dmsh-chain` |
 | Code rewriter & Android packer (Phase 5) | `pack-android`, `patch-nso`, `game-patches`, `nvn-slots-got`, `arm32-asm`, `arm32-thumb`, `engine-scan`, `scene-res`, `loader-census`, `nso-code`, `nso-match`, `exefs-patch` |
 | Diagnostics (Phase 0) | `--version`, `help`, `check-env`, `smoke-echo` |
 

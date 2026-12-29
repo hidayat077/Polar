@@ -16,8 +16,11 @@ polar-nso-rewrite = { path = "../polar-nso-rewrite" }
 polar-shader-split = { path = "../polar-shader-split" }
 polar-spv = { path = "../polar-spv" }
 polar-vk-build = { path = "../polar-vk-build" }
+polar-xlate = { path = "../polar-xlate" }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
