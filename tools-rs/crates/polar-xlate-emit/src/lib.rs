@@ -10,6 +10,7 @@
 
 pub mod context;
 pub mod definitions;
+pub mod maxwell;
 pub mod resources;
 pub mod vertical_slice;
 
@@ -18,6 +19,7 @@ use polar_xlate_ir::{XlateError, XlateResult};
 
 pub use context::{AmpereWriteDeferrer, DeferredWrite, EmitEnv, EmitterContext};
 pub use definitions::{ResourceReservations, ShaderDefinitions};
+pub use maxwell::emit_maxwell;
 pub use resources::{ResourceManager, GMEM_MAP_CB_SLOT};
 pub use vertical_slice::emit_vertical_slice_maxwell;
 

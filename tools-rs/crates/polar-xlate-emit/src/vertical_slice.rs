@@ -5,24 +5,18 @@
 //! `spirv-val` → `xlate-diff` pipeline before WU-7.4.1..7.4.5 populate the complete Maxwell
 //! emitter tables.
 
-use polar_xlate_decoders::inst_decoders::{
-    Ccc, InstExit, InstFadd32i, InstFaddI, InstFaddR, InstMov32i, InstMovI, InstMovR,
-};
+use polar_xlate_decoders::inst_decoders::{Ccc, InstExit, InstFadd32i, InstFaddI, InstFaddR};
 use polar_xlate_decoders::{EmitterKind, InstOp, MaxwellEmitter};
 use polar_xlate_ir::{Instruction, RegisterType, XlateError};
 
+use crate::maxwell::{core::imm20_to_float, emit_maxwell};
 use crate::EmitterContext;
 
-/// Expand Maxwell 20-bit float immediate into IEEE-754 f32 bits (`InstEmitHelper.Imm20ToFloat`).
-#[inline]
-const fn imm20_to_float(imm20: i32) -> i32 {
-    imm20 << 12
-}
-
-/// Emit IR for one Maxwell instruction supported by the WU-7.3.4 vertical slice.
+/// Emit IR for one Maxwell instruction supported by the WU-7.3.4 vertical slice plus all
+/// emitters landed in Stage 7.4 (`maxwell::emit_maxwell`).
 ///
 /// Returns `Ok(())` when lowered, or `Err(XlateError::UnsupportedOpcode)` for opcodes
-/// scheduled for Stages 7.4–7.5.
+/// scheduled for later WUs.
 pub fn emit_vertical_slice_maxwell(
     context: &mut EmitterContext<'_>,
     op: InstOp,
@@ -35,28 +29,6 @@ pub fn emit_vertical_slice_maxwell(
     };
 
     match emitter {
-        MaxwellEmitter::Nop => Ok(()),
-        MaxwellEmitter::MovR => {
-            let dec = InstMovR(op.raw_opcode);
-            let dst = context.register_parts(dec.dest(), RegisterType::Gpr);
-            let src = context.register_parts(dec.src_a(), RegisterType::Gpr);
-            context.copy(dst, src);
-            Ok(())
-        }
-        MaxwellEmitter::MovI => {
-            let dec = InstMovI(op.raw_opcode);
-            let dst = context.register_parts(dec.dest(), RegisterType::Gpr);
-            let src = context.const_i32(dec.imm20());
-            context.copy(dst, src);
-            Ok(())
-        }
-        MaxwellEmitter::Mov32i => {
-            let dec = InstMov32i(op.raw_opcode);
-            let dst = context.register_parts(dec.dest(), RegisterType::Gpr);
-            let src = context.const_i32(dec.imm32());
-            context.copy(dst, src);
-            Ok(())
-        }
         MaxwellEmitter::FaddR => {
             let dec = InstFaddR(op.raw_opcode);
             if dec.write_cc() {
@@ -124,9 +96,6 @@ pub fn emit_vertical_slice_maxwell(
             }
             Ok(())
         }
-        other => Err(XlateError::UnsupportedOpcode(format!(
-            "Maxwell emitter {other:?} ({:?}) at 0x{:x} not yet implemented",
-            op.name, op.address
-        ))),
+        _ => emit_maxwell(context, op),
     }
 }
