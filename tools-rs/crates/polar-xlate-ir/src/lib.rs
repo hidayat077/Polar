@@ -11,6 +11,7 @@ pub mod block;
 pub mod cfg;
 pub mod flags;
 pub mod handle;
+pub mod header;
 pub mod ir;
 pub mod state;
 pub mod types;
@@ -23,6 +24,9 @@ pub use accessor::{
 pub use arena::IrArena;
 pub use block::BasicBlock;
 pub use cfg::IrFunction;
+pub use header::{
+    bitfield, ImapPixelType, PixelImap, ShaderHeader, AMPERE_HEADER_SIZE, MAXWELL_HEADER_SIZE,
+};
 pub use ir::{
     ir_consts, register_consts, Instruction, IoVariable, IrNodeKind, IrNodeSlot, Operand,
     OperandType, OperationData, PhiNodeData, PhiSource, Register, RegisterType, StorageKind,
