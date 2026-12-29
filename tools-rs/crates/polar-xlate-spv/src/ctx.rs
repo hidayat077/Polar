@@ -595,6 +595,40 @@ impl<'a> CodeGenContext<'a> {
             .ok_or_else(|| XlateError::Internal(format!("Undeclared function index {func_index}.")))
     }
 
+    /// Evaluate an AST node to the requested [`AggregateType`] via `crate::inst::generate`
+    /// (`CodeGenContext.Get`).
+    #[inline]
+    pub fn get(&mut self, ty: AggregateType, node: AstNodeId) -> XlateResult<InstHandle> {
+        self.get_with_op_gen(ty, node, &mut crate::inst::generate)
+    }
+
+    #[inline]
+    pub fn get_fp32(&mut self, node: AstNodeId) -> XlateResult<InstHandle> {
+        self.get(AggregateType::FP32, node)
+    }
+
+    #[inline]
+    pub fn get_fp64(&mut self, node: AstNodeId) -> XlateResult<InstHandle> {
+        self.get(AggregateType::FP64, node)
+    }
+
+    #[inline]
+    pub fn get_s32(&mut self, node: AstNodeId) -> XlateResult<InstHandle> {
+        self.get(AggregateType::S32, node)
+    }
+
+    #[inline]
+    pub fn get_u32(&mut self, node: AstNodeId) -> XlateResult<InstHandle> {
+        self.get(AggregateType::U32, node)
+    }
+
+    /// Evaluate an AST node preserving its native [`AggregateType`] via `crate::inst::generate`
+    /// (`CodeGenContext.GetWithType`).
+    #[inline]
+    pub fn get_with_type(&mut self, node: AstNodeId) -> XlateResult<(InstHandle, AggregateType)> {
+        self.get_with_type_op_gen(node, &mut crate::inst::generate)
+    }
+
     /// Evaluate an AST node to the requested [`AggregateType`], dispatching `AstOperation` nodes
     /// through `op_gen` (`CodeGenContext.Get`).
     pub fn get_with_op_gen<F>(

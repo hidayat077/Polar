@@ -8,6 +8,7 @@
 pub mod codegen;
 pub mod ctx;
 pub mod decl;
+pub mod inst;
 pub mod io_map;
 pub mod structuring;
 pub mod writer;
