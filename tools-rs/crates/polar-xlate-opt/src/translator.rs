@@ -106,7 +106,7 @@ pub struct LoweringPassContext<'a> {
 pub type EmitInstHook<'a> = &'a mut dyn FnMut(&mut EmitterContext<'_>, InstOp);
 
 /// Per-function optimization and transform pass callback (`Optimizer.RunPass` + `TransformPasses.RunPass`).
-pub type OptTransformsHook<'a> = &'a mut dyn FnMut(&mut LoweringPassContext<'_>);
+pub type OptTransformsHook<'a> = &'a mut dyn FnMut(&mut LoweringPassContext<'_>) -> XlateResult<()>;
 
 /// Post-lowering shared memory fence pass callback (`SharedMemoryFence.RunPass`, `NX-190`).
 pub type SharedMemoryFenceHook<'a> =
@@ -846,7 +846,7 @@ impl TranslatorContext {
                         options: &self.options,
                         used_features: &mut used_features,
                     };
-                    run_opt(&mut pass_ctx);
+                    run_opt(&mut pass_ctx)?;
                 }
             }
 

@@ -12,6 +12,10 @@
 //! - `DirectCbeWrites.cs` (`NX-134`)
 //! - `DoubleToFloat.cs`
 
+pub mod bindless_array;
+pub mod bindless_elim;
+#[cfg(test)]
+mod bindless_tests;
 pub mod branch;
 pub mod cbe;
 pub mod const_fold;
@@ -27,7 +31,7 @@ use std::collections::VecDeque;
 use polar_xlate_emit::ResourceManager;
 use polar_xlate_ir::{
     BlockId, FeatureFlags, Instruction, IoVariable, IrArena, IrNodeKind, NodeId, OperandId,
-    OperandType, ShaderStage, TargetApi,
+    OperandType, ShaderStage, TargetApi, XlateResult,
 };
 
 use crate::translator::LoweringPassContext;
@@ -35,36 +39,39 @@ use crate::translator::LoweringPassContext;
 /// Callback for `GlobalToStorage.RunPass` (WU-7.6.3).
 pub type GlobalToStorageHook<'a> = &'a mut dyn FnMut(&mut LoweringPassContext<'_>);
 
-/// Callback for `BindlessToArray.RunPass` / `RunPassOgl` per block (WU-7.6.2).
+/// Callback for `BindlessToArray.RunPass` / `RunPassOgl` per block (override hook for tests).
 pub type BindlessToArrayHook<'a> =
     &'a mut dyn FnMut(&mut LoweringPassContext<'_>, BlockId, TargetApi);
 
-/// Callback for `BindlessElimination.RunPass` per block with `defer_several` flag (WU-7.6.2, `NX-153`).
-pub type BindlessElimHook<'a> = &'a mut dyn FnMut(&mut LoweringPassContext<'_>, BlockId, bool);
+/// Callback for `BindlessElimination.RunPass` per block with `defer_several` flag (override hook for tests).
+pub type BindlessElimHook<'a> =
+    &'a mut dyn FnMut(&mut LoweringPassContext<'_>, BlockId, bool) -> XlateResult<()>;
 
-/// Optional external sub-pass hooks plugged into [`run_pass_with_hooks`] by WU-7.6.2
-/// (`BindlessToArray`, `BindlessElimination`) and WU-7.6.3 (`GlobalToStorage`).
+/// Optional external sub-pass hooks plugged into [`run_pass_with_hooks`].
+///
+/// When `bindless_to_array` or `bindless_elimination` are `None`, [`run_pass_with_hooks`]
+/// executes the built-in [`bindless_array`] and [`bindless_elim`] passes directly.
 #[derive(Default)]
 pub struct OptimizerExtraPasses<'a> {
     /// `GlobalToStorage.RunPass` (WU-7.6.3).
     pub global_to_storage: Option<GlobalToStorageHook<'a>>,
-    /// `BindlessToArray.RunPass` / `RunPassOgl` per block (WU-7.6.2).
+    /// Override for `BindlessToArray` per block.
     pub bindless_to_array: Option<BindlessToArrayHook<'a>>,
-    /// `BindlessElimination.RunPass` per block with `defer_several` flag (WU-7.6.2, `NX-153`).
+    /// Override for `BindlessElimination` per block (`NX-153`).
     pub bindless_elimination: Option<BindlessElimHook<'a>>,
 }
 
 /// Run the full SSA optimization pass sequence (`Optimizer.RunPass`).
-pub fn run_pass(ctx: &mut LoweringPassContext<'_>) {
+pub fn run_pass(ctx: &mut LoweringPassContext<'_>) -> XlateResult<()> {
     let mut extra = OptimizerExtraPasses::default();
-    run_pass_with_hooks(ctx, &mut extra);
+    run_pass_with_hooks(ctx, &mut extra)
 }
 
-/// Run the full SSA optimization pass sequence with explicit extra sub-passes (`Optimizer.RunPass`).
+/// Run the full SSA optimization pass sequence with optional sub-pass overrides (`Optimizer.RunPass`).
 pub fn run_pass_with_hooks(
     ctx: &mut LoweringPassContext<'_>,
     extra: &mut OptimizerExtraPasses<'_>,
-) {
+) -> XlateResult<()> {
     let block_count = ctx.blocks.len();
     for blk_index in 0..block_count {
         let block = ctx.blocks[blk_index];
@@ -99,10 +106,22 @@ pub fn run_pass_with_hooks(
 
         if let Some(run_b2a) = extra.bindless_to_array.as_deref_mut() {
             run_b2a(ctx, block, target_api);
+        } else if target_api == TargetApi::OpenGL {
+            bindless_array::run_pass_ogl(ctx.arena, block, ctx.resource_manager, ctx.gpu_accessor);
+        } else {
+            bindless_array::run_pass(ctx.arena, block, ctx.resource_manager, ctx.gpu_accessor);
         }
 
         if let Some(run_be) = extra.bindless_elimination.as_deref_mut() {
-            run_be(ctx, block, true);
+            run_be(ctx, block, true)?;
+        } else {
+            bindless_elim::run_pass(
+                ctx.arena,
+                block,
+                ctx.resource_manager,
+                ctx.gpu_accessor,
+                true,
+            )?;
         }
 
         // FragmentCoord only exists on fragment shaders.
@@ -118,16 +137,25 @@ pub fn run_pass_with_hooks(
 
     // nxnative (NX-153): second sweep for reads whose handle merges several c[2] handles,
     // once every other read has registered its texture (BindlessElimination.TryTableHandle).
-    if let Some(run_be) = extra.bindless_elimination.as_deref_mut() {
-        let block_count = ctx.blocks.len();
-        for blk_index in 0..block_count {
-            let block = ctx.blocks[blk_index];
-            run_be(ctx, block, false);
+    let block_count = ctx.blocks.len();
+    for blk_index in 0..block_count {
+        let block = ctx.blocks[blk_index];
+        if let Some(run_be) = extra.bindless_elimination.as_deref_mut() {
+            run_be(ctx, block, false)?;
+        } else {
+            bindless_elim::run_pass(
+                ctx.arena,
+                block,
+                ctx.resource_manager,
+                ctx.gpu_accessor,
+                false,
+            )?;
         }
     }
 
     // Final fixpoint sweep after lowering passes.
     run_optimization_passes(ctx.arena, ctx.blocks, ctx.resource_manager);
+    Ok(())
 }
 
 /// Fixpoint SSA cleanup loop: DCE, phi/copy/pack propagation, constant folding, algebraic

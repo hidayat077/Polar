@@ -704,7 +704,7 @@ fn direct_cbe_writes_nx134_nx152_lifts_hull_stores() {
         options: &options,
         used_features: &mut features,
     };
-    run_pass(&mut pass_ctx);
+    assert!(run_pass(&mut pass_ctx).is_ok());
 
     let remaining_nodes = arena.block_nodes(blk);
     // Should contain exactly Load(InvocationId) + Store(Output, Position, inv, 1, 3.5).
@@ -935,6 +935,7 @@ fn optimizer_second_sweep_nx153_and_fragcoord_w_and_ddx() {
     let mut sweeps: Vec<bool> = Vec::new();
     let mut be_hook = |_ctx: &mut LoweringPassContext<'_>, _blk: BlockId, defer_several: bool| {
         sweeps.push(defer_several);
+        Ok(())
     };
     let mut extra = OptimizerExtraPasses {
         global_to_storage: None,
@@ -952,7 +953,7 @@ fn optimizer_second_sweep_nx153_and_fragcoord_w_and_ddx() {
         options: &options,
         used_features: &mut features,
     };
-    run_pass_with_hooks(&mut pass_ctx, &mut extra);
+    assert!(run_pass_with_hooks(&mut pass_ctx, &mut extra).is_ok());
 
     // Second sweep verified (first defer_several=true, then defer_several=false).
     assert_eq!(sweeps, vec![true, false]);
