@@ -32,6 +32,7 @@ use crate::{EmitEnv, EmitterContext};
 struct MockGpuAccessor {
     subgroup_size: i32,
     logs: Vec<String>,
+    texel_fetch_1d_handles: Vec<i32>,
 }
 
 impl MockGpuAccessor {
@@ -39,6 +40,7 @@ impl MockGpuAccessor {
         Self {
             subgroup_size,
             logs: Vec::new(),
+            texel_fetch_1d_handles: Vec::new(),
         }
     }
 }
@@ -88,6 +90,10 @@ impl GpuAccessor for MockGpuAccessor {
         } else {
             self.subgroup_size
         }
+    }
+
+    fn record_texel_fetch_1d(&mut self, handle: i32) {
+        self.texel_fetch_1d_handles.push(handle);
     }
 }
 
@@ -1422,4 +1428,108 @@ fn wu744_surface_nx072_metal_u64_and_nx073_nx074_cbuf_bank() {
         );
         assert!(ctx.operations_count() > before);
     }
+}
+
+#[test]
+fn wu745_texture_nx075_nx076_1d_row_wrap_and_tmml_lod_clamp() {
+    let mut arena = IrArena::new();
+    let mut gpu = MockGpuAccessor::default();
+    let defs = make_graphics_defs(ShaderStage::Fragment);
+    let opts = default_options();
+    let attr = AttributeUsage::default();
+    let mut rm = ResourceManager::new(ShaderStage::Fragment, None);
+    let program = empty_program();
+    let env = EmitEnv {
+        gpu_accessor: &mut gpu,
+        definitions: &defs,
+        options: &opts,
+        attribute_usage: &attr,
+        uses_direct_cbe: false,
+        uses_viewport_mask: false,
+    };
+    let mut ctx = EmitterContext::new(&mut arena, env, &mut rm, &program, false, false);
+
+    // NX-075: TLD 1D (dim=0 at bits 28..30, w_mask=0xf at 31..34, tid_b=0x20 at 36..48, dest=R0, src_a=R2)
+    // With default query_sampler_type != TextureBuffer, wraps x into (x & 0x3FFF, x >> 14) and records handle 0x20.
+    let raw_tld_1d = (2u64 << 8) | (0xfu64 << 31) | (0x20u64 << 36);
+    let before = ctx.operations_count();
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::Tld, raw_tld_1d)).is_ok());
+    let insts: Vec<Instruction> = ctx.operations()[before..]
+        .iter()
+        .filter_map(|&n| ctx.arena.op(n).map(|op| op.inst))
+        .collect();
+    assert!(insts.contains(&Instruction::BITWISE_AND));
+    assert!(insts.contains(&Instruction::SHIFT_RIGHT_U32));
+    assert!(insts.contains(&Instruction::TEXTURE_SAMPLE));
+
+    // NX-076: TLDS Texture1DLodZero (target=0 at 53..57, tid_b=0x24 at 36..48, dest=R4, dest2=RZ, src_a=R2)
+    let raw_tlds_1d = 4u64 | (2u64 << 8) | (255u64 << 28) | (0x24u64 << 36);
+    let before = ctx.operations_count();
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::Tlds, raw_tlds_1d)).is_ok());
+    let insts: Vec<Instruction> = ctx.operations()[before..]
+        .iter()
+        .filter_map(|&n| ctx.arena.op(n).map(|op| op.inst))
+        .collect();
+    assert!(insts.contains(&Instruction::BITWISE_AND));
+    assert!(insts.contains(&Instruction::SHIFT_RIGHT_U32));
+    assert!(insts.contains(&Instruction::TEXTURE_SAMPLE));
+
+    // Banana Native TMML: clamps negative LOD to 0.0 (FPMaximum), multiplies by 256.0, converts to U32,
+    // and emits CommentNode for component z/w (w_mask = 0x5 -> x and z).
+    // InstTmml: dest=R8, src_a=R2, dim=2D (2 at 28..30), w_mask=5 (at 31..34), tid_b=0x28 (at 36..48).
+    let raw_tmml = 8u64 | (2u64 << 8) | (2u64 << 28) | (5u64 << 31) | (0x28u64 << 36);
+    let before = ctx.operations_count();
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::Tmml, raw_tmml)).is_ok());
+    let insts: Vec<Instruction> = ctx.operations()[before..]
+        .iter()
+        .filter_map(|&n| ctx.arena.op(n).map(|op| op.inst))
+        .collect();
+    assert!(insts.contains(&Instruction::LOD));
+    assert!(insts.contains(&(Instruction::FP32 | Instruction::MAXIMUM)));
+    assert!(insts.contains(&(Instruction::FP32 | Instruction::MULTIPLY)));
+    assert!(insts.contains(&Instruction::CONVERT_FP32_TO_U32));
+    assert!(insts.contains(&Instruction::COMMENT));
+
+    // Smoke test remaining texture instruction families (TEX/TEX.B/TEXS/TEXS.F16/TLD.B/TLDS.F16/
+    // TLD4/TLD4.B/TLD4S/TLD4S.F16/TMML.B/TXD/TXD.B/TXQ/TXQ.B).
+    let raw_tex_2d =
+        10u64 | (2u64 << 8) | (4u64 << 20) | (2u64 << 28) | (0xfu64 << 31) | (1u64 << 37);
+    let raw_texs_2d = 10u64 | (2u64 << 8) | (4u64 << 20) | (12u64 << 28) | (1u64 << 53);
+    let raw_tld4_ptp =
+        10u64 | (2u64 << 8) | (4u64 << 20) | (2u64 << 28) | (0xfu64 << 31) | (2u64 << 50);
+    let raw_txd_2d =
+        10u64 | (2u64 << 8) | (4u64 << 20) | (2u64 << 28) | (0xfu64 << 31) | (1u64 << 35);
+    let raw_txq_dim = 10u64 | (2u64 << 8) | (1u64 << 22) | (0x7u64 << 31);
+    let raw_txq_samples = 10u64 | (2u64 << 8) | (2u64 << 22) | (0x7u64 << 31);
+
+    for (emitter, raw) in [
+        (MaxwellEmitter::Tex, raw_tex_2d),
+        (MaxwellEmitter::TexB, raw_tex_2d),
+        (MaxwellEmitter::Texs, raw_texs_2d),
+        (MaxwellEmitter::TexsF16, raw_texs_2d),
+        (MaxwellEmitter::TldB, raw_tld_1d),
+        (MaxwellEmitter::TldsF16, raw_tlds_1d),
+        (MaxwellEmitter::Tld4, raw_tld4_ptp),
+        (MaxwellEmitter::Tld4B, raw_tld4_ptp),
+        (MaxwellEmitter::Tld4s, raw_texs_2d),
+        (MaxwellEmitter::Tld4sF16, raw_texs_2d),
+        (MaxwellEmitter::TmmlB, raw_tmml),
+        (MaxwellEmitter::Txd, raw_txd_2d),
+        (MaxwellEmitter::TxdB, raw_txd_2d),
+        (MaxwellEmitter::Txq, raw_txq_dim),
+        (MaxwellEmitter::TxqB, raw_txq_samples),
+    ] {
+        let before = ctx.operations_count();
+        assert!(
+            emit_maxwell(&mut ctx, make_inst_op(emitter, raw)).is_ok(),
+            "texture emitter {emitter:?} failed"
+        );
+        assert!(
+            ctx.operations_count() > before,
+            "texture emitter {emitter:?} emitted no IR"
+        );
+    }
+    drop(ctx);
+
+    assert_eq!(gpu.texel_fetch_1d_handles, vec![0x20, 0x24, 0x24]);
 }

@@ -7,7 +7,7 @@
 //! - WU-7.4.2b: `int_ops`, `conv_video`
 //! - WU-7.4.3: `flow`, `warp_barrier`, `attr`
 //! - WU-7.4.4: `memory`, `surface`
-//! - WU-7.4.5: texture
+//! - WU-7.4.5: `texture` (completes 100% of Maxwell emitters)
 
 pub mod attr;
 pub mod bitwise;
@@ -21,6 +21,7 @@ pub mod move_pred;
 pub mod surface;
 #[cfg(test)]
 mod tests;
+pub mod texture;
 pub mod warp_barrier;
 
 use polar_xlate_decoders::{EmitterKind, InstOp, MaxwellEmitter};
@@ -367,8 +368,28 @@ pub fn emit_maxwell(context: &mut EmitterContext<'_>, op: InstOp) -> XlateResult
         MaxwellEmitter::SustB => surface::emit_sust_b(context),
         MaxwellEmitter::Sust => surface::emit_sust(context),
 
-        other => Err(XlateError::UnsupportedOpcode(format!(
-            "Maxwell emitter {other:?} ({:?}) at 0x{:x} not yet implemented",
+        // ---- InstEmitTexture.cs ----
+        MaxwellEmitter::Tex => texture::emit_tex(context),
+        MaxwellEmitter::TexB => texture::emit_tex_b(context),
+        MaxwellEmitter::Texs => texture::emit_texs(context),
+        MaxwellEmitter::TexsF16 => texture::emit_texs_f16(context),
+        MaxwellEmitter::Tld => texture::emit_tld(context),
+        MaxwellEmitter::TldB => texture::emit_tld_b(context),
+        MaxwellEmitter::Tlds => texture::emit_tlds(context),
+        MaxwellEmitter::TldsF16 => texture::emit_tlds_f16(context),
+        MaxwellEmitter::Tld4 => texture::emit_tld4(context),
+        MaxwellEmitter::Tld4B => texture::emit_tld4_b(context),
+        MaxwellEmitter::Tld4s => texture::emit_tld4s(context),
+        MaxwellEmitter::Tld4sF16 => texture::emit_tld4s_f16(context),
+        MaxwellEmitter::Tmml => texture::emit_tmml(context),
+        MaxwellEmitter::TmmlB => texture::emit_tmml_b(context),
+        MaxwellEmitter::Txd => texture::emit_txd(context),
+        MaxwellEmitter::TxdB => texture::emit_txd_b(context),
+        MaxwellEmitter::Txq => texture::emit_txq(context),
+        MaxwellEmitter::TxqB => texture::emit_txq_b(context),
+
+        MaxwellEmitter::Invalid => Err(XlateError::UnsupportedOpcode(format!(
+            "Invalid Maxwell emitter ({:?}) at 0x{:x}",
             op.name, op.address
         ))),
     }

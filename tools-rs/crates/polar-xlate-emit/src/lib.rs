@@ -34,9 +34,9 @@ pub trait AmpereMeshDispatch: Send + Sync {
     fn emit_stage_memory(&self, opcode: u16, word_lo: u64, word_hi: u64) -> XlateResult<()>;
 }
 
-/// Placeholder emitter check until WU-7.4 / WU-7.5 populate the emitter tables.
-pub fn emitter_ready(_arch: ShaderArchitecture) -> bool {
-    false
+/// Return whether full instruction emitters are wired for `arch`.
+pub fn emitter_ready(arch: ShaderArchitecture) -> bool {
+    matches!(arch, ShaderArchitecture::Maxwell)
 }
 
 /// Default error returned when Ampere task/mesh lowering is requested without the
@@ -52,8 +52,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scaffold_defaults_to_not_ready() {
-        assert!(!emitter_ready(ShaderArchitecture::Maxwell));
+    fn emitter_readiness_tracks_implemented_architectures() {
+        assert!(emitter_ready(ShaderArchitecture::Maxwell));
         assert!(!emitter_ready(ShaderArchitecture::AmpereSm86));
         assert!(unsupported_mesh_stage_error(0x000).is_fallback_eligible());
     }
