@@ -34,7 +34,16 @@ pub use translator::{
     LoweringPassContext, PipelineHooks, TranslatedIr, TranslatorContext, SHARED_SPILL_CB_OFFSET,
 };
 
-/// Placeholder optimization pipeline entrypoint (implemented across WU-7.3, WU-7.6, and WU-7.7).
+/// Run the full Stage 7.6 SSA optimizer and transform pipeline on one function
+/// (`Optimizer.RunPass` + `TransformPasses.RunPass`).
+pub fn run_opt_and_transforms(ctx: &mut LoweringPassContext<'_>) -> XlateResult<()> {
+    opt::run_pass(ctx)?;
+    let mut tctx = transforms::TransformContext::from_lowering(ctx);
+    transforms::run_pass(&mut tctx);
+    Ok(())
+}
+
+/// Placeholder structuring pipeline entrypoint (implemented in WU-7.7).
 pub fn optimize_placeholder(arch: ShaderArchitecture) -> XlateResult<()> {
     let _ = emitter_ready(arch);
     Err(XlateError::UnimplementedStage(

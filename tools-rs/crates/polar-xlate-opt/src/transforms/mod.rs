@@ -9,16 +9,30 @@
 //! - `ForcePreciseEnable.cs` (`NX-182`: TotK Turnip `NoContraction` on `Position`/`Depth`)
 //! - `VectorComponentSelect.cs`
 //! - `TexturePass.cs`
+//! - `SharedStoreSmallIntCas.cs`
+//! - `SharedAtomicSignedCas.cs`
+//! - `ShufflePass.cs`
+//! - `TensorPass.cs` (`NX-184`: HMMA chain slots & uniform LDSM row analysis)
+//! - `VertexToCompute.cs`
+//! - `GeometryToCompute.cs`
 //! - `SharedMemoryFence.cs` (`NX-183`: warp-synchronous `dmsh_tg_fence` insertion)
 
 pub mod draw_params;
 pub mod force_precise;
+pub mod geometry_to_compute;
+pub mod shared_atomic_cas;
 pub mod shared_fence;
+pub mod shared_store_cas;
+pub mod shuffle_pass;
+pub mod tensor_pass;
 pub mod texture_pass;
 pub mod vector_select;
+pub mod vertex_to_compute;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_part2;
 
 use polar_xlate_emit::{ResourceManager, ShaderDefinitions};
 use polar_xlate_ir::{
@@ -83,11 +97,13 @@ pub fn run_pass(ctx: &mut TransformContext<'_>) {
     run_pass_with_hooks(ctx, &mut extra);
 }
 
-/// Run the full ordered transform pass sequence with optional WU-7.6.4b hooks.
+/// Run the full ordered transform pass sequence with optional override hooks.
 pub fn run_pass_with_hooks(ctx: &mut TransformContext<'_>, extra: &mut TransformExtraPasses<'_>) {
     // nxnative (NX-185): run TensorPass.Prepare on optimized IR before any lowering.
     if let Some(prepare) = extra.tensor_prepare.as_deref_mut() {
         prepare(ctx);
+    } else {
+        tensor_pass::prepare(ctx);
     }
 
     run_node_pass(ctx, draw_params::is_enabled, draw_params::run_pass);
@@ -97,6 +113,29 @@ pub fn run_pass_with_hooks(ctx: &mut TransformContext<'_>, extra: &mut Transform
 
     if let Some(post) = extra.post_texture_passes.as_deref_mut() {
         post(ctx);
+    } else {
+        run_node_pass(
+            ctx,
+            shared_store_cas::is_enabled,
+            shared_store_cas::run_pass,
+        );
+        run_node_pass(
+            ctx,
+            shared_atomic_cas::is_enabled,
+            shared_atomic_cas::run_pass,
+        );
+        run_node_pass(ctx, shuffle_pass::is_enabled, shuffle_pass::run_pass);
+        run_node_pass(ctx, tensor_pass::is_enabled, tensor_pass::run_pass);
+        run_node_pass(
+            ctx,
+            vertex_to_compute::is_enabled,
+            vertex_to_compute::run_pass,
+        );
+        run_node_pass(
+            ctx,
+            geometry_to_compute::is_enabled,
+            geometry_to_compute::run_pass,
+        );
     }
 }
 
