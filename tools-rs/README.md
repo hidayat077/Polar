@@ -6,9 +6,10 @@ packer tooling.
 
 ## Migration Status
 
-- **Current stage:** Phases 0–6 complete (`WU-0.1`–`WU-0.3`, `WU-1.1`–`WU-1.5`,
+- **Current stage:** Phases 0–7 complete (`WU-0.1`–`WU-0.3`, `WU-1.1`–`WU-1.5`,
   `WU-2.1`–`WU-2.5`, `WU-3.1`–`WU-3.3`, Phase 4 `libnxpack.so` integration, Phase 5
-  `polar-nso-rewrite` `WU-5A`–`WU-5D`, and Phase 6 pure-Rust APK cutover `WU-6A`–`WU-6B`).
+  `polar-nso-rewrite` `WU-5A`–`WU-5D`, Phase 6 pure-Rust APK cutover `WU-6A`–`WU-6B`,
+  and Phase 7 pure-Rust `polar-xlate` shader translator cutover `WU-7.0`–`WU-7.10.2`).
 - **Default toolchain:** On Android, [android/ondevice/build.sh](../android/ondevice/build.sh)
   builds pure-Rust `libnxpack.so` from `polar-android-jni`: all 6 packer and shader-pipeline
   tools (`scripts/pack_android.py`, `shader_split.py`, `vk_android_build.py`,
@@ -36,13 +37,16 @@ packer tooling.
   `polar-vk-build/src/**/*.rs`, and `polar-xlate*/src/**/*.rs`) when `tools-rs/` is
   present, or read `dmsh_vk_chain` from `meta/manifest.tsv` when running on Android from
   an unpacked `meta.zip`, keeping caches isolated whenever `DMSH_VK_CHAIN` bumps.
-- **Phase 7 (cutover in progress — `WU-7.10.1`):** Pure-Rust Maxwell/Ampere-to-SPIR-V
+- **Phase 7 (cutover complete — `WU-7.10.2`):** Pure-Rust Maxwell/Ampere-to-SPIR-V
   shader translator stack (`polar-xlate-ir`, `polar-xlate-decoders`, `polar-xlate-emit`,
-  `polar-xlate-mesh-gpl` [`GPL-3.0-or-later`], `polar-xlate-opt`, `polar-xlate-spv`, and
-  `polar-xlate`) is now the default backend in `polar-vk-build`
-  (`DMSH_VK_XLATE_BACKEND=rust` default | `shadow` | `csharp`), verified across Layer B
-  (707/707), Layer C (7 full games / 66,652 shaders), and physical Snapdragon 870 testing
-  (*Octopath Traveler 0* + *The Witcher 3: Wild Hunt*).
+  `polar-xlate-mesh-gpl` [`GPL-3.0-or-later`, optional `ampere-mesh-gpl` feature],
+  `polar-xlate-opt`, `polar-xlate-spv`, and `polar-xlate`) is the default backend in
+  `polar-vk-build` (`DMSH_VK_XLATE_BACKEND=rust` default | `shadow` | `csharp`).
+  `libdmsh_xlate.so` and `.NET 10 SDK` have been removed from Android APK builds;
+  `dm/third_party/ryujinx/` and `dm/gfx/tools/dmsh_xlate/` remain in-repo for macOS/iOS
+  shader builds. Verified across Layer B (707/707), Layer C (7 full games / 66,652
+  shaders), and physical Snapdragon 870 testing (*Octopath Traveler 0* + *The Witcher 3:
+  Wild Hunt*).
 
 ## Workspace Layout
 
@@ -57,7 +61,7 @@ tools-rs/
 │   ├── polar-containers/       # Phase 2 container parsers (CRA, CPK, Forge, Frostbite, Kit, LSPK, Smash ARC, TTDat, UnityFS, VFS3, UEPak/IoStore + AES-256 ECB + Oodle bridge)
 │   ├── polar-shader-split/     # Phase 2 shader splitter (`skey`, scanner, `nro_collect`, bounded parallel pipeline, resumable scan cache, targeted/selected split)
 │   ├── polar-spv/              # Phase 3 SPIR-V IR, single-pass `SPV_NEED_*` prepass, reusable `SpvScratch`, and full Android Vulkan rewrite passes
-│   ├── polar-vk-build/         # Phase 3 Android Vulkan library builder (`vk_android_build`, `vk_android_delta`, `dmsh_chain`, `xlate_tree`, `tool_lock`, FFI to `libdmsh_xlate.so` & `libSPIRV-Tools-shared.so`, `shader_layer`, `shader_sample`, `shader_seed`, `library_caps`, `test_ondevice_shaders`)
+│   ├── polar-vk-build/         # Phase 3 Android Vulkan library builder (`vk_android_build`, `vk_android_delta`, `dmsh_chain`, `xlate_tree`, `tool_lock`, in-memory `polar-xlate` default + optional legacy `libdmsh_xlate.so` FFI & `libSPIRV-Tools-shared.so`, `shader_layer`, `shader_sample`, `shader_seed`, `library_caps`, `test_ondevice_shaders`)
 │   ├── polar-nso-rewrite/      # AArch64/ARM32 NSO/NRO rewriter (`patch_nso`, `accel`, `capstone`, `code`, `asm`, `fnmap`, `match_ir`, `jump_solver`, `exefs_patch`, `loader_census`, `sdk_patches`, `fps_target`, `engine`, `scene_res`, `nvn_slots_got`, `arm32`, `game_patches`, `pack_android`)
 │   ├── polar-xlate-ir/         # Phase 7 dense arena IR, CFG/SSA handles, structured AST, GPU accessor, and shader headers
 │   ├── polar-xlate-decoders/   # Phase 7 Maxwell & Ampere SM86 instruction decoders and CFG walkers
@@ -131,7 +135,7 @@ RUSTFLAGS="-C link-arg=-fuse-ld=lld" CARGO_BUILD_JOBS=2 cargo test --manifest-pa
   stage pure-Rust `libnxpack.so` via [android/ondevice/build.sh](../android/ondevice/build.sh)
   (`android/ondevice/build.sh <work dir> nxpack` rebuilds only `libnxpack.so` and
   `dm_pack_cli` into an existing stage), verify its ELF alignment and 6 exported symbols,
-  and confirm that legacy CPython/`python.zip`/`tools.zip`/duplicate C `.so` artifacts are
+  and confirm that legacy CPython/`python.zip`/`tools.zip`/`libdmsh_xlate.so`/duplicate C `.so` artifacts are
   absent while `assets/pack/meta.zip` (`meta/manifest.tsv`) and `version.txt` are packaged.
 - See [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.md) for general
   Polar repository rules.
