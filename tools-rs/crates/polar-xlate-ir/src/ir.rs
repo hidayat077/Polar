@@ -436,6 +436,66 @@ pub enum IoVariable {
     SampleMaskIn,
 }
 
+impl IoVariable {
+    /// Convert a raw discriminant stored in an IR constant operand back into an [`IoVariable`].
+    pub const fn from_i32(raw: i32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Invalid),
+            1 => Some(Self::BackColorDiffuse),
+            2 => Some(Self::BackColorSpecular),
+            3 => Some(Self::BaseInstance),
+            4 => Some(Self::BaseVertex),
+            5 => Some(Self::ClipDistance),
+            6 => Some(Self::CtaId),
+            7 => Some(Self::DrawIndex),
+            8 => Some(Self::FogCoord),
+            9 => Some(Self::FragmentCoord),
+            10 => Some(Self::FragmentOutputColor),
+            11 => Some(Self::FragmentOutputDepth),
+            12 => Some(Self::FrontColorDiffuse),
+            13 => Some(Self::FrontColorSpecular),
+            14 => Some(Self::FrontFacing),
+            15 => Some(Self::GlobalId),
+            16 => Some(Self::InstanceId),
+            17 => Some(Self::InstanceIndex),
+            18 => Some(Self::InvocationId),
+            19 => Some(Self::Layer),
+            20 => Some(Self::PatchVertices),
+            21 => Some(Self::PointCoord),
+            22 => Some(Self::PointSize),
+            23 => Some(Self::Position),
+            24 => Some(Self::PrimitiveId),
+            25 => Some(Self::SampleId),
+            26 => Some(Self::SubgroupEqMask),
+            27 => Some(Self::SubgroupGeMask),
+            28 => Some(Self::SubgroupGtMask),
+            29 => Some(Self::SubgroupLaneId),
+            30 => Some(Self::SubgroupLeMask),
+            31 => Some(Self::SubgroupLtMask),
+            32 => Some(Self::TessellationCoord),
+            33 => Some(Self::TessellationLevelInner),
+            34 => Some(Self::TessellationLevelOuter),
+            35 => Some(Self::TextureCoord),
+            36 => Some(Self::ThreadId),
+            37 => Some(Self::ThreadKill),
+            38 => Some(Self::UserDefined),
+            39 => Some(Self::VertexId),
+            40 => Some(Self::VertexIndex),
+            41 => Some(Self::ViewportIndex),
+            42 => Some(Self::ViewportMask),
+            43 => Some(Self::HelperInvocation),
+            44 => Some(Self::BaryCoord),
+            45 => Some(Self::BaryCoordNoPersp),
+            46 => Some(Self::DirectCbeAddressLow),
+            47 => Some(Self::DirectCbeAddressHigh),
+            48 => Some(Self::IsbeOutput),
+            49 => Some(Self::UserDefinedPerVertex),
+            50 => Some(Self::SampleMaskIn),
+            _ => None,
+        }
+    }
+}
+
 /// Memory storage kind for load/store/atomic IR operations (`StorageKind.cs`).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]

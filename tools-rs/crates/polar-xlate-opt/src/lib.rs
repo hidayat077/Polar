@@ -9,6 +9,7 @@ pub mod func_match;
 pub mod helpers;
 pub mod opt;
 pub mod ssa;
+pub mod structuring;
 pub mod transforms;
 pub mod translator;
 #[cfg(test)]
@@ -29,6 +30,7 @@ pub use ssa::{
     find_dominance_frontiers, find_dominators, fixup_calls, rename_ssa, run_register_usage,
     AttributeUsage, ControlFlowGraph, FunctionRegisterUsage, IoUsage,
 };
+pub use structuring::{make_structured_program, StructuredProgramContext};
 pub use translator::{
     combine_functions, get_transform_feedback_outputs, FunctionCode, HostCapabilities,
     LoweringPassContext, PipelineHooks, TranslatedIr, TranslatorContext, SHARED_SPILL_CB_OFFSET,
