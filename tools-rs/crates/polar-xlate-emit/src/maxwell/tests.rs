@@ -914,3 +914,101 @@ fn float_arithmetic_fmz_scale_mufu_and_min_max() {
 
     assert_eq!(gpu.logs, vec!["Invalid MUFU operation \"15\".".to_owned()]);
 }
+
+#[test]
+fn int_arithmetic_comparison_conversion_and_video_emitters() {
+    let mut arena = IrArena::new();
+    let mut gpu = MockGpuAccessor::default();
+    let defs = ShaderDefinitions::new_compute(ShaderStage::Compute, 1, 1, 1);
+    let opts = default_options();
+    let attr = AttributeUsage::default();
+    let mut rm = ResourceManager::new(ShaderStage::Compute, None);
+    let program = empty_program();
+    let env = EmitEnv {
+        gpu_accessor: &mut gpu,
+        definitions: &defs,
+        options: &opts,
+        attribute_usage: &attr,
+        uses_direct_cbe: false,
+        uses_viewport_mask: false,
+    };
+    let mut ctx = EmitterContext::new(&mut arena, env, &mut rm, &program, false, false);
+
+    // Encode valid F2F (F32->F64: src_fmt=2 at bits 10..11, dst_fmt=3 at bits 8..9, round_mode=4 at bits 39..41)
+    let raw_f2f_f32_to_f64 = (3u64 << 8) | (2u64 << 10) | (2u64 << 20) | (4u64 << 39);
+    // Encode valid F2I (F32->U16: src_fmt=2 at bits 10..11, i_dst_fmt=1 at bits 8..9 + sign bit 12=0)
+    let raw_f2i_f32_to_u16 = 4u64 | (1u64 << 8) | (2u64 << 10) | (2u64 << 20);
+    // Encode valid I2F (S16->F32: dst_fmt=2 at bits 8..9, i_src_fmt=5 at bits 10..11=1, bit 13=1)
+    let raw_i2f_s16_to_f32 = 5u64 | (2u64 << 8) | (1u64 << 10) | (1u64 << 13) | (2u64 << 20);
+    // Encode valid I2I (S8->U16 with sat: i_dst_fmt=1 at 8..9, i_src_fmt=4 at 13)
+    let raw_i2i_s8_to_u16_sat = 6u64 | (1u64 << 8) | (1u64 << 13) | (2u64 << 20) | (1u64 << 50);
+
+    // Encode XMAD.R with CFULL, write_cc, merge, psl.
+    let raw_xmad_r = 7u64
+        | (1u64 << 8)
+        | (2u64 << 20)
+        | (3u64 << 39)
+        | (1u64 << 36)
+        | (1u64 << 37)
+        | (1u64 << 47);
+    // Encode IADD.R with X (extended) + write_cc.
+    let raw_iadd_x_cc = 8u64 | (1u64 << 8) | (2u64 << 20) | (1u64 << 43) | (1u64 << 47);
+    // Encode ISET.R with X (extended) + LT (1 at 49..51) + signed (bit 48).
+    let raw_iset_x = 9u64 | (1u64 << 8) | (2u64 << 20) | (1u64 << 43) | (1u64 << 48) | (1u64 << 49);
+
+    let int_and_video_emitters = [
+        (MaxwellEmitter::IaddR, raw_iadd_x_cc),
+        (MaxwellEmitter::IaddI, 0x0000_0000_0040_010a),
+        (MaxwellEmitter::Iadd32i, 0x0000_0000_0100_010b),
+        (MaxwellEmitter::Iadd3R, 0x0000_0180_0020_010c),
+        (MaxwellEmitter::ImadR, 0x0000_0180_0020_010d),
+        (MaxwellEmitter::Imad32i, 0x0000_0000_0040_010e),
+        (MaxwellEmitter::ImulR, 0x0000_0000_0020_010f),
+        (MaxwellEmitter::IscaddR, 0x0000_0100_0020_0110),
+        (MaxwellEmitter::LeaR, 0x0000_0100_0020_0111),
+        (MaxwellEmitter::LeaHiR, 0x0000_0180_0020_0112),
+        (MaxwellEmitter::XmadR, raw_xmad_r),
+        (MaxwellEmitter::XmadC, 0x0000_0180_0000_0113),
+        (MaxwellEmitter::XmadRc, 0x0000_0180_0000_0114),
+        (MaxwellEmitter::IcmpR, 0x0002_0180_0020_0115),
+        (MaxwellEmitter::IsetR, raw_iset_x),
+        (MaxwellEmitter::IsetpI, 0x0002_0000_0040_0110),
+        (MaxwellEmitter::ImnmxR, 0x0000_0000_0020_0116),
+        (MaxwellEmitter::F2fR, raw_f2f_f32_to_f64),
+        (MaxwellEmitter::F2iR, raw_f2i_f32_to_u16),
+        (MaxwellEmitter::I2fR, raw_i2f_s16_to_f32),
+        (MaxwellEmitter::I2iR, raw_i2i_s8_to_u16_sat),
+        (MaxwellEmitter::Vmad, 0x0080_0180_0020_0117),
+        (MaxwellEmitter::Vmnmx, 0x00a0_0180_0020_0118),
+        (MaxwellEmitter::Vsetp, 0x0000_0800_0020_0110),
+    ];
+
+    for (emitter, raw) in int_and_video_emitters {
+        let before = ctx.operations_count();
+        assert!(
+            emit_maxwell(&mut ctx, make_inst_op(emitter, raw)).is_ok(),
+            "int/conv/video emitter {emitter:?} failed"
+        );
+        assert!(
+            ctx.operations_count() > before,
+            "int/conv/video emitter {emitter:?} emitted no IR"
+        );
+    }
+
+    // F2I to U64 logs the unimplemented diagnostic without failing.
+    let raw_f2i_u64 = 10u64 | (3u64 << 8) | (2u64 << 10) | (2u64 << 20);
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::F2iR, raw_f2i_u64)).is_ok());
+
+    // Invalid I2I encoding (src=U64: bits 10..11 = 3) logs diagnostic and returns Ok.
+    let raw_i2i_bad = 11u64 | (2u64 << 8) | (3u64 << 10) | (2u64 << 20);
+    assert!(emit_maxwell(&mut ctx, make_inst_op(MaxwellEmitter::I2iR, raw_i2i_bad)).is_ok());
+    drop(ctx);
+
+    assert_eq!(
+        gpu.logs,
+        vec![
+            "Unimplemented 64-bits F2I.".to_owned(),
+            "Invalid I2I encoding.".to_owned(),
+        ]
+    );
+}

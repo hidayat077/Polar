@@ -4,11 +4,14 @@
 //! Organized by Work Unit:
 //! - WU-7.4.1: `core`, `move_pred`, `bitwise`
 //! - WU-7.4.2a: `float_ops`
-//! - WU-7.4.2b..7.4.5: integer, conversion/video, flow/warp/barrier/attr, memory/surface, texture
+//! - WU-7.4.2b: `int_ops`, `conv_video`
+//! - WU-7.4.3..7.4.5: flow/warp/barrier/attr, memory/surface, texture
 
 pub mod bitwise;
+pub mod conv_video;
 pub mod core;
 pub mod float_ops;
+pub mod int_ops;
 pub mod move_pred;
 #[cfg(test)]
 mod tests;
@@ -226,6 +229,73 @@ pub fn emit_maxwell(context: &mut EmitterContext<'_>, op: InstOp) -> XlateResult
         MaxwellEmitter::RroI => float_ops::emit_rro_i(context),
         MaxwellEmitter::RroC => float_ops::emit_rro_c(context),
         MaxwellEmitter::Mufu => float_ops::emit_mufu(context),
+
+        // ---- InstEmitIntegerArithmetic.cs ----
+        MaxwellEmitter::IaddR => int_ops::emit_iadd_r(context),
+        MaxwellEmitter::IaddI => int_ops::emit_iadd_i(context),
+        MaxwellEmitter::IaddC => int_ops::emit_iadd_c(context),
+        MaxwellEmitter::Iadd32i => int_ops::emit_iadd32i(context),
+        MaxwellEmitter::Iadd3R => int_ops::emit_iadd3_r(context),
+        MaxwellEmitter::Iadd3I => int_ops::emit_iadd3_i(context),
+        MaxwellEmitter::Iadd3C => int_ops::emit_iadd3_c(context),
+        MaxwellEmitter::ImadR => int_ops::emit_imad_r(context),
+        MaxwellEmitter::ImadI => int_ops::emit_imad_i(context),
+        MaxwellEmitter::ImadC => int_ops::emit_imad_c(context),
+        MaxwellEmitter::ImadRc => int_ops::emit_imad_rc(context),
+        MaxwellEmitter::Imad32i => int_ops::emit_imad32i(context),
+        MaxwellEmitter::ImulR => int_ops::emit_imul_r(context),
+        MaxwellEmitter::ImulI => int_ops::emit_imul_i(context),
+        MaxwellEmitter::ImulC => int_ops::emit_imul_c(context),
+        MaxwellEmitter::Imul32i => int_ops::emit_imul32i(context),
+        MaxwellEmitter::IscaddR => int_ops::emit_iscadd_r(context),
+        MaxwellEmitter::IscaddI => int_ops::emit_iscadd_i(context),
+        MaxwellEmitter::IscaddC => int_ops::emit_iscadd_c(context),
+        MaxwellEmitter::Iscadd32i => int_ops::emit_iscadd32i(context),
+        MaxwellEmitter::LeaR => int_ops::emit_lea_r(context),
+        MaxwellEmitter::LeaI => int_ops::emit_lea_i(context),
+        MaxwellEmitter::LeaC => int_ops::emit_lea_c(context),
+        MaxwellEmitter::LeaHiR => int_ops::emit_lea_hi_r(context),
+        MaxwellEmitter::LeaHiC => int_ops::emit_lea_hi_c(context),
+        MaxwellEmitter::XmadR => int_ops::emit_xmad_r(context),
+        MaxwellEmitter::XmadI => int_ops::emit_xmad_i(context),
+        MaxwellEmitter::XmadC => int_ops::emit_xmad_c(context),
+        MaxwellEmitter::XmadRc => int_ops::emit_xmad_rc(context),
+
+        // ---- InstEmitIntegerComparison.cs ----
+        MaxwellEmitter::IcmpR => int_ops::emit_icmp_r(context),
+        MaxwellEmitter::IcmpI => int_ops::emit_icmp_i(context),
+        MaxwellEmitter::IcmpC => int_ops::emit_icmp_c(context),
+        MaxwellEmitter::IcmpRc => int_ops::emit_icmp_rc(context),
+        MaxwellEmitter::IsetR => int_ops::emit_iset_r(context),
+        MaxwellEmitter::IsetI => int_ops::emit_iset_i(context),
+        MaxwellEmitter::IsetC => int_ops::emit_iset_c(context),
+        MaxwellEmitter::IsetpR => int_ops::emit_isetp_r(context),
+        MaxwellEmitter::IsetpI => int_ops::emit_isetp_i(context),
+        MaxwellEmitter::IsetpC => int_ops::emit_isetp_c(context),
+
+        // ---- InstEmitIntegerMinMax.cs ----
+        MaxwellEmitter::ImnmxR => int_ops::emit_imnmx_r(context),
+        MaxwellEmitter::ImnmxI => int_ops::emit_imnmx_i(context),
+        MaxwellEmitter::ImnmxC => int_ops::emit_imnmx_c(context),
+
+        // ---- InstEmitConversion.cs ----
+        MaxwellEmitter::F2fR => conv_video::emit_f2f_r(context),
+        MaxwellEmitter::F2fI => conv_video::emit_f2f_i(context),
+        MaxwellEmitter::F2fC => conv_video::emit_f2f_c(context),
+        MaxwellEmitter::F2iR => conv_video::emit_f2i_r(context),
+        MaxwellEmitter::F2iI => conv_video::emit_f2i_i(context),
+        MaxwellEmitter::F2iC => conv_video::emit_f2i_c(context),
+        MaxwellEmitter::I2fR => conv_video::emit_i2f_r(context),
+        MaxwellEmitter::I2fI => conv_video::emit_i2f_i(context),
+        MaxwellEmitter::I2fC => conv_video::emit_i2f_c(context),
+        MaxwellEmitter::I2iR => conv_video::emit_i2i_r(context),
+        MaxwellEmitter::I2iI => conv_video::emit_i2i_i(context),
+        MaxwellEmitter::I2iC => conv_video::emit_i2i_c(context),
+
+        // ---- InstEmitVideoArithmetic.cs & InstEmitVideoMinMax.cs ----
+        MaxwellEmitter::Vmad => conv_video::emit_vmad(context),
+        MaxwellEmitter::Vmnmx => conv_video::emit_vmnmx(context),
+        MaxwellEmitter::Vsetp => conv_video::emit_vsetp(context),
 
         other => Err(XlateError::UnsupportedOpcode(format!(
             "Maxwell emitter {other:?} ({:?}) at 0x{:x} not yet implemented",
