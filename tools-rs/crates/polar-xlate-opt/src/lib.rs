@@ -7,6 +7,7 @@
 
 pub mod func_match;
 pub mod helpers;
+pub mod opt;
 pub mod ssa;
 pub mod translator;
 #[cfg(test)]
