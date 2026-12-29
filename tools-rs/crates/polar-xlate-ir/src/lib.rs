@@ -13,6 +13,7 @@ pub mod flags;
 pub mod handle;
 pub mod header;
 pub mod ir;
+pub mod properties;
 pub mod state;
 pub mod types;
 pub mod usage;
@@ -39,6 +40,10 @@ pub use flags::{
     TranslationFlags,
 };
 pub use handle::{TextureHandle, TextureHandleType};
+pub use properties::{
+    BufferDefinition, BufferLayout, IoDefinition, MemoryDefinition, MeshShaderInfo,
+    ShaderProperties, SharedSpillInfo, TextureDefinition, TransformFeedbackOutput,
+};
 pub use state::{
     GpuGraphicsState, SupportBuffer, SupportBufferField, Vector4, VertexInfoBuffer,
     VertexInfoBufferField,
