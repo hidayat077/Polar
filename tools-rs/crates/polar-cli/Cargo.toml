@@ -9,6 +9,10 @@ publish.workspace = true
 name = "polar-tool"
 path = "src/main.rs"
 
+[features]
+default = []
+ampere-mesh-gpl = ["polar-xlate/ampere-mesh-gpl"]
+
 [dependencies]
 polar-containers = { path = "../polar-containers" }
 polar-core = { path = "../polar-core" }

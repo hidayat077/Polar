@@ -54,6 +54,7 @@ pub struct XlateDiffArgs {
     pub oracle_dir: Option<PathBuf>,
     pub candidate: CandidateMode,
     pub out_dir: Option<PathBuf>,
+    pub save_candidate_dir: Option<PathBuf>,
     pub strict_tier3: bool,
     pub no_val: bool,
 }
@@ -232,6 +233,7 @@ pub fn parse_args(args: &[String], env: &EnvOverlay) -> Result<XlateDiffArgs> {
     let mut oracle_dir: Option<PathBuf> = None;
     let mut candidate: Option<CandidateMode> = None;
     let mut out_dir: Option<PathBuf> = None;
+    let mut save_candidate_dir: Option<PathBuf> = None;
     let mut strict_tier3 = false;
     let mut no_val = false;
 
@@ -277,6 +279,13 @@ pub fn parse_args(args: &[String], env: &EnvOverlay) -> Result<XlateDiffArgs> {
                     PolarError::InvalidInput("--out requires a directory".to_owned())
                 })?;
                 out_dir = Some(PathBuf::from(v));
+            }
+            "--save-candidate" => {
+                i += 1;
+                let v = args.get(i).ok_or_else(|| {
+                    PolarError::InvalidInput("--save-candidate requires a directory".to_owned())
+                })?;
+                save_candidate_dir = Some(PathBuf::from(v));
             }
             "--strict-tier3" => strict_tier3 = true,
             "--no-val" => no_val = true,
@@ -325,6 +334,7 @@ pub fn parse_args(args: &[String], env: &EnvOverlay) -> Result<XlateDiffArgs> {
         oracle_dir,
         candidate,
         out_dir,
+        save_candidate_dir,
         strict_tier3,
         no_val,
     })
@@ -487,7 +497,7 @@ fn run_candidate(
         CandidateMode::Program(path) => {
             run_external_translator(path, &args.jobs_path, "candidate_prog", env)
         }
-        CandidateMode::Rust => run_rust_candidate(jobs),
+        CandidateMode::Rust => run_rust_candidate(jobs, args.save_candidate_dir.as_deref()),
     }
 }
 
@@ -516,12 +526,22 @@ fn run_external_translator(
     })
 }
 
-fn run_rust_candidate(jobs: &[Map<String, Value>]) -> Result<RunArtifacts> {
-    let temp = TempDir::with_prefix("polar_xlate_diff_rust_")
-        .map_err(|e| PolarError::io("creating xlate-diff rust temp dir", e))?;
-    let out_dir = temp.path().join("out");
-    fs::create_dir_all(&out_dir)
-        .map_err(|e| PolarError::io(format!("creating {}", out_dir.display()), e))?;
+fn run_rust_candidate(
+    jobs: &[Map<String, Value>],
+    save_dir: Option<&Path>,
+) -> Result<RunArtifacts> {
+    let (temp, out_dir) = if let Some(dir) = save_dir {
+        fs::create_dir_all(dir)
+            .map_err(|e| PolarError::io(format!("creating {}", dir.display()), e))?;
+        (None, dir.to_path_buf())
+    } else {
+        let temp = TempDir::with_prefix("polar_xlate_diff_rust_")
+            .map_err(|e| PolarError::io("creating xlate-diff rust temp dir", e))?;
+        let out_dir = temp.path().join("out");
+        fs::create_dir_all(&out_dir)
+            .map_err(|e| PolarError::io(format!("creating {}", out_dir.display()), e))?;
+        (Some(temp), out_dir)
+    };
 
     let mut per_key_err = BTreeMap::new();
     let mut bad = 0usize;
@@ -586,7 +606,7 @@ fn run_rust_candidate(jobs: &[Map<String, Value>]) -> Result<RunArtifacts> {
 
     Ok(RunArtifacts {
         dir: out_dir,
-        _temp: Some(temp),
+        _temp: temp,
         batch_rc: if bad == 0 { 0 } else { 1 },
         per_key_err,
     })
@@ -1038,6 +1058,10 @@ fn compute_tier2_signature(
         .map(|b| BindingSignature::from_record(b, vk))
         .collect();
     bindings.sort();
+    let mut vin = fa.vin;
+    vin.sort();
+    let mut fout = fa.fout;
+    fout.sort();
 
     Ok(Tier2Signature {
         variants: fa.variants,
@@ -1045,8 +1069,8 @@ fn compute_tier2_signature(
         uint_mask: fa.uint_mask,
         caps: fa.caps,
         exts: fa.exts,
-        vin: fa.vin,
-        fout: fa.fout,
+        vin,
+        fout,
         hmma_fns: fa.hmma_fns,
         drv_reads: drv,
         bindings,
@@ -1306,6 +1330,7 @@ mod tests {
             oracle_dir: Some(oracle_dir.clone()),
             candidate: CandidateMode::Dir(cand_dir.clone()),
             out_dir: Some(out_dir.clone()),
+            save_candidate_dir: None,
             strict_tier3: true,
             no_val,
         };
@@ -1406,6 +1431,7 @@ mod tests {
             oracle_dir: None,
             candidate: CandidateMode::Oracle,
             out_dir: Some(tmp.path().join("report")),
+            save_candidate_dir: None,
             strict_tier3: true,
             no_val: false,
         };

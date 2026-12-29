@@ -662,6 +662,7 @@ dependencies = [
  "polar-xlate-ir",
  "polar-xlate-opt",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

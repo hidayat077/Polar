@@ -151,6 +151,17 @@ pub struct TranslatedIr {
     pub host_capabilities: HostCapabilities,
 }
 
+impl TranslatedIr {
+    /// Refresh `program_info` descriptors from `resource_manager` after structuring
+    /// (`TranslatorContext.Generate` builds `ShaderProgramInfo` after `MakeStructuredProgram`).
+    pub fn refresh_program_info(&mut self) {
+        self.program_info.cbuffers = self.resource_manager.get_constant_buffer_descriptors();
+        self.program_info.sbuffers = self.resource_manager.get_storage_buffer_descriptors();
+        self.program_info.textures = self.resource_manager.get_texture_descriptors(true);
+        self.program_info.images = self.resource_manager.get_image_descriptors(true);
+    }
+}
+
 /// Decoded shader and translation orchestrator (`TranslatorContext.cs`).
 ///
 /// Intentionally does not borrow `GpuAccessor` across its lifetime so two contexts

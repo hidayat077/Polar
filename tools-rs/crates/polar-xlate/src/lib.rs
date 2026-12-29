@@ -84,43 +84,17 @@ pub const fn has_ampere_mesh_gpl() -> bool {
 }
 
 /// Compute `TranslationFlags` for a shader job matching `dm/gfx/tools/dmsh_xlate/Program.cs`.
+#[inline]
 pub fn translation_flags_for_job(job: &XlateJob) -> TranslationFlags {
-    let mut flags = TranslationFlags::METAL_IMAGE_ATOMICS;
-    if job.ssbo_align.is_none() {
-        flags |= TranslationFlags::METAL_UNIFORM_BOUNDS
-            | TranslationFlags::METAL_BUFFER_IMAGE_BIAS
-            | TranslationFlags::METAL_STORAGE_BOUNDS;
-    }
-    if job.debug {
-        flags |= TranslationFlags::DEBUG_MODE;
-    }
-    match job.stage.as_str() {
-        "cs" => flags |= TranslationFlags::COMPUTE,
-        "ts" => flags |= TranslationFlags::COMPUTE | TranslationFlags::TASK_SHADER,
-        "ms" => flags |= TranslationFlags::COMPUTE | TranslationFlags::MESH_SHADER,
-        _ => {}
-    }
-    if job.arch.as_deref() == Some("sm86") {
-        flags |= TranslationFlags::AMPERE;
-    }
-    flags
+    spv::runner::translation_flags_for_job(job)
 }
 
 /// Translate a single shader job completely in-memory (`PolarAccessor` → `TranslatorContext` →
-/// CFG/SSA → `polar-xlate-spv` → [`XlateOutput`]).
-///
-/// Currently backed by the WU-7.3.4 Maxwell vertical slice (`MOV`/`FADD`/`EXIT`) and straight-line
-/// SPIR-V writer; Stages 7.4–7.8 expand this in place to full Maxwell/Ampere parity.
+/// CFG/SSA/Optimizer/Transforms/`SharedMemoryFence` → `make_structured_program` →
+/// `polar-xlate-spv::gen` / `mesh_entry` → `VertexCounterLowering` → [`XlateOutput`]).
 pub fn translate_job_in_memory(code: &[u8], job: &XlateJob) -> XlateResult<XlateOutput> {
     #[cfg(feature = "ampere-mesh-gpl")]
     let mesh_dispatcher = mesh_gpl::AmpereMeshEmitter::new();
-
-    let flags = translation_flags_for_job(job);
-    let options = TranslationOptions::new(TargetLanguage::Spirv, TargetApi::Vulkan, flags);
-    let geometry = job.geometry_topology.is_some();
-
-    let mut accessor = PolarAccessor::new(code, job, None, None);
-    let mut ctx = opt::TranslatorContext::create(0, &mut accessor, options)?;
 
     let mut emit_error: Option<XlateError> = None;
     let mut emitter = |ectx: &mut emit::EmitterContext<'_>, op: decoders::InstOp| {
@@ -144,30 +118,11 @@ pub fn translate_job_in_memory(code: &[u8], job: &XlateJob) -> XlateResult<Xlate
         }
     };
 
-    let mut hooks = opt::PipelineHooks::with_emitter(&mut emitter);
-    let translated = ctx.emit_and_lower(&mut accessor, geometry, &mut hooks)?;
+    let output = spv::runner::run_job(code, job, &mut emitter)?;
     if let Some(err) = emit_error {
         return Err(err);
     }
-
-    let geometry_stride = if geometry {
-        ctx.get_resource_reservations(&accessor)
-            .output_size_per_invocation
-    } else {
-        0
-    };
-    let fetch1d: Vec<i32> = accessor.fetch1d.iter().copied().collect();
-    let shared_spill = accessor.shared_spill;
-    let notes = std::mem::take(&mut accessor.notes);
-
-    spv::generate_vertical_slice(
-        &translated,
-        job,
-        notes,
-        shared_spill,
-        &fetch1d,
-        geometry_stride,
-    )
+    Ok(output)
 }
 
 /// Legacy placeholder entrypoint kept for backward-compatibility tests.

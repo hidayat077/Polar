@@ -11,6 +11,7 @@ polar-xlate-emit = { path = "../polar-xlate-emit" }
 polar-xlate-ir = { path = "../polar-xlate-ir" }
 polar-xlate-opt = { path = "../polar-xlate-opt" }
 serde_json.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true
