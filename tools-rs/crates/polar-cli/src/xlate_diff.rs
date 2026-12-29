@@ -685,22 +685,32 @@ fn compare_one_shader(
         None
     };
 
-    // ---- Tier 1: spirv-val + res.json equality + reader presence ----
+    // ---- Tier 1: SPIR-V parseability + raw spirv-val parity + res.json equality + reader presence ----
+    if let Err(e) = spv::SpvModule::from_bytes(&o_spv) {
+        tier1_diffs.push(format!("oracle .spv is not valid SPIR-V binary: {e}"));
+    }
+    if let Err(e) = spv::SpvModule::from_bytes(&c_spv) {
+        tier1_diffs.push(format!("candidate .spv is not valid SPIR-V binary: {e}"));
+    }
     if let Some(vh) = validator.as_deref_mut() {
-        if let Some(err) = vh.validate(&o_spv) {
-            tier1_diffs.push(format!("oracle .spv spirv-val failed: {err}"));
-        }
-        if let Some(err) = vh.validate(&c_spv) {
-            tier1_diffs.push(format!("candidate .spv spirv-val failed: {err}"));
-        }
-        if let Some(ref bytes) = o_reader {
-            if let Some(err) = vh.validate(bytes) {
-                tier1_diffs.push(format!("oracle .reader.spv spirv-val failed: {err}"));
+        // Note: Ryujinx emits formatless storage image ops before `polar-spv::formatless_storage_caps`
+        // adds `StorageImage{Read,Write}WithoutFormat`. Full `vulkan1.3` validation is enforced
+        // unconditionally in Tier 2 on every post-`polar-spv` variant; here in Tier 1 we require
+        // candidate raw `.spv` to pass `spirv-val` whenever oracle raw `.spv` passes it.
+        let o_val = vh.validate(&o_spv);
+        let c_val = vh.validate(&c_spv);
+        if o_val.is_none() {
+            if let Some(err) = c_val {
+                tier1_diffs.push(format!("candidate .spv spirv-val failed: {err}"));
             }
         }
-        if let Some(ref bytes) = c_reader {
-            if let Some(err) = vh.validate(bytes) {
-                tier1_diffs.push(format!("candidate .reader.spv spirv-val failed: {err}"));
+        if let (Some(ref ob), Some(ref cb)) = (&o_reader, &c_reader) {
+            let o_rval = vh.validate(ob);
+            let c_rval = vh.validate(cb);
+            if o_rval.is_none() {
+                if let Some(err) = c_rval {
+                    tier1_diffs.push(format!("candidate .reader.spv spirv-val failed: {err}"));
+                }
             }
         }
     }
