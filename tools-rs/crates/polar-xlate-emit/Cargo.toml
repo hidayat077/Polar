@@ -1,0 +1,13 @@
+[package]
+name = "polar-xlate-emit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+polar-xlate-decoders = { path = "../polar-xlate-decoders" }
+polar-xlate-ir = { path = "../polar-xlate-ir" }
+
+[lints]
+workspace = true

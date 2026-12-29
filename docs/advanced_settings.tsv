@@ -10,6 +10,8 @@ DMSH_VK_PROGRESS	developer	Diagnostics			text			both
 DMSH_VK_RAW	developer	Diagnostics			text			both							
 DMSH_VK_REQUIRE_ALL	developer	Packing			text			both							
 DMSH_VK_RESULTS	developer	Diagnostics			text			both							
+DMSH_VK_XLATE_BACKEND	developer	Packing			text			both							
+DMSH_VK_XLATE_FALLBACK	developer	Packing			text			both							
 DMSH_VK_XLATE_J	developer	Packing			text			both							
 DM_AB	developer	Diagnostics			text			both							
 DM_ALIAS_SIZE	internal	Diagnostics			text			both						a measuring diagnostic	

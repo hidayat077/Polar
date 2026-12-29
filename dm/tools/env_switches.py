@@ -17,14 +17,15 @@ TABLE = REPO / 'docs/env_switches.tsv'
 VENDORED = REPO / 'dm/tools/env_switches_vendored.tsv'   # name<TAB>module: switches read by dm/third_party/<module>
 HEAD = 'name\tclass\tmeaning\n'
 CLASSES = ('player', 'path', 'switch', 'diagnostic', 'test')
-CODE = ('.c', '.m', '.h', '.inc', '.swift', '.py', '.sh', '.S')
+CODE = ('.c', '.m', '.h', '.inc', '.swift', '.py', '.sh', '.S', '.rs')
 NAME = r'(?:DM|DMSH_VK)_[A-Z0-9_]*[A-Z0-9]'   # the host's and tools' DM_* switches, and the Android shader build's DMSH_VK_* (vk_android_build.py)
 READ = r'(?:getenv\(|environ(?:\.get\(|\[))\s*["\'](' + NAME + r')["\']'   # a literal name in getenv(…), os.environ.get(…) or os.environ[…]
 
 
 def tracked():
     # android/app/src/main/cpp: the launcher's JNI shim (nxlaunch.c), which reads the game process's own switches (DM_TEST_CRASH)
-    out = subprocess.run(['git', 'ls-files', 'dm', 'scripts', 'docs', 'README.md', 'android/app/src/main/cpp'], cwd=REPO, capture_output=True, text=True, check=True).stdout.split('\n')
+    # tools-rs: pure-Rust tooling crates (polar-vk-build, polar-xlate, etc.)
+    out = subprocess.run(['git', 'ls-files', '-co', '--exclude-standard', 'dm', 'scripts', 'docs', 'README.md', 'android/app/src/main/cpp', 'tools-rs'], cwd=REPO, capture_output=True, text=True, check=True).stdout.split('\n')
     return [p for p in out if p and 'third_party' not in p.split('/')]
 
 

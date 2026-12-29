@@ -35,8 +35,11 @@ packer tooling.
   `polar-vk-build/src/**/*.rs`) when `tools-rs/` is present and map to `DMSH_VK_CHAIN`
   via [vk_android_same.tsv](../dm/gfx/tools/vk_android_same.tsv) so player shader
   libraries remain valid without forcing rebuilds.
-- **Deferred (optional Phase 7):** Evaluating a Rust port or alternative for `dmsh_xlate`
-  (`libdmsh_xlate.so`) is deferred until after post-cutover on-device profiling.
+- **Phase 7 (in progress — `WU-7.0.1`):** Pure-Rust Maxwell/Ampere-to-SPIR-V shader
+  translator workspace scaffold (`polar-xlate-ir`, `polar-xlate-decoders`,
+  `polar-xlate-emit`, `polar-xlate-mesh-gpl` [`GPL-3.0-or-later`], `polar-xlate-opt`,
+  `polar-xlate-spv`, and `polar-xlate`), gated behind `DMSH_VK_XLATE_BACKEND` (`csharp`
+  default until cutover).
 
 ## Workspace Layout
 
@@ -53,6 +56,13 @@ tools-rs/
 │   ├── polar-spv/              # Phase 3 SPIR-V IR, single-pass `SPV_NEED_*` prepass, reusable `SpvScratch`, and full Android Vulkan rewrite passes
 │   ├── polar-vk-build/         # Phase 3 Android Vulkan library builder (`vk_android_build`, `vk_android_delta`, `dmsh_chain`, `xlate_tree`, `tool_lock`, FFI to `libdmsh_xlate.so` & `libSPIRV-Tools-shared.so`, `shader_layer`, `shader_sample`, `shader_seed`, `library_caps`, `test_ondevice_shaders`)
 │   ├── polar-nso-rewrite/      # AArch64/ARM32 NSO/NRO rewriter (`patch_nso`, `accel`, `capstone`, `code`, `asm`, `fnmap`, `match_ir`, `jump_solver`, `exefs_patch`, `loader_census`, `sdk_patches`, `fps_target`, `engine`, `scene_res`, `nvn_slots_got`, `arm32`, `game_patches`, `pack_android`)
+│   ├── polar-xlate-ir/         # Phase 7 dense arena IR, CFG/SSA handles, structured AST, GPU accessor, and shader headers
+│   ├── polar-xlate-decoders/   # Phase 7 Maxwell & Ampere SM86 instruction decoders and CFG walkers
+│   ├── polar-xlate-emit/       # Phase 7 Maxwell & Ampere (MIT) instruction emitters and `EmitterContext`
+│   ├── polar-xlate-mesh-gpl/   # Phase 7 [GPL-3.0-or-later] isolated NVN2 Ampere task/mesh stage-memory lowering (feature-gated)
+│   ├── polar-xlate-opt/        # Phase 7 SSA construction, resource manager, optimizations, transforms, structuring, and AST optimizer
+│   ├── polar-xlate-spv/        # Phase 7 SPIR-V module builder, declarations, instruction/mesh emission, and job orchestrator
+│   ├── polar-xlate/            # Phase 7 thin public facade (`translate_job`, `XlateBackend`, optional `ampere-mesh-gpl` feature)
 │   ├── polar-cli/              # `polar-tool` Linux CLI binary exposing all subcommands
 │   └── polar-android-jni/      # Pure-Rust drop-in `libnxpack.so` (JNI + `dm_pack_*` C-ABI, `pin_fast_cores()`, native dispatch for all 6 packer tools, `CancelToken`)
 └── tests/

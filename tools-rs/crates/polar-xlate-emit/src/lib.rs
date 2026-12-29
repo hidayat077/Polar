@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+//! Maxwell and Ampere (non-GPL) instruction emitters and `EmitterContext`.
+//!
+//! This crate is strictly MIT-licensed and intentionally excludes NVN2 Ampere task/mesh
+//! stage-memory opcode decoding (isolated in `polar-xlate-mesh-gpl`).
+
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
+use polar_xlate_decoders::ShaderArchitecture;
+use polar_xlate_ir::{XlateError, XlateResult};
+
+/// Extension hook allowing an external crate (specifically `polar-xlate-mesh-gpl` when
+/// enabled via the `ampere-mesh-gpl` Cargo feature) to supply Ampere task/mesh stage-memory
+/// instruction lowering without introducing GPL code into MIT crates.
+pub trait AmpereMeshDispatch: Send + Sync {
+    /// Return whether this dispatcher handles the given Ampere opcode.
+    fn handles_opcode(&self, opcode: u16) -> bool;
+
+    /// Emit IR for a single Ampere task/mesh stage-memory instruction word pair.
+    fn emit_stage_memory(&self, opcode: u16, word_lo: u64, word_hi: u64) -> XlateResult<()>;
+}
+
+/// Placeholder emitter check until WU-7.3.3a / WU-7.4 / WU-7.5 populate the emitter tables.
+pub fn emitter_ready(_arch: ShaderArchitecture) -> bool {
+    false
+}
+
+/// Default error returned when Ampere task/mesh lowering is requested without the
+/// `ampere-mesh-gpl` feature enabled.
+pub fn unsupported_mesh_stage_error(opcode: u16) -> XlateError {
+    XlateError::UnsupportedOpcode(format!(
+        "ampere task/mesh opcode 0x{opcode:03x} requires the `ampere-mesh-gpl` feature"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaffold_defaults_to_not_ready() {
+        assert!(!emitter_ready(ShaderArchitecture::Maxwell));
+        assert!(!emitter_ready(ShaderArchitecture::AmpereSm86));
+        assert!(unsupported_mesh_stage_error(0x000).is_fallback_eligible());
+    }
+}

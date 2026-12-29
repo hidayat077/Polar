@@ -1,0 +1,15 @@
+[package]
+name = "polar-xlate-spv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+polar-xlate-decoders = { path = "../polar-xlate-decoders" }
+polar-xlate-emit = { path = "../polar-xlate-emit" }
+polar-xlate-ir = { path = "../polar-xlate-ir" }
+polar-xlate-opt = { path = "../polar-xlate-opt" }
+
+[lints]
+workspace = true

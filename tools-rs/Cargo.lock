@@ -599,6 +599,65 @@ dependencies = [
 ]
 
 [[package]]
+name = "polar-xlate"
+version = "0.1.0"
+dependencies = [
+ "polar-xlate-decoders",
+ "polar-xlate-emit",
+ "polar-xlate-ir",
+ "polar-xlate-mesh-gpl",
+ "polar-xlate-opt",
+ "polar-xlate-spv",
+]
+
+[[package]]
+name = "polar-xlate-decoders"
+version = "0.1.0"
+dependencies = [
+ "polar-xlate-ir",
+]
+
+[[package]]
+name = "polar-xlate-emit"
+version = "0.1.0"
+dependencies = [
+ "polar-xlate-decoders",
+ "polar-xlate-ir",
+]
+
+[[package]]
+name = "polar-xlate-ir"
+version = "0.1.0"
+
+[[package]]
+name = "polar-xlate-mesh-gpl"
+version = "0.1.0"
+dependencies = [
+ "polar-xlate-decoders",
+ "polar-xlate-emit",
+ "polar-xlate-ir",
+]
+
+[[package]]
+name = "polar-xlate-opt"
+version = "0.1.0"
+dependencies = [
+ "polar-xlate-decoders",
+ "polar-xlate-emit",
+ "polar-xlate-ir",
+]
+
+[[package]]
+name = "polar-xlate-spv"
+version = "0.1.0"
+dependencies = [
+ "polar-xlate-decoders",
+ "polar-xlate-emit",
+ "polar-xlate-ir",
+ "polar-xlate-opt",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.112"
 source = "registry+https://github.com/rust-lang/crates.io-index"
