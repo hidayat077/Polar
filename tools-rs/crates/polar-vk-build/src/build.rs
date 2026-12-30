@@ -29,7 +29,7 @@ use crate::delta::{
     ENTRY_POS_OFFSETS, MANIFEST_FILE, SELECTED_FILE,
 };
 use crate::facts;
-use crate::ffi::{SpirvValidator, ValidatorHandle, XlateRunner};
+use crate::ffi::{SpirvValidator, ValidateMode, ValidatorHandle, XlateRunner, ENV_VK_VALIDATE};
 use crate::reflect::{
     classify, drv_reads, entry_parts, facts_of, format_fresh_refl_json, format_index_json,
     format_reused_refl_json, format_tf_value_json, format_vk_build_json, inject_kind_num,
@@ -740,12 +740,33 @@ fn run_build(
         )));
     }
 
-    let validator = SpirvValidator::resolve(env)?;
-    let val_id = validator.version().to_owned();
-
     let backend = XlateBackend::from_env_value(env.get(ENV_XLATE_BACKEND))
         .map_err(|e| PolarError::InvalidInput(e.to_string()))?;
     let fallback_enabled = polar_xlate::parse_fallback_env(env.get(ENV_XLATE_FALLBACK));
+
+    let requested_val_mode = ValidateMode::from_env_value(env.get(ENV_VK_VALIDATE))?;
+    let val_mode = if backend == XlateBackend::Shadow && requested_val_mode != ValidateMode::Full {
+        let _ = log.emit_line(
+            "note: shadow backend requires full spirv-val; overriding DMSH_VK_VALIDATE to full",
+        );
+        ValidateMode::Full
+    } else {
+        requested_val_mode
+    };
+    let validator = SpirvValidator::resolve_for_mode(env, val_mode)?;
+    let val_id = validator.version().to_owned();
+    match val_mode {
+        ValidateMode::Full => {}
+        ValidateMode::Fast => {
+            let _ = log.emit_line(
+                "validation: fast (DMSH_VK_VALIDATE=fast; polar-spv structural verifier, skipping libSPIRV-Tools-shared.so)",
+            );
+        }
+        ValidateMode::Off => {
+            let _ =
+                log.emit_line("validation: off (DMSH_VK_VALIDATE=off; SPIR-V validation skipped)");
+        }
+    }
 
     let open_csharp_xlate = || -> Result<XlateRunner> {
         let default_xlate = tools_dir.join("dmsh_xlate_bin/dmsh_xlate");
@@ -1496,6 +1517,7 @@ fn run_build(
         &chain_ver,
         &vkv,
         &tools_dig,
+        val_mode,
         abi,
         vk,
         log,
@@ -3298,6 +3320,7 @@ fn emit_summary(
     chain_ver: &str,
     vkv: &str,
     tools_dig: &str,
+    val_mode: ValidateMode,
     abi: &DmshAbi,
     vk: &VkAbi,
     log: &LogSink,
@@ -3379,8 +3402,13 @@ fn emit_summary(
             (x.get("flags").and_then(Value::as_u64).unwrap_or(0) & u64::from(vk.f_gl_depth)) != 0
         })
         .count();
+    let val_summary = match val_mode {
+        ValidateMode::Full => "every one valid for spirv-val --target-env vulkan1.3",
+        ValidateMode::Fast => "structurally verified (DMSH_VK_VALIDATE=fast)",
+        ValidateMode::Off => "validation skipped (DMSH_VK_VALIDATE=off)",
+    };
     let _ = log.emit_line(&format!(
-        "modules {mods_cnt}, every one valid for spirv-val --target-env vulkan1.3 ({gl_depth_cnt} with the GL depth constant); library {}: {:.1} MB ({:.1} MB of SPIR-V before compression)",
+        "modules {mods_cnt}, {val_summary} ({gl_depth_cnt} with the GL depth constant); library {}: {:.1} MB ({:.1} MB of SPIR-V before compression)",
         lib_path.display(),
         lib_size as f64 / 1e6,
         raw_bytes as f64 / 1e6

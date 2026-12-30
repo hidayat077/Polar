@@ -24,7 +24,10 @@ pub mod xlate_tree;
 pub use abi::{AbiValue, DmshAbi, VkAbi};
 pub use build::{check_library, run_cli, WorkersLimit, XlateGate};
 pub use delta::{Manifest, VkLibrary};
-pub use ffi::{SpirvValLib, SpirvValSession, SpirvValidator, XlateDone, XlateLib, XlateRunner};
+pub use ffi::{
+    SpirvValLib, SpirvValSession, SpirvValidator, ValidateMode, XlateDone, XlateLib, XlateRunner,
+    ENV_VK_VALIDATE, FAST_VAL_ID, OFF_VAL_ID,
+};
 
 #[cfg(test)]
 mod tests {
@@ -202,6 +205,13 @@ mod tests {
         assert!(!cut);
         let h = h_opt.expect("head");
         assert_eq!(h.ps_inputs, Some(vec![0, 2]));
+
+        // Cache isolation across validation modes (`Full` vs `Fast` vs `Off`):
+        // a `.r` stamped with one `val_id` must be rejected by other validation modes.
+        let (h_fast, cut_fast) = results::result_file(&p, "vk0", "in0", false, FAST_VAL_ID);
+        assert!(h_fast.is_none() && !cut_fast);
+        let (h_off, cut_off) = results::result_file(&p, "vk0", "in0", false, OFF_VAL_ID);
+        assert!(h_off.is_none() && !cut_off);
         let r = results::read_result(dir.path(), key, false, &vk).expect("read");
         assert_eq!(r.modules.len(), 2);
         assert_eq!(r.modules[0].stored.read_bytes().expect("m0"), m0);

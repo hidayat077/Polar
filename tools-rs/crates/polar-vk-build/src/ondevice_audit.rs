@@ -985,6 +985,7 @@ pub fn build_ondevice_env(
         env.set("XLATE", xl.display().to_string());
     }
     env.set("SPIRV_VAL", spirv_lib);
+    env.set(ffi::ENV_VK_VALIDATE, "full");
     env.set("DMSH_VK_RESULTS", results_dir.display().to_string());
     env.set("DMSH_VK_REQUIRE_ALL", if require_all { "1" } else { "0" });
     env.set("DMSH_VK_PROCS", procs.to_string());

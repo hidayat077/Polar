@@ -23,6 +23,59 @@ use serde_json::{Map, Value};
 
 use crate::tool_lock::{which_in_env, xlate_command};
 
+/// Environment variable controlling SPIR-V validation mode (`full`, `fast`, or `off`).
+pub const ENV_VK_VALIDATE: &str = "DMSH_VK_VALIDATE";
+
+/// Result-cache `"val"` stamp for [`ValidateMode::Fast`] (`polar_spv::verify_fast`).
+pub const FAST_VAL_ID: &str = "fast-spv-v1";
+
+/// Result-cache `"val"` stamp for [`ValidateMode::Off`] (validation skipped).
+pub const OFF_VAL_ID: &str = "none";
+
+/// SPIR-V validation mode selected via [`ENV_VK_VALIDATE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidateMode {
+    /// Full `spirv-val --target-env vulkan1.3` validation (default).
+    Full,
+    /// Fast pure-Rust 2-pass structural verifier (`polar_spv::verify_fast`); never `dlopen`s
+    /// `libSPIRV-Tools-shared.so`.
+    Fast,
+    /// Skip SPIR-V validation completely (benchmark / opt-in); never `dlopen`s
+    /// `libSPIRV-Tools-shared.so`.
+    Off,
+}
+
+impl ValidateMode {
+    /// Parse `DMSH_VK_VALIDATE`. Unset or empty defaults to [`ValidateMode::Full`].
+    pub fn from_env_value(val: Option<&str>) -> Result<Self> {
+        let Some(raw) = val else {
+            return Ok(Self::Full);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(Self::Full);
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "full" | "1" | "true" | "spirv-val" => Ok(Self::Full),
+            "fast" | "structural" => Ok(Self::Fast),
+            "off" | "0" | "false" | "none" => Ok(Self::Off),
+            _ => Err(PolarError::InvalidInput(format!(
+                "invalid {ENV_VK_VALIDATE}={raw:?}: expected full, fast, or off"
+            ))),
+        }
+    }
+
+    /// Canonical lowercase mode string.
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Fast => "fast",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// Return `true` when `path` names a shared library (`.so` / `.dylib`).
 pub fn is_lib(path: &str) -> bool {
     path.ends_with(".so") || path.ends_with(".dylib")
@@ -303,6 +356,7 @@ type SpvContextCreateFn = unsafe extern "C" fn(c_int) -> *mut c_void;
 type SpvContextDestroyFn = unsafe extern "C" fn(*mut c_void);
 type SpvValidatorOptionsCreateFn = unsafe extern "C" fn() -> *mut c_void;
 type SpvValidatorOptionsDestroyFn = unsafe extern "C" fn(*mut c_void);
+type SpvValidatorOptionsSetFriendlyNamesFn = unsafe extern "C" fn(*mut c_void, bool);
 type SpvValidateWithOptionsFn = unsafe extern "C" fn(
     *const c_void,
     *const c_void,
@@ -319,9 +373,28 @@ struct SpirvValLibInner {
     context_destroy: SpvContextDestroyFn,
     options_create: SpvValidatorOptionsCreateFn,
     options_destroy: SpvValidatorOptionsDestroyFn,
+    set_friendly_names: Option<SpvValidatorOptionsSetFriendlyNamesFn>,
     validate_with_options: SpvValidateWithOptionsFn,
     diagnostic_destroy: SpvDiagnosticDestroyFn,
     version: String,
+}
+
+impl SpirvValLibInner {
+    /// Configure a freshly created `spv_validator_options` handle.
+    ///
+    /// Both the fast-path `opt` (`friendly_names = false`) and the lazy diagnostic-rerun
+    /// `opt_diag` (`friendly_names = true`) pass through this helper so every other SPIRV-Tools
+    /// validator option stays identical.
+    ///
+    /// # Safety
+    /// `opt` must be a valid non-null handle returned by `spvValidatorOptionsCreate` from `_lib`.
+    unsafe fn configure_validator_options(&self, opt: *mut c_void, friendly_names: bool) {
+        if let Some(set_friendly) = self.set_friendly_names {
+            // SAFETY: `set_friendly` is a valid C function pointer from `_lib`, and caller
+            // guarantees `opt` is a live `spv_validator_options` handle.
+            unsafe { set_friendly(opt, friendly_names) };
+        }
+    }
 }
 
 // SAFETY: `libSPIRV-Tools-shared` exposes thread-safe creation/destruction of per-thread
@@ -350,6 +423,7 @@ impl SpirvValLib {
             context_destroy,
             options_create,
             options_destroy,
+            set_friendly_names,
             validate_with_options,
             diagnostic_destroy,
             version_details,
@@ -373,6 +447,14 @@ impl SpirvValLib {
                 .map_err(|e| {
                     PolarError::InvalidInput(format!("{path}: spvValidatorOptionsDestroy: {e}"))
                 })?;
+            // Optional symbol: older SPIRV-Tools builds may not export
+            // `spvValidatorOptionsSetFriendlyNames`; fall back cleanly when absent.
+            let set_friendly_names = lib
+                .get::<SpvValidatorOptionsSetFriendlyNamesFn>(
+                    b"spvValidatorOptionsSetFriendlyNames\0",
+                )
+                .ok()
+                .map(|sym| *sym);
             let validate_with_options = *lib
                 .get::<SpvValidateWithOptionsFn>(b"spvValidateWithOptions\0")
                 .map_err(|e| {
@@ -396,6 +478,7 @@ impl SpirvValLib {
                 context_destroy,
                 options_create,
                 options_destroy,
+                set_friendly_names,
                 validate_with_options,
                 diagnostic_destroy,
                 version_details,
@@ -432,6 +515,7 @@ impl SpirvValLib {
                 context_destroy,
                 options_create,
                 options_destroy,
+                set_friendly_names,
                 validate_with_options,
                 diagnostic_destroy,
                 version,
@@ -443,8 +527,8 @@ impl SpirvValLib {
         &self.inner.version
     }
 
-    /// Create a per-thread validation session whose `Drop` frees both `spv_context` and
-    /// `spv_validator_options` before the library can unload.
+    /// Create a per-thread validation session whose `Drop` frees `spv_context` and all
+    /// `spv_validator_options` handles before the library can unload.
     pub fn session(&self) -> Result<SpirvValSession> {
         // SAFETY: `context_create` and `options_create` are valid C functions from `_lib`.
         let ctx = unsafe { (self.inner.context_create)(self.inner.env) };
@@ -461,10 +545,13 @@ impl SpirvValLib {
                 "spvValidatorOptionsCreate returned null".to_owned(),
             ));
         }
+        // SAFETY: `opt` was just created above and is non-null.
+        unsafe { self.inner.configure_validator_options(opt, false) };
         Ok(SpirvValSession {
             inner: Arc::clone(&self.inner),
             ctx,
             opt,
+            opt_diag: ptr::null_mut(),
             words_buf: Vec::new(),
         })
     }
@@ -477,6 +564,7 @@ pub struct SpirvValSession {
     inner: Arc<SpirvValLibInner>,
     ctx: *mut c_void,
     opt: *mut c_void,
+    opt_diag: *mut c_void,
     words_buf: Vec<u32>,
 }
 
@@ -501,8 +589,32 @@ impl SpirvValSession {
         let mut diag: *mut SpvDiagnostic = ptr::null_mut();
         // SAFETY: `self.ctx` and `self.opt` are valid handles created by `_lib` and owned
         // exclusively by this `&mut self`; `binary` points to `self.words_buf`.
-        let rc =
+        let mut rc =
             unsafe { (self.inner.validate_with_options)(self.ctx, self.opt, &binary, &mut diag) };
+        if rc != 0 && self.inner.set_friendly_names.is_some() {
+            // Re-run once on failure with `friendly_names = true` so error messages keep full
+            // human-readable SPIR-V names while the passing fast path saves ~31% CPU.
+            if self.opt_diag.is_null() {
+                // SAFETY: `options_create` is a valid C function from `_lib`.
+                let opt_d = unsafe { (self.inner.options_create)() };
+                if !opt_d.is_null() {
+                    // SAFETY: `opt_d` was just created above and is non-null.
+                    unsafe { self.inner.configure_validator_options(opt_d, true) };
+                    self.opt_diag = opt_d;
+                }
+            }
+            if !self.opt_diag.is_null() {
+                if !diag.is_null() {
+                    // SAFETY: `diag` was allocated by `spvValidateWithOptions` and is destroyed once.
+                    unsafe { (self.inner.diagnostic_destroy)(diag) };
+                    diag = ptr::null_mut();
+                }
+                // SAFETY: `self.ctx` and `self.opt_diag` are live handles owned by `&mut self`.
+                rc = unsafe {
+                    (self.inner.validate_with_options)(self.ctx, self.opt_diag, &binary, &mut diag)
+                };
+            }
+        }
         let msg = if rc != 0 {
             if !diag.is_null() {
                 // SAFETY: `diag` is non-null and allocated by `spvValidateWithOptions`.
@@ -537,6 +649,11 @@ impl SpirvValSession {
 
 impl Drop for SpirvValSession {
     fn drop(&mut self) {
+        if !self.opt_diag.is_null() {
+            // SAFETY: `self.opt_diag` was returned by `spvValidatorOptionsCreate` and freed once here.
+            unsafe { (self.inner.options_destroy)(self.opt_diag) };
+            self.opt_diag = ptr::null_mut();
+        }
         if !self.opt.is_null() {
             // SAFETY: `self.opt` was returned by `spvValidatorOptionsCreate` and freed once here.
             unsafe { (self.inner.options_destroy)(self.opt) };
@@ -574,7 +691,8 @@ pub fn find_spirv_val_lib() -> Option<SpirvValLib> {
     None
 }
 
-/// Unified SPIR-V validator: in-process `libSPIRV-Tools-shared` or `spirv-val` CLI fallback.
+/// Unified SPIR-V validator: in-process `libSPIRV-Tools-shared`, `spirv-val` CLI fallback,
+/// fast pure-Rust structural verifier (`Fast`), or disabled (`Off`).
 #[derive(Clone)]
 pub enum SpirvValidator {
     Lib(SpirvValLib),
@@ -583,20 +701,35 @@ pub enum SpirvValidator {
         version: String,
         work_dir: Option<PathBuf>,
     },
+    Fast,
+    Off,
 }
 
-/// Per-thread validator handle (wraps `SpirvValSession` for in-process mode).
+/// Per-thread validator handle (wraps `SpirvValSession` for in-process `Full` mode, or reusable
+/// `polar_spv::VerifyScratch` for `Fast` mode).
 pub enum ValidatorHandle {
     Lib(SpirvValSession),
     Program {
         path: PathBuf,
         work_dir: Option<PathBuf>,
     },
+    Fast(polar_spv::VerifyScratch),
+    Off,
 }
 
 impl SpirvValidator {
-    /// Resolve validator from `SPIRV_VAL`, else `find_spirv_val_lib()`, else `spirv-val` on `PATH`
-    /// (matching `vk_android_build.py`).
+    /// Resolve validator for `mode`. `Fast` and `Off` return immediately without `dlopen`ing
+    /// `libSPIRV-Tools-shared.so` or probing `spirv-val` on `PATH`.
+    pub fn resolve_for_mode(env: &EnvOverlay, mode: ValidateMode) -> Result<Self> {
+        match mode {
+            ValidateMode::Full => Self::resolve(env),
+            ValidateMode::Fast => Ok(Self::Fast),
+            ValidateMode::Off => Ok(Self::Off),
+        }
+    }
+
+    /// Resolve full `spirv-val` validator from `SPIRV_VAL`, else `find_spirv_val_lib()`, else
+    /// `spirv-val` on `PATH` (matching `vk_android_build.py`).
     pub fn resolve(env: &EnvOverlay) -> Result<Self> {
         let work_dir = env.get_non_empty("WORK").map(PathBuf::from);
         if let Some(p) = env.get_non_empty("SPIRV_VAL") {
@@ -646,6 +779,16 @@ impl SpirvValidator {
         match self {
             Self::Lib(l) => l.version(),
             Self::Program { version, .. } => version,
+            Self::Fast => FAST_VAL_ID,
+            Self::Off => OFF_VAL_ID,
+        }
+    }
+
+    pub const fn mode(&self) -> ValidateMode {
+        match self {
+            Self::Lib(_) | Self::Program { .. } => ValidateMode::Full,
+            Self::Fast => ValidateMode::Fast,
+            Self::Off => ValidateMode::Off,
         }
     }
 
@@ -660,6 +803,8 @@ impl SpirvValidator {
                 path: path.clone(),
                 work_dir: work_dir.clone(),
             }),
+            Self::Fast => Ok(ValidatorHandle::Fast(polar_spv::VerifyScratch::default())),
+            Self::Off => Ok(ValidatorHandle::Off),
         }
     }
 }
@@ -710,6 +855,10 @@ impl ValidatorHandle {
                         .unwrap_or_else(|| "spirv-val failed".to_owned()),
                 )
             }
+            Self::Fast(scratch) => {
+                polar_spv::verify_fast_with_scratch(data, scratch).map(|e| format!("fast-val: {e}"))
+            }
+            Self::Off => None,
         }
     }
 }
@@ -719,17 +868,94 @@ mod tests {
     use super::*;
 
     #[test]
+    fn validate_mode_parses_all_aliases_and_rejects_unknown() {
+        assert_eq!(
+            ValidateMode::from_env_value(None).ok(),
+            Some(ValidateMode::Full)
+        );
+        assert_eq!(
+            ValidateMode::from_env_value(Some("")).ok(),
+            Some(ValidateMode::Full)
+        );
+        assert_eq!(
+            ValidateMode::from_env_value(Some("  ")).ok(),
+            Some(ValidateMode::Full)
+        );
+        for v in ["full", "FULL", "1", "true", "spirv-val", " True "] {
+            assert_eq!(
+                ValidateMode::from_env_value(Some(v)).ok(),
+                Some(ValidateMode::Full),
+                "expected Full for {v:?}"
+            );
+        }
+        for v in ["fast", "FAST", "structural", " Structural "] {
+            assert_eq!(
+                ValidateMode::from_env_value(Some(v)).ok(),
+                Some(ValidateMode::Fast),
+                "expected Fast for {v:?}"
+            );
+        }
+        for v in ["off", "OFF", "0", "false", "none", " None "] {
+            assert_eq!(
+                ValidateMode::from_env_value(Some(v)).ok(),
+                Some(ValidateMode::Off),
+                "expected Off for {v:?}"
+            );
+        }
+        for bad in ["bogus", "2", "partial", "skip"] {
+            assert!(
+                ValidateMode::from_env_value(Some(bad)).is_err(),
+                "expected Err for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_for_mode_fast_and_off_skip_dlopen() {
+        let mut env = EnvOverlay::empty();
+        env.set("SPIRV_VAL", "/nonexistent/libSPIRV-Tools-shared.so");
+
+        // Full mode must fail when SPIRV_VAL points to a missing library.
+        assert!(SpirvValidator::resolve_for_mode(&env, ValidateMode::Full).is_err());
+
+        // Fast and Off succeed without touching libSPIRV-Tools-shared.so.
+        let fast = SpirvValidator::resolve_for_mode(&env, ValidateMode::Fast)
+            .unwrap_or_else(|e| panic!("fast resolve failed: {e}"));
+        assert_eq!(fast.mode(), ValidateMode::Fast);
+        assert_eq!(fast.version(), FAST_VAL_ID);
+        assert!(!fast.is_lib());
+        let mut fh = fast.handle().unwrap_or_else(|e| panic!("fast handle: {e}"));
+        let err = fh.validate(&[0x03, 0x02, 0x23, 0x07, 0, 0, 0, 0]);
+        assert!(
+            err.as_deref().is_some_and(|m| m.starts_with("fast-val: ")),
+            "expected fast-val prefix, got {err:?}"
+        );
+
+        let off = SpirvValidator::resolve_for_mode(&env, ValidateMode::Off)
+            .unwrap_or_else(|e| panic!("off resolve failed: {e}"));
+        assert_eq!(off.mode(), ValidateMode::Off);
+        assert_eq!(off.version(), OFF_VAL_ID);
+        assert!(!off.is_lib());
+        let mut oh = off.handle().unwrap_or_else(|e| panic!("off handle: {e}"));
+        assert_eq!(oh.validate(&[0x03, 0x02, 0x23, 0x07, 0, 0, 0, 0]), None);
+    }
+
+    #[test]
     fn spirv_val_lib_creates_and_drops_sessions_cleanly() {
         let Some(lib) = find_spirv_val_lib() else {
             return;
         };
         assert!(!lib.version().is_empty());
-        // Exercise multiple session creations and drops (verifying Drop frees C handles cleanly).
+        // Exercise multiple session creations and drops (verifying Drop frees C handles cleanly,
+        // including lazy `opt_diag` creation on invalid modules with `friendly_names = false`).
         for _ in 0..4 {
             let mut sess = lib.session().expect("session");
-            // Invalid tiny module should fail validation without crashing.
+            // Invalid tiny module should fail validation and emit non-empty diagnostic via opt_diag.
             let err = sess.validate(&[0x03, 0x02, 0x23, 0x07, 0, 0, 0, 0]);
-            assert!(err.is_some());
+            assert!(
+                err.as_deref().is_some_and(|m| !m.trim().is_empty()),
+                "expected non-empty diagnostic, got {err:?}"
+            );
         }
     }
 
