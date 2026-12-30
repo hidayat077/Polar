@@ -35,6 +35,7 @@ static _Atomic unsigned g_layer_gen; static time_t g_layer_mt, g_layer_polled; s
 static char g_lib_path[1024];                       // the library loaded (vka_shader_lib_path)
 static int g_kept;                                  // the library is one a sample kept (sampled-keep.json beside it, lib_load): the layer verifies the shaders played (vka_prog_shaders)
 static _Atomic int g_check_due;                     // DM_VK_SHLIB_CHECK: the check is to run (lib_ready)
+static _Atomic int g_check_hold;                    // deferred while pc_open_once() holds pthread_once (avoids self-deadlock on compute pipelines)
 static _Atomic uint64_t g_frontend_xlate_req, g_frontend_xlate_loaded;
 static _Atomic uint64_t g_retype_fout, g_retype_vin, g_retype_tex, g_retype_cs_img;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -201,8 +202,18 @@ static int lib_load(void) {
 // lib_load under g_mu, then DM_VK_SHLIB_CHECK's check once the library is in (on the caller's thread, g_mu released). 1 = a library is played
 static int lib_ready(void) {
     pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
-    if (ok && atomic_exchange(&g_check_due, 0)) vka_shlib_check_all(&g_lib);
+    if (ok && !atomic_load_explicit(&g_check_hold, memory_order_acquire) && atomic_exchange(&g_check_due, 0)) vka_shlib_check_all(&g_lib);
     return ok;
+}
+void vka_shlib_check_hold(int hold) {
+    int v = hold ? 1 : 0;
+    if (atomic_load_explicit(&g_check_hold, memory_order_relaxed) != v)
+        atomic_store_explicit(&g_check_hold, v, memory_order_release);
+}
+void vka_shlib_check_pending(void) {
+    if (!atomic_load_explicit(&g_check_hold, memory_order_acquire) &&
+        atomic_load_explicit(&g_check_due, memory_order_relaxed))
+        (void)lib_ready();
 }
 // The library played as one number: FNV-1a of its header (chains, game, profile inputs, table sizes, blob size, ABI), which every rebuild or shader update changes. 0 = none.
 // With no library (the empty one, every shader from the run-time layer) the empty header is the same in every run, so the layer's header is hashed after it (its inputs

@@ -694,6 +694,8 @@ int vka_shader_fout_retyped(vka_shader *s, uint32_t umask, uint32_t smask);   //
 #define VKA_FS_RETYPE 4                  // vka_gkey.fs_variant beyond the library's pixel DMSH_VK_MOD_* (4 is DMSH_VK_MOD_SHUFFLE_LDS of compute modules, never a pixel variant): the base pixel module with its float outputs at integer attachments retyped (vka_pso.c fout_masks)
 VkShaderModule vka_shader_vin_module(vka_shader *s, uint32_t umask, uint32_t smask);   // the base module with those float inputs as uvec4 / ivec4 (vka_spv_vin_retype), made once per masks   // the module of that variant (DMSH_VK_MOD_*), made on first use; VK_NULL_HANDLE = the entry has none   // the shader of key in library L (the game's, or the selftest's own); NULL = not there or refused
 int vka_shlib_check_all(const vka_shlib *L);   // every module and compute pipeline of L made (DM_VK_SHLIB_CHECK=1): the failures
+void vka_shlib_check_hold(int hold);           // defer DM_VK_SHLIB_CHECK while pc_open_once() holds pthread_once
+void vka_shlib_check_pending(void);            // run deferred DM_VK_SHLIB_CHECK once pthread_once has returned
 const vka_shlib *vka_shader_lib(void);         // loads the game's library if needed and returns it (NULL if empty/missing)
 typedef struct {
     const dmsh_vk_entry *e;

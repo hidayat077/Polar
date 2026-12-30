@@ -607,6 +607,7 @@ static void init_pw_paths(const char *e, const char *t, const char *home) {
 }
 
 static void pc_open_once(void) {
+    vka_shlib_check_hold(1);   // defer DM_VK_SHLIB_CHECK until pthread_once finishes: compute pipelines call pc_open()
     const char *e = getenv("DM_VK_PCACHE"), *t = getenv("DM_TEMP"), *home = getenv("HOME");
     init_pw_paths(e, t, home);
     for (int i = 0; i < SHARD_LRU_CAP; i++) g_shard_lru[i].shard_id = -1;
@@ -775,7 +776,12 @@ static void pc_open_once(void) {
     if (!pthread_create(&th, NULL, saver_main, NULL)) { pthread_detach(th); g_sv_up = 1; }
     pw_start();
 }
-static void pc_open(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pc_open_once); }   // (the prewarm threads it starts call it too: they wait for it)
+static void pc_open(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, pc_open_once);   // (the prewarm threads it starts call it too: they wait for it)
+    vka_shlib_check_hold(0);
+    vka_shlib_check_pending();
+}
 void vka_pso_prepare(void) { vka_bindless_init(); pc_open(); }
 // len bytes of data to path through tmp, whole or not at all: 1 when path holds them. The stream is closed exactly once (fclose ends it even when it fails, so a second
 // fclose on the failure path was undefined), and tmp is removed on any failure; the file path held before stays
