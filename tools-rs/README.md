@@ -60,8 +60,8 @@ tools-rs/
 │   ├── polar-core/             # Core primitives (EnvOverlay, LogSink, CancelToken) + Phase 1 parsers (NACP/CNMT/NSP, NUP/nup-meta, RomFS/romfs-image/pack-dump, NSO/nso-syms, game/settings/profile-guess/issue-digest)
 │   ├── polar-containers/       # Phase 2 container parsers (CRA, CPK, Forge, Frostbite, Kit, LSPK, Smash ARC, TTDat, UnityFS, VFS3, UEPak/IoStore + AES-256 ECB + Oodle bridge)
 │   ├── polar-shader-split/     # Phase 2 shader splitter (`skey`, scanner, `nro_collect`, bounded parallel pipeline, resumable scan cache, targeted/selected split)
-│   ├── polar-spv/              # Phase 3 SPIR-V IR, single-pass `SPV_NEED_*` prepass, reusable `SpvScratch`, and full Android Vulkan rewrite passes
-│   ├── polar-vk-build/         # Phase 3 Android Vulkan library builder (`vk_android_build`, `vk_android_delta`, `dmsh_chain`, `xlate_tree`, `tool_lock`, in-memory `polar-xlate` default + optional legacy `libdmsh_xlate.so` FFI & `libSPIRV-Tools-shared.so`, `shader_layer`, `shader_sample`, `shader_seed`, `library_caps`, `test_ondevice_shaders`)
+│   ├── polar-spv/              # Phase 3 SPIR-V IR, single-pass `SPV_NEED_*` prepass, reusable `SpvScratch`, fast 2-pass structural verifier (`verify_fast`), and full Android Vulkan rewrite passes
+│   ├── polar-vk-build/         # Phase 3 Android Vulkan library builder (`vk_android_build`, `vk_android_delta`, `dmsh_chain`, `xlate_tree`, `tool_lock`, in-memory `polar-xlate` default + optional legacy `libdmsh_xlate.so` FFI & `libSPIRV-Tools-shared.so`, `DMSH_VK_VALIDATE=full|fast|off`, `shader_layer`, `shader_sample`, `shader_seed`, `library_caps`, `test_ondevice_shaders`)
 │   ├── polar-nso-rewrite/      # AArch64/ARM32 NSO/NRO rewriter (`patch_nso`, `accel`, `capstone`, `code`, `asm`, `fnmap`, `match_ir`, `jump_solver`, `exefs_patch`, `loader_census`, `sdk_patches`, `fps_target`, `engine`, `scene_res`, `nvn_slots_got`, `arm32`, `game_patches`, `pack_android`)
 │   ├── polar-xlate-ir/         # Phase 7 dense arena IR, CFG/SSA handles, structured AST, GPU accessor, and shader headers
 │   ├── polar-xlate-decoders/   # Phase 7 Maxwell & Ampere SM86 instruction decoders and CFG walkers
