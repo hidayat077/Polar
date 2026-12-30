@@ -30,11 +30,12 @@ pub mod utils;
 pub mod xmad;
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use polar_xlate_emit::ResourceManager;
 use polar_xlate_ir::{
     BlockId, FeatureFlags, Instruction, IoVariable, IrArena, IrNodeKind, NodeId, OperandId,
-    OperandType, ShaderStage, TargetApi, XlateResult,
+    OperandType, ShaderStage, TargetApi, XlatePhaseTimes, XlateResult,
 };
 
 use crate::translator::LoweringPassContext;
@@ -68,7 +69,16 @@ pub struct OptimizerExtraPasses<'a> {
 /// Run the full SSA optimization pass sequence (`Optimizer.RunPass`).
 pub fn run_pass(ctx: &mut LoweringPassContext<'_>) -> XlateResult<()> {
     let mut extra = OptimizerExtraPasses::default();
-    run_pass_with_hooks(ctx, &mut extra)
+    run_pass_impl(ctx, &mut extra, None)
+}
+
+/// Run the full SSA optimization pass sequence while recording sub-pass timings.
+pub fn run_pass_profiled(
+    ctx: &mut LoweringPassContext<'_>,
+    profile: &mut XlatePhaseTimes,
+) -> XlateResult<()> {
+    let mut extra = OptimizerExtraPasses::default();
+    run_pass_impl(ctx, &mut extra, Some(profile))
 }
 
 /// Run the full SSA optimization pass sequence with optional sub-pass overrides (`Optimizer.RunPass`).
@@ -76,6 +86,15 @@ pub fn run_pass_with_hooks(
     ctx: &mut LoweringPassContext<'_>,
     extra: &mut OptimizerExtraPasses<'_>,
 ) -> XlateResult<()> {
+    run_pass_impl(ctx, extra, None)
+}
+
+fn run_pass_impl(
+    ctx: &mut LoweringPassContext<'_>,
+    extra: &mut OptimizerExtraPasses<'_>,
+    mut profile: Option<&mut XlatePhaseTimes>,
+) -> XlateResult<()> {
+    let t_xmad = profile.as_ref().map(|_| Instant::now());
     let block_count = ctx.blocks.len();
     for blk_index in 0..block_count {
         let block = ctx.blocks[blk_index];
@@ -94,7 +113,11 @@ pub fn run_pass_with_hooks(
         cbe::run_pass(ctx.arena, ctx.blocks, ctx.definitions, ctx.gpu_accessor);
         run_optimization_passes(ctx.arena, ctx.blocks, ctx.resource_manager);
     }
+    if let (Some(t), Some(p)) = (t_xmad, profile.as_deref_mut()) {
+        p.opt_fixpoint_ns += t.elapsed().as_nanos() as u64;
+    }
 
+    let t_gts = profile.as_ref().map(|_| Instant::now());
     if let Some(run_gts) = extra.global_to_storage.as_deref_mut() {
         run_gts(ctx)?;
     } else {
@@ -112,12 +135,16 @@ pub fn run_pass_with_hooks(
             ampere,
         )?;
     }
+    if let (Some(t), Some(p)) = (t_gts, profile.as_deref_mut()) {
+        p.global_to_storage_ns += t.elapsed().as_nanos() as u64;
+    }
 
     let host_supports_fp64 = ctx.gpu_accessor.query_host_supports_shader_float64();
     let target_api = ctx.options.target_api;
     let stage = ctx.definitions.stage;
 
     // Single-pass pattern rewrites.
+    let t_bind = profile.as_ref().map(|_| Instant::now());
     let block_count = ctx.blocks.len();
     for blk_index in 0..block_count {
         let block = ctx.blocks[blk_index];
@@ -170,9 +197,16 @@ pub fn run_pass_with_hooks(
             )?;
         }
     }
+    if let (Some(t), Some(p)) = (t_bind, profile.as_deref_mut()) {
+        p.bindless_ns += t.elapsed().as_nanos() as u64;
+    }
 
     // Final fixpoint sweep after lowering passes.
+    let t_fix2 = profile.as_ref().map(|_| Instant::now());
     run_optimization_passes(ctx.arena, ctx.blocks, ctx.resource_manager);
+    if let (Some(t), Some(p)) = (t_fix2, profile) {
+        p.opt_fixpoint_ns += t.elapsed().as_nanos() as u64;
+    }
     Ok(())
 }
 

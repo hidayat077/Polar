@@ -6,6 +6,8 @@
 //! - `Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs` (`NX-187`..`NX-193`)
 //! - `Ryujinx.Graphics.Shader/Translation/HostCapabilities.cs`
 
+use std::time::Instant;
+
 use polar_xlate_decoders::inst_decoders::InstConditional;
 use polar_xlate_decoders::{
     decode_ampere, decode_maxwell, is_pop_branch, AmpereOp, AmpereTable, DecodedBlock,
@@ -22,7 +24,7 @@ use polar_xlate_ir::{
     SamplerType, ShaderHeader, ShaderProgramInfo, ShaderStage, SharedSpillInfo, StorageKind,
     StructureField, StructureType, TargetApi, TextureDefinition, TransformFeedbackOutput,
     TranslationFlags, TranslationOptions, VertexInfoBuffer, VertexInfoBufferField, XlateError,
-    XlateResult, AMPERE_HEADER_SIZE, MAXWELL_HEADER_SIZE,
+    XlatePhaseTimes, XlateResult, AMPERE_HEADER_SIZE, MAXWELL_HEADER_SIZE,
 };
 
 use crate::func_match;
@@ -599,6 +601,28 @@ impl TranslatorContext {
         as_compute: bool,
         hooks: &mut PipelineHooks<'_>,
     ) -> XlateResult<TranslatedIr> {
+        self.emit_and_lower_impl(gpu_accessor, as_compute, hooks, None)
+    }
+
+    /// Same as [`Self::emit_and_lower`], recording IR emit, SSA, and optimizer/transform timings.
+    pub fn emit_and_lower_profiled(
+        &mut self,
+        gpu_accessor: &mut dyn GpuAccessor,
+        as_compute: bool,
+        hooks: &mut PipelineHooks<'_>,
+        profile: &mut XlatePhaseTimes,
+    ) -> XlateResult<TranslatedIr> {
+        self.emit_and_lower_impl(gpu_accessor, as_compute, hooks, Some(profile))
+    }
+
+    fn emit_and_lower_impl(
+        &mut self,
+        gpu_accessor: &mut dyn GpuAccessor,
+        as_compute: bool,
+        hooks: &mut PipelineHooks<'_>,
+        mut profile: Option<&mut XlatePhaseTimes>,
+    ) -> XlateResult<TranslatedIr> {
+        let t_emit = profile.as_ref().map(|_| Instant::now());
         let mut resource_manager = self.create_resource_manager(gpu_accessor, as_compute);
 
         // NX-188: declare Switch 2 task/mesh stage memories before any instruction is emitted.
@@ -637,10 +661,13 @@ impl TranslatorContext {
         if self.stage() == ShaderStage::Compute && resource_manager.properties.mesh.is_none() {
             Self::spill_shared_memory(&mut resource_manager, gpu_accessor)?;
         }
+        if let (Some(t), Some(p)) = (t_emit, profile.as_deref_mut()) {
+            p.emit_ir_ns += t.elapsed().as_nanos() as u64;
+        }
 
         let used_features = self.program.used_features;
         let clip_distances_written = self.program.clip_distances_written;
-        self.lower_functions(
+        self.lower_functions_impl(
             arena,
             code,
             resource_manager,
@@ -649,6 +676,7 @@ impl TranslatorContext {
             clip_distances_written,
             as_compute,
             hooks,
+            profile,
         )
     }
 
@@ -799,6 +827,31 @@ impl TranslatorContext {
     #[allow(clippy::too_many_arguments)]
     fn lower_functions(
         &self,
+        arena: IrArena,
+        functions: Vec<FunctionCode>,
+        resource_manager: ResourceManager,
+        gpu_accessor: &mut dyn GpuAccessor,
+        used_features: FeatureFlags,
+        clip_distances_written: u8,
+        as_compute: bool,
+        hooks: &mut PipelineHooks<'_>,
+    ) -> XlateResult<TranslatedIr> {
+        self.lower_functions_impl(
+            arena,
+            functions,
+            resource_manager,
+            gpu_accessor,
+            used_features,
+            clip_distances_written,
+            as_compute,
+            hooks,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_functions_impl(
+        &self,
         mut arena: IrArena,
         functions: Vec<FunctionCode>,
         mut resource_manager: ResourceManager,
@@ -807,6 +860,7 @@ impl TranslatorContext {
         clip_distances_written: u8,
         as_compute: bool,
         hooks: &mut PipelineHooks<'_>,
+        mut profile: Option<&mut XlatePhaseTimes>,
     ) -> XlateResult<TranslatedIr> {
         if as_compute {
             used_features |= FeatureFlags::VTG_AS_COMPUTE;
@@ -816,6 +870,7 @@ impl TranslatorContext {
         let mut cfgs: Vec<ControlFlowGraph> = Vec::with_capacity(num_funcs);
         let mut frus: Vec<FunctionRegisterUsage> = Vec::with_capacity(num_funcs);
 
+        let t_cfg = profile.as_ref().map(|_| Instant::now());
         for (i, func_code) in functions.iter().enumerate() {
             let cfg = ControlFlowGraph::create(&mut arena, &func_code.code);
             let fru = if i != 0 {
@@ -825,6 +880,11 @@ impl TranslatorContext {
             };
             cfgs.push(cfg);
             frus.push(fru);
+        }
+        if let (Some(t), Some(p)) = (t_cfg, profile.as_deref_mut()) {
+            let dt = t.elapsed().as_nanos() as u64;
+            p.cfg_create_ns += dt;
+            p.ssa_ns += dt;
         }
 
         let mut hfm =
@@ -841,12 +901,26 @@ impl TranslatorContext {
             };
 
             if !cfg.blocks.is_empty() {
+                let t_dom = profile.as_ref().map(|_| Instant::now());
                 fixup_calls(&mut arena, &cfg.blocks, &frus);
                 find_dominators(&mut arena, &cfg);
                 find_dominance_frontiers(&mut arena, &cfg.blocks);
+                if let (Some(t), Some(p)) = (t_dom, profile.as_deref_mut()) {
+                    let dt = t.elapsed().as_nanos() as u64;
+                    p.dominators_ns += dt;
+                    p.ssa_ns += dt;
+                }
+
+                let t_ren = profile.as_ref().map(|_| Instant::now());
                 rename_ssa(&mut arena, &cfg.blocks);
+                if let (Some(t), Some(p)) = (t_ren, profile.as_deref_mut()) {
+                    let dt = t.elapsed().as_nanos() as u64;
+                    p.rename_ssa_ns += dt;
+                    p.ssa_ns += dt;
+                }
 
                 if let Some(run_opt) = hooks.run_opt_and_transforms.as_deref_mut() {
+                    let t_opt = profile.as_ref().map(|_| Instant::now());
                     let mut pass_ctx = LoweringPassContext {
                         arena: &mut arena,
                         blocks: &mut cfg.blocks,
@@ -858,6 +932,9 @@ impl TranslatorContext {
                         used_features: &mut used_features,
                     };
                     run_opt(&mut pass_ctx)?;
+                    if let (Some(t), Some(p)) = (t_opt, profile.as_deref_mut()) {
+                        p.opt_transforms_ns += t.elapsed().as_nanos() as u64;
+                    }
                 }
             }
 
@@ -873,6 +950,7 @@ impl TranslatorContext {
 
         // NX-190: post-lowering shared memory fence pass across all functions.
         if let Some(run_fence) = hooks.run_shared_memory_fence.as_deref_mut() {
+            let t_fence = profile.as_ref().map(|_| Instant::now());
             run_fence(
                 &mut arena,
                 num_funcs,
@@ -880,12 +958,21 @@ impl TranslatorContext {
                 self.definitions.stage,
                 used_features,
             );
+            if let (Some(t), Some(p)) = (t_fence, profile.as_deref_mut()) {
+                let dt = t.elapsed().as_nanos() as u64;
+                p.shared_fence_ns += dt;
+                p.opt_transforms_ns += dt;
+            }
         }
 
         let funcs = hfm.into_functions();
 
         // NX-172: unify element types for array-of-textures/images (PRAGMATA).
+        let t_unify = profile.as_ref().map(|_| Instant::now());
         resource_manager.unify_array_types(&mut arena, &funcs);
+        if let (Some(t), Some(p)) = (t_unify, profile) {
+            p.opt_transforms_ns += t.elapsed().as_nanos() as u64;
+        }
 
         let defs = self.get_definitions(as_compute, gpu_accessor);
         Ok(build_translated_ir(

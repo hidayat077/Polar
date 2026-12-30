@@ -17,7 +17,7 @@ mod translator_tests;
 
 use polar_xlate_decoders::ShaderArchitecture;
 use polar_xlate_emit::emitter_ready;
-use polar_xlate_ir::{XlateError, XlateResult};
+use polar_xlate_ir::{XlateError, XlatePhaseTimes, XlateResult};
 
 pub use helpers::{
     HelperFunctionManager, HelperFunctionName, HMMA_IN_ARGUMENTS, SHARED_FENCE_NAME,
@@ -30,7 +30,9 @@ pub use ssa::{
     find_dominance_frontiers, find_dominators, fixup_calls, rename_ssa, run_register_usage,
     AttributeUsage, ControlFlowGraph, FunctionRegisterUsage, IoUsage,
 };
-pub use structuring::{make_structured_program, StructuredProgramContext};
+pub use structuring::{
+    make_structured_program, make_structured_program_profiled, StructuredProgramContext,
+};
 pub use translator::{
     combine_functions, get_transform_feedback_outputs, FunctionCode, HostCapabilities,
     LoweringPassContext, PipelineHooks, TranslatedIr, TranslatorContext, SHARED_SPILL_CB_OFFSET,
@@ -42,6 +44,19 @@ pub fn run_opt_and_transforms(ctx: &mut LoweringPassContext<'_>) -> XlateResult<
     opt::run_pass(ctx)?;
     let mut tctx = transforms::TransformContext::from_lowering(ctx);
     transforms::run_pass(&mut tctx);
+    Ok(())
+}
+
+/// Same as [`run_opt_and_transforms`], recording optimizer and transform sub-pass timings.
+pub fn run_opt_and_transforms_profiled(
+    ctx: &mut LoweringPassContext<'_>,
+    profile: &mut XlatePhaseTimes,
+) -> XlateResult<()> {
+    opt::run_pass_profiled(ctx, profile)?;
+    let t_transforms = std::time::Instant::now();
+    let mut tctx = transforms::TransformContext::from_lowering(ctx);
+    transforms::run_pass(&mut tctx);
+    profile.transforms_ns += t_transforms.elapsed().as_nanos() as u64;
     Ok(())
 }
 

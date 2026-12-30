@@ -12,4 +12,4 @@ pub mod program;
 mod tests;
 
 pub use context::StructuredProgramContext;
-pub use program::make_structured_program;
+pub use program::{make_structured_program, make_structured_program_profiled};

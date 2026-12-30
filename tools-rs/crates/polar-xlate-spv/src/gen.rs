@@ -4,6 +4,8 @@
 //! Ported 1:1 from `Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs`, including
 //! `nxnative:` markers `NX-037`..`NX-041`.
 
+use std::time::Instant;
+
 use polar_xlate_ir::ast::{
     AstBlockEvent, AstBlockType, AstBlockVisitor, AstNodeKind, HelperFunctionsMask,
     StructuredProgramInfo,
@@ -11,7 +13,7 @@ use polar_xlate_ir::ast::{
 use polar_xlate_ir::{
     AggregateType, AstNodeId, InputTopology, Instruction, IoDefinition, IoVariable, OperandType,
     OutputTopology, ShaderStage, StorageKind, TargetApi, TessPatchType, TessSpacing, XlateError,
-    XlateResult,
+    XlatePhaseTimes, XlateResult,
 };
 
 use crate::ctx::{CodeGenContext, CodeGenParameters};
@@ -28,6 +30,25 @@ pub fn generate_words<'a>(
     info: &'a mut StructuredProgramInfo,
     params: CodeGenParameters<'a>,
 ) -> XlateResult<Vec<u32>> {
+    generate_words_impl(info, params, None)
+}
+
+/// Same as [`generate_words`], recording declaration, function emission, and serialization timings.
+pub fn generate_words_profiled<'a>(
+    info: &'a mut StructuredProgramInfo,
+    params: CodeGenParameters<'a>,
+    profile: &mut XlatePhaseTimes,
+) -> XlateResult<Vec<u32>> {
+    generate_words_impl(info, params, Some(profile))
+}
+
+fn generate_words_impl<'a>(
+    info: &'a mut StructuredProgramInfo,
+    params: CodeGenParameters<'a>,
+    mut profile: Option<&mut XlatePhaseTimes>,
+) -> XlateResult<Vec<u32>> {
+    let t_total = profile.as_ref().map(|_| Instant::now());
+    let t_decl = profile.as_ref().map(|_| Instant::now());
     if info
         .helper_functions_mask
         .intersects(NEEDS_INVOCATION_ID_MASK)
@@ -81,7 +102,11 @@ pub fn generate_words<'a>(
 
         context.declare_function(func_index as i32, func_index, spv_func);
     }
+    if let (Some(t), Some(p)) = (t_decl, profile.as_deref_mut()) {
+        p.spv_decl_ns += t.elapsed().as_nanos() as u64;
+    }
 
+    let t_funcs = profile.as_ref().map(|_| Instant::now());
     for func_index in 0..func_count {
         generate_function(&mut context, func_index)?;
     }
@@ -91,8 +116,19 @@ pub fn generate_words<'a>(
     if let Some(mesh) = context.properties.mesh.clone() {
         crate::mesh_entry::generate(&mut context, &mesh)?;
     }
+    if let (Some(t), Some(p)) = (t_funcs, profile.as_deref_mut()) {
+        p.spv_funcs_ns += t.elapsed().as_nanos() as u64;
+    }
 
-    context.module.generate_words()
+    let t_ser = profile.as_ref().map(|_| Instant::now());
+    let words = context.module.generate_words()?;
+    if let (Some(t), Some(p)) = (t_ser, profile.as_deref_mut()) {
+        p.spv_serialize_ns += t.elapsed().as_nanos() as u64;
+    }
+    if let (Some(t), Some(p)) = (t_total, profile) {
+        p.spv_codegen_ns += t.elapsed().as_nanos() as u64;
+    }
+    Ok(words)
 }
 
 /// Generate a complete SPIR-V binary as little-endian bytes (`SpirvGenerator.Generate`).

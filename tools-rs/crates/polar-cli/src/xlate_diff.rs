@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use polar_core::{EnvOverlay, LogSink, PolarError, Result, EXIT_ERR, EXIT_OK};
 use polar_spv as spv;
@@ -25,7 +26,9 @@ use polar_vk_build::{
         classify, dim_byte, drv_reads, facts_of, place, ps_variants, storage_slots, BindingRecord,
     },
 };
-use polar_xlate::{translate_job_in_memory, XlateJob};
+use polar_xlate::{
+    translate_job_in_memory, translate_job_in_memory_profiled, XlateJob, XlatePhaseTimes,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -57,6 +60,9 @@ pub struct XlateDiffArgs {
     pub save_candidate_dir: Option<PathBuf>,
     pub strict_tier3: bool,
     pub no_val: bool,
+    pub profile: bool,
+    pub profile_out: Option<PathBuf>,
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -162,6 +168,10 @@ pub fn cmd_xlate_diff(args: &[String], env: &EnvOverlay, log: &LogSink) -> Resul
     }
 
     let parsed = parse_args(args, env)?;
+    if parsed.profile && parsed.oracle.is_none() && parsed.oracle_dir.is_none() {
+        return run_profile_mode(&parsed, log);
+    }
+
     let summary = run_xlate_diff(&parsed, env, log)?;
 
     log.emit_line(&format!(
@@ -205,6 +215,10 @@ pub fn cmd_xlate_diff(args: &[String], env: &EnvOverlay, log: &LogSink) -> Resul
         write_reports(out_dir, &summary)?;
     }
 
+    if parsed.profile {
+        let _ = run_profile_mode(&parsed, log)?;
+    }
+
     Ok(if summary.passed() { EXIT_OK } else { EXIT_ERR })
 }
 
@@ -224,6 +238,11 @@ fn print_usage(log: &LogSink) -> Result<()> {
         "  --strict-tier3          Fail with exit code 1 on any Tier 3 SHA-256 mismatch",
     )?;
     log.emit_line("  --no-val                Skip spirv-val checks")?;
+    log.emit_line(
+        "  --profile               Measure per-phase polar-xlate timings (oracle optional)",
+    )?;
+    log.emit_line("  --profile-out <file>    Write Markdown profile report to <file>")?;
+    log.emit_line("  --limit <n>             Profile only the first <n> shaders")?;
     Ok(())
 }
 
@@ -236,6 +255,9 @@ pub fn parse_args(args: &[String], env: &EnvOverlay) -> Result<XlateDiffArgs> {
     let mut save_candidate_dir: Option<PathBuf> = None;
     let mut strict_tier3 = false;
     let mut no_val = false;
+    let mut profile = false;
+    let mut profile_out: Option<PathBuf> = None;
+    let mut limit: Option<usize> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -289,6 +311,25 @@ pub fn parse_args(args: &[String], env: &EnvOverlay) -> Result<XlateDiffArgs> {
             }
             "--strict-tier3" => strict_tier3 = true,
             "--no-val" => no_val = true,
+            "--profile" => profile = true,
+            "--profile-out" => {
+                i += 1;
+                let v = args.get(i).ok_or_else(|| {
+                    PolarError::InvalidInput("--profile-out requires a file path".to_owned())
+                })?;
+                profile_out = Some(PathBuf::from(v));
+                profile = true;
+            }
+            "--limit" => {
+                i += 1;
+                let v = args.get(i).ok_or_else(|| {
+                    PolarError::InvalidInput("--limit requires a positive integer".to_owned())
+                })?;
+                let n = v
+                    .parse::<usize>()
+                    .map_err(|e| PolarError::InvalidInput(format!("invalid --limit {v:?}: {e}")))?;
+                limit = Some(n);
+            }
             flag if flag.starts_with('-') => {
                 return Err(PolarError::InvalidInput(format!(
                     "xlate-diff: unknown option {flag:?}"
@@ -310,13 +351,13 @@ pub fn parse_args(args: &[String], env: &EnvOverlay) -> Result<XlateDiffArgs> {
         PolarError::InvalidInput("xlate-diff: missing <jobs.json> argument".to_owned())
     })?;
 
-    if oracle.is_none() && oracle_dir.is_none() {
+    if oracle.is_none() && oracle_dir.is_none() && !profile {
         oracle = env.get_non_empty(ENV_XLATE_ORACLE).map(str::to_owned);
     }
 
     let candidate = candidate.unwrap_or(CandidateMode::Rust);
 
-    if oracle_dir.is_none() && oracle.is_none() {
+    if oracle_dir.is_none() && oracle.is_none() && !profile {
         return Err(PolarError::InvalidInput(format!(
             "xlate-diff: no oracle configured; set {ENV_XLATE_ORACLE}, pass --oracle <path>, or pass --oracle-dir <dir>"
         )));
@@ -337,19 +378,17 @@ pub fn parse_args(args: &[String], env: &EnvOverlay) -> Result<XlateDiffArgs> {
         save_candidate_dir,
         strict_tier3,
         no_val,
+        profile,
+        profile_out,
+        limit,
     })
 }
 
-pub fn run_xlate_diff(
-    args: &XlateDiffArgs,
-    env: &EnvOverlay,
-    _log: &LogSink,
-) -> Result<DiffSummary> {
-    let jobs_text = fs::read_to_string(&args.jobs_path)
-        .map_err(|e| PolarError::io(format!("reading {}", args.jobs_path.display()), e))?;
-    let jobs_val: Value = serde_json::from_str(&jobs_text).map_err(|e| {
-        PolarError::InvalidInput(format!("parsing {}: {e}", args.jobs_path.display()))
-    })?;
+fn load_jobs(jobs_path: &Path) -> Result<Vec<Map<String, Value>>> {
+    let jobs_text = fs::read_to_string(jobs_path)
+        .map_err(|e| PolarError::io(format!("reading {}", jobs_path.display()), e))?;
+    let jobs_val: Value = serde_json::from_str(&jobs_text)
+        .map_err(|e| PolarError::InvalidInput(format!("parsing {}: {e}", jobs_path.display())))?;
     let jobs = jobs_val
         .as_array()
         .ok_or_else(|| PolarError::InvalidInput("jobs.json must be a JSON array".to_owned()))?;
@@ -379,6 +418,530 @@ pub fn run_xlate_diff(
         }
         parsed_jobs.push(obj.clone());
     }
+    Ok(parsed_jobs)
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+struct StageProfile {
+    count: u64,
+    total_ns: u64,
+    decode_cfg_ns: u64,
+    emit_ir_ns: u64,
+    ssa_ns: u64,
+    opt_transforms_ns: u64,
+    structuring_ast_opt_ns: u64,
+    spv_codegen_ns: u64,
+    res_json_build_ns: u64,
+    spv_words: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SlowShaderEntry {
+    key: String,
+    stage: String,
+    code_bytes: usize,
+    spv_words: usize,
+    total_ms: f64,
+    dominant_phase: String,
+    dominant_pct: f64,
+    pass2: bool,
+    softfloat64: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct XlateProfileReport {
+    jobs_path: String,
+    shaders_total: usize,
+    shaders_ok: usize,
+    shaders_err: usize,
+    wall_ms: f64,
+    xlate_total_ms: f64,
+    io_read_ms: f64,
+    job_parse_ms: f64,
+    res_json_ser_ms: f64,
+    peak_rss_kib: Option<u64>,
+    pass2_count: u64,
+    softfloat64_count: u64,
+    reader_count: u64,
+    total_spv_words: u64,
+    phases: BTreeMap<String, f64>,
+    sub_phases: BTreeMap<String, f64>,
+    by_stage: BTreeMap<String, StageProfile>,
+    slowest: Vec<SlowShaderEntry>,
+    errors: Vec<(String, String)>,
+}
+
+fn read_peak_rss_kib() -> Option<u64> {
+    let text = fs::read_to_string("/proc/self/status").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:") {
+            return rest.split_whitespace().next()?.parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+fn dominant_phase(t: &XlatePhaseTimes) -> (&'static str, f64) {
+    let phases = [
+        ("decode_cfg", t.decode_cfg_ns),
+        ("emit_ir", t.emit_ir_ns),
+        ("ssa", t.ssa_ns),
+        ("opt_transforms", t.opt_transforms_ns),
+        ("structuring_ast_opt", t.structuring_ast_opt_ns),
+        ("spv_codegen", t.spv_codegen_ns),
+        ("res_json_build", t.res_json_build_ns),
+        ("post_pass", t.post_pass_ns),
+    ];
+    let (name, ns) = phases
+        .into_iter()
+        .max_by_key(|&(_, v)| v)
+        .unwrap_or(("unknown", 0));
+    let denom = t.total_ns.max(1) as f64;
+    (name, (ns as f64) * 100.0 / denom)
+}
+
+fn ms(ns: u64) -> f64 {
+    ns as f64 / 1_000_000.0
+}
+
+fn pct(part: u64, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        (part as f64) * 100.0 / (total as f64)
+    }
+}
+
+fn format_profile_markdown(report: &XlateProfileReport, totals: &XlatePhaseTimes) -> String {
+    let mut out = String::new();
+    let total_ns = totals.total_ns.max(1);
+    let primary_ns = totals.primary_sum_ns();
+    let unaccounted_ns = total_ns.saturating_sub(primary_ns + totals.reader_spv_ns);
+
+    out.push_str("# `polar-xlate` Per-Phase Profile Report\n\n");
+    out.push_str(&format!("- **Jobs:** `{}`\n", report.jobs_path));
+    out.push_str(&format!(
+        "- **Shaders:** {} ok / {} err / {} total\n",
+        report.shaders_ok, report.shaders_err, report.shaders_total
+    ));
+    out.push_str(&format!(
+        "- **Wall clock:** {:.2} ms ({:.2} s)\n",
+        report.wall_ms,
+        report.wall_ms / 1000.0
+    ));
+    out.push_str(&format!(
+        "- **Inside `run_job_profiled`:** {:.2} ms ({:.2} s, avg {:.3} ms/shader)\n",
+        report.xlate_total_ms,
+        report.xlate_total_ms / 1000.0,
+        if report.shaders_ok > 0 {
+            report.xlate_total_ms / report.shaders_ok as f64
+        } else {
+            0.0
+        }
+    ));
+    out.push_str(&format!(
+        "- **Host overhead (outside `run_job_profiled`):** code read {:.2} ms | job parse {:.2} ms | `res_json` serde `to_vec` {:.2} ms\n",
+        report.io_read_ms, report.job_parse_ms, report.res_json_ser_ms
+    ));
+    out.push_str(&format!(
+        "- **Special passes:** pass2={} ({:.2} ms) | softfloat64_retry={} ({:.2} ms) | reader_spv={} ({:.2} ms)\n",
+        totals.pass2_count,
+        ms(totals.pass2_ns),
+        totals.softfloat64_count,
+        ms(totals.softfloat64_retry_ns),
+        totals.reader_count,
+        ms(totals.reader_spv_ns),
+    ));
+    if let Some(rss) = report.peak_rss_kib {
+        out.push_str(&format!(
+            "- **Peak RSS (`VmHWM`):** {:.1} MiB ({rss} KiB)\n",
+            rss as f64 / 1024.0
+        ));
+    }
+    out.push_str(&format!(
+        "- **Total SPIR-V words:** {}\n\n",
+        report.total_spv_words
+    ));
+
+    out.push_str("## Primary Phases (inclusive of Pass 2 & softfloat64 retries)\n\n");
+    out.push_str("| Phase | Time (ms) | % of `run_job` | Avg (µs/shader) |\n");
+    out.push_str("|---|---:|---:|---:|\n");
+    let denom_cnt = report.shaders_ok.max(1) as f64;
+    let rows = [
+        ("1. Decode CFG", totals.decode_cfg_ns),
+        ("2. Emit IR", totals.emit_ir_ns),
+        ("3. SSA Construction", totals.ssa_ns),
+        ("4. Opt + Transforms + Fence", totals.opt_transforms_ns),
+        (
+            "5. Structuring + AstOptimizer",
+            totals.structuring_ast_opt_ns,
+        ),
+        ("6. SPIR-V CodeGen / ModuleBuilder", totals.spv_codegen_ns),
+        ("7a. `res_json` build (`Value`)", totals.res_json_build_ns),
+        ("7b. Post-pass (`uses_float64`/TotK)", totals.post_pass_ns),
+        ("Companion `.reader.spv`", totals.reader_spv_ns),
+        ("Unaccounted / timer overhead", unaccounted_ns),
+    ];
+    for (name, ns) in rows {
+        out.push_str(&format!(
+            "| {name} | {:.2} | {:.2}% | {:.1} |\n",
+            ms(ns),
+            pct(ns, total_ns),
+            (ns as f64 / 1000.0) / denom_cnt
+        ));
+    }
+    out.push_str(&format!(
+        "| **Total `run_job`** | **{:.2}** | **100.00%** | **{:.1}** |\n\n",
+        ms(totals.total_ns),
+        (totals.total_ns as f64 / 1000.0) / denom_cnt
+    ));
+
+    out.push_str("## Sub-Phase Breakdown\n\n");
+    out.push_str("| Parent | Sub-Phase | Time (ms) | % of `run_job` | % of Parent |\n");
+    out.push_str("|---|---|---:|---:|---:|\n");
+    let subs = [
+        (
+            "SSA",
+            "CFG create + reg usage",
+            totals.cfg_create_ns,
+            totals.ssa_ns,
+        ),
+        (
+            "SSA",
+            "Dominators + frontiers",
+            totals.dominators_ns,
+            totals.ssa_ns,
+        ),
+        ("SSA", "SSA rename", totals.rename_ssa_ns, totals.ssa_ns),
+        (
+            "Opt+Transforms",
+            "Fixpoint (`xmad`/`cbe`/`dce`/`fold`/`simplify`)",
+            totals.opt_fixpoint_ns,
+            totals.opt_transforms_ns,
+        ),
+        (
+            "Opt+Transforms",
+            "`GlobalToStorage`",
+            totals.global_to_storage_ns,
+            totals.opt_transforms_ns,
+        ),
+        (
+            "Opt+Transforms",
+            "`Bindless` + `fp64`",
+            totals.bindless_ns,
+            totals.opt_transforms_ns,
+        ),
+        (
+            "Opt+Transforms",
+            "Transforms (`TransformPasses`)",
+            totals.transforms_ns,
+            totals.opt_transforms_ns,
+        ),
+        (
+            "Opt+Transforms",
+            "`SharedMemoryFence`",
+            totals.shared_fence_ns,
+            totals.opt_transforms_ns,
+        ),
+        (
+            "Structuring",
+            "Build AST (`phi_remove` + lowering)",
+            totals.structuring_build_ns,
+            totals.structuring_ast_opt_ns,
+        ),
+        (
+            "Structuring",
+            "`goto_elim`",
+            totals.goto_elim_ns,
+            totals.structuring_ast_opt_ns,
+        ),
+        (
+            "Structuring",
+            "`loop_cohort`",
+            totals.loop_cohort_ns,
+            totals.structuring_ast_opt_ns,
+        ),
+        (
+            "Structuring",
+            "`ast_opt`",
+            totals.ast_opt_ns,
+            totals.structuring_ast_opt_ns,
+        ),
+        (
+            "SPIR-V CodeGen",
+            "`decl::declare_all` + fwd decl",
+            totals.spv_decl_ns,
+            totals.spv_codegen_ns,
+        ),
+        (
+            "SPIR-V CodeGen",
+            "`generate_function` + mesh",
+            totals.spv_funcs_ns,
+            totals.spv_codegen_ns,
+        ),
+        (
+            "SPIR-V CodeGen",
+            "`ModuleBuilder::generate_words`",
+            totals.spv_serialize_ns,
+            totals.spv_codegen_ns,
+        ),
+    ];
+    for (parent, sub, ns, parent_ns) in subs {
+        out.push_str(&format!(
+            "| {parent} | {sub} | {:.2} | {:.2}% | {:.2}% |\n",
+            ms(ns),
+            pct(ns, total_ns),
+            pct(ns, parent_ns)
+        ));
+    }
+    out.push('\n');
+
+    out.push_str("## By Stage\n\n");
+    out.push_str("| Stage | Count | Total (ms) | Avg (ms) | Decode% | Emit% | SSA% | Opt% | Struct% | SPV% | Res% |\n");
+    out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    for (stage, sp) in &report.by_stage {
+        let st = sp.total_ns.max(1);
+        out.push_str(&format!(
+            "| `{stage}` | {} | {:.2} | {:.3} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} |\n",
+            sp.count,
+            ms(sp.total_ns),
+            ms(sp.total_ns) / sp.count.max(1) as f64,
+            pct(sp.decode_cfg_ns, st),
+            pct(sp.emit_ir_ns, st),
+            pct(sp.ssa_ns, st),
+            pct(sp.opt_transforms_ns, st),
+            pct(sp.structuring_ast_opt_ns, st),
+            pct(sp.spv_codegen_ns, st),
+            pct(sp.res_json_build_ns, st),
+        ));
+    }
+    out.push('\n');
+
+    out.push_str("## Top 15 Slowest Shaders\n\n");
+    out.push_str(
+        "| Key | Stage | Code (B) | SPV words | Time (ms) | Dominant Phase | Pass2 | FP64 |\n",
+    );
+    out.push_str("|---|---|---:|---:|---:|---|:-:|:-:|\n");
+    for s in &report.slowest {
+        out.push_str(&format!(
+            "| `{}` | `{}` | {} | {} | {:.2} | `{}` ({:.1}%) | {} | {} |\n",
+            s.key,
+            s.stage,
+            s.code_bytes,
+            s.spv_words,
+            s.total_ms,
+            s.dominant_phase,
+            s.dominant_pct,
+            if s.pass2 { "yes" } else { "-" },
+            if s.softfloat64 { "yes" } else { "-" },
+        ));
+    }
+
+    if !report.errors.is_empty() {
+        out.push_str("\n## Errors (first 20)\n\n");
+        for (k, e) in report.errors.iter().take(20) {
+            out.push_str(&format!("- `{k}`: {e}\n"));
+        }
+    }
+
+    out
+}
+
+fn run_profile_mode(args: &XlateDiffArgs, log: &LogSink) -> Result<i32> {
+    let mut jobs = load_jobs(&args.jobs_path)?;
+    if let Some(lim) = args.limit {
+        jobs.truncate(lim);
+    }
+
+    let t_wall = Instant::now();
+    let mut totals = XlatePhaseTimes::default();
+    let mut io_read_ns = 0u64;
+    let mut job_parse_ns = 0u64;
+    let mut res_json_ser_ns = 0u64;
+    let mut total_spv_words = 0u64;
+    let mut ok = 0usize;
+    let mut errors: Vec<(String, String)> = Vec::new();
+    let mut by_stage: BTreeMap<String, StageProfile> = BTreeMap::new();
+    let mut slowest: Vec<SlowShaderEntry> = Vec::new();
+
+    for job in &jobs {
+        let key = job
+            .get("key")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let stage = job
+            .get("stage")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let Some(code_path) = job.get("code").and_then(Value::as_str) else {
+            errors.push((key, "job missing 'code' path".to_owned()));
+            continue;
+        };
+
+        let t_io = Instant::now();
+        let code = match fs::read(code_path) {
+            Ok(b) => b,
+            Err(e) => {
+                errors.push((key, format!("reading {code_path}: {e}")));
+                continue;
+            }
+        };
+        io_read_ns += t_io.elapsed().as_nanos() as u64;
+
+        let t_parse = Instant::now();
+        let xlate_job = match XlateJob::from_json_object(job) {
+            Ok(j) => j,
+            Err(e) => {
+                errors.push((key, e.to_string()));
+                continue;
+            }
+        };
+        job_parse_ns += t_parse.elapsed().as_nanos() as u64;
+
+        let mut sample = XlatePhaseTimes::default();
+        match translate_job_in_memory_profiled(&code, &xlate_job, &mut sample) {
+            Ok(out) => {
+                ok += 1;
+                let t_ser = Instant::now();
+                let _ = serde_json::to_vec(&out.res_json);
+                res_json_ser_ns += t_ser.elapsed().as_nanos() as u64;
+
+                let words = out.spirv_words.len() as u64;
+                total_spv_words += words;
+                totals.add_from(&sample);
+
+                let sp = by_stage.entry(stage.clone()).or_default();
+                sp.count += 1;
+                sp.total_ns += sample.total_ns;
+                sp.decode_cfg_ns += sample.decode_cfg_ns;
+                sp.emit_ir_ns += sample.emit_ir_ns;
+                sp.ssa_ns += sample.ssa_ns;
+                sp.opt_transforms_ns += sample.opt_transforms_ns;
+                sp.structuring_ast_opt_ns += sample.structuring_ast_opt_ns;
+                sp.spv_codegen_ns += sample.spv_codegen_ns;
+                sp.res_json_build_ns += sample.res_json_build_ns;
+                sp.spv_words += words;
+
+                let (dom_name, dom_pct) = dominant_phase(&sample);
+                slowest.push(SlowShaderEntry {
+                    key,
+                    stage,
+                    code_bytes: code.len(),
+                    spv_words: out.spirv_words.len(),
+                    total_ms: ms(sample.total_ns),
+                    dominant_phase: dom_name.to_owned(),
+                    dominant_pct: dom_pct,
+                    pass2: sample.pass2_count > 0,
+                    softfloat64: sample.softfloat64_count > 0,
+                });
+            }
+            Err(err) => {
+                errors.push((key, err.to_string()));
+            }
+        }
+    }
+
+    let wall_ms = ms(t_wall.elapsed().as_nanos() as u64);
+    slowest.sort_by(|a, b| b.total_ms.total_cmp(&a.total_ms));
+    slowest.truncate(15);
+
+    let mut phases = BTreeMap::new();
+    phases.insert("decode_cfg_ms".to_owned(), ms(totals.decode_cfg_ns));
+    phases.insert("emit_ir_ms".to_owned(), ms(totals.emit_ir_ns));
+    phases.insert("ssa_ms".to_owned(), ms(totals.ssa_ns));
+    phases.insert("opt_transforms_ms".to_owned(), ms(totals.opt_transforms_ns));
+    phases.insert(
+        "structuring_ast_opt_ms".to_owned(),
+        ms(totals.structuring_ast_opt_ns),
+    );
+    phases.insert("spv_codegen_ms".to_owned(), ms(totals.spv_codegen_ns));
+    phases.insert("res_json_build_ms".to_owned(), ms(totals.res_json_build_ns));
+    phases.insert("post_pass_ms".to_owned(), ms(totals.post_pass_ns));
+    phases.insert("reader_spv_ms".to_owned(), ms(totals.reader_spv_ns));
+
+    let mut sub_phases = BTreeMap::new();
+    sub_phases.insert("cfg_create_ms".to_owned(), ms(totals.cfg_create_ns));
+    sub_phases.insert("dominators_ms".to_owned(), ms(totals.dominators_ns));
+    sub_phases.insert("rename_ssa_ms".to_owned(), ms(totals.rename_ssa_ns));
+    sub_phases.insert("opt_fixpoint_ms".to_owned(), ms(totals.opt_fixpoint_ns));
+    sub_phases.insert(
+        "global_to_storage_ms".to_owned(),
+        ms(totals.global_to_storage_ns),
+    );
+    sub_phases.insert("bindless_ms".to_owned(), ms(totals.bindless_ns));
+    sub_phases.insert("transforms_ms".to_owned(), ms(totals.transforms_ns));
+    sub_phases.insert("shared_fence_ms".to_owned(), ms(totals.shared_fence_ns));
+    sub_phases.insert(
+        "structuring_build_ms".to_owned(),
+        ms(totals.structuring_build_ns),
+    );
+    sub_phases.insert("goto_elim_ms".to_owned(), ms(totals.goto_elim_ns));
+    sub_phases.insert("loop_cohort_ms".to_owned(), ms(totals.loop_cohort_ns));
+    sub_phases.insert("ast_opt_ms".to_owned(), ms(totals.ast_opt_ns));
+    sub_phases.insert("spv_decl_ms".to_owned(), ms(totals.spv_decl_ns));
+    sub_phases.insert("spv_funcs_ms".to_owned(), ms(totals.spv_funcs_ns));
+    sub_phases.insert("spv_serialize_ms".to_owned(), ms(totals.spv_serialize_ns));
+
+    let report = XlateProfileReport {
+        jobs_path: args.jobs_path.display().to_string(),
+        shaders_total: jobs.len(),
+        shaders_ok: ok,
+        shaders_err: errors.len(),
+        wall_ms,
+        xlate_total_ms: ms(totals.total_ns),
+        io_read_ms: ms(io_read_ns),
+        job_parse_ms: ms(job_parse_ns),
+        res_json_ser_ms: ms(res_json_ser_ns),
+        peak_rss_kib: read_peak_rss_kib(),
+        pass2_count: totals.pass2_count,
+        softfloat64_count: totals.softfloat64_count,
+        reader_count: totals.reader_count,
+        total_spv_words,
+        phases,
+        sub_phases,
+        by_stage,
+        slowest,
+        errors,
+    };
+
+    let md = format_profile_markdown(&report, &totals);
+    if let Some(ref p_out) = args.profile_out {
+        if let Some(parent) = p_out.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| PolarError::io(format!("creating {}", parent.display()), e))?;
+            }
+        }
+        fs::write(p_out, &md)
+            .map_err(|e| PolarError::io(format!("writing {}", p_out.display()), e))?;
+    }
+    if let Some(ref out_dir) = args.out_dir {
+        fs::create_dir_all(out_dir)
+            .map_err(|e| PolarError::io(format!("creating {}", out_dir.display()), e))?;
+        fs::write(out_dir.join("profile.md"), &md)
+            .map_err(|e| PolarError::io("writing profile.md", e))?;
+        let json_text = serde_json::to_string_pretty(&report)
+            .map_err(|e| PolarError::InvalidInput(format!("serializing profile.json: {e}")))?;
+        fs::write(out_dir.join("profile.json"), json_text)
+            .map_err(|e| PolarError::io("writing profile.json", e))?;
+    }
+
+    log.emit_line(&md)?;
+    Ok(if report.shaders_err == 0 {
+        EXIT_OK
+    } else {
+        EXIT_ERR
+    })
+}
+
+pub fn run_xlate_diff(
+    args: &XlateDiffArgs,
+    env: &EnvOverlay,
+    _log: &LogSink,
+) -> Result<DiffSummary> {
+    let parsed_jobs = load_jobs(&args.jobs_path)?;
 
     let oracle_run = run_oracle(args, env)?;
     let cand_run = run_candidate(args, &parsed_jobs, env)?;
@@ -1299,6 +1862,105 @@ mod tests {
         assert_eq!(parsed.oracle.as_deref(), Some("/opt/dmsh_xlate"));
         assert_eq!(parsed.candidate, CandidateMode::Oracle);
         assert!(parsed.strict_tier3);
+        assert!(!parsed.profile);
+    }
+
+    #[test]
+    fn parse_args_allows_standalone_profile_mode() {
+        let empty_env = EnvOverlay::empty();
+        let parsed = parse_args(
+            &[
+                "jobs.json".to_owned(),
+                "--profile".to_owned(),
+                "--limit".to_owned(),
+                "10".to_owned(),
+                "--profile-out".to_owned(),
+                "prof.md".to_owned(),
+            ],
+            &empty_env,
+        )
+        .expect("standalone profile should not require oracle");
+        assert!(parsed.profile);
+        assert_eq!(parsed.limit, Some(10));
+        assert!(parsed.oracle.is_none());
+        assert_eq!(parsed.profile_out, Some(PathBuf::from("prof.md")));
+    }
+
+    #[test]
+    fn profile_mode_reports_all_phases_on_minimal_shader() {
+        let tmp = TempDir::new().expect("tempdir");
+        // Minimal Maxwell fragment shader: R0=0.25, R1=0.5, R0+=R1, R2=R0, R3=R2+0.25, EXIT.
+        let mut code = vec![0u8; 0x50];
+        let w0: u32 = 5 << 10;
+        code[0..4].copy_from_slice(&w0.to_le_bytes());
+        code[0x48..0x4c].copy_from_slice(&0x0000_000f_u32.to_le_bytes());
+        let pt = 7u64 << 16;
+        let mov32i = |rd: u64, val: f32| -> u64 {
+            0x0100_0000_0000_0000_u64 | pt | rd | (0xf_u64 << 12) | (u64::from(val.to_bits()) << 20)
+        };
+        let fadd_r = |rd: u64, ra: u64, rb: u64| -> u64 {
+            0x5c58_0000_0000_0000_u64 | pt | rd | (ra << 8) | (rb << 20)
+        };
+        let mov_r = |rd: u64, ra: u64| -> u64 {
+            0x5c98_0000_0000_0000_u64 | pt | rd | (ra << 20) | (0xf_u64 << 39)
+        };
+        let fadd32i = |rd: u64, ra: u64, val: f32| -> u64 {
+            0x0800_0000_0000_0000_u64 | pt | rd | (ra << 8) | (u64::from(val.to_bits()) << 20)
+        };
+        let exit = 0xe300_0000_0007_000f_u64;
+        for word in [
+            0u64,
+            mov32i(0, 0.25),
+            mov32i(1, 0.5),
+            fadd_r(0, 0, 1),
+            0u64,
+            mov_r(2, 0),
+            fadd32i(3, 2, 0.25),
+            exit,
+        ] {
+            code.extend_from_slice(&word.to_le_bytes());
+        }
+        let job_obj = serde_json::json!({
+            "key": "micro_ps",
+            "stage": "ps",
+        });
+        let xlate_job = XlateJob::from_json_object(job_obj.as_object().expect("obj")).expect("job");
+        let baseline = translate_job_in_memory(&code, &xlate_job).expect("baseline");
+        let mut times = XlatePhaseTimes::default();
+        let profiled =
+            translate_job_in_memory_profiled(&code, &xlate_job, &mut times).expect("profiled");
+        assert_eq!(baseline, profiled);
+        assert_eq!(times.shader_count, 1);
+
+        let code_path = tmp.path().join("micro.bin");
+        fs::write(&code_path, &code).expect("write code");
+        let jobs_path = tmp.path().join("jobs.json");
+        let jobs = serde_json::json!([{
+            "key": "micro_ps",
+            "stage": "ps",
+            "code": code_path.to_string_lossy(),
+        }]);
+        fs::write(&jobs_path, serde_json::to_string(&jobs).expect("json")).expect("write jobs");
+        let out_dir = tmp.path().join("prof_out");
+        let args = parse_args(
+            &[
+                jobs_path.to_string_lossy().into_owned(),
+                "--profile".to_owned(),
+                "--out".to_owned(),
+                out_dir.to_string_lossy().into_owned(),
+            ],
+            &EnvOverlay::empty(),
+        )
+        .expect("parse");
+        let rc = run_profile_mode(&args, &LogSink::stdout()).expect("run_profile_mode");
+        assert_eq!(rc, EXIT_OK);
+        let md = fs::read_to_string(out_dir.join("profile.md")).expect("read profile.md");
+        assert!(md.contains("1. Decode CFG"));
+        assert!(md.contains("6. SPIR-V CodeGen"));
+        let json_val: Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("profile.json")).expect("json"))
+                .expect("parse profile.json");
+        assert_eq!(json_val["shaders_ok"], 1);
     }
 
     #[test]
@@ -1333,6 +1995,9 @@ mod tests {
             save_candidate_dir: None,
             strict_tier3: true,
             no_val,
+            profile: false,
+            profile_out: None,
+            limit: None,
         };
         let summary = run_xlate_diff(&args, &env, &log).expect("diff exact");
         assert!(summary.passed());
@@ -1434,6 +2099,9 @@ mod tests {
             save_candidate_dir: None,
             strict_tier3: true,
             no_val: false,
+            profile: false,
+            profile_out: None,
+            limit: None,
         };
         let log = LogSink::in_memory();
         let summary = run_xlate_diff(&args, &env, &log).expect("run C# vs C# smoke");

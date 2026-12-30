@@ -7,6 +7,7 @@
 //! - `NX-097`: buffer image and buffer texture offsets (`ResourceManager::note_buffer_resource`)
 
 use std::collections::{BTreeSet, VecDeque};
+use std::time::Instant;
 
 use polar_xlate_emit::{ResourceManager, ShaderDefinitions};
 use polar_xlate_ir::ast::{
@@ -15,7 +16,7 @@ use polar_xlate_ir::ast::{
 use polar_xlate_ir::{
     AggregateType, AstNodeId, AttributeUsage, FuncId, GpuAccessor, Instruction, IoDefinition,
     IoVariable, IrArena, OperandId, OperandType, SamplerType, StorageKind, TargetLanguage,
-    TextureOpMeta, XlateError, XlateResult,
+    TextureOpMeta, XlateError, XlatePhaseTimes, XlateResult,
 };
 
 use super::context::StructuredProgramContext;
@@ -37,6 +38,58 @@ pub fn make_structured_program(
     target_language: TargetLanguage,
     debug_mode: bool,
 ) -> XlateResult<StructuredProgramInfo> {
+    make_structured_program_impl(
+        ir_arena,
+        functions,
+        attribute_usage,
+        definitions,
+        resource_manager,
+        gpu_accessor,
+        target_language,
+        debug_mode,
+        None,
+    )
+}
+
+/// Same as [`make_structured_program`], recording sub-stage timings into `profile`.
+#[allow(clippy::too_many_arguments)]
+pub fn make_structured_program_profiled(
+    ir_arena: &mut IrArena,
+    functions: &[FuncId],
+    attribute_usage: &AttributeUsage,
+    definitions: &ShaderDefinitions,
+    resource_manager: &mut ResourceManager,
+    gpu_accessor: &mut dyn GpuAccessor,
+    target_language: TargetLanguage,
+    debug_mode: bool,
+    profile: &mut XlatePhaseTimes,
+) -> XlateResult<StructuredProgramInfo> {
+    make_structured_program_impl(
+        ir_arena,
+        functions,
+        attribute_usage,
+        definitions,
+        resource_manager,
+        gpu_accessor,
+        target_language,
+        debug_mode,
+        Some(profile),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_structured_program_impl(
+    ir_arena: &mut IrArena,
+    functions: &[FuncId],
+    attribute_usage: &AttributeUsage,
+    definitions: &ShaderDefinitions,
+    resource_manager: &mut ResourceManager,
+    gpu_accessor: &mut dyn GpuAccessor,
+    target_language: TargetLanguage,
+    debug_mode: bool,
+    mut profile: Option<&mut XlatePhaseTimes>,
+) -> XlateResult<StructuredProgramInfo> {
+    let t_total = profile.as_ref().map(|_| Instant::now());
     let mut context = StructuredProgramContext::new(
         attribute_usage,
         definitions,
@@ -50,6 +103,7 @@ pub fn make_structured_program(
     let subgroup_functions = loop_cohort::subgroup_functions(ir_arena, functions);
 
     for &func_id in functions {
+        let t_build = profile.as_ref().map(|_| Instant::now());
         let (blocks, name, returns_value, in_args_count, out_args_count) = ir_arena
             .function(func_id)
             .map(|f| {
@@ -96,10 +150,18 @@ pub fn make_structured_program(
                 op_node = next_op;
             }
         }
+        if let (Some(t), Some(p)) = (t_build, profile.as_deref_mut()) {
+            p.structuring_build_ns += t.elapsed().as_nanos() as u64;
+        }
 
+        let t_goto = profile.as_ref().map(|_| Instant::now());
         let mut gotos = context.take_gotos();
         goto_elim::eliminate(&mut context.info.arena, &mut gotos)?;
+        if let (Some(t), Some(p)) = (t_goto, profile.as_deref_mut()) {
+            p.goto_elim_ns += t.elapsed().as_nanos() as u64;
+        }
 
+        let t_cohort = profile.as_ref().map(|_| Instant::now());
         let main_block = context
             .current_function
             .as_ref()
@@ -110,10 +172,21 @@ pub fn make_structured_program(
                 && subgroup_functions[callee as usize]
         };
         loop_cohort::apply(&mut context.info.arena, main_block, &callee_check)?;
+        if let (Some(t), Some(p)) = (t_cohort, profile.as_deref_mut()) {
+            p.loop_cohort_ns += t.elapsed().as_nanos() as u64;
+        }
 
+        let t_ast_opt = profile.as_ref().map(|_| Instant::now());
         ast_opt::optimize(&mut context, target_language)?;
+        if let (Some(t), Some(p)) = (t_ast_opt, profile.as_deref_mut()) {
+            p.ast_opt_ns += t.elapsed().as_nanos() as u64;
+        }
 
         context.leave_function();
+    }
+
+    if let (Some(t), Some(p)) = (t_total, profile) {
+        p.structuring_ast_opt_ns += t.elapsed().as_nanos() as u64;
     }
 
     Ok(context.info)

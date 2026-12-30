@@ -14,6 +14,7 @@ pub mod flags;
 pub mod handle;
 pub mod header;
 pub mod ir;
+pub mod profile;
 pub mod properties;
 pub mod state;
 pub mod types;
@@ -41,6 +42,7 @@ pub use ir::{
     OperandType, OperationData, PhiNodeData, PhiSource, Register, RegisterType, StorageKind,
     TextureFlags, TextureOpMeta,
 };
+pub use profile::XlatePhaseTimes;
 
 pub use flags::{
     AggregateType, AttributeType, BufferUsageFlags, SamplerType, TextureUsageFlags,

@@ -11,16 +11,18 @@
 //! - Exact `<key>.res.json` reflection serializer
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use polar_xlate_decoders::InstOp;
 use polar_xlate_emit::EmitterContext;
 use polar_xlate_ir::{
     GpuAccessor, PolarAccessor, SamplerType, TargetApi, TargetLanguage, TranslationFlags,
-    TranslationOptions, XlateError, XlateJob, XlateResult,
+    TranslationOptions, XlateError, XlateJob, XlatePhaseTimes, XlateResult,
 };
 use polar_xlate_opt::{
-    make_structured_program, run_opt_and_transforms, transforms::shared_fence, PipelineHooks,
-    TranslatedIr, TranslatorContext,
+    make_structured_program, make_structured_program_profiled, run_opt_and_transforms,
+    run_opt_and_transforms_profiled, transforms::shared_fence, PipelineHooks, TranslatedIr,
+    TranslatorContext,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -63,30 +65,64 @@ pub fn generate_spirv_from_ir(
     target_api: TargetApi,
     debug_mode: bool,
 ) -> XlateResult<Vec<u32>> {
-    let mut structured = make_structured_program(
-        &mut translated.arena,
-        &translated.functions,
-        &translated.attribute_usage,
-        &translated.definitions,
-        &mut translated.resource_manager,
+    generate_spirv_from_ir_impl(
+        translated,
         gpu_accessor,
         target_language,
+        target_api,
         debug_mode,
-    )?;
+        None,
+    )
+}
+
+fn generate_spirv_from_ir_impl(
+    translated: &mut TranslatedIr,
+    gpu_accessor: &mut dyn GpuAccessor,
+    target_language: TargetLanguage,
+    target_api: TargetApi,
+    debug_mode: bool,
+    mut profile: Option<&mut XlatePhaseTimes>,
+) -> XlateResult<Vec<u32>> {
+    let mut structured = if let Some(p) = profile.as_deref_mut() {
+        make_structured_program_profiled(
+            &mut translated.arena,
+            &translated.functions,
+            &translated.attribute_usage,
+            &translated.definitions,
+            &mut translated.resource_manager,
+            gpu_accessor,
+            target_language,
+            debug_mode,
+            p,
+        )?
+    } else {
+        make_structured_program(
+            &mut translated.arena,
+            &translated.functions,
+            &translated.attribute_usage,
+            &translated.definitions,
+            &mut translated.resource_manager,
+            gpu_accessor,
+            target_language,
+            debug_mode,
+        )?
+    };
 
     translated.refresh_program_info();
 
-    gen::generate_words(
-        &mut structured,
-        CodeGenParameters {
-            attribute_usage: &translated.attribute_usage,
-            definitions: &translated.definitions,
-            properties: &translated.resource_manager.properties,
-            host_capabilities: translated.host_capabilities,
-            logger: gpu_accessor,
-            target_api,
-        },
-    )
+    let params = CodeGenParameters {
+        attribute_usage: &translated.attribute_usage,
+        definitions: &translated.definitions,
+        properties: &translated.resource_manager.properties,
+        host_capabilities: translated.host_capabilities,
+        logger: gpu_accessor,
+        target_api,
+    };
+    if let Some(p) = profile {
+        gen::generate_words_profiled(&mut structured, params, p)
+    } else {
+        gen::generate_words(&mut structured, params)
+    }
 }
 
 /// Return `true` when the SPIR-V module declares a 64-bit float type (`OpTypeFloat 64`)
@@ -117,13 +153,41 @@ pub fn run_job(
     job: &XlateJob,
     emit_inst: &mut dyn FnMut(&mut EmitterContext<'_>, InstOp),
 ) -> XlateResult<XlateOutput> {
+    run_job_impl(code, job, emit_inst, None)
+}
+
+/// Same as [`run_job`], accumulating opt-in per-phase timings into `profile`.
+pub fn run_job_profiled(
+    code: &[u8],
+    job: &XlateJob,
+    emit_inst: &mut dyn FnMut(&mut EmitterContext<'_>, InstOp),
+    profile: &mut XlatePhaseTimes,
+) -> XlateResult<XlateOutput> {
+    run_job_impl(code, job, emit_inst, Some(profile))
+}
+
+fn run_job_impl(
+    code: &[u8],
+    job: &XlateJob,
+    emit_inst: &mut dyn FnMut(&mut EmitterContext<'_>, InstOp),
+    mut profile: Option<&mut XlatePhaseTimes>,
+) -> XlateResult<XlateOutput> {
+    let t_job = profile.as_ref().map(|_| Instant::now());
     let flags = translation_flags_for_job(job);
     let options = TranslationOptions::new(TargetLanguage::Spirv, TargetApi::Vulkan, flags);
     let debug_mode = flags.contains(TranslationFlags::DEBUG_MODE);
     let geometry = job.geometry_topology.is_some();
 
     let (mut ctx, mut acc, mut translated, mut spv_words) = run_single_pass(
-        code, job, None, None, options, geometry, debug_mode, emit_inst,
+        code,
+        job,
+        None,
+        None,
+        options,
+        geometry,
+        debug_mode,
+        emit_inst,
+        profile.as_deref_mut(),
     )?;
 
     // 2-pass inference: re-translate if an image/texture query went unanswered and the shader's
@@ -148,6 +212,7 @@ pub fn run_job(
     };
 
     if image_types.is_some() || texture_types.is_some() {
+        let t_p2 = profile.as_ref().map(|_| Instant::now());
         let pass2 = run_single_pass(
             code,
             job,
@@ -157,7 +222,12 @@ pub fn run_job(
             geometry,
             debug_mode,
             emit_inst,
+            profile.as_deref_mut(),
         )?;
+        if let (Some(t), Some(p)) = (t_p2, profile.as_deref_mut()) {
+            p.pass2_ns += t.elapsed().as_nanos() as u64;
+            p.pass2_count += 1;
+        }
         ctx = pass2.0;
         acc = pass2.1;
         translated = pass2.2;
@@ -166,7 +236,13 @@ pub fn run_job(
 
     // Automatic FP64 -> FP32 retry (`Program.cs:306-311`).
     let mut effective_job = job.clone();
-    if uses_float64(&spv_words) {
+    let t_f64 = profile.as_ref().map(|_| Instant::now());
+    let has_f64 = uses_float64(&spv_words);
+    if let (Some(t), Some(p)) = (t_f64, profile.as_deref_mut()) {
+        p.post_pass_ns += t.elapsed().as_nanos() as u64;
+    }
+    if has_f64 {
+        let t_retry = profile.as_ref().map(|_| Instant::now());
         effective_job.softfloat64 = true;
         let retry = run_single_pass(
             code,
@@ -177,7 +253,12 @@ pub fn run_job(
             geometry,
             debug_mode,
             emit_inst,
+            profile.as_deref_mut(),
         )?;
+        if let (Some(t), Some(p)) = (t_retry, profile.as_deref_mut()) {
+            p.softfloat64_retry_ns += t.elapsed().as_nanos() as u64;
+            p.softfloat64_count += 1;
+        }
         ctx = retry.0;
         acc = retry.1;
         translated = retry.2;
@@ -188,22 +269,29 @@ pub fn run_job(
 
     // Geometry-as-compute companion `.reader.spv` (`Program.cs:312-317`).
     let reader_spirv_words = if geometry {
+        let t_reader = profile.as_ref().map(|_| Instant::now());
         let mut reader_acc = PolarAccessor::new(code, &effective_job, image_types, texture_types);
         let reader_ctx = TranslatorContext::create(0, &mut reader_acc, options)?;
         let mut reader_ir = reader_ctx.generate_vertex_passthrough_for_compute_ir(&reader_acc);
-        let words = generate_spirv_from_ir(
+        let words = generate_spirv_from_ir_impl(
             &mut reader_ir,
             &mut reader_acc,
             TargetLanguage::Spirv,
             TargetApi::Vulkan,
             debug_mode,
+            None,
         )?;
+        if let (Some(t), Some(p)) = (t_reader, profile.as_deref_mut()) {
+            p.reader_spv_ns += t.elapsed().as_nanos() as u64;
+            p.reader_count += 1;
+        }
         Some(words)
     } else {
         None
     };
 
     // TotK 1.4.3 visibility counter lowering (`Program.cs:318`).
+    let t_post = profile.as_ref().map(|_| Instant::now());
     let spv_words = vertex_counter_lowering::apply(code, &job.stage, spv_words, &mut acc.notes)?;
 
     let geometry_stride = if geometry {
@@ -215,7 +303,11 @@ pub fn run_job(
     let fetch1d: Vec<i32> = acc.fetch1d.iter().copied().collect();
     let shared_spill = acc.shared_spill;
     let notes = std::mem::take(&mut acc.notes);
+    if let (Some(t), Some(p)) = (t_post, profile.as_deref_mut()) {
+        p.post_pass_ns += t.elapsed().as_nanos() as u64;
+    }
 
+    let t_res = profile.as_ref().map(|_| Instant::now());
     let res_json = build_res_json(
         &translated,
         job,
@@ -224,6 +316,14 @@ pub fn run_job(
         &fetch1d,
         geometry_stride,
     );
+    if let (Some(t), Some(p)) = (t_res, profile.as_deref_mut()) {
+        p.res_json_build_ns += t.elapsed().as_nanos() as u64;
+    }
+
+    if let (Some(t), Some(p)) = (t_job, profile) {
+        p.total_ns += t.elapsed().as_nanos() as u64;
+        p.shader_count += 1;
+    }
 
     Ok(XlateOutput {
         spirv_words: spv_words,
@@ -243,25 +343,48 @@ fn run_single_pass<'a>(
     geometry: bool,
     debug_mode: bool,
     emit_inst: &mut dyn FnMut(&mut EmitterContext<'_>, InstOp),
+    mut profile: Option<&mut XlatePhaseTimes>,
 ) -> XlateResult<(TranslatorContext, PolarAccessor<'a>, TranslatedIr, Vec<u32>)> {
+    let t_dec = profile.as_ref().map(|_| Instant::now());
     let mut acc = PolarAccessor::new(code, job, image_types, texture_types);
     let mut ctx = TranslatorContext::create(0, &mut acc, options)?;
+    if let (Some(t), Some(p)) = (t_dec, profile.as_deref_mut()) {
+        p.decode_cfg_ns += t.elapsed().as_nanos() as u64;
+    }
 
-    let mut opt_hook = run_opt_and_transforms;
     let mut fence_hook = shared_fence::run_pass;
-    let mut hooks = PipelineHooks {
-        emit_inst,
-        run_opt_and_transforms: Some(&mut opt_hook),
-        run_shared_memory_fence: Some(&mut fence_hook),
+    let mut translated = if let Some(p) = profile.as_deref_mut() {
+        let mut opt_times = XlatePhaseTimes::default();
+        let mut opt_hook = |lowering: &mut polar_xlate_opt::LoweringPassContext<'_>| {
+            run_opt_and_transforms_profiled(lowering, &mut opt_times)
+        };
+        let mut hooks = PipelineHooks {
+            emit_inst,
+            run_opt_and_transforms: Some(&mut opt_hook),
+            run_shared_memory_fence: Some(&mut fence_hook),
+        };
+        let ir = ctx.emit_and_lower_profiled(&mut acc, geometry, &mut hooks, p)?;
+        p.opt_fixpoint_ns += opt_times.opt_fixpoint_ns;
+        p.global_to_storage_ns += opt_times.global_to_storage_ns;
+        p.bindless_ns += opt_times.bindless_ns;
+        p.transforms_ns += opt_times.transforms_ns;
+        ir
+    } else {
+        let mut opt_hook = run_opt_and_transforms;
+        let mut hooks = PipelineHooks {
+            emit_inst,
+            run_opt_and_transforms: Some(&mut opt_hook),
+            run_shared_memory_fence: Some(&mut fence_hook),
+        };
+        ctx.emit_and_lower(&mut acc, geometry, &mut hooks)?
     };
-
-    let mut translated = ctx.emit_and_lower(&mut acc, geometry, &mut hooks)?;
-    let words = generate_spirv_from_ir(
+    let words = generate_spirv_from_ir_impl(
         &mut translated,
         &mut acc,
         options.target_language,
         options.target_api,
         debug_mode,
+        profile,
     )?;
 
     Ok((ctx, acc, translated, words))

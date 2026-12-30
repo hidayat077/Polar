@@ -20,7 +20,7 @@ pub use polar_xlate_mesh_gpl as mesh_gpl;
 pub use polar_xlate_decoders::ShaderArchitecture;
 pub use polar_xlate_ir::{
     BlockId, FuncId, NodeId, OperandId, PolarAccessor, TargetApi, TargetLanguage, TranslationFlags,
-    TranslationOptions, XlateError, XlateJob, XlateResult, NONE,
+    TranslationOptions, XlateError, XlateJob, XlatePhaseTimes, XlateResult, NONE,
 };
 pub use polar_xlate_spv::XlateOutput;
 
@@ -93,6 +93,23 @@ pub fn translation_flags_for_job(job: &XlateJob) -> TranslationFlags {
 /// CFG/SSA/Optimizer/Transforms/`SharedMemoryFence` → `make_structured_program` →
 /// `polar-xlate-spv::gen` / `mesh_entry` → `VertexCounterLowering` → [`XlateOutput`]).
 pub fn translate_job_in_memory(code: &[u8], job: &XlateJob) -> XlateResult<XlateOutput> {
+    translate_job_in_memory_impl(code, job, None)
+}
+
+/// Same as [`translate_job_in_memory`], recording opt-in per-phase timings into `profile`.
+pub fn translate_job_in_memory_profiled(
+    code: &[u8],
+    job: &XlateJob,
+    profile: &mut XlatePhaseTimes,
+) -> XlateResult<XlateOutput> {
+    translate_job_in_memory_impl(code, job, Some(profile))
+}
+
+fn translate_job_in_memory_impl(
+    code: &[u8],
+    job: &XlateJob,
+    profile: Option<&mut XlatePhaseTimes>,
+) -> XlateResult<XlateOutput> {
     #[cfg(feature = "ampere-mesh-gpl")]
     let mesh_dispatcher = mesh_gpl::AmpereMeshEmitter::new();
 
@@ -118,7 +135,11 @@ pub fn translate_job_in_memory(code: &[u8], job: &XlateJob) -> XlateResult<Xlate
         }
     };
 
-    let output = spv::runner::run_job(code, job, &mut emitter)?;
+    let output = if let Some(p) = profile {
+        spv::runner::run_job_profiled(code, job, &mut emitter, p)?
+    } else {
+        spv::runner::run_job(code, job, &mut emitter)?
+    };
     if let Some(err) = emit_error {
         return Err(err);
     }
