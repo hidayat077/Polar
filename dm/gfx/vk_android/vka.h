@@ -678,8 +678,8 @@ uint32_t vka_shader_sg_pin(int stage);              // DMSH_VK_STAGE_*: the subg
 int vka_shader_sg_one(int stage);                   // DMSH_VK_STAGE_*: 1 when sg_plan runs that stage as one-invocation subgroups (vka_shader.c), else 0
 VkShaderModule vka_shader_cs_module(vka_shader *s);  // a compute shader's module: its DMSH_VK_MOD_SHUFFLE_LDS one where the device takes it (vka_shader.c shuffle_plan) and the shader does not run as one-invocation subgroups, else the base
 VkShaderModule vka_shader_spec_module(vka_shader *s, int gl);   // a task / mesh module with its specialization constants folded (GL depth = gl), VK_NULL_HANDLE = not needed
-VkShaderModule vka_shader_img_module(vka_shader *s, uint64_t umask, uint64_t smask);   // a compute module with the float storage images at bindings umask / smask as uint / int (vka_spv_img_retype); VK_NULL_HANDLE = cannot
-VkShaderModule vka_shader_cs_vp_module(vka_shader *s, uint64_t umask, uint64_t smask, uint64_t vp_ssbo);   // compute module with integer image retype and/or BDA virtual-pool SSBO page table
+VkShaderModule vka_shader_img_module(vka_shader *s, vka_bmask umask, vka_bmask smask);   // a compute module with the float storage images at bindings umask / smask as uint / int (vka_spv_img_retype); VK_NULL_HANDLE = cannot
+VkShaderModule vka_shader_cs_vp_module(vka_shader *s, vka_bmask umask, vka_bmask smask, vka_bmask vp_ssbo);   // compute module with integer image retype and/or BDA virtual-pool SSBO page table
 VkShaderModule vka_shader_inst_module(vka_shader *s, uint32_t binding, uint32_t loc);   // an instanced variant of the base module (vka_spv_instance), made each call
 VkShaderModule vka_shader_gs_module(vka_shader *s);   // a geometry shader's module with its memory writes made once per primitive (vka_spv_gs_claim)
 VkShaderModule vka_shader_gs_link_module(vka_shader *gs, vka_shader *vs, vka_shader *fs, int claim);   // with the pixel inputs it does not write added (VK_NULL_HANDLE: none to add)
@@ -687,7 +687,7 @@ VkShaderModule vka_shader_gs_link_module(vka_shader *gs, vka_shader *vs, vka_sha
 #define VKA_TF_CTL_BINDING DMSH_VK_TF_BINDING_CTL
 #define VKA_GS_CLAIM_BINDING (DMSH_VK_STAGE_GS * DMSH_VK_STAGE_BINDINGS + DMSH_VK_STAGE_BINDINGS - 1)   // set 0: the claim words of such a shader (the stage's last binding)
 VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t smask);
-typedef struct { int variant; uint32_t vin_u, vin_s, fout_u, fout_s; int frz; uint64_t tex_u, tex_s, vp_ssbo; } vka_texmod_key;   // variant: DMSH_VK_MOD_*; frz: -1 or the folded GL depth; vp_ssbo: BDA page-table SSBOs
+typedef struct { int variant; uint32_t vin_u, vin_s, fout_u, fout_s; int frz; vka_bmask tex_u, tex_s, vp_ssbo; } vka_texmod_key;   // variant: DMSH_VK_MOD_*; frz: -1 or the folded GL depth; vp_ssbo: BDA page-table SSBOs
 VkShaderModule vka_shader_tex_module(vka_shader *s, const vka_texmod_key *k);   // that stage module (vin / fout retypes, the fold) with its textures at tex_u / tex_s retyped; VK_NULL_HANDLE = refused (logged)
 int vka_shader_tex_range(const vka_shader *s);   // the stage's binding range (set 0 bindings range * DMSH_VK_STAGE_BINDINGS + n)
 int vka_shader_fout_retyped(vka_shader *s, uint32_t umask, uint32_t smask);   // 1 when that module is a rewritten one (not the base module it falls back to)   // the base pixel module with those float outputs as uint / int vectors of their bits (vka_spv_fout_retype), made once per masks
@@ -714,7 +714,7 @@ void vka_shader_precomp_destroy(vka_precomp_sh *sh);
 const dmsh_vk_bind *vka_shader_precomp_binds(const vka_shlib *L, const dmsh_vk_entry *e);
 VkShaderModule vka_shader_precomp_fout(const vka_shlib *L, const dmsh_vk_entry *e, uint32_t umask, uint32_t smask);
 VkShaderModule vka_shader_precomp_vin(const vka_shlib *L, const dmsh_vk_entry *e, uint32_t umask, uint32_t smask);
-VkShaderModule vka_shader_precomp_cs_img(const vka_shlib *L, const dmsh_vk_entry *e, uint64_t umask, uint64_t smask);
+VkShaderModule vka_shader_precomp_cs_img(const vka_shlib *L, const dmsh_vk_entry *e, vka_bmask umask, vka_bmask smask);
 struct vka_svar_rec;
 VkShaderModule vka_shader_precomp_variant(const vka_shlib *L, const dmsh_vk_entry *e, const void *svar_rec, VkShaderModule *out_base_to_destroy);
 uint64_t vka_shader_frontend_xlate_count(void);
@@ -741,12 +741,12 @@ int vka_layout_pre_of(vka_shader *const sh[VKA_NSTAGE], vka_layout *out);       
 int vka_layout_fs_of(vka_shader *fs, vka_layout *out);                              // standalone fragment layout (Set 1 + pools) for GPL precompile
 VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k);
 VkPipeline vka_gfx_pipeline_ex(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay_mono, const vka_gkey *k, int *out_hybrid, vka_layout *out_lay);
-VkPipeline vka_gfx_pipeline_vp(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay_mono, const vka_gkey *k, uint64_t vp_ssbo[5], int *out_hybrid, vka_layout *out_lay);
+VkPipeline vka_gfx_pipeline_vp(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay_mono, const vka_gkey *k, vka_bmask vp_ssbo[5], int *out_hybrid, vka_layout *out_lay);
 extern _Thread_local int vka_pso_wait;   // after vka_gfx_pipeline / vka_cs_pipeline_frame returned NULL: 1 when the pipeline is still being made in the background (the draw waits, no failure), 0 when it was refused
 VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay);
 VkPipeline vka_cs_pipeline_frame(vka_shader *cs, const vka_layout *lay);   // a dispatch's: VK_NULL_HANDLE while the asynchronous threads make it (DM_VK_CS_ASYNC), the dispatch then skipped
-VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, uint64_t umask, uint64_t smask);   // with vka_shader_img_module's module; VK_NULL_HANDLE = none (then the base one)
-VkPipeline vka_cs_pipeline_vp(vka_shader *cs, const vka_layout *lay, uint64_t umask, uint64_t smask, uint64_t *vp_ssbo);   // compute pipeline with integer image retype and/or BDA virtual-pool SSBO page table
+VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, vka_bmask umask, vka_bmask smask);   // with vka_shader_img_module's module; VK_NULL_HANDLE = none (then the base one)
+VkPipeline vka_cs_pipeline_vp(vka_shader *cs, const vka_layout *lay, vka_bmask umask, vka_bmask smask, vka_bmask *vp_ssbo);   // compute pipeline with integer image retype and/or BDA virtual-pool SSBO page table
 int vka_has_vmaps(void);   // vka_mem.c: 1 when any virtual-pool mapping is active (fast skip for ssbo_vp_masks)
 int vka_tbuf_has_any(void);   // vka_tex.c: 1 when any buffer texture has been registered (fast skip in make_images)
 int vka_tbuf_on(void);        // vka_tbuf.c: DM_VK_TBUF is enabled (the same live check vka_tex.c uses for buffer textures)

@@ -750,7 +750,7 @@ static void infer_precomp_retype(const vka_shlib *L, const dmsh_vk_entry *e, uin
     // Maxwell->SPIR-V emits OpTypeInt 32 1 (signed) as its canonical register type for OpBitcast,
     // whereas runtime integer vertex attributes and texture views are overwhelmingly UINT.
     h.vin_u |= h.vin_s; h.vin_s = 0;
-    h.tex_u |= h.tex_s; h.tex_s = 0;
+    h.tex_u = vka_bmask_or(h.tex_u, h.tex_s); h.tex_s = vka_bmask_zero();
     out->retype_hint = h;
     size_t onb = nb;
     uint32_t *w = malloc(nb);
@@ -764,7 +764,7 @@ static void infer_precomp_retype(const vka_shlib *L, const dmsh_vk_entry *e, uin
     if (w && st == DMSH_VK_STAGE_FS && (h.fout_u | h.fout_s)) {
         o = vka_spv_fout_retype(w, onb / 4, h.fout_u, h.fout_s, &on, err, sizeof err); free(w); w = o; onb = on * 4;
     }
-    if (w && (h.tex_u | h.tex_s)) {
+    if (w && vka_bmask_any(vka_bmask_or(h.tex_u, h.tex_s))) {
         o = vka_spv_img_retype(w, onb / 4, base, h.tex_u, h.tex_s, &on, err, sizeof err); free(w); w = o; onb = on * 4;
     }
     if (!w || !onb) { free(w); return; }
@@ -800,7 +800,7 @@ int vka_shader_infer_hint(const vka_shader *s, vka_spv_retype_hint *out) {
     r = vka_spv_infer_retype(w, nb / 4, base, st == DMSH_VK_STAGE_VS, 1, 0, out);
     if (r) {   // mirror Boot #1's UINT normalization in the bounded miss diagnostic
         out->vin_u |= out->vin_s; out->vin_s = 0;
-        out->tex_u |= out->tex_s; out->tex_s = 0;
+        out->tex_u = vka_bmask_or(out->tex_u, out->tex_s); out->tex_s = vka_bmask_zero();
     }
     free(w);
     return r;
@@ -1045,10 +1045,10 @@ VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t sm
 // A compute module with the float storage images at bindings of umask / smask retyped as uint / int images (vka_spvpatch.c vka_spv_img_retype), for integer textures bound
 // there: made once per pair of masks from the module the pipeline would use (cs_variant, as vka_shader_cs_module). VK_NULL_HANDLE when it cannot be made (logged): the caller
 // keeps the base pipeline, whose bound views read the bits as floats (vka_tex.c class_twin)
-struct vka_imgmod { struct vka_imgmod *next; uint64_t u, s, vp; VkShaderModule mod; };
-VkShaderModule vka_shader_cs_vp_module(vka_shader *s, uint64_t umask, uint64_t smask, uint64_t vp_ssbo) {
+struct vka_imgmod { struct vka_imgmod *next; vka_bmask u, s, vp; VkShaderModule mod; };
+VkShaderModule vka_shader_cs_vp_module(vka_shader *s, vka_bmask umask, vka_bmask smask, vka_bmask vp_ssbo) {
     pthread_mutex_lock(&g_mu);
-    for (struct vka_imgmod *v = s->img; v; v = v->next) if (v->u == umask && v->s == smask && v->vp == vp_ssbo) { VkShaderModule m = v->mod; pthread_mutex_unlock(&g_mu); return m; }
+    for (struct vka_imgmod *v = s->img; v; v = v->next) if (vka_bmask_eq(v->u, umask) && vka_bmask_eq(v->s, smask) && vka_bmask_eq(v->vp, vp_ssbo)) { VkShaderModule m = v->mod; pthread_mutex_unlock(&g_mu); return m; }
     pthread_mutex_unlock(&g_mu);
     VkShaderModule mod = VK_NULL_HANDLE; char err[256] = "";
     int var = cs_variant(s);
@@ -1056,11 +1056,11 @@ VkShaderModule vka_shader_cs_vp_module(vka_shader *s, uint64_t umask, uint64_t s
     size_t nb = 0; uint32_t *w = m ? lib_words(s->lib, s->e, m, &nb, err, sizeof err) : NULL;
     if (w) prep_words(s->e, s->key, &w, &nb);
     size_t on = 0; uint32_t *o = NULL;
-    if (w && (umask | smask)) {
+    if (w && vka_bmask_any(vka_bmask_or(umask, smask))) {
         o = vka_spv_img_retype(w, nb / 4, 0, umask, smask, &on, err, sizeof err);   // (compute: stage 0's binding range)
         free(w); w = o; nb = on * 4;
     }
-    if (w && vp_ssbo) {
+    if (w && vka_bmask_any(vp_ssbo)) {
         o = vka_spv_vpool_ssbo(w, nb / 4, 0, vp_ssbo, &on, err, sizeof err);
         free(w); w = o; nb = on * 4;
     }
@@ -1068,12 +1068,16 @@ VkShaderModule vka_shader_cs_vp_module(vka_shader *s, uint64_t umask, uint64_t s
              VkResult r = create_stage_module(s->e->stage, &ci, &mod); if (r) { snprintf(err, sizeof err, "vkCreateShaderModule %d", r); mod = VK_NULL_HANDLE; } }
     free(w);
     { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) {
-        if (mod) VLOG("compute shader %016llx: retyped (img u=%#llx s=%#llx, vpool_ssbo=%#llx)",
-                      (unsigned long long)s->key, (unsigned long long)umask, (unsigned long long)smask, (unsigned long long)vp_ssbo);
-        else VRED("compute shader %016llx: retype failed (img u=%#llx s=%#llx, vpool_ssbo=%#llx): %s",
-                  (unsigned long long)s->key, (unsigned long long)umask, (unsigned long long)smask, (unsigned long long)vp_ssbo, err); } }
+        if (mod) VLOG("compute shader %016llx: retyped (img u=%#llx:%#llx s=%#llx:%#llx, vpool_ssbo=%#llx:%#llx)",
+                      (unsigned long long)s->key, (unsigned long long)umask.hi, (unsigned long long)umask.lo,
+                      (unsigned long long)smask.hi, (unsigned long long)smask.lo,
+                      (unsigned long long)vp_ssbo.hi, (unsigned long long)vp_ssbo.lo);
+        else VRED("compute shader %016llx: retype failed (img u=%#llx:%#llx s=%#llx:%#llx, vpool_ssbo=%#llx:%#llx): %s",
+                  (unsigned long long)s->key, (unsigned long long)umask.hi, (unsigned long long)umask.lo,
+                  (unsigned long long)smask.hi, (unsigned long long)smask.lo,
+                  (unsigned long long)vp_ssbo.hi, (unsigned long long)vp_ssbo.lo, err); } }
     pthread_mutex_lock(&g_mu);
-    for (struct vka_imgmod *x = s->img; x; x = x->next) if (x->u == umask && x->s == smask && x->vp == vp_ssbo) {
+    for (struct vka_imgmod *x = s->img; x; x = x->next) if (vka_bmask_eq(x->u, umask) && vka_bmask_eq(x->s, smask) && vka_bmask_eq(x->vp, vp_ssbo)) {
         VkShaderModule had = x->mod; pthread_mutex_unlock(&g_mu);
         if (mod && mod != had) vk.vkDestroyShaderModule(V.dev, mod, NULL);
         return had; }
@@ -1083,7 +1087,7 @@ VkShaderModule vka_shader_cs_vp_module(vka_shader *s, uint64_t umask, uint64_t s
     if (mod) atomic_fetch_add_explicit(&g_retype_cs_img, 1, memory_order_relaxed);
     return mod;
 }
-VkShaderModule vka_shader_img_module(vka_shader *s, uint64_t umask, uint64_t smask) { return vka_shader_cs_vp_module(s, umask, smask, 0); }
+VkShaderModule vka_shader_img_module(vka_shader *s, vka_bmask umask, vka_bmask smask) { return vka_shader_cs_vp_module(s, umask, smask, vka_bmask_zero()); }
 // A graphics stage's module with its float textures and images at the bindings of tex_u / tex_s (of its binding range) retyped as uint / int (vka_spv_img_retype), for
 // integer texture views bound there (an R16G16_UINT, R32_UINT or RGBA8_UINT view: the hardware hands the shader their integer bits, and a float view of the same size,
 // class_twin, converts them). Made on top of what the pipeline would use: the library variant, the vertex input or pixel output retype, the folded specialization constants.
@@ -1114,16 +1118,22 @@ VkShaderModule vka_shader_tex_module(vka_shader *s, const vka_texmod_key *key) {
     if (w && (k.fout_u | k.fout_s)) { o = vka_spv_fout_retype(w, nb / 4, k.fout_u, k.fout_s, &on, err, sizeof err); free(w); w = o; nb = on * 4; }
     if (w && k.frz >= 0) { o = vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)k.frz, &on); if (o) { free(w); w = o; nb = on * 4; } }
     uint32_t range_base = (uint32_t)vka_shader_tex_range(s) * DMSH_VK_STAGE_BINDINGS;
-    if (w && (k.tex_u | k.tex_s)) { o = vka_spv_img_retype(w, nb / 4, range_base, k.tex_u, k.tex_s, &on, err, sizeof err); free(w); w = o; nb = on * 4; }
-    if (w && k.vp_ssbo) { o = vka_spv_vpool_ssbo(w, nb / 4, range_base, k.vp_ssbo, &on, err, sizeof err); free(w); w = o; nb = on * 4; }
+    if (w && vka_bmask_any(vka_bmask_or(k.tex_u, k.tex_s))) { o = vka_spv_img_retype(w, nb / 4, range_base, k.tex_u, k.tex_s, &on, err, sizeof err); free(w); w = o; nb = on * 4; }
+    if (w && vka_bmask_any(k.vp_ssbo)) { o = vka_spv_vpool_ssbo(w, nb / 4, range_base, k.vp_ssbo, &on, err, sizeof err); free(w); w = o; nb = on * 4; }
     if (w) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nb, .pCode = w};
              VkResult r = create_stage_module(s->e->stage, &ci, &mod); if (r) { snprintf(err, sizeof err, "vkCreateShaderModule %d", r); mod = VK_NULL_HANDLE; } }
     free(w);
     { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 32) {
-        if (mod) VLOG("%s shader %016llx: patched module made (tex u=%#llx s=%#llx, vpool_ssbo=%#llx, variant %d)",
-                      stage_name(s->e->stage), (unsigned long long)s->key, (unsigned long long)k.tex_u, (unsigned long long)k.tex_s, (unsigned long long)k.vp_ssbo, k.variant);
-        else VRED("%s shader %016llx: patched module failed (tex u=%#llx s=%#llx, vpool_ssbo=%#llx): %s",
-                  stage_name(s->e->stage), (unsigned long long)s->key, (unsigned long long)k.tex_u, (unsigned long long)k.tex_s, (unsigned long long)k.vp_ssbo, err); } }
+        if (mod) VLOG("%s shader %016llx: patched module made (tex u=%#llx:%#llx s=%#llx:%#llx, vpool_ssbo=%#llx:%#llx, variant %d)",
+                      stage_name(s->e->stage), (unsigned long long)s->key,
+                      (unsigned long long)k.tex_u.hi, (unsigned long long)k.tex_u.lo,
+                      (unsigned long long)k.tex_s.hi, (unsigned long long)k.tex_s.lo,
+                      (unsigned long long)k.vp_ssbo.hi, (unsigned long long)k.vp_ssbo.lo, k.variant);
+        else VRED("%s shader %016llx: patched module failed (tex u=%#llx:%#llx s=%#llx:%#llx, vpool_ssbo=%#llx:%#llx): %s",
+                  stage_name(s->e->stage), (unsigned long long)s->key,
+                  (unsigned long long)k.tex_u.hi, (unsigned long long)k.tex_u.lo,
+                  (unsigned long long)k.tex_s.hi, (unsigned long long)k.tex_s.lo,
+                  (unsigned long long)k.vp_ssbo.hi, (unsigned long long)k.vp_ssbo.lo, err); } }
     pthread_mutex_lock(&g_mu);
     for (struct vka_texmod *x = s->tex; x; x = x->next) if (!memcmp(&x->k, &k, sizeof k)) {
         VkShaderModule had = x->mod; pthread_mutex_unlock(&g_mu);
@@ -1472,8 +1482,8 @@ VkShaderModule vka_shader_precomp_vin(const vka_shlib *L, const dmsh_vk_entry *e
     return mod;
 }
 
-VkShaderModule vka_shader_precomp_cs_img(const vka_shlib *L, const dmsh_vk_entry *e, uint64_t umask, uint64_t smask) {
-    if (!L || !e || e->stage != DMSH_VK_STAGE_CS || !(umask | smask)) return VK_NULL_HANDLE;
+VkShaderModule vka_shader_precomp_cs_img(const vka_shlib *L, const dmsh_vk_entry *e, vka_bmask umask, vka_bmask smask) {
+    if (!L || !e || e->stage != DMSH_VK_STAGE_CS || !vka_bmask_any(vka_bmask_or(umask, smask))) return VK_NULL_HANDLE;
     if (g_shuffle_lds < 0) shuffle_plan();
     int want_shfl = g_shuffle_lds > 0 && !((e->flags & DMSH_VK_F_SUBGROUP) && one_lane_base() && runs_one_lane(e->key, e->stage));
     const dmsh_vk_module *m = want_shfl ? vka_shlib_module(L, e, DMSH_VK_MOD_SHUFFLE_LDS) : NULL;
@@ -1502,9 +1512,9 @@ VkShaderModule vka_shader_precomp_variant(const vka_shlib *L, const dmsh_vk_entr
     vka_shader *s = vka_shader_by_key(e->key);
     if (s) {
         VkShaderModule cmod = VK_NULL_HANDLE;
-        if (rec->stage == DMSH_VK_STAGE_CS && (rec->tex_u | rec->tex_s)) {
+        if (rec->stage == DMSH_VK_STAGE_CS && vka_bmask_any(vka_bmask_or(rec->tex_u, rec->tex_s))) {
             cmod = vka_shader_img_module(s, rec->tex_u, rec->tex_s);
-        } else if (rec->stage != DMSH_VK_STAGE_CS && (rec->tex_u | rec->tex_s)) {
+        } else if (rec->stage != DMSH_VK_STAGE_CS && vka_bmask_any(vka_bmask_or(rec->tex_u, rec->tex_s))) {
             vka_texmod_key tk = {
                 rec->lib_variant,
                 rec->stage == DMSH_VK_STAGE_VS ? rec->vin_u : 0,
@@ -1514,7 +1524,7 @@ VkShaderModule vka_shader_precomp_variant(const vka_shlib *L, const dmsh_vk_entr
                 -1,
                 rec->tex_u,
                 rec->tex_s,
-                0
+                vka_bmask_zero()
             };
             cmod = vka_shader_tex_module(s, &tk);
         } else if (rec->stage == DMSH_VK_STAGE_FS && (rec->fout_u | rec->fout_s)) {
@@ -1558,7 +1568,7 @@ VkShaderModule vka_shader_precomp_variant(const vka_shlib *L, const dmsh_vk_entr
         o = vka_spv_fout_retype(w, nb / 4, rec->fout_u, rec->fout_s, &on, err, sizeof err);
         free(w); w = o; nb = on * 4;
     }
-    if (w && (rec->tex_u | rec->tex_s)) {
+    if (w && vka_bmask_any(vka_bmask_or(rec->tex_u, rec->tex_s))) {
         uint32_t range_base = 0;
         if (rec->stage != DMSH_VK_STAGE_CS) {
             int st = rec->stage;

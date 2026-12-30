@@ -13,10 +13,11 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "vka_gkey.h"
 #include "vka_gpl_cache.h"
 
 #define VKA_SVAR_MAGIC   0x52415653u   // "SVAR"
-#define VKA_SVAR_VERSION 1u
+#define VKA_SVAR_VERSION 2u
 #define VKA_SVAR_MAX     16384u
 
 #define VKA_SVAR_F_GL_DEPTH (1u << 0)
@@ -39,8 +40,8 @@ _Static_assert(sizeof(vka_svar_hdr) == 48, "vka_svar_hdr size");
 
 typedef struct {
     uint64_t shader_hash;
-    uint64_t tex_u;
-    uint64_t tex_s;
+    vka_bmask tex_u;
+    vka_bmask tex_s;
     uint32_t vin_u;
     uint32_t vin_s;
     uint32_t fout_u;
@@ -53,7 +54,7 @@ typedef struct {
     uint32_t reserved[2];
 } vka_svar_rec;
 
-_Static_assert(sizeof(vka_svar_rec) == 56, "vka_svar_rec size");
+_Static_assert(sizeof(vka_svar_rec) == 72, "vka_svar_rec size");
 
 typedef struct {
     vka_svar_rec *recs;
@@ -76,7 +77,7 @@ static inline uint64_t vka_svar_rec_hash(const vka_svar_rec *r) {
 }
 
 static inline int vka_svar_rec_eq(const vka_svar_rec *a, const vka_svar_rec *b) {
-    return a->shader_hash == b->shader_hash && a->tex_u == b->tex_u && a->tex_s == b->tex_s &&
+    return a->shader_hash == b->shader_hash && vka_bmask_eq(a->tex_u, b->tex_u) && vka_bmask_eq(a->tex_s, b->tex_s) &&
            a->vin_u == b->vin_u && a->vin_s == b->vin_s && a->fout_u == b->fout_u && a->fout_s == b->fout_s &&
            a->flags == b->flags && a->stage == b->stage && a->lib_variant == b->lib_variant &&
            a->alpha_func == b->alpha_func && a->samples == b->samples;
@@ -262,18 +263,19 @@ static inline int vka_svar_manifest_load(const char *path, uint64_t expected_dms
 }
 
 // tex_u/tex_s are indexed by DMSH_VK_STAGE_* (VS=0, TCS=1, TES=2, GS=3, FS=4), NOT NVN stage index (P->sh[1]=FS).
-static inline int vka_svar_is_pre_retyped(int is_mesh, uint32_t vin_u, uint32_t vin_s, const uint64_t tex_u[5], const uint64_t tex_s[5]) {
+static inline int vka_svar_is_pre_retyped(int is_mesh, uint32_t vin_u, uint32_t vin_s, const vka_bmask tex_u[5], const vka_bmask tex_s[5]) {
     if (is_mesh) return 0;
     if ((vin_u | vin_s) != 0) return 1;
     if (!tex_u || !tex_s) return 0;
-    return ((tex_u[0] | tex_s[0]) | (tex_u[1] | tex_s[1]) | (tex_u[2] | tex_s[2]) | (tex_u[3] | tex_s[3])) != 0;
+    for (int i = 0; i < 4; i++) if (vka_bmask_any(tex_u[i]) || vka_bmask_any(tex_s[i])) return 1;
+    return 0;
 }
 
 static inline int vka_svar_is_fs_retyped(int has_fs, int is_fout_retype, uint32_t fout_u, uint32_t fout_s,
-                                         const uint64_t tex_u[5], const uint64_t tex_s[5], uint32_t afunc) {
+                                         const vka_bmask tex_u[5], const vka_bmask tex_s[5], uint32_t afunc) {
     if (!has_fs) return 0;
     if (is_fout_retype && (fout_u | fout_s) != 0) return 1;
-    if (tex_u && tex_s && (tex_u[4] | tex_s[4]) != 0) return 1;
+    if (tex_u && tex_s && (vka_bmask_any(tex_u[4]) || vka_bmask_any(tex_s[4]))) return 1;
     return afunc != 0;
 }
 #endif

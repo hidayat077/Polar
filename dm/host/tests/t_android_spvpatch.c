@@ -844,7 +844,8 @@ int main(void) {
         fseek(f, 0, SEEK_END); long sz = ftell(f); rewind(f); uint32_t *w = malloc((size_t)sz); size_t nw = fread(w, 1, (size_t)sz, f) / 4; fclose(f);
         int reads = count_op(w, nw, 98), writes = count_op(w, nw, 99);
         for (int k = 0; k < 2; k++) {
-            uint32_t *x = vka_spv_img_retype(w, nw, b & ~63u, k ? 0 : 1ull << (b & 63), k ? 1ull << (b & 63) : 0, &on, err, sizeof err);
+            vka_bmask um = k ? vka_bmask_zero() : vka_bmask_bit(b & 127), sm = k ? vka_bmask_bit(b & 127) : vka_bmask_zero();
+            uint32_t *x = vka_spv_img_retype(w, nw, b & ~127u, um, sm, &on, err, sizeof err);
             CHECK(x, "%s binding %u not retyped (%s): %s", path, b, k ? "int" : "uint", err);
             if (!x) continue;
             int bc = count_op(x, on, 124) - count_op(w, nw, 124);   // (the module's other images keep theirs as they are)
@@ -853,8 +854,8 @@ int main(void) {
             if (val) CHECK(validate(x, on, path), "%s retyped valid", path);
             free(x);
         }
-        CHECK((b & 63) == 63 || !vka_spv_img_retype(w, nw, b & ~63u, 1ull << 63, 0, &on, err, sizeof err), "%s: binding %u (no storage image) refused", path, (b | 63));
-        CHECK(!vka_spv_img_retype(w, nw, 0, 0, 0, &on, err, sizeof err), "an empty mask refused");
+        CHECK((b & 127) == 127 || !vka_spv_img_retype(w, nw, b & ~127u, vka_bmask_bit(127), vka_bmask_zero(), &on, err, sizeof err), "%s: binding %u (no storage image) refused", path, (b | 127));
+        CHECK(!vka_spv_img_retype(w, nw, 0, vka_bmask_zero(), vka_bmask_zero(), &on, err, sizeof err), "an empty mask refused");
         printf("t_android_spvpatch: %s binding %u retyped (%d reads, %d writes)\n", path, b, reads, writes);
         free(w);
     }
@@ -868,7 +869,8 @@ int main(void) {
         fseek(f, 0, SEEK_END); long sz = ftell(f); rewind(f); uint32_t *w = malloc((size_t)sz); size_t nw = fread(w, 1, (size_t)sz, f) / 4; fclose(f);
         int reads = 0; for (int op = 87; op <= 96; op++) if (op != 89 && op != 90 && op != 93 && op != 94) reads += count_op(w, nw, op);
         for (int k = 0; k < 2; k++) {
-            uint32_t *x = vka_spv_img_retype(w, nw, b & ~63u, k ? 0 : 1ull << (b & 63), k ? 1ull << (b & 63) : 0, &on, err, sizeof err);
+            vka_bmask um = k ? vka_bmask_zero() : vka_bmask_bit(b & 127), sm = k ? vka_bmask_bit(b & 127) : vka_bmask_zero();
+            uint32_t *x = vka_spv_img_retype(w, nw, b & ~127u, um, sm, &on, err, sizeof err);
             CHECK(x, "%s texture binding %u not retyped (%s): %s", path, b, k ? "int" : "uint", err);
             if (!x) continue;
             int bc = count_op(x, on, 124) - count_op(w, nw, 124);
@@ -1152,7 +1154,7 @@ int main(void) {
             1u << 16 | 56,                                    // OpFunctionEnd
         };
         size_t sn = sizeof SPV_VP_SSBO / 4, on = 0;
-        uint32_t *vp = vka_spv_vpool_ssbo(SPV_VP_SSBO, sn, 0, 1ull << 2, &on, err, sizeof err);
+        uint32_t *vp = vka_spv_vpool_ssbo(SPV_VP_SSBO, sn, 0, vka_bmask_bit(2), &on, err, sizeof err);
         CHECK(vp != NULL, "vka_spv_vpool_ssbo rewrote RO+RW+Atomic shader (%s)", err);
         if (vp) {
             CHECK(count_op(vp, on, 120) == 3, "three OpConvertUToPtr (RO, RW, Atomic)");
@@ -1160,7 +1162,7 @@ int main(void) {
             if (val) CHECK(validate(vp, on, "vpool_ssbo"), "vpool_ssbo module valid under spirv-val");
             free(vp);
         }
-        uint32_t *miss = vka_spv_vpool_ssbo(SPV_VP_SSBO, sn, 0, 1ull << 5, &on, err, sizeof err);
+        uint32_t *miss = vka_spv_vpool_ssbo(SPV_VP_SSBO, sn, 0, vka_bmask_bit(5), &on, err, sizeof err);
         CHECK(!miss, "vka_spv_vpool_ssbo rejects unmatched binding mask");
     }
 

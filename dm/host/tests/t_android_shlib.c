@@ -505,18 +505,17 @@ static void test_compat(void) {
         n += (size_t)snprintf(list + n, sizeof list - n, "%s%s", i ? " " : "", vka_abi_compat[i].abi);
     }
     CHECK(!strcmp(list, DMSH_VK_ABI_COMPAT), "DMSH_VK_ABI_COMPAT \"%s\", the table's rows \"%s\"", DMSH_VK_ABI_COMPAT, list);
-    CHECK(vka_abi_compat_of("674db0a4ff79") == (int)VKA_ABI_LOG_PAGES, "674db0a4ff79: differences %d", vka_abi_compat_of("674db0a4ff79"));
-    CHECK(vka_abi_compat_of("4e357a381fe5") == 0, "4e357a381fe5: differences %d", vka_abi_compat_of("4e357a381fe5"));
+    // DMSH_VK_STAGE_BINDINGS moved from 64 to 128: pre-b62a6a5598af ABIs use the old set-0 binding stride and must be refused.
+    CHECK(vka_abi_compat_of("674db0a4ff79") == -1 && vka_abi_compat_of("4e357a381fe5") == -1 && vka_abi_compat_of("abd0416b2496") == -1,
+          "pre-128-binding ABIs must not be accepted");
     CHECK(vka_abi_compat_of(DMSH_VK_ABI) == -1 && vka_abi_compat_of("0123456789ab") == -1, "a row that is no older ABI");
 
-    // A library of another version with the older ABI is taken by the host's ABI (by_abi 2, its differences), not by another ABI asked, and never as its own version
+    // Libraries of another version with an incompatible older ABI are refused; this host's own ABI is accepted (by_abi 1, no differs)
     img_t I = make_lib(); vka_shlib L; char err[256]; dmsh_vk_header *H = (dmsh_vk_header *)I.p;
     memcpy(H->abi, "674db0a4ff79", 12);
-    CHECK(vka_shlib_check(&L, I.p, I.n, DMSH_CHAIN, "000000000000", "0100000000001000", DMSH_VK_ABI, err, sizeof err) && L.by_abi == 2 && L.differs == VKA_ABI_LOG_PAGES,
-          "the older ABI refused or unmarked: %s (by_abi %d, differs %#x)", err, L.by_abi, L.differs);
+    CHECK(!vka_shlib_check(&L, I.p, I.n, DMSH_CHAIN, "000000000000", "0100000000001000", DMSH_VK_ABI, err, sizeof err), "incompatible older ABI refused");
     CHECK(!vka_shlib_check(&L, I.p, I.n, DMSH_CHAIN, "000000000000", NULL, "0123456789ab", err, sizeof err), "the older ABI taken for another host ABI");
     CHECK(!vka_shlib_check(&L, I.p, I.n, DMSH_CHAIN, "000000000000", NULL, NULL, err, sizeof err), "the older ABI taken with no ABI asked");
-    CHECK(!vka_shlib_check(&L, I.p, I.n, DMSH_CHAIN, "000000000000", "040074A01BF12000", DMSH_VK_ABI, err, sizeof err) && strstr(err, "game"), "the older ABI, other game taken: %s", err);
     memcpy(H->abi, "0123456789ab", 12);
     CHECK(!vka_shlib_check(&L, I.p, I.n, DMSH_CHAIN, "000000000000", NULL, DMSH_VK_ABI, err, sizeof err) && strstr(err, "Vulkan chain"), "an unknown ABI taken: %s", err);
     memcpy(H->abi, DMSH_VK_ABI, 12);

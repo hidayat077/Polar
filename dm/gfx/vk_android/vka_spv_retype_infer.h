@@ -8,11 +8,12 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vka_gkey.h"
 
 typedef struct {
     uint32_t vin_u, vin_s;   // vertex input location bits 0..31 (disjoint)
     uint32_t fout_u, fout_s; // fragment output location bits 0..7 (disjoint)
-    uint64_t tex_u, tex_s;   // stage-relative binding bits 0..63 (disjoint)
+    vka_bmask tex_u, tex_s;  // stage-relative binding bits 0..127 (disjoint)
 } vka_spv_retype_hint;
 
 enum {
@@ -165,7 +166,7 @@ static inline int vka_spv_infer_retype(const uint32_t *w, size_t nw, uint32_t te
                 if (want_vin && sc == VSI_SCInput && loc[id] < 32 && fty[ty]) p_vin[id] = (uint8_t)loc[id];
                 else if (want_fout && sc == VSI_SCOutput && loc[id] < 8 && fty[ty]) p_fout[id] = (uint8_t)loc[id];
                 else if (want_tex && sc == VSI_SCUniformConstant && set[id] == 0 && bind[id] != ~0u &&
-                         bind[id] >= tex_base && bind[id] - tex_base < 64) {
+                         bind[id] >= tex_base && bind[id] - tex_base < 128) {
                     uint32_t im = ty;
                     if (im && si_img[im] && si_img[im] < bound) im = si_img[im];   // combined image + sampler
                     if (im && im < bound && img_float[im]) p_tex[id] = (uint8_t)(bind[id] - tex_base);
@@ -177,7 +178,7 @@ static inline int vka_spv_infer_retype(const uint32_t *w, size_t nw, uint32_t te
     }
 
     uint32_t vu = 0, vs = 0, fu = 0, fs = 0, vin_float_used = 0;
-    uint64_t tu = 0, ts = 0, tex_float_used = 0;
+    vka_bmask tu = {0, 0}, ts = {0, 0}, tex_float_used = {0, 0};
 
     // Pass 2: function bodies, in instruction order (SSA definitions precede their uses).
     // The second iteration carries SC_FUNCTION local provenance back across branches/loops.
@@ -268,7 +269,7 @@ static inline int vka_spv_infer_retype(const uint32_t *w, size_t nw, uint32_t te
                 }
                 if (want_tex && tex_fetch[s] != VSI_NONE) {
                     c_tex[d] = tex_fetch[s]; c_sgn[d] = sg;
-                    if (sg) ts |= 1ull << tex_fetch[s]; else tu |= 1ull << tex_fetch[s];
+                    if (sg) vka_bmask_set(&ts, tex_fetch[s]); else vka_bmask_set(&tu, tex_fetch[s]);
                 }
             }
             uint32_t sty = rt[s];   // source SSA id's type
@@ -289,13 +290,13 @@ static inline int vka_spv_infer_retype(const uint32_t *w, size_t nw, uint32_t te
             for (uint32_t k = 3; k < len; k++) if (w[i + k] < bound) {
                 uint32_t id = w[i + k];
                 if (v_vin[id] != VSI_NONE && v_vin[id] != VSI_AMBIG) vin_float_used |= 1u << v_vin[id];
-                if (tex_fetch[id] != VSI_NONE && tex_fetch[id] != VSI_AMBIG) tex_float_used |= 1ull << tex_fetch[id];
+                if (tex_fetch[id] != VSI_NONE && tex_fetch[id] != VSI_AMBIG) vka_bmask_set(&tex_float_used, tex_fetch[id]);
             }
         } else if (vka_spv_signed_consumer(op)) {
             for (uint32_t k = 3; k < len; k++) if (w[i + k] < bound) {
                 uint32_t id = w[i + k];
                 if (c_vin[id] != VSI_NONE) { vs |= 1u << c_vin[id]; c_sgn[id] = 1; }
-                if (c_tex[id] != VSI_NONE) { ts |= 1ull << c_tex[id]; c_sgn[id] = 1; }
+                if (c_tex[id] != VSI_NONE) { vka_bmask_set(&ts, c_tex[id]); c_sgn[id] = 1; }
             }
         }
         i += len;
@@ -303,12 +304,12 @@ static inline int vka_spv_infer_retype(const uint32_t *w, size_t nw, uint32_t te
     }
 
     vu &= ~vin_float_used; vs &= ~vin_float_used;
-    tu &= ~tex_float_used; ts &= ~tex_float_used;
+    tu = vka_bmask_andnot(tu, tex_float_used); ts = vka_bmask_andnot(ts, tex_float_used);
     out->vin_u = vu & ~vs;
     out->vin_s = vs;
     out->fout_u = fu & ~fs;
     out->fout_s = fs;
-    out->tex_u = tu & ~ts;
+    out->tex_u = vka_bmask_andnot(tu, ts);
     out->tex_s = ts;
 
 done:
@@ -316,7 +317,8 @@ done:
 #undef VSI_RT_BODY
 #undef VSI_RT_CONST
 #undef VSI_LEN_OK
-    return (out->vin_u | out->vin_s | out->fout_u | out->fout_s | out->tex_u | out->tex_s) != 0;
+    return (out->vin_u | out->vin_s | out->fout_u | out->fout_s) != 0 ||
+           vka_bmask_any(vka_bmask_or(out->tex_u, out->tex_s));
 }
 
 #endif

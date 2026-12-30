@@ -323,7 +323,9 @@ class Abi(unittest.TestCase):
         self.assertEqual(define('DMSH_VK_ABI_COMPAT').split(), rows, 'DMSH_VK_ABI_COMPAT (the launcher\'s list) is the table\'s ABIs in order')
         self.assertNotIn(delta.abi_digest(), rows)
         self.assertNotIn('vka_abi_compat', ' '.join(map(os.path.basename, (delta.ABI_VK, delta.ABI))))
-        self.assertIn('674db0a4ff79', rows, 'the ABI before a319e773 (the write log of pages): libraries of it play while their update runs')
+        # DMSH_VK_STAGE_BINDINGS moved from 64 to 128: pre-b62a6a5598af libraries use the old set-0 stride and must stay excluded.
+        self.assertNotIn('674db0a4ff79', rows)
+        self.assertNotIn('abd0416b2496', rows)
 
     def test_build_uses_these(self):
         src = (REPO / 'dm/gfx/tools/vk_android_build.py').read_text()
