@@ -1675,6 +1675,61 @@ pub fn inject_kind_num(raw_refl: &str, abi: &DmshAbi, vk: &VkAbi) -> Result<Stri
     Ok(out)
 }
 
+/// Stream `index.json` directly into a writer (`separators=(',', ':')`, no trailing newline)
+/// in exact Python key order without buffering the full document in memory.
+pub fn write_index_json<W, F>(
+    w: &mut W,
+    chain: &str,
+    vk_chain: &str,
+    game: &str,
+    inputs: &str,
+    mut write_entries: F,
+) -> Result<()>
+where
+    W: std::io::Write,
+    F: FnMut(&mut IndexJsonWriter<'_, W>) -> Result<()>,
+{
+    let mut head = String::with_capacity(128);
+    head.push_str("{\"chain\":");
+    push_json_str(&mut head, chain);
+    head.push_str(",\"vk_chain\":");
+    push_json_str(&mut head, vk_chain);
+    head.push_str(",\"game\":");
+    push_json_str(&mut head, game);
+    head.push_str(",\"inputs\":");
+    push_json_str(&mut head, inputs);
+    head.push_str(",\"shaders\":{");
+    w.write_all(head.as_bytes())
+        .map_err(|e| PolarError::io("writing index.json header", e))?;
+    let mut ew = IndexJsonWriter { w, first: true };
+    write_entries(&mut ew)?;
+    w.write_all(b"}}")
+        .map_err(|e| PolarError::io("writing index.json trailer", e))?;
+    Ok(())
+}
+
+/// Streaming entry writer for [`write_index_json`].
+pub struct IndexJsonWriter<'a, W: std::io::Write> {
+    w: &'a mut W,
+    first: bool,
+}
+
+impl<W: std::io::Write> IndexJsonWriter<'_, W> {
+    pub fn write_entry(&mut self, key: &str, refl_json: &str) -> Result<()> {
+        let mut prefix = String::with_capacity(key.len() + 4);
+        if !self.first {
+            prefix.push(',');
+        }
+        self.first = false;
+        push_json_str(&mut prefix, key);
+        prefix.push(':');
+        self.w
+            .write_all(prefix.as_bytes())
+            .and_then(|()| self.w.write_all(refl_json.as_bytes()))
+            .map_err(|e| PolarError::io("writing index.json entry", e))
+    }
+}
+
 /// Format `index.json` compactly (`separators=(',', ':')`, no trailing newline) in exact
 /// Python key order.
 pub fn format_index_json(

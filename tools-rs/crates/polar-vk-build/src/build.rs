@@ -23,22 +23,22 @@ use crate::borrowed::{
 };
 use crate::chain;
 use crate::delta::{
-    abi_digest, check_manifest, coverage, decompress_spirv, find_entry, format_manifest,
-    library_hashes, not_built_there, pack_header, pack_mod, parse_manifest, phone_keys,
-    reuse_candidates, sha256_file, stamp_only, to_translate, zeroed_entry, Manifest, VkLibrary,
-    ENTRY_POS_OFFSETS, MANIFEST_FILE, SELECTED_FILE,
+    abi_digest, check_manifest, coverage, decompress_spirv, entry_hash, find_entry,
+    format_manifest, library_hashes, library_hashes_for_keys, not_built_there, pack_header,
+    pack_mod, parse_manifest, phone_keys, reuse_candidates, sha256_file, stamp_only, to_translate,
+    verify_library_structure, zeroed_entry, Manifest, VkLibrary, ENTRY_POS_OFFSETS, MANIFEST_FILE,
+    SELECTED_FILE,
 };
 use crate::facts;
 use crate::ffi::{SpirvValidator, ValidateMode, ValidatorHandle, XlateRunner, ENV_VK_VALIDATE};
 use crate::reflect::{
-    classify, drv_reads, entry_parts, facts_of, format_fresh_refl_json, format_index_json,
-    format_reused_refl_json, format_tf_value_json, format_vk_build_json, inject_kind_num,
-    kind_suffix, place, ps_variants, raw_res_json_field, storage_slots, tess_mode_of, HmmaVal,
-    TessMode,
+    classify, drv_reads, entry_parts, facts_of, format_fresh_refl_json, format_reused_refl_json,
+    format_tf_value_json, format_vk_build_json, inject_kind_num, kind_suffix, place, ps_variants,
+    raw_res_json_field, storage_slots, tess_mode_of, write_index_json, HmmaVal, TessMode,
 };
 use crate::results::{
     cleanup_stale_tmps, read_result, result_file, result_path, sync_batch_results, sync_results,
-    write_result, ReadResultError, ResultHead, ShaderResult,
+    write_result_with_hash, ReadModule, ReadResultError, ResultHead,
 };
 use crate::tool_lock;
 
@@ -1010,7 +1010,9 @@ fn run_build(
                             .iter()
                             .map(|m| (m.variant, m.size, m.stored.as_slice(), m.codec))
                             .collect();
-                        match write_result(
+                        // `find_entry` already verified `lib.hash_of(i, vk) == man.hashes[k]`.
+                        let reused_hash = man.hashes.get(k).map(String::as_str);
+                        match write_result_with_hash(
                             &res_dir,
                             &tools_dig,
                             &inputs_dig,
@@ -1024,6 +1026,7 @@ fn run_build(
                             Some(&lib.version),
                             &mod_refs,
                             None,
+                            reused_hash,
                             false,
                         ) {
                             Ok(tmp_opt) => ReuseOutcome {
@@ -1080,6 +1083,7 @@ fn run_build(
                             reused: Some(v),
                             refl: None,
                             modules: Vec::new(),
+                            entry_hash: man.hashes.get(&k).cloned(),
                         },
                     );
                 }
@@ -1209,7 +1213,7 @@ fn run_build(
         max_workers,
     };
 
-    let build_res: Result<Vec<ShaderResult>> = (|| {
+    let build_res: Result<(Vec<CompactResult>, SummaryAcc)> = (|| {
         if !todo.is_empty() {
             let found_todo = open_packs(
                 &todo,
@@ -1237,7 +1241,7 @@ fn run_build(
             )?;
         }
         let t_read_r = Instant::now();
-        let mut results = read_all(&order, &res_dir, loose, vk, nj, &tracker)?;
+        let mut results = read_all(&order, &res_dir, loose, abi, vk, nj, &tracker)?;
         StageTimers::add(&timers.read_r_ns, t_read_r);
         if !results.1.is_empty() {
             let cut = results.1;
@@ -1274,7 +1278,7 @@ fn run_build(
                 false,
             )?;
             let t_read_r2 = Instant::now();
-            results = read_all(&order, &res_dir, loose, vk, nj, &tracker)?;
+            results = read_all(&order, &res_dir, loose, abi, vk, nj, &tracker)?;
             StageTimers::add(&timers.read_r_ns, t_read_r2);
             if !results.1.is_empty() {
                 return Err(PolarError::InvalidInput(format!(
@@ -1284,19 +1288,19 @@ fn run_build(
                 )));
             }
         }
-        Ok(results.0)
+        Ok((results.0, results.2))
     })();
 
     // Always clean up work dir and pack descriptors.
     packs.clear();
     let _ = fs::remove_dir_all(&work_dir);
-    let results = build_res?;
+    let (mut results, summary) = build_res?;
 
     cancel.check()?;
     tracker.progress("library", 0);
 
     // DMSH_VK_REQUIRE_ALL=1 check
-    let mut bad_res: Vec<&ShaderResult> = results.iter().filter(|r| r.st != "ok").collect();
+    let mut bad_res: Vec<&CompactResult> = results.iter().filter(|r| r.st != "ok").collect();
     if !bad_res.is_empty() && require_all_env == Some("1") {
         let excuse_man = match manifest_opt.as_ref() {
             Some(m) => Some(m.clone()),
@@ -1313,7 +1317,7 @@ fn run_build(
             ));
         }
         bad_res.retain(|r| !there.contains(&r.key));
-        let mut by_lvl: BTreeMap<&str, (usize, &ShaderResult)> = BTreeMap::new();
+        let mut by_lvl: BTreeMap<&str, (usize, &CompactResult)> = BTreeMap::new();
         for r in &bad_res {
             by_lvl
                 .entry(r.st.as_str())
@@ -1344,14 +1348,13 @@ fn run_build(
 
     let t_wlib = Instant::now();
     let (lib_path, lib_size) = write_library(
-        &results,
+        &mut results,
         &out_dir,
         &chain_ver,
         &vkv,
         &game_prof.id,
         &inputs_dig,
         &abi_dig,
-        abi,
         vk,
         &tracker,
         cancel,
@@ -1381,25 +1384,32 @@ fn run_build(
     }
 
     tracker.stage("writing the shader library's index", 0.0);
-    let mut index_entries: Vec<(String, String)> = Vec::new();
-    for r in &results {
-        if r.st == "ok" {
-            let raw_refl = match &r.refl_raw {
-                Some(s) => s.clone(),
-                None => r
-                    .refl
-                    .as_ref()
-                    .and_then(|v| serde_json::to_string(v).ok())
-                    .unwrap_or_else(|| "{}".to_owned()),
-            };
-            let with_kn = inject_kind_num(&raw_refl, abi, vk)?;
-            index_entries.push((r.key.clone(), with_kn));
-        }
+    {
+        let idx_path = out_dir.join("index.json");
+        let idx_file = File::create(&idx_path)
+            .map_err(|e| PolarError::io(format!("creating {}", idx_path.display()), e))?;
+        let mut idx_w = BufWriter::with_capacity(4 << 20, idx_file);
+        write_index_json(
+            &mut idx_w,
+            &chain_ver,
+            &vkv,
+            &game_prof.id,
+            &inputs_dig,
+            |ew| {
+                for r in &mut results {
+                    if r.st == "ok" {
+                        let raw_refl = r.refl_raw.take().unwrap_or_else(|| "{}".to_owned());
+                        let with_kn = inject_kind_num(&raw_refl, abi, vk)?;
+                        ew.write_entry(&r.key, &with_kn)?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        idx_w
+            .flush()
+            .map_err(|e| PolarError::io(format!("flushing {}", idx_path.display()), e))?;
     }
-    let index_text =
-        format_index_json(&chain_ver, &vkv, &game_prof.id, &inputs_dig, &index_entries);
-    fs::write(out_dir.join("index.json"), index_text)
-        .map_err(|e| PolarError::io("writing index.json", e))?;
 
     let build_rows: Vec<(String, String, String)> = results
         .iter()
@@ -1411,7 +1421,11 @@ fn run_build(
     )
     .map_err(|e| PolarError::io("writing _vk_build.json", e))?;
 
-    // Check library & write vk_delta.tsv
+    // Check library structure & assemble hashes for vk_delta.tsv.
+    // Precomputed `entry_hash` values (hashed from uncompressed SPIR-V before zstd in
+    // `finish_one` or verified in `find_entry`) avoid re-reading and decompressing the
+    // multi-GB SPIR-V blob on SD card; any legacy `.r` lacking `entry_hash` falls back
+    // seamlessly to `library_hashes_for_keys`.
     tracker.progress("check", 0);
     tracker.stage(
         &format!(
@@ -1421,7 +1435,33 @@ fn run_build(
         0.0,
     );
     let t_chk = Instant::now();
-    let (_lib, hashes) = library_hashes(&lib_path, vk, nj)?;
+    let lib = verify_library_structure(&lib_path, vk)?;
+    let ok_count = results.iter().filter(|r| r.st == "ok").count();
+    if lib.ne != ok_count {
+        return Err(PolarError::InvalidInput(format!(
+            "{}: entry count {} does not match {} ok shaders",
+            lib_path.display(),
+            lib.ne,
+            ok_count
+        )));
+    }
+    let mut hashes: BTreeMap<String, String> = BTreeMap::new();
+    let mut missing_hash_keys: Vec<String> = Vec::new();
+    for r in &results {
+        if r.st == "ok" {
+            match &r.entry_hash {
+                Some(h) => {
+                    hashes.insert(r.key.clone(), h.clone());
+                }
+                None => missing_hash_keys.push(r.key.clone()),
+            }
+        }
+    }
+    if !missing_hash_keys.is_empty() {
+        let extra = library_hashes_for_keys(&lib, &missing_hash_keys, vk, nj)?;
+        hashes.extend(extra);
+    }
+    drop(lib);
     StageTimers::add(&timers.check_lib_ns, t_chk);
     let status_map: HashMap<&str, (&str, &str)> = results
         .iter()
@@ -1508,6 +1548,7 @@ fn run_build(
 
     emit_summary(
         &results,
+        &summary,
         &reused,
         &stage_of,
         &lib_path,
@@ -2323,7 +2364,7 @@ fn run_batch(
             vh,
         );
 
-        let (st, err, refl_opt, mods) = match fin_res {
+        let out = match fin_res {
             Ok(v) => v,
             Err(e) if e.is_interrupted() => {
                 for (tmp, _) in &tmps {
@@ -2333,11 +2374,11 @@ fn run_batch(
             }
             Err(e) => {
                 let cut: String = e.to_string().chars().take(160).collect();
-                ("reflection failed".to_owned(), cut, None, Vec::new())
+                FinishOutcome::failed("reflection failed", cut)
             }
         };
 
-        if st == "translation failed" && !xerr.contains_key(key) {
+        if out.st == "translation failed" && !xerr.contains_key(key) {
             continue;
         }
         let ps_in_vec: Option<Vec<u32>> = if stage != "vs" {
@@ -2349,12 +2390,13 @@ fn run_batch(
         } else {
             None
         };
-        let mod_refs: Vec<(u8, u32, &[u8], u8)> = mods
+        let mod_refs: Vec<(u8, u32, &[u8], u8)> = out
+            .mods
             .iter()
             .map(|(v, sz, stored, codec)| (*v, *sz, stored.as_slice(), *codec))
             .collect();
         let t_wr = Instant::now();
-        if let Some(tmp) = write_result(
+        if let Some(tmp) = write_result_with_hash(
             ctx.res_dir,
             ctx.tools_dig,
             ctx.inputs_dig,
@@ -2362,12 +2404,13 @@ fn run_batch(
             ctx.val_id,
             key,
             stage,
-            &st,
-            &err,
-            refl_opt.as_deref(),
+            &out.st,
+            &out.err,
+            out.refl_json.as_deref(),
             None,
             &mod_refs,
             ps_in_vec.as_deref(),
+            out.entry_hash.as_deref(),
             false,
         )? {
             tmps.push((tmp, key.clone()));
@@ -2385,7 +2428,27 @@ fn run_batch(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+struct FinishOutcome {
+    st: String,
+    err: String,
+    refl_json: Option<String>,
+    entry_hash: Option<String>,
+    mods: Vec<(u8, u32, Vec<u8>, u8)>,
+}
+
+impl FinishOutcome {
+    fn failed(st: &str, err: String) -> Self {
+        Self {
+            st: st.to_owned(),
+            err,
+            refl_json: None,
+            entry_hash: None,
+            mods: Vec::new(),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn finish_one(
     ctx: &BuildCtx<'_>,
     key: &str,
@@ -2399,11 +2462,11 @@ fn finish_one(
     tess_mode: Option<&TessMode>,
     scratch: &mut spv::SpvScratch,
     vh: &mut ValidatorHandle,
-) -> Result<(String, String, Option<String>, Vec<(u8, u32, Vec<u8>, u8)>)> {
+) -> Result<FinishOutcome> {
     let t_spv = Instant::now();
     let (mut raw, mut res_val, mut res_bytes, disk_ctx, in_mem_code) = match payload {
         TranslatedPayload::Failed(err) => {
-            return Ok(("translation failed".to_owned(), err, None, Vec::new()));
+            return Ok(FinishOutcome::failed("translation failed", err));
         }
         TranslatedPayload::InMemory {
             raw_spv,
@@ -2421,19 +2484,12 @@ fn finish_one(
         TranslatedPayload::OnDisk { bd, shadow_code } => {
             let sp_path = bd.join(format!("{key}.spv"));
             if let Some(err) = xerr.get(key) {
-                return Ok((
-                    "translation failed".to_owned(),
-                    err.clone(),
-                    None,
-                    Vec::new(),
-                ));
+                return Ok(FinishOutcome::failed("translation failed", err.clone()));
             }
             if !sp_path.exists() {
-                return Ok((
-                    "translation failed".to_owned(),
+                return Ok(FinishOutcome::failed(
+                    "translation failed",
                     "no spv".to_owned(),
-                    None,
-                    Vec::new(),
                 ));
             }
             let res_path = bd.join(format!("{key}.res.json"));
@@ -2486,7 +2542,7 @@ fn finish_one(
                             .chars()
                             .take(160)
                             .collect();
-                        return Ok(("translation failed".to_owned(), err_msg, None, Vec::new()));
+                        return Ok(FinishOutcome::failed("translation failed", err_msg));
                     }
                 }
             } else if let Some((bd, shadow_code)) = disk_ctx {
@@ -2506,7 +2562,7 @@ fn finish_one(
                             .chars()
                             .take(160)
                             .collect();
-                    return Ok(("translation failed".to_owned(), err_msg, None, Vec::new()));
+                    return Ok(FinishOutcome::failed("translation failed", err_msg));
                 }
                 if let Some(code) = shadow_code {
                     shadow_compare_one(ctx, key, &code, &job, &bd, None, vh)?;
@@ -2619,7 +2675,7 @@ fn finish_one(
         .collect();
     if let Err(e) = place(stage, &mut binds, &mut m, ctx.abi, ctx.vk) {
         let cut: String = e.to_string().chars().take(160).collect();
-        return Ok(("reflection failed".to_owned(), cut, None, Vec::new()));
+        return Ok(FinishOutcome::failed("reflection failed", cut));
     }
     if !pool32.is_empty() {
         let _ = spv::promote_pool_storage(&mut m, &pool32);
@@ -2736,7 +2792,7 @@ fn finish_one(
         if let Some(err) = vh.validate(data) {
             StageTimers::add(&ctx.timers.val_ns, t_val);
             let cut: String = err.chars().take(200).collect();
-            return Ok(("spirv-val failed".to_owned(), cut, None, Vec::new()));
+            return Ok(FinishOutcome::failed("spirv-val failed", cut));
         }
     }
     StageTimers::add(&ctx.timers.val_ns, t_val);
@@ -2827,6 +2883,15 @@ fn finish_one(
         &binds,
     );
 
+    // Precompute the exact `vk_android_delta::entry_hash` while uncompressed SPIR-V is hot in RAM,
+    // avoiding a multi-GB read-back + zstd decompress pass during `check_lib`.
+    let refl_val: Value = serde_json::from_str(&refl_json)
+        .map_err(|e| PolarError::InvalidInput(format!("{key}: refl JSON parse error: {e}")))?;
+    let (ent_bytes, bb_bytes, c1_bytes) =
+        entry_parts(key, &refl_val, mods.len() as u8, ctx.abi, ctx.vk)?;
+    let spv_slices: Vec<(u8, &[u8])> = mods.iter().map(|(v, b)| (*v, b.as_slice())).collect();
+    let precomputed_hash = entry_hash(&ent_bytes, &bb_bytes, &c1_bytes, &spv_slices);
+
     StageTimers::add(&ctx.timers.spv_ns, t_spv2);
     let t_zstd = Instant::now();
     let packed_mods: Vec<(u8, u32, Vec<u8>, u8)> = mods
@@ -2839,64 +2904,363 @@ fn finish_one(
         .collect();
     StageTimers::add(&ctx.timers.zstd_ns, t_zstd);
 
-    Ok(("ok".to_owned(), String::new(), Some(refl_json), packed_mods))
+    Ok(FinishOutcome {
+        st: "ok".to_owned(),
+        err: String::new(),
+        refl_json: Some(refl_json),
+        entry_hash: Some(precomputed_hash),
+        mods: packed_mods,
+    })
+}
+
+struct PackedEntry {
+    entry: [u8; 64],
+    binds: Vec<u8>,
+    c1: Vec<u8>,
+}
+
+/// Compact per-shader result kept across `read_all -> write_library -> index.json -> check_lib`.
+///
+/// Drops the bulky parsed `serde_json::Value` tree immediately on each worker thread after
+/// pre-packing `entry_parts` and folding reflection summary counters into [`SummaryAcc`].
+struct CompactResult {
+    key: String,
+    st: String,
+    err: String,
+    refl_raw: Option<String>,
+    packed: Option<PackedEntry>,
+    modules: Vec<ReadModule>,
+    entry_hash: Option<String>,
+}
+
+/// Incremental reflection summary accumulator (replaces retaining 65k+ `serde_json::Value` trees).
+#[derive(Default)]
+struct SummaryAcc {
+    fresh_ok_cnt: usize,
+    gl_depth_cnt: usize,
+    fl_counts: BTreeMap<String, usize>,
+    v_counts: BTreeMap<u64, usize>,
+    cap_counts: BTreeMap<String, usize>,
+    ext_counts: BTreeMap<String, usize>,
+    kind_counts: BTreeMap<String, usize>,
+    mx_set0: BTreeMap<String, usize>,
+    noreg_cnt: usize,
+    unk_cnt: usize,
+    precise_sum: u64,
+    precise_sh: usize,
+    dr_counts: BTreeMap<String, usize>,
+    vs_base_inst: usize,
+    c0_dyn: usize,
+    f64_left: usize,
+    sf64_cnt: usize,
+    vs_pad_cnt: usize,
+    int_in_cnt: usize,
+    hmma_counts: BTreeMap<String, usize>,
+    hmma_lds_sum: u64,
+    hmma_lds_sh: usize,
+    shuf_lds_cnt: usize,
+}
+
+impl SummaryAcc {
+    fn observe(&mut self, x: &Value, abi: &DmshAbi, vk: &VkAbi) {
+        self.fresh_ok_cnt += 1;
+        let flags = x.get("flags").and_then(Value::as_u64).unwrap_or(0);
+        if (flags & u64::from(vk.f_gl_depth)) != 0 {
+            self.gl_depth_cnt += 1;
+        }
+        if (flags & u64::from(vk.f_softfloat64)) != 0 {
+            self.sf64_cnt += 1;
+        }
+        for (name, val) in &vk.values {
+            if let (Some(rest), Some(bit)) = (name.strip_prefix("F_"), val.as_u64()) {
+                if (flags & bit) != 0 {
+                    *self.fl_counts.entry(rest.to_ascii_lowercase()).or_insert(0) += 1;
+                }
+            }
+        }
+        if let Some(vs) = x.get("variants").and_then(Value::as_array) {
+            let mut has_shuf_lds = false;
+            for v in vs {
+                if let Some(n) = v.as_u64() {
+                    *self.v_counts.entry(n).or_insert(0) += 1;
+                    if n == u64::from(vk.mod_shuffle_lds) {
+                        has_shuf_lds = true;
+                    }
+                }
+            }
+            if has_shuf_lds {
+                self.shuf_lds_cnt += 1;
+            }
+        }
+        if let Some(cs) = x.get("caps").and_then(Value::as_array) {
+            for c in cs {
+                if let Some(s) = c.as_str() {
+                    *self.cap_counts.entry(s.to_owned()).or_insert(0) += 1;
+                    if s == "Float64" {
+                        self.f64_left += 1;
+                    }
+                }
+            }
+        }
+        if let Some(es) = x.get("exts").and_then(Value::as_array) {
+            for e in es {
+                if let Some(s) = e.as_str() {
+                    *self.ext_counts.entry(s.to_owned()).or_insert(0) += 1;
+                }
+            }
+        }
+        let st_s = x.get("stage").and_then(Value::as_str).unwrap_or("");
+        let mut set0_n = 0usize;
+        let mut has_noreg = false;
+        let mut has_unk = false;
+        if let Some(bs) = x.get("bindings").and_then(Value::as_array) {
+            for b in bs {
+                let ks = b.get("kind").and_then(Value::as_str).unwrap_or("?");
+                let kn = kind_suffix(ks, abi).unwrap_or("UNKNOWN");
+                let label = match b.get("skind").and_then(Value::as_str) {
+                    Some(sk) if !sk.is_empty() => {
+                        let skn = kind_suffix(sk, abi).unwrap_or("UNKNOWN");
+                        format!("{kn}+{skn}").to_ascii_lowercase()
+                    }
+                    _ => kn.to_ascii_lowercase(),
+                };
+                *self.kind_counts.entry(label).or_insert(0) += 1;
+                if b.get("set").and_then(Value::as_u64) == Some(u64::from(vk.set_draw)) {
+                    set0_n += 1;
+                }
+                let bf = b.get("flags").and_then(Value::as_u64).unwrap_or(0);
+                if (bf & u64::from(vk.bf_noslot)) != 0 {
+                    has_noreg = true;
+                }
+                if ks == abi.kind_unknown
+                    || b.get("skind").and_then(Value::as_str) == Some(abi.kind_unknown.as_str())
+                {
+                    has_unk = true;
+                }
+            }
+        }
+        let entry_mx = self.mx_set0.entry(st_s.to_owned()).or_insert(0);
+        if set0_n > *entry_mx {
+            *entry_mx = set0_n;
+        }
+        if has_noreg {
+            self.noreg_cnt += 1;
+        }
+        if has_unk {
+            self.unk_cnt += 1;
+        }
+        let pr = x.get("precise").and_then(Value::as_u64).unwrap_or(0);
+        if pr > 0 {
+            self.precise_sum += pr;
+            self.precise_sh += 1;
+        }
+        if let Some(dr) = x.get("drv_reads").and_then(Value::as_object) {
+            for (bank, info) in dr {
+                *self.dr_counts.entry(bank.clone()).or_insert(0) += 1;
+                if bank == "0" {
+                    if info
+                        .get("dynamic")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        self.c0_dyn += 1;
+                    }
+                    if st_s == "vs"
+                        && info
+                            .get("offsets")
+                            .and_then(Value::as_array)
+                            .is_some_and(|offs| {
+                                offs.iter()
+                                    .any(|o| o.as_u64() == Some(u64::from(abi.c0_base_instance)))
+                            })
+                    {
+                        self.vs_base_inst += 1;
+                    }
+                }
+            }
+        }
+        if x.get("vs_pad")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+        {
+            self.vs_pad_cnt += 1;
+        }
+        if let Some(vin) = x.get("vin").and_then(Value::as_object) {
+            self.int_in_cnt += vin
+                .values()
+                .filter(|v| v.as_u64().unwrap_or(0) != 0)
+                .count();
+        }
+        if let Some(hf) = x.get("hmma_fns").and_then(Value::as_array) {
+            for h in hf {
+                if let Some(s) = h.as_str() {
+                    *self.hmma_counts.entry(s.to_owned()).or_insert(0) += 1;
+                }
+            }
+        }
+        if let Some(hl) = x.get("hmma_lds").and_then(Value::as_u64) {
+            if hl > 0 {
+                self.hmma_lds_sum += hl;
+                self.hmma_lds_sh += 1;
+            }
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.fresh_ok_cnt += other.fresh_ok_cnt;
+        self.gl_depth_cnt += other.gl_depth_cnt;
+        for (k, v) in other.fl_counts {
+            *self.fl_counts.entry(k).or_insert(0) += v;
+        }
+        for (k, v) in other.v_counts {
+            *self.v_counts.entry(k).or_insert(0) += v;
+        }
+        for (k, v) in other.cap_counts {
+            *self.cap_counts.entry(k).or_insert(0) += v;
+        }
+        for (k, v) in other.ext_counts {
+            *self.ext_counts.entry(k).or_insert(0) += v;
+        }
+        for (k, v) in other.kind_counts {
+            *self.kind_counts.entry(k).or_insert(0) += v;
+        }
+        for (k, v) in other.mx_set0 {
+            let e = self.mx_set0.entry(k).or_insert(0);
+            if v > *e {
+                *e = v;
+            }
+        }
+        self.noreg_cnt += other.noreg_cnt;
+        self.unk_cnt += other.unk_cnt;
+        self.precise_sum += other.precise_sum;
+        self.precise_sh += other.precise_sh;
+        for (k, v) in other.dr_counts {
+            *self.dr_counts.entry(k).or_insert(0) += v;
+        }
+        self.vs_base_inst += other.vs_base_inst;
+        self.c0_dyn += other.c0_dyn;
+        self.f64_left += other.f64_left;
+        self.sf64_cnt += other.sf64_cnt;
+        self.vs_pad_cnt += other.vs_pad_cnt;
+        self.int_in_cnt += other.int_in_cnt;
+        for (k, v) in other.hmma_counts {
+            *self.hmma_counts.entry(k).or_insert(0) += v;
+        }
+        self.hmma_lds_sum += other.hmma_lds_sum;
+        self.hmma_lds_sh += other.hmma_lds_sh;
+        self.shuf_lds_cnt += other.shuf_lds_cnt;
+    }
 }
 
 fn read_all(
     order: &[String],
     res_dir: &Path,
     loose: bool,
+    abi: &DmshAbi,
     vk: &VkAbi,
     nj: usize,
     tracker: &ProgressTracker,
-) -> Result<(Vec<ShaderResult>, Vec<String>)> {
+) -> Result<(Vec<CompactResult>, Vec<String>, SummaryAcc)> {
     let total_s = fmt_commas(order.len() as u64);
     tracker.stage(
         &format!("reading the translated shaders: 0 of {total_s}"),
         0.0,
     );
+    type ReadItem = std::result::Result<CompactResult, (String, ReadResultError)>;
     let done = AtomicUsize::new(0);
-    let read_one = |k: &String| -> std::result::Result<ShaderResult, (String, ReadResultError)> {
-        let res = read_result(res_dir, k, loose, vk).map_err(|e| (k.clone(), e));
-        let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-        if (n & 255) == 0 || n == order.len() {
-            tracker.stage(
-                &format!(
-                    "reading the translated shaders: {} of {total_s}",
-                    fmt_commas(n as u64)
-                ),
-                0.5,
-            );
+    let read_chunk = |chunk: &[String]| -> (Vec<ReadItem>, SummaryAcc) {
+        let mut local_sum = SummaryAcc::default();
+        let mut out = Vec::with_capacity(chunk.len());
+        for k in chunk {
+            let item = match read_result(res_dir, k, loose, vk) {
+                Ok(mut r) => {
+                    if r.st == "ok" {
+                        let Some(refl) = r.refl.take() else {
+                            out.push(Err((
+                                k.clone(),
+                                ReadResultError::Other(PolarError::InvalidInput(format!(
+                                    "{}: ok result missing reflection",
+                                    r.key
+                                ))),
+                            )));
+                            continue;
+                        };
+                        match entry_parts(&r.key, &refl, r.modules.len() as u8, abi, vk) {
+                            Ok((entry, binds, c1)) => {
+                                if refl.get("reused").is_none_or(Value::is_null) {
+                                    local_sum.observe(&refl, abi, vk);
+                                }
+                                let refl_raw =
+                                    r.refl_raw.or_else(|| serde_json::to_string(&refl).ok());
+                                Ok(CompactResult {
+                                    key: r.key,
+                                    st: r.st,
+                                    err: r.err,
+                                    refl_raw,
+                                    packed: Some(PackedEntry { entry, binds, c1 }),
+                                    modules: r.modules,
+                                    entry_hash: r.entry_hash,
+                                })
+                            }
+                            Err(e) => Err((k.clone(), ReadResultError::Other(e))),
+                        }
+                    } else {
+                        Ok(CompactResult {
+                            key: r.key,
+                            st: r.st,
+                            err: r.err,
+                            refl_raw: None,
+                            packed: None,
+                            modules: r.modules,
+                            entry_hash: r.entry_hash,
+                        })
+                    }
+                }
+                Err(e) => Err((k.clone(), e)),
+            };
+            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if (n & 255) == 0 || n == order.len() {
+                tracker.stage(
+                    &format!(
+                        "reading the translated shaders: {} of {total_s}",
+                        fmt_commas(n as u64)
+                    ),
+                    0.5,
+                );
+            }
+            out.push(item);
         }
-        res
+        (out, local_sum)
     };
 
     let n_threads = nj.clamp(1, 8);
-    let items: Vec<std::result::Result<ShaderResult, (String, ReadResultError)>> = if n_threads <= 1
-        || order.len() < 64
-    {
-        order.iter().map(read_one).collect()
+    let chunks: Vec<(Vec<ReadItem>, SummaryAcc)> = if n_threads <= 1 || order.len() < 64 {
+        vec![read_chunk(order)]
     } else {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(n_threads)
             .build()
             .map_err(|e| PolarError::InvalidInput(format!("building read_all thread pool: {e}")))?;
-        pool.install(|| order.par_iter().map(read_one).collect())
+        pool.install(|| order.par_chunks(256).map(read_chunk).collect())
     };
 
     let mut missing: Vec<String> = Vec::new();
     let mut rs = Vec::with_capacity(order.len());
     let mut cut = Vec::new();
-    for item in items {
-        match item {
-            Ok(r) => rs.push(r),
-            Err((k, ReadResultError::Cut(_))) => cut.push(k),
-            Err((k, ReadResultError::Other(PolarError::Io { source, .. })))
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                missing.push(k);
+    let mut summary = SummaryAcc::default();
+    for (items, local_sum) in chunks {
+        summary.merge(local_sum);
+        for item in items {
+            match item {
+                Ok(r) => rs.push(r),
+                Err((k, ReadResultError::Cut(_))) => cut.push(k),
+                Err((k, ReadResultError::Other(PolarError::Io { source, .. })))
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    missing.push(k);
+                }
+                Err((_, ReadResultError::Other(e))) => return Err(e),
             }
-            Err((_, ReadResultError::Other(e))) => return Err(e),
         }
     }
     if !missing.is_empty() {
@@ -2906,7 +3270,7 @@ fn read_all(
             missing[0]
         )));
     }
-    Ok((rs, cut))
+    Ok((rs, cut, summary))
 }
 
 enum BlobPiece<'a> {
@@ -2925,24 +3289,23 @@ impl BlobPiece<'_> {
 
 #[allow(clippy::too_many_arguments)]
 fn write_library(
-    results: &[ShaderResult],
+    results: &mut [CompactResult],
     out_dir: &Path,
     chain_ver: &str,
     vkv: &str,
     game_id: &str,
     inputs_dig: &str,
     abi_dig: &str,
-    abi: &DmshAbi,
     vk: &VkAbi,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<(PathBuf, u64)> {
-    let mut ok: Vec<(u64, &ShaderResult)> = Vec::new();
-    for r in results {
+    let mut ok: Vec<(u64, usize)> = Vec::new();
+    for (idx, r) in results.iter().enumerate() {
         if r.st == "ok" {
             let ku = u64::from_str_radix(&r.key, 16)
                 .map_err(|_| PolarError::InvalidInput(format!("invalid key {}", r.key)))?;
-            ok.push((ku, r));
+            ok.push((ku, idx));
         }
     }
     ok.sort_by_key(|(ku, _)| *ku);
@@ -2975,11 +3338,28 @@ fn write_library(
         Ok(off)
     }
 
-    for (_, r) in &ok {
-        let refl = r.refl.as_ref().ok_or_else(|| {
-            PolarError::InvalidInput(format!("{}: ok result missing reflection", r.key))
+    // Consume `packed` before borrowing `results` immutably for `BlobPiece::Payload(&m.stored)`.
+    let mut packed_in_order: Vec<PackedEntry> = Vec::with_capacity(ok.len());
+    for &(_, idx) in &ok {
+        let packed = results[idx].packed.take().ok_or_else(|| {
+            PolarError::InvalidInput(format!(
+                "{}: ok result missing packed entry",
+                results[idx].key
+            ))
         })?;
-        let (mut entry, bb, c1) = entry_parts(&r.key, refl, r.modules.len() as u8, abi, vk)?;
+        packed_in_order.push(packed);
+    }
+
+    for (
+        (_, idx),
+        PackedEntry {
+            mut entry,
+            binds: bb,
+            c1,
+        },
+    ) in ok.iter().zip(packed_in_order)
+    {
+        let r = &results[*idx];
         let c1_off = if !c1.is_empty() {
             push_piece(&mut blen, &mut pieces, BlobPiece::Inline(c1))?
         } else {
@@ -3310,7 +3690,8 @@ fn older_libraries(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_summary(
-    results: &[ShaderResult],
+    results: &[CompactResult],
+    summary: &SummaryAcc,
     reused: &BTreeSet<String>,
     stage_of: &HashMap<String, String>,
     lib_path: &Path,
@@ -3329,17 +3710,11 @@ fn emit_summary(
     for r in results {
         *st_counts.entry(r.st.as_str()).or_insert(0) += 1;
     }
-    let okr: Vec<&Value> = results
-        .iter()
-        .filter(|r| r.st == "ok")
-        .filter_map(|r| r.refl.as_ref())
-        .filter(|refl| refl.get("reused").is_none_or(Value::is_null))
-        .collect();
     if !reused.is_empty() {
         let _ = log.emit_line(&format!(
             "kept from older libraries: {} shaders (the counts below are of the {} translated here)",
             reused.len(),
-            okr.len()
+            summary.fresh_ok_cnt
         ));
     }
     let ok_cnt = st_counts.get("ok").copied().unwrap_or(0);
@@ -3396,37 +3771,21 @@ fn emit_summary(
         .flat_map(|r| r.modules.iter())
         .map(|m| u64::from(m.size))
         .sum();
-    let gl_depth_cnt = okr
-        .iter()
-        .filter(|x| {
-            (x.get("flags").and_then(Value::as_u64).unwrap_or(0) & u64::from(vk.f_gl_depth)) != 0
-        })
-        .count();
     let val_summary = match val_mode {
         ValidateMode::Full => "every one valid for spirv-val --target-env vulkan1.3",
         ValidateMode::Fast => "structurally verified (DMSH_VK_VALIDATE=fast)",
         ValidateMode::Off => "validation skipped (DMSH_VK_VALIDATE=off)",
     };
     let _ = log.emit_line(&format!(
-        "modules {mods_cnt}, {val_summary} ({gl_depth_cnt} with the GL depth constant); library {}: {:.1} MB ({:.1} MB of SPIR-V before compression)",
+        "modules {mods_cnt}, {val_summary} ({} with the GL depth constant); library {}: {:.1} MB ({:.1} MB of SPIR-V before compression)",
+        summary.gl_depth_cnt,
         lib_path.display(),
         lib_size as f64 / 1e6,
         raw_bytes as f64 / 1e6
     ));
 
-    let mut fl_counts: BTreeMap<String, usize> = BTreeMap::new();
-    for (name, val) in &vk.values {
-        if let (Some(rest), Some(bit)) = (name.strip_prefix("F_"), val.as_u64()) {
-            let cnt = okr
-                .iter()
-                .filter(|x| (x.get("flags").and_then(Value::as_u64).unwrap_or(0) & bit) != 0)
-                .count();
-            if cnt > 0 {
-                fl_counts.insert(rest.to_ascii_lowercase(), cnt);
-            }
-        }
-    }
-    let flags_s = fl_counts
+    let flags_s = summary
+        .fl_counts
         .iter()
         .map(|(k, v)| format!("{k} {v}"))
         .collect::<Vec<_>>()
@@ -3439,17 +3798,8 @@ fn emit_summary(
             mod_names.insert(v, rest.to_ascii_lowercase());
         }
     }
-    let mut v_counts: BTreeMap<u64, usize> = BTreeMap::new();
-    for x in &okr {
-        if let Some(vs) = x.get("variants").and_then(Value::as_array) {
-            for v in vs {
-                if let Some(n) = v.as_u64() {
-                    *v_counts.entry(n).or_insert(0) += 1;
-                }
-            }
-        }
-    }
-    let var_s = v_counts
+    let var_s = summary
+        .v_counts
         .iter()
         .map(|(v, n)| {
             let name = mod_names.get(v).cloned().unwrap_or_else(|| v.to_string());
@@ -3462,156 +3812,8 @@ fn emit_summary(
         vk.subgroup_size, vk.ssbo_align
     ));
 
-    let mut cap_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut ext_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut kind_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut mx_set0: BTreeMap<String, usize> = BTreeMap::new();
-    let mut noreg_cnt = 0usize;
-    let mut unk_cnt = 0usize;
-    let mut precise_sum = 0u64;
-    let mut precise_sh = 0usize;
-    let mut dr_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut vs_base_inst = 0usize;
-    let mut c0_dyn = 0usize;
-    let mut f64_left = 0usize;
-    let mut sf64_cnt = 0usize;
-    let mut vs_pad_cnt = 0usize;
-    let mut int_in_cnt = 0usize;
-    let mut hmma_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut hmma_lds_sum = 0u64;
-    let mut hmma_lds_sh = 0usize;
-    let mut shuf_lds_cnt = 0usize;
-
-    for x in &okr {
-        if let Some(cs) = x.get("caps").and_then(Value::as_array) {
-            for c in cs {
-                if let Some(s) = c.as_str() {
-                    *cap_counts.entry(s.to_owned()).or_insert(0) += 1;
-                    if s == "Float64" {
-                        f64_left += 1;
-                    }
-                }
-            }
-        }
-        if let Some(es) = x.get("exts").and_then(Value::as_array) {
-            for e in es {
-                if let Some(s) = e.as_str() {
-                    *ext_counts.entry(s.to_owned()).or_insert(0) += 1;
-                }
-            }
-        }
-        let st_s = x.get("stage").and_then(Value::as_str).unwrap_or("");
-        let mut set0_n = 0usize;
-        let mut has_noreg = false;
-        let mut has_unk = false;
-        if let Some(bs) = x.get("bindings").and_then(Value::as_array) {
-            for b in bs {
-                let ks = b.get("kind").and_then(Value::as_str).unwrap_or("?");
-                let kn = kind_suffix(ks, abi).unwrap_or("UNKNOWN");
-                let label = match b.get("skind").and_then(Value::as_str) {
-                    Some(sk) if !sk.is_empty() => {
-                        let skn = kind_suffix(sk, abi).unwrap_or("UNKNOWN");
-                        format!("{kn}+{skn}").to_ascii_lowercase()
-                    }
-                    _ => kn.to_ascii_lowercase(),
-                };
-                *kind_counts.entry(label).or_insert(0) += 1;
-                if b.get("set").and_then(Value::as_u64) == Some(u64::from(vk.set_draw)) {
-                    set0_n += 1;
-                }
-                let bf = b.get("flags").and_then(Value::as_u64).unwrap_or(0);
-                if (bf & u64::from(vk.bf_noslot)) != 0 {
-                    has_noreg = true;
-                }
-                if ks == abi.kind_unknown
-                    || b.get("skind").and_then(Value::as_str) == Some(abi.kind_unknown.as_str())
-                {
-                    has_unk = true;
-                }
-            }
-        }
-        let entry_mx = mx_set0.entry(st_s.to_owned()).or_insert(0);
-        if set0_n > *entry_mx {
-            *entry_mx = set0_n;
-        }
-        if has_noreg {
-            noreg_cnt += 1;
-        }
-        if has_unk {
-            unk_cnt += 1;
-        }
-        let pr = x.get("precise").and_then(Value::as_u64).unwrap_or(0);
-        if pr > 0 {
-            precise_sum += pr;
-            precise_sh += 1;
-        }
-        if let Some(dr) = x.get("drv_reads").and_then(Value::as_object) {
-            for (bank, info) in dr {
-                *dr_counts.entry(bank.clone()).or_insert(0) += 1;
-                if bank == "0" {
-                    if info
-                        .get("dynamic")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                    {
-                        c0_dyn += 1;
-                    }
-                    if st_s == "vs"
-                        && info
-                            .get("offsets")
-                            .and_then(Value::as_array)
-                            .is_some_and(|offs| {
-                                offs.iter()
-                                    .any(|o| o.as_u64() == Some(u64::from(abi.c0_base_instance)))
-                            })
-                    {
-                        vs_base_inst += 1;
-                    }
-                }
-            }
-        }
-        if (x.get("flags").and_then(Value::as_u64).unwrap_or(0) & u64::from(vk.f_softfloat64)) != 0
-        {
-            sf64_cnt += 1;
-        }
-        if x.get("vs_pad")
-            .and_then(Value::as_array)
-            .is_some_and(|a| !a.is_empty())
-        {
-            vs_pad_cnt += 1;
-        }
-        if let Some(vin) = x.get("vin").and_then(Value::as_object) {
-            int_in_cnt += vin
-                .values()
-                .filter(|v| v.as_u64().unwrap_or(0) != 0)
-                .count();
-        }
-        if let Some(hf) = x.get("hmma_fns").and_then(Value::as_array) {
-            for h in hf {
-                if let Some(s) = h.as_str() {
-                    *hmma_counts.entry(s.to_owned()).or_insert(0) += 1;
-                }
-            }
-        }
-        if let Some(hl) = x.get("hmma_lds").and_then(Value::as_u64) {
-            if hl > 0 {
-                hmma_lds_sum += hl;
-                hmma_lds_sh += 1;
-            }
-        }
-        if x.get("variants")
-            .and_then(Value::as_array)
-            .is_some_and(|vs| {
-                vs.iter()
-                    .any(|v| v.as_u64() == Some(u64::from(vk.mod_shuffle_lds)))
-            })
-        {
-            shuf_lds_cnt += 1;
-        }
-    }
-
-    let mut caps_sorted: Vec<(String, usize)> = cap_counts.into_iter().collect();
-    caps_sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut caps_sorted: Vec<(&String, &usize)> = summary.cap_counts.iter().collect();
+    caps_sorted.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
     let _ = log.emit_line(&format!(
         "capabilities: {}",
         caps_sorted
@@ -3620,8 +3822,8 @@ fn emit_summary(
             .collect::<Vec<_>>()
             .join(", ")
     ));
-    let mut exts_sorted: Vec<(String, usize)> = ext_counts.into_iter().collect();
-    exts_sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut exts_sorted: Vec<(&String, &usize)> = summary.ext_counts.iter().collect();
+    exts_sorted.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
     let exts_s = if exts_sorted.is_empty() {
         "none".to_owned()
     } else {
@@ -3633,8 +3835,8 @@ fn emit_summary(
     };
     let _ = log.emit_line(&format!("extensions: {exts_s}"));
 
-    let mut kinds_sorted: Vec<(String, usize)> = kind_counts.into_iter().collect();
-    kinds_sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut kinds_sorted: Vec<(&String, &usize)> = summary.kind_counts.iter().collect();
+    kinds_sorted.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
     let _ = log.emit_line(&format!(
         "binding kinds: {}",
         kinds_sorted
@@ -3645,7 +3847,8 @@ fn emit_summary(
     ));
     let _ = log.emit_line(&format!(
         "most set-0 bindings in one shader: {} (range {} a stage)",
-        mx_set0
+        summary
+            .mx_set0
             .iter()
             .map(|(s, n)| format!("{s} {n}"))
             .collect::<Vec<_>>()
@@ -3653,32 +3856,38 @@ fn emit_summary(
         vk.stage_bindings
     ));
     let _ = log.emit_line(&format!(
-        "shaders with a binding whose slot was not decoded {noreg_cnt}, with an unrecognized binding kind {unk_cnt}"
+        "shaders with a binding whose slot was not decoded {}, with an unrecognized binding kind {}",
+        summary.noreg_cnt, summary.unk_cnt
     ));
     let _ = log.emit_line(&format!(
-        "min / max / clamp made NaN-exact (NMin / NMax / NClamp): {precise_sum} in {precise_sh} shaders"
+        "min / max / clamp made NaN-exact (NMin / NMax / NClamp): {} in {} shaders",
+        summary.precise_sum, summary.precise_sh
     ));
-    let dr_s = if dr_counts.is_empty() {
+    let dr_s = if summary.dr_counts.is_empty() {
         "none".to_owned()
     } else {
-        dr_counts
+        summary
+            .dr_counts
             .iter()
             .map(|(b, n)| format!("c{b} in {n} shaders"))
             .collect::<Vec<_>>()
             .join(", ")
     };
     let _ = log.emit_line(&format!(
-        "driver segment reads: {dr_s}; vertex shaders reading the base instance word c0 + {:#x}: {vs_base_inst}; c0 read at a computed index: {c0_dyn}",
-        abi.c0_base_instance
+        "driver segment reads: {dr_s}; vertex shaders reading the base instance word c0 + {:#x}: {}; c0 read at a computed index: {}",
+        abi.c0_base_instance, summary.vs_base_inst, summary.c0_dyn
     ));
     let _ = log.emit_line(&format!(
-        "64-bit float types left: {f64_left} shaders; FP64 lowered to FP32 by the translator: {sf64_cnt}"
+        "64-bit float types left: {} shaders; FP64 lowered to FP32 by the translator: {}",
+        summary.f64_left, summary.sf64_cnt
     ));
     let _ = log.emit_line(&format!(
-        "vertex shaders padded for their pixel shaders: {vs_pad_cnt}; integer-only inputs retyped: {int_in_cnt} inputs"
+        "vertex shaders padded for their pixel shaders: {}; integer-only inputs retyped: {} inputs",
+        summary.vs_pad_cnt, summary.int_in_cnt
     ));
-    if !hmma_counts.is_empty() {
-        let hm_s = hmma_counts
+    if !summary.hmma_counts.is_empty() {
+        let hm_s = summary
+            .hmma_counts
             .iter()
             .map(|(n, c)| format!("{n} in {c} shaders"))
             .collect::<Vec<_>>()
@@ -3687,11 +3896,13 @@ fn emit_summary(
             "matrix helpers (cooperative matrix candidates): {hm_s}"
         ));
         let _ = log.emit_line(&format!(
-            "HMMA helper calls lowered at their sites (hmma_lds): {hmma_lds_sum} in {hmma_lds_sh} shaders"
+            "HMMA helper calls lowered at their sites (hmma_lds): {} in {} shaders",
+            summary.hmma_lds_sum, summary.hmma_lds_sh
         ));
     }
     let _ = log.emit_line(&format!(
-        "compute modules with their shuffles through workgroup memory (MOD_SHUFFLE_LDS): {shuf_lds_cnt}"
+        "compute modules with their shuffles through workgroup memory (MOD_SHUFFLE_LDS): {}",
+        summary.shuf_lds_cnt
     ));
     let same_note = if tools_dig != vkv {
         format!(" (tools {tools_dig}, vk_android_same.tsv)")
@@ -3763,5 +3974,152 @@ mod tests {
             stats.format_line(XlateBackend::Shadow).as_deref(),
             Some("xlate backend=shadow: 100 match, 0 mismatch, 0 rust-err")
         );
+    }
+
+    #[test]
+    fn precomputed_entry_hash_and_structure_verifier_match_library_hashes() {
+        let repo = chain::default_repo_root();
+        let abi = DmshAbi::load(repo.join("dm/gfx/nvn/dmsh_abi.h")).expect("abi");
+        let vk = VkAbi::load(repo.join("dm/gfx/nvn/dmsh_abi_vk.h")).expect("vk abi");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let res_dir = tmp.path().join("res");
+        let out_dir = tmp.path().join("out");
+        fs::create_dir_all(&res_dir).expect("mkdir res");
+        fs::create_dir_all(&out_dir).expect("mkdir out");
+
+        // Two shaders: one zstd-compressed multi-variant PS with c1, one raw VS.
+        let key_ps = "0000000000000022";
+        let key_vs = "0000000000000011";
+        let refl_ps =
+            r#"{"stage":"ps","flags":1,"c1":"deadbeef01020304","bindings":[],"variants":[0,1]}"#;
+        let refl_vs = r#"{"stage":"vs","flags":2,"c1":"","bindings":[],"variants":[0]}"#;
+        let spv_ps0 = [0x03u8, 0x02, 0x23, 0x07].repeat(32);
+        let spv_ps1 = [0x03u8, 0x02, 0x23, 0x07].repeat(16);
+        let spv_vs0 = [0x03u8, 0x02, 0x23, 0x07].repeat(20);
+
+        let rv_ps: Value = serde_json::from_str(refl_ps).expect("ps json");
+        let (ent_ps, bb_ps, c1_ps) = entry_parts(key_ps, &rv_ps, 2, &abi, &vk).expect("ps parts");
+        let h_ps = entry_hash(&ent_ps, &bb_ps, &c1_ps, &[(0, &spv_ps0), (1, &spv_ps1)]);
+
+        let rv_vs: Value = serde_json::from_str(refl_vs).expect("vs json");
+        let (ent_vs, bb_vs, c1_vs) = entry_parts(key_vs, &rv_vs, 1, &abi, &vk).expect("vs parts");
+        let h_vs = entry_hash(&ent_vs, &bb_vs, &c1_vs, &[(0, &spv_vs0)]);
+
+        let (z_ps0, c_ps0) = pack_module(&spv_ps0, false, 1, &vk);
+        let (z_ps1, c_ps1) = pack_module(&spv_ps1, false, 1, &vk);
+        let (z_vs0, c_vs0) = pack_module(&spv_vs0, true, 1, &vk);
+
+        // PS carries precomputed entry_hash; VS simulates legacy `.r` without entry_hash.
+        write_result_with_hash(
+            &res_dir,
+            "vk0",
+            "in0",
+            false,
+            "fast-spv-v1",
+            key_ps,
+            "ps",
+            "ok",
+            "",
+            Some(refl_ps),
+            None,
+            &[
+                (0, spv_ps0.len() as u32, &z_ps0, c_ps0),
+                (1, spv_ps1.len() as u32, &z_ps1, c_ps1),
+            ],
+            Some(&[0, 1]),
+            Some(&h_ps),
+            true,
+        )
+        .expect("write ps");
+        write_result_with_hash(
+            &res_dir,
+            "vk0",
+            "in0",
+            false,
+            "fast-spv-v1",
+            key_vs,
+            "vs",
+            "ok",
+            "",
+            Some(refl_vs),
+            None,
+            &[(0, spv_vs0.len() as u32, &z_vs0, c_vs0)],
+            None,
+            None,
+            true,
+        )
+        .expect("write vs");
+
+        let log = LogSink::in_memory();
+        let tracker = ProgressTracker::new(2, None, log);
+        let cancel = CancelToken::new();
+        let order = vec![key_ps.to_owned(), key_vs.to_owned()];
+        let (mut compact, cut, summary) =
+            read_all(&order, &res_dir, false, &abi, &vk, 2, &tracker).expect("read_all");
+        assert!(cut.is_empty());
+        assert_eq!(summary.fresh_ok_cnt, 2);
+        assert_eq!(compact[0].entry_hash.as_deref(), Some(h_ps.as_str()));
+        assert_eq!(compact[1].entry_hash, None);
+
+        let (lib_path, _sz) = write_library(
+            &mut compact,
+            &out_dir,
+            "chain0000000",
+            "vk0000000000",
+            "0100000000000000",
+            "inputs000000",
+            "abi000000000",
+            &vk,
+            &tracker,
+            &cancel,
+        )
+        .expect("write_library");
+
+        let lib = verify_library_structure(&lib_path, &vk).expect("structure valid");
+        assert_eq!(lib.ne, 2);
+
+        // Full read-back hashes must match precomputed (PS) and selective fallback (VS) verbatim.
+        let (_lib2, full_hashes) = library_hashes(&lib_path, &vk, 2).expect("library_hashes");
+        assert_eq!(
+            full_hashes.get(key_ps).map(String::as_str),
+            Some(h_ps.as_str())
+        );
+        assert_eq!(
+            full_hashes.get(key_vs).map(String::as_str),
+            Some(h_vs.as_str())
+        );
+
+        let fallback =
+            library_hashes_for_keys(&lib, &[key_vs.to_owned()], &vk, 2).expect("fallback hash");
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback.get(key_vs), full_hashes.get(key_vs));
+
+        // Corrupt a module codec and verify `verify_library_structure` rejects it.
+        let mut bytes = fs::read(&lib_path).expect("read lib");
+        let mo = u32::from_le_bytes(bytes[92..96].try_into().unwrap()) as usize;
+        let orig_codec = bytes[mo + 13];
+        bytes[mo + 13] = 99;
+        let bad_codec_path = out_dir.join("bad_codec.lib");
+        fs::write(&bad_codec_path, &bytes).expect("write bad codec");
+        assert!(verify_library_structure(&bad_codec_path, &vk).is_err());
+        bytes[mo + 13] = orig_codec;
+
+        // Corrupt entry table sort order (swap keys of entry 0 and entry 1).
+        let eo = u32::from_le_bytes(bytes[76..80].try_into().unwrap()) as usize;
+        let mut swapped = bytes.clone();
+        let k0 = bytes[eo..eo + 8].to_vec();
+        let k1 = bytes[eo + 64..eo + 72].to_vec();
+        swapped[eo..eo + 8].copy_from_slice(&k1);
+        swapped[eo + 64..eo + 72].copy_from_slice(&k0);
+        let bad_order_path = out_dir.join("bad_order.lib");
+        fs::write(&bad_order_path, &swapped).expect("write bad order");
+        assert!(verify_library_structure(&bad_order_path, &vk).is_err());
+
+        // Corrupt module blob extent (`stored_len` past `blob_size`).
+        let mut bad_extent = bytes;
+        bad_extent[mo + 8..mo + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let bad_extent_path = out_dir.join("bad_extent.lib");
+        fs::write(&bad_extent_path, &bad_extent).expect("write bad extent");
+        assert!(verify_library_structure(&bad_extent_path, &vk).is_err());
     }
 }

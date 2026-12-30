@@ -277,4 +277,28 @@ mod tests {
             vec!["ps0".to_owned(), "vs0".to_owned()]
         );
     }
+
+    #[test]
+    fn write_index_json_matches_format_index_json() {
+        let entries = vec![
+            (
+                "00000000000000aa".to_owned(),
+                "{\"stage\":\"ps\"}".to_owned(),
+            ),
+            (
+                "00000000000000bb".to_owned(),
+                "{\"stage\":\"vs\",\"flags\":2}".to_owned(),
+            ),
+        ];
+        let expected = reflect::format_index_json("c1", "v1", "g1", "i1", &entries);
+        let mut streamed = Vec::new();
+        reflect::write_index_json(&mut streamed, "c1", "v1", "g1", "i1", |ew| {
+            for (k, v) in &entries {
+                ew.write_entry(k, v)?;
+            }
+            Ok(())
+        })
+        .expect("stream index");
+        assert_eq!(String::from_utf8(streamed).expect("utf8"), expected);
+    }
 }

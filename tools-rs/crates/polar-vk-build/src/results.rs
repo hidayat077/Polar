@@ -30,6 +30,8 @@ pub struct ResultHead {
     pub refl: Option<Value>,
     /// `[variant, decompressed_size, stored_len, codec]`
     pub modules: Vec<(u8, u32, u32, u8)>,
+    /// Optional precomputed 16-hex `vk_android_delta::entry_hash` for fast `check_lib`.
+    pub entry_hash: Option<String>,
 }
 
 /// Lazy reference to compressed module bytes sitting inside `<RES>/<key>.r`.
@@ -91,6 +93,7 @@ pub struct ShaderResult {
     pub refl: Option<Value>,
     pub refl_raw: Option<String>,
     pub modules: Vec<ReadModule>,
+    pub entry_hash: Option<String>,
 }
 
 #[derive(Debug)]
@@ -142,6 +145,11 @@ fn parse_head_value(v: &Value) -> Option<ResultHead> {
         let codec = u8::try_from(a[3].as_u64()?).ok()?;
         modules.push((variant, size, stored_len, codec));
     }
+    let entry_hash = obj
+        .get("entry_hash")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned);
     Some(ResultHead {
         vk,
         inputs,
@@ -155,6 +163,7 @@ fn parse_head_value(v: &Value) -> Option<ResultHead> {
         reused,
         refl,
         modules,
+        entry_hash,
     })
 }
 
@@ -228,6 +237,7 @@ fn format_result_head_json(
     refl_json: Option<&str>,
     modules: &[(u8, u32, usize, u8)],
     reused: Option<&str>,
+    entry_hash: Option<&str>,
 ) -> Result<String> {
     let mut out = String::with_capacity(256 + refl_json.map_or(0, str::len));
     let q = |s: &str| -> Result<String> {
@@ -281,6 +291,10 @@ fn format_result_head_json(
         out.push_str(",\"reused\":");
         out.push_str(&q(rv)?);
     }
+    if let Some(eh) = entry_hash {
+        out.push_str(",\"entry_hash\":");
+        out.push_str(&q(eh)?);
+    }
     out.push('}');
     Ok(out)
 }
@@ -307,12 +321,39 @@ pub fn write_result(
     ps_inputs: Option<&[u32]>,
     sync: bool,
 ) -> Result<Option<PathBuf>> {
+    write_result_with_hash(
+        res_dir, tools, inputs, raw, val_id, key, stage, st, err, refl_json, reused, modules,
+        ps_inputs, None, sync,
+    )
+}
+
+/// Write one shader result file with an optional precomputed 16-hex `entry_hash` stored at
+/// the end of the JSON header (invisible to `ShaderResults.java` and Python `read_result`).
+#[allow(clippy::too_many_arguments)]
+pub fn write_result_with_hash(
+    res_dir: &Path,
+    tools: &str,
+    inputs: &str,
+    raw: bool,
+    val_id: &str,
+    key: &str,
+    stage: &str,
+    st: &str,
+    err: &str,
+    refl_json: Option<&str>,
+    reused: Option<&str>,
+    modules: &[(u8, u32, &[u8], u8)],
+    ps_inputs: Option<&[u32]>,
+    entry_hash: Option<&str>,
+    sync: bool,
+) -> Result<Option<PathBuf>> {
     let mod_meta: Vec<(u8, u32, usize, u8)> = modules
         .iter()
         .map(|&(v, sz, b, c)| (v, sz, b.len(), c))
         .collect();
     let json_text = format_result_head_json(
         tools, inputs, raw, val_id, key, stage, st, err, ps_inputs, refl_json, &mod_meta, reused,
+        entry_hash,
     )?;
     let jbytes = json_text.as_bytes();
     let final_path = result_path(res_dir, key);
@@ -452,6 +493,7 @@ pub fn read_result(
             refl: None,
             refl_raw: None,
             modules: Vec::new(),
+            entry_hash: head.entry_hash,
         });
     };
     let refl_raw = extract_json_field_raw(&j, "refl");
@@ -499,6 +541,7 @@ pub fn read_result(
         refl: Some(refl),
         refl_raw,
         modules: mods,
+        entry_hash: head.entry_hash,
     })
 }
 

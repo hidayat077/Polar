@@ -614,6 +614,131 @@ impl VkLibrary {
         let k = ent.key.clone();
         Ok((k, h, ent))
     }
+
+    /// Sequentially verify all entry records and module records in `dmsh_vk.lib` without
+    /// random `pread`s or zstd decompression of the SPIR-V blob.
+    ///
+    /// Checks:
+    /// - Strictly increasing 64-bit keys across the entry table
+    /// - Every entry's `m0 + mc <= nm`, `b0 + bc <= nb`, and `c1_off + c1_len <= blob_size`
+    /// - Every module record's codec (`codec_zstd` or `codec_raw`) and `off + stored_len <= blob_size`
+    pub fn verify_structure(&self, vk: &VkAbi) -> Result<()> {
+        let mut entry_table = vec![0u8; self.ne * vk.entry_size];
+        if !entry_table.is_empty() {
+            self.file
+                .read_exact_at(&mut entry_table, self.eo)
+                .map_err(|err| {
+                    PolarError::io(format!("reading entries of {}", self.path.display()), err)
+                })?;
+        }
+        let mut prev_key: Option<u64> = None;
+        for i in 0..self.ne {
+            let e = &entry_table[i * vk.entry_size..(i + 1) * vk.entry_size];
+            let key_u = le_u64(e, 0);
+            if let Some(prev) = prev_key {
+                if key_u <= prev {
+                    return Err(PolarError::InvalidInput(format!(
+                        "{}: entry table not strictly sorted at index {i} ({key_u:016x} <= {prev:016x})",
+                        self.path.display()
+                    )));
+                }
+            }
+            prev_key = Some(key_u);
+            let mc = usize::from(e[17]);
+            let m0 = le_u32(e, 20) as usize;
+            let b0 = le_u32(e, 24) as usize;
+            let bc = usize::from(le_u16(e, 28));
+            let c1o = c1_off(e);
+            let c1_len = u64::from(le_u32(e, 48));
+            if m0.saturating_add(mc) > self.nm
+                || b0.saturating_add(bc) > self.nb
+                || c1o
+                    .checked_add(c1_len)
+                    .is_none_or(|end| end > self.blob_size)
+            {
+                return Err(PolarError::InvalidInput(format!(
+                    "{}: entry {key_u:016x} out of range",
+                    self.path.display()
+                )));
+            }
+        }
+
+        let mut mod_table = vec![0u8; self.nm * vk.mod_size];
+        if !mod_table.is_empty() {
+            self.file
+                .read_exact_at(&mut mod_table, self.mo)
+                .map_err(|err| {
+                    PolarError::io(format!("reading mod table of {}", self.path.display()), err)
+                })?;
+        }
+        for j in 0..self.nm {
+            let rec = &mod_table[j * vk.mod_size..(j + 1) * vk.mod_size];
+            let off_lo = le_u32(rec, 0);
+            let stored_len = le_u32(rec, 8);
+            let codec = rec[13];
+            let off_hi = le_u16(rec, 14);
+            if codec != vk.codec_zstd && codec != vk.codec_raw {
+                return Err(PolarError::InvalidInput(format!(
+                    "{}: module {j}: unsupported codec {codec}",
+                    self.path.display()
+                )));
+            }
+            let off = mod_off(off_lo, off_hi);
+            if off
+                .checked_add(u64::from(stored_len))
+                .is_none_or(|end| end > self.blob_size)
+            {
+                return Err(PolarError::InvalidInput(format!(
+                    "{}: module {j} out of the blob",
+                    self.path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Open and structurally verify a written `dmsh_vk.lib` in two sequential table reads
+/// (header, sorted keys, entry ranges, module codecs and blob extents).
+pub fn verify_library_structure(path: impl AsRef<Path>, vk: &VkAbi) -> Result<VkLibrary> {
+    let lib = VkLibrary::open(path, vk)?;
+    lib.verify_structure(vk)?;
+    Ok(lib)
+}
+
+/// Hash a specific subset of keys in an already-open library in parallel (used as fallback
+/// when resuming legacy `.r` result files that lack a precomputed `entry_hash`).
+pub fn library_hashes_for_keys(
+    lib: &VkLibrary,
+    keys: &[String],
+    vk: &VkAbi,
+    nj: usize,
+) -> Result<BTreeMap<String, String>> {
+    if keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let indices: Vec<usize> = keys
+        .iter()
+        .filter_map(|k| lib.index.get(k).copied())
+        .collect();
+    if indices.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(nj.max(1))
+        .build()
+        .map_err(|e| PolarError::InvalidInput(format!("creating hash thread pool: {e}")))?;
+    let pairs: Result<Vec<(String, String)>> = pool.install(|| {
+        indices
+            .into_par_iter()
+            .map(|i| lib.hash_of(i, vk).map(|(k, h, _)| (k, h)))
+            .collect()
+    });
+    let mut out = BTreeMap::new();
+    for (k, h) in pairs? {
+        out.insert(k, h);
+    }
+    Ok(out)
 }
 
 /// Hash every entry in a library file in parallel (`vk_android_delta.py::library_hashes`).

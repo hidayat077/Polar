@@ -296,10 +296,10 @@ fn results_files_are_cross_compatible_between_rust_and_python() {
     let vk = VkAbi::load(repo.join("dm/gfx/nvn/dmsh_abi_vk.h")).expect("vk abi");
     let tmp = TempDir::new().expect("tempdir");
 
-    // Rust writes a result file; Python reads and verifies it identically.
+    // Rust writes a result file (with precomputed entry_hash); Python reads and verifies it identically.
     let key = "00000000000000aa";
     let spv0 = [0x03u8, 0x02, 0x23, 0x07].repeat(10);
-    results::write_result(
+    results::write_result_with_hash(
         tmp.path(),
         "vk0",
         "in0",
@@ -313,9 +313,10 @@ fn results_files_are_cross_compatible_between_rust_and_python() {
         None,
         &[(0, spv0.len() as u32, &spv0, 0)],
         Some(&[1, 3]),
+        Some("0123456789abcdef"),
         true,
     )
-    .expect("rust write_result");
+    .expect("rust write_result_with_hash");
 
     let py_check = r#"
 import ast, json, os, struct, sys
