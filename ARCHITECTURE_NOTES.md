@@ -23,7 +23,7 @@ Phase 0 codebase audit for implementing zero in-game `ir3` shader compilation on
 ## 2. `VkPipelineLayout` Construction & M3 Independent-Sets Plan
 
 - **Current State ([dm/gfx/vk_android/vka_pso.c](dm/gfx/vk_android/vka_pso.c), `layout_slow()` / `vka_layout_of()`):**
-  - Per [dm/gfx/nvn/dmsh_abi_vk.h](dm/gfx/nvn/dmsh_abi_vk.h), all per-draw resources for every graphics stage share **Set 0** (`stage * DMSH_VK_STAGE_BINDINGS + n`, where `DMSH_VK_STAGE_BINDINGS = 64`), **Set 1** holds the bindless texture/sampler pools (`vka_bindless_layout()`), and **Set 2** holds the pool-read feedback bitmap (`vka_pfb_layout()`).
+  - Per [dm/gfx/nvn/dmsh_abi_vk.h](dm/gfx/nvn/dmsh_abi_vk.h), all per-draw resources for every graphics stage share **Set 0** (`stage * DMSH_VK_STAGE_BINDINGS + n`, where `DMSH_VK_STAGE_BINDINGS = 128`), **Set 1** holds the bindless texture/sampler pools (`vka_bindless_layout()`), and **Set 2** holds the pool-read feedback bitmap (`vka_pfb_layout()`).
   - Because `L->set0` combines the bindings of **all** active stages (`VS + TCS + TES + GS + FS`) into a single `VkDescriptorSetLayout`, `L->layout` (`VkPipelineLayout`) is unique per `(VS, FS, ...)` shader combination.
   - **Root Cause of In-Game GPL Misses:** Both `prekey.layout` and `fskey.layout` in `vka_pso.c` (`gpl_link()`) include `P->ci.layout`. Whenever gameplay encounters a new `(VS, FS)` pairing, `L->layout` changes, causing `PRE_RASTERIZATION_SHADERS` and `FRAGMENT_SHADER` GPL cache lookups to miss and re-invoke `ir3` compilation even if both individual shaders were compiled earlier.
 - **Planned M3 Design (Zero `dmsh_vk.lib` ABI Breakage):**

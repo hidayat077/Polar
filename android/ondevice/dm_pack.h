@@ -9,8 +9,8 @@
 // lib-dynload/ and site-packages/ with capstone and lz4) as build.sh stages it; the app copies it from its assets
 // into its private storage (extension modules are loaded with dlopen from there; nothing is executed as a program).
 //
-// Threads: any thread may call dm_pack_run; runs are serialized (one tool at a time per process). A tool must not fork:
-// pass DM_REWRITE_J=1 to patch_nso.py and J=1 to shader_split.py (pack_android.py --in-process does both).
+// Threads: any thread may call dm_pack_run; runs are serialized (one tool at a time per process). A tool must not fork
+// (pure-Rust polar-nso-rewrite honors explicit DM_REWRITE_J via a rayon pool; legacy CPython fallback passes DM_REWRITE_J=1 and J=1).
 #ifndef DM_PACK_H
 #define DM_PACK_H
 #ifdef __cplusplus

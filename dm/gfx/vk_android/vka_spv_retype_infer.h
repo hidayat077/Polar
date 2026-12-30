@@ -65,7 +65,7 @@ static inline int vka_spv_float_consumer(uint32_t op) {
            (op >= 180 && op <= 191) || op == VSI_OpExtInst;   // OpFOrdEqual .. OpFUnordGreaterThanEqual
 }
 
-// w: SPIR-V words, nw: word count, tex_base: first binding of the stage's 64-binding range.
+// w: SPIR-V words, nw: word count, tex_base: first binding of the stage's 128-binding range.
 // want_vin / want_tex / want_fout select which families to look for. 1 = a hint was found.
 static inline int vka_spv_infer_retype(const uint32_t *w, size_t nw, uint32_t tex_base,
                                        int want_vin, int want_tex, int want_fout,

@@ -2,7 +2,7 @@
 // A list is the pipeline keys a run made, each naming its shaders by library key and its state as vka_gkey bytes, so one list serves every driver:
 //   pwhdr2 (magic NXVKPW2, sizeof(vka_gkey), record count, vka_pw_layout()), then the records: a pwrec, then klen bytes of vka_gkey padded to 8.
 // Kinds: VKA_PW_GFX a vertex pipeline (key[i] = the shader of stage slot i: vertex, fragment, geometry, tess control, tess evaluation), VKA_PW_CS a compute pipeline
-// (key[0]; klen 0, or VKA_PW_CS_MASKS: two uint64 masks, the bindings whose float images and textures are retyped uint / int for the integer textures its dispatches bind
+// (key[0]; klen 0, or VKA_PW_CS_MASKS: two 128-bit vka_bmask masks, the bindings whose float images and textures are retyped uint / int for the integer textures its dispatches bind
 // there (vka_shader_img_module; 2026-11-18: before, such a pipeline was left out and made on the frame path every run, Pokopia's 1-2.5 s each)), VKA_PW_MESH a mesh pipeline (key[0] mesh, key[1] fragment, key[2] task or 0; 2026-11-08: before, mesh pipelines were left out, and Ocarina of Time's,
 // 2.5-9 s each on Qualcomm's compiler, were never made ahead). A host that does not know a kind skips its records (vka_pw_rec_ok) and drops them at its next save.
 // Sources: <cache>.keys, the device's own (written by every run), and the profile's seed (dm/games/<id>/vk_prewarm.bin, compiled into the host as vk_prewarm_seed.h by

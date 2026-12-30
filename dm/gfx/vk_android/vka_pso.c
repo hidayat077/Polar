@@ -71,6 +71,8 @@ static VkShaderStageFlags stage_bit(int vks) {
     return vks >= 0 && vks < 8 ? b[vks] : 0;
 }
 enum { MAXB = 6 * DMSH_VK_STAGE_BINDINGS };   // (task and mesh shaders take the tess control and vertex ranges: dmsh_abi_vk.h)
+_Static_assert(VKA_MEMU_ARENA_BINDING == 6 * DMSH_VK_STAGE_BINDINGS - 2, "vka_memu_abi.h arena binding");
+_Static_assert(VKA_MEMU_REC_BINDING == 6 * DMSH_VK_STAGE_BINDINGS - 1, "vka_memu_abi.h rec binding");
 typedef struct { uint32_t n, pc; struct { uint16_t binding; uint8_t desc, pad; uint16_t count; uint16_t stages; } b[MAXB]; } lkey;   // pc: the push constant's stages (a task / mesh shader's compute form, vka_memu.c)
 typedef struct { VkDescriptorSetLayout s0, s1; } pl_ikey;
 static kmap g_layouts = {.klen = sizeof(lkey)};
