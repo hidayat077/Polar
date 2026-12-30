@@ -261,6 +261,30 @@ impl SpvModule {
         Self::from_header_and_words(header, all_words[5..].to_vec())
     }
 
+    /// Parse a SPIR-V module taking ownership of an already-decoded word buffer (including the
+    /// 5-word header), shifting out the header in place without allocating a second copy.
+    pub fn from_words_owned(mut all_words: Vec<u32>) -> SpvResult<Self> {
+        if all_words.len() < 5 {
+            return Err(SpvError::Malformed(
+                "not a SPIR-V module (length)".to_owned(),
+            ));
+        }
+        let header = [
+            all_words[0],
+            all_words[1],
+            all_words[2],
+            all_words[3],
+            all_words[4],
+        ];
+        if header[0] != MAGIC {
+            return Err(SpvError::Malformed(
+                "not a SPIR-V module (magic)".to_owned(),
+            ));
+        }
+        all_words.drain(..5);
+        Self::from_header_and_words(header, all_words)
+    }
+
     fn from_header_and_words(header: [u32; 5], words: Vec<u32>) -> SpvResult<Self> {
         let nw = words.len();
         let mut ins = Vec::with_capacity(nw / 3 + 8);

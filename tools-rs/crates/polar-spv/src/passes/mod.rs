@@ -24,7 +24,7 @@ pub use outputs::{
     private_viewport_index, private_viewport_mask, retype_outputs, tess_mode, tf_capture, TfStream,
 };
 pub use promote::{loop_pool_search, promote_locals, scale_identity, simplify_helpers};
-pub use subgroups::{hmma_helper, hmma_lds, shuffle_lds, HmmaHelper};
+pub use subgroups::{has_shuffle_lds_candidate, hmma_helper, hmma_lds, shuffle_lds, HmmaHelper};
 pub use textures::{
     buffer_textures_split, lower_image_offsets, lower_sample_offsets, nonuniform_arrays,
     promote_pool_storage, query_image_loads,

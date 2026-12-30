@@ -19,17 +19,17 @@ pub use error::{SpvError, SpvResult};
 pub use ir::{lit_string, op_word, spv_str_eq, string_at, InsSpan, OrderedMap, SpvModule};
 pub use passes::{
     alpha_test, buffer_block_to_storage, buffer_textures_split, cache_raw_loads, dual_source,
-    ensure_glsl, first_block_insert_point, formatless_storage_caps, gl_depth, hmma_helper,
-    hmma_lds, init_outputs, input_builtin, loop_pool_search, lower_image_offsets,
-    lower_sample_offsets, maybe_ids, nonuniform_arrays, per_primitive_inputs, precise_minmax,
-    private_viewport_index, private_viewport_mask, promote_locals, promote_pool_storage,
-    query_image_loads, remap_operands_map, retype_outputs, safe_inversesqrt, scale_identity,
-    shuffle_lds, simplify_helpers, strip_unused_caps, tess_mode, tf_capture, txq_extra_components,
-    vec4_const, BlockValues, HmmaHelper, TfStream,
+    ensure_glsl, first_block_insert_point, formatless_storage_caps, gl_depth,
+    has_shuffle_lds_candidate, hmma_helper, hmma_lds, init_outputs, input_builtin,
+    loop_pool_search, lower_image_offsets, lower_sample_offsets, maybe_ids, nonuniform_arrays,
+    per_primitive_inputs, precise_minmax, private_viewport_index, private_viewport_mask,
+    promote_locals, promote_pool_storage, query_image_loads, remap_operands_map, retype_outputs,
+    safe_inversesqrt, scale_identity, shuffle_lds, simplify_helpers, strip_unused_caps, tess_mode,
+    tf_capture, txq_extra_components, vec4_const, BlockValues, HmmaHelper, TfStream,
 };
 pub use prepass::{
-    integer_only_inputs_bytes, prepass_bytes, promote_locals_flat, PrepassResult,
-    PromoteFlatOutcome,
+    integer_only_inputs_bytes, prepass_bytes, prepass_words, promote_locals_flat, PrepassResult,
+    PrepassWordsResult, PromoteFlatOutcome,
 };
 pub use reflect::{
     block_rows, builtin_var, capability_names, const_written_outputs, find_function_by_name,

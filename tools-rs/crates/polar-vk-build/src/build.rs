@@ -32,9 +32,10 @@ use crate::delta::{
 use crate::facts;
 use crate::ffi::{SpirvValidator, ValidateMode, ValidatorHandle, XlateRunner, ENV_VK_VALIDATE};
 use crate::reflect::{
-    classify, drv_reads, entry_parts, facts_of, format_fresh_refl_json, format_reused_refl_json,
-    format_tf_value_json, format_vk_build_json, inject_kind_num, kind_suffix, place, ps_variants,
-    raw_res_json_field, storage_slots, tess_mode_of, write_index_json, HmmaVal, TessMode,
+    classify, drv_reads, entry_parts, entry_parts_direct, facts_of, format_fresh_refl_json,
+    format_reused_refl_json, format_tf_value_json, format_vk_build_json, inject_kind_num,
+    kind_suffix, place, ps_variants, raw_res_json_field, storage_slots, tess_mode_of,
+    write_index_json, HmmaVal, TessMode,
 };
 use crate::results::{
     cleanup_stale_tmps, encode_result_record, read_result_at, result_head_at, result_path,
@@ -2823,13 +2824,13 @@ fn finish_one(
         .ok_or_else(|| PolarError::InvalidInput("ValueError: res.json not an object".to_owned()))?;
 
     let pre = if stage != "gs" {
-        spv::prepass_bytes(&raw, true, scratch)
+        spv::prepass_words(&raw, true, scratch)
     } else {
         None
     };
 
     let (mut m, vcull, dropped, added, n_precise, hmma_val) = if let Some(p) = pre {
-        let mut m = spv::SpvModule::from_bytes(&p.bytes)
+        let mut m = spv::SpvModule::from_words_owned(p.words)
             .map_err(|e| PolarError::InvalidInput(format!("ValueError: {e}")))?;
         m.needs = Some(p.needs);
         let added = spv::formatless_storage_caps(&mut m);
@@ -3004,7 +3005,7 @@ fn finish_one(
         uint_mask = um;
         iout_opt = Some(iout);
     }
-    if stage == "cs" {
+    if stage == "cs" && spv::has_shuffle_lds_candidate(&m, ctx.vk.shared_max as usize) {
         let mut x = m.clone();
         if spv::shuffle_lds(&mut x, ctx.vk.shared_max as usize)
             .map_err(|e| PolarError::InvalidInput(format!("ValueError: {e}")))?
@@ -3124,12 +3125,21 @@ fn finish_one(
         &binds,
     );
 
-    // Precompute the exact `vk_android_delta::entry_hash` while uncompressed SPIR-V is hot in RAM,
-    // avoiding a multi-GB read-back + zstd decompress pass during `check_lib`.
-    let refl_val: Value = serde_json::from_str(&refl_json)
-        .map_err(|e| PolarError::InvalidInput(format!("{key}: refl JSON parse error: {e}")))?;
-    let (ent_bytes, bb_bytes, c1_bytes) =
-        entry_parts(key, &refl_val, mods.len() as u8, ctx.abi, ctx.vk)?;
+    // Precompute the exact `vk_android_delta::entry_hash` directly from in-memory structs while
+    // uncompressed SPIR-V is hot in RAM, avoiding JSON round-trips and read-back during `check_lib`.
+    let (ent_bytes, bb_bytes, c1_bytes) = entry_parts_direct(
+        key,
+        stage,
+        &binds,
+        &fa,
+        c1,
+        &local,
+        shared,
+        job.get("tf"),
+        mods.len() as u8,
+        ctx.abi,
+        ctx.vk,
+    )?;
     let spv_slices: Vec<(u8, &[u8])> = mods.iter().map(|(v, b)| (*v, b.as_slice())).collect();
     let precomputed_hash = entry_hash(&ent_bytes, &bb_bytes, &c1_bytes, &spv_slices);
 

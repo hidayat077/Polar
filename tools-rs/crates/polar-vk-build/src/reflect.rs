@@ -1184,6 +1184,119 @@ pub fn entry_parts(
     Ok((entry, binds, c1))
 }
 
+fn tf_strides_from_val(tf_val: Option<&Value>, variants: &[u8], vk: &VkAbi) -> u32 {
+    let Some(tf_arr) = tf_val.and_then(Value::as_array) else {
+        return 0;
+    };
+    if !variants.contains(&vk.mod_tf) {
+        return 0;
+    }
+    let mut acc: u32 = 0;
+    for (b, item) in tf_arr.iter().enumerate() {
+        if let Some(stride) = item
+            .as_object()
+            .and_then(|o| o.get("stride"))
+            .and_then(Value::as_u64)
+        {
+            acc |= ((stride as u32) / 4) << (8 * b);
+        }
+    }
+    acc
+}
+
+/// Pack `(entry_64B, binds_bytes, c1_bytes)` directly from in-memory Rust reflection structs,
+/// avoiding the `format_fresh_refl_json` -> `serde_json::from_str` round-trip in `finish_one`.
+///
+/// Guaranteed bit-identical to [`entry_parts`] on the JSON produced by [`format_fresh_refl_json`].
+#[allow(clippy::too_many_arguments)]
+pub fn entry_parts_direct(
+    key: &str,
+    stage_s: &str,
+    bind_list: &[BindingRecord],
+    fa: &ShaderFacts,
+    c1: &[u8],
+    local_in: &[u64],
+    shared_in: u64,
+    tf_val: Option<&Value>,
+    nmods: u8,
+    abi: &DmshAbi,
+    vk: &VkAbi,
+) -> Result<([u8; 64], Vec<u8>, Vec<u8>)> {
+    let mut binds = Vec::with_capacity(bind_list.len() * vk.bind_size);
+    for b in bind_list {
+        let kn = kind_num(&b.kind, abi, vk)?;
+        let desc = b.desc as u8;
+        let count = if b.set == vk.set_pool {
+            0u16
+        } else {
+            b.count.min(0xFFFF) as u16
+        };
+        let reg = b.reg.map_or(-1i16, |v| v as i16);
+        let off = b.off as u16;
+        let skind = match b.skind.as_deref() {
+            Some(sk) if !sk.is_empty() => kind_num(sk, abi, vk)?,
+            _ => 0,
+        };
+        let dim = dim_byte(b.dim.as_ref(), vk);
+        let sreg = b.sreg.map_or(-1i16, |v| v as i16);
+        let soff = b.soff.map_or(0xFFFFu16, |v| v as u16);
+        let bytes = b.bytes.unwrap_or(0);
+        binds.extend_from_slice(&pack_bind(
+            kn, desc, b.binding, b.set, b.flags, count, reg, off, skind, dim, sreg, soff, bytes,
+        ));
+    }
+
+    let mut vin_mask: u32 = 0;
+    let mut vin_types: u64 = 0;
+    for &(loc, t) in &fa.vin {
+        if loc < 32 {
+            vin_mask |= 1u32 << loc;
+            vin_types |= u64::from(t) << (2 * loc);
+        }
+    }
+    let mut fout_mask: u8 = 0;
+    let mut fout_types: u16 = 0;
+    for &(loc, t) in &fa.fout {
+        if loc < 8 {
+            fout_mask |= 1u8 << loc;
+            fout_types |= u16::from(t) << (2 * loc);
+        }
+    }
+    let mut local = [1u16; 3];
+    for (i, &v) in local_in.iter().take(3).enumerate() {
+        local[i] = v as u16;
+    }
+    let stage = vk
+        .stage_num(stage_s)
+        .ok_or_else(|| PolarError::InvalidInput(format!("{key}: unknown stage {stage_s:?}")))?;
+    let shared = if stage_s == "vs" {
+        tf_strides_from_val(tf_val, &fa.variants, vk)
+    } else {
+        shared_in as u32
+    };
+    let key_u = u64::from_str_radix(key, 16)
+        .map_err(|_| PolarError::InvalidInput(format!("invalid hex shader key {key:?}")))?;
+    let entry = pack_entry(
+        key_u,
+        vin_types,
+        stage,
+        nmods,
+        fa.flags,
+        0,
+        0,
+        bind_list.len() as u16,
+        fout_types,
+        local,
+        fout_mask,
+        fa.uint_mask,
+        shared,
+        0,
+        c1.len() as u32,
+        vin_mask,
+    );
+    Ok((entry, binds, c1.to_vec()))
+}
+
 // ---- Exact Python-order JSON serialization for refl, index.json, and _vk_build.json ----
 
 /// `hmma_lds` value in `refl`: Python emits `false` for non-compute stages and an integer count
@@ -1880,4 +1993,239 @@ pub fn format_tf_value_json(val: Option<&Value>) -> Option<String> {
     }
     out.push(']');
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::borrowed::hex_lower;
+    use crate::chain;
+    use serde_json::json;
+
+    #[test]
+    fn entry_parts_direct_matches_json_roundtrip_across_all_stages_and_features() {
+        let repo = chain::default_repo_root();
+        let abi = DmshAbi::load(repo.join("dm/gfx/nvn/dmsh_abi.h")).expect("abi");
+        let vk = VkAbi::load(repo.join("dm/gfx/nvn/dmsh_abi_vk.h")).expect("vk abi");
+
+        let make_bind = |kind: &str,
+                         set: u8,
+                         binding: u16,
+                         count: u32,
+                         skind: Option<&str>,
+                         dim: Option<spv::ImageDimInfo>,
+                         bytes: Option<u32>| BindingRecord {
+            name: format!("b_{binding}"),
+            desc: 1,
+            count,
+            reg: Some(binding as i32),
+            off: binding as u32 * 16,
+            skind: skind.map(str::to_owned),
+            sreg: skind.map(|_| 3),
+            soff: skind.map(|_| 32),
+            flags: 0x05,
+            dim,
+            id: binding as u32 + 10,
+            tbind: binding as u32,
+            kind: kind.to_owned(),
+            index: None,
+            set,
+            binding,
+            bytes,
+        };
+
+        let dim_2d = spv::ImageDimInfo {
+            dim: 1,
+            array: true,
+            ms: false,
+            depth: true,
+            int_type: Some((32, 1)),
+        };
+        let dim_buf = spv::ImageDimInfo {
+            dim: 5,
+            array: false,
+            ms: true,
+            depth: false,
+            int_type: Some((32, 0)),
+        };
+
+        let tf_json = json!([
+            {"stride": 32, "outputs": [[0, 0]]},
+            {"stride": 16, "outputs": [[1, 0]]},
+        ]);
+
+        type Case<'a> = (
+            &'a str,
+            &'a str,
+            Vec<u64>,
+            u64,
+            Option<Value>,
+            Vec<u8>,
+            u16,
+            HmmaVal,
+            Vec<BindingRecord>,
+        );
+        // Cover vs, ps, cs, gs, ds, ts, ms, tf, hmma, dual, and shared_spill.
+        let cases: Vec<Case<'_>> = vec![
+            (
+                "0000000000000001",
+                "vs",
+                vec![1, 1, 1],
+                0,
+                Some(tf_json.clone()),
+                vec![vk.mod_base, vk.mod_tf],
+                vk.f_gl_depth,
+                HmmaVal::False,
+                vec![make_bind(
+                    &abi.kind_cbuf,
+                    vk.set_draw,
+                    0,
+                    1,
+                    None,
+                    None,
+                    None,
+                )],
+            ),
+            (
+                "0000000000000002",
+                "ps",
+                vec![1, 1, 1],
+                0,
+                None,
+                vec![vk.mod_base, vk.mod_dual, vk.mod_uint],
+                vk.f_alpha_test,
+                HmmaVal::False,
+                vec![
+                    make_bind(
+                        &abi.kind_tex,
+                        vk.set_pool,
+                        2,
+                        1000,
+                        Some(&abi.kind_samp),
+                        Some(dim_2d),
+                        None,
+                    ),
+                    make_bind(&abi.kind_img, vk.set_draw, 4, 2, None, Some(dim_buf), None),
+                ],
+            ),
+            (
+                "0000000000000003",
+                "cs",
+                vec![64, 2, 1],
+                4096,
+                None,
+                vec![vk.mod_base, vk.mod_shuffle_lds],
+                vk.f_hmma,
+                HmmaVal::Count(2),
+                vec![make_bind(
+                    &abi.kind_shared_spill,
+                    vk.set_draw,
+                    1,
+                    1,
+                    None,
+                    None,
+                    Some(8192),
+                )],
+            ),
+            (
+                "0000000000000004",
+                "gs",
+                vec![1, 1, 1],
+                0,
+                None,
+                vec![vk.mod_base],
+                vk.f_viewport_cull,
+                HmmaVal::False,
+                vec![],
+            ),
+            (
+                "0000000000000005",
+                "ds",
+                vec![1, 1, 1],
+                0,
+                None,
+                vec![vk.mod_base],
+                0,
+                HmmaVal::False,
+                vec![],
+            ),
+            (
+                "0000000000000006",
+                "ts",
+                vec![32, 1, 1],
+                512,
+                None,
+                vec![vk.mod_base],
+                0,
+                HmmaVal::False,
+                vec![],
+            ),
+            (
+                "0000000000000007",
+                "ms",
+                vec![32, 1, 1],
+                1024,
+                None,
+                vec![vk.mod_base],
+                vk.f_mesh_prim,
+                HmmaVal::False,
+                vec![],
+            ),
+        ];
+
+        let c1 = b"\xde\xad\xbe\xef\x01\x02\x03\x04";
+        for (key, stage, local, shared, tf_val, variants, flags, hmma, binds) in cases {
+            let fa = ShaderFacts {
+                flags,
+                caps: Vec::new(),
+                exts: Vec::new(),
+                vin: vec![(0, 1), (3, 2), (7, 3)],
+                fout: vec![(0, 1), (2, 2)],
+                hmma_fns: Vec::new(),
+                uint_mask: if stage == "ps" { 0b0000_0101 } else { 0 },
+                variants: variants.clone(),
+            };
+            let tf_raw = format_tf_value_json(tf_val.as_ref());
+            let refl_json = format_fresh_refl_json(
+                key,
+                stage,
+                "src#0",
+                "",
+                &hex_lower(c1),
+                &local,
+                shared,
+                &[],
+                &[],
+                None,
+                &[],
+                &[],
+                &[],
+                0,
+                hmma,
+                &[],
+                tf_raw.as_deref(),
+                None,
+                &fa,
+                &binds,
+            );
+            let refl_val: Value = serde_json::from_str(&refl_json).expect("parse refl");
+            let nmods = variants.len() as u8;
+            let got_json = entry_parts(key, &refl_val, nmods, &abi, &vk).expect("entry_parts");
+            let got_direct = entry_parts_direct(
+                key,
+                stage,
+                &binds,
+                &fa,
+                c1,
+                &local,
+                shared,
+                tf_val.as_ref(),
+                nmods,
+                &abi,
+                &vk,
+            )
+            .expect("entry_parts_direct");
+            assert_eq!(got_direct, got_json, "mismatch for stage {stage}");
+        }
+    }
 }

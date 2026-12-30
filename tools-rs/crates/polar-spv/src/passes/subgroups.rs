@@ -10,10 +10,42 @@ use crate::passes::{ensure_glsl, input_builtin, BlockValues};
 use crate::reflect::{find_function_by_name, workgroup_bytes};
 use crate::scratch::SpvScratch;
 
+/// Fast read-only check whether a compute shader can trigger [`shuffle_lds`], allowing callers
+/// to skip cloning `SpvModule` for the majority of compute shaders that do not need lowering.
+pub fn has_shuffle_lds_candidate(m: &SpvModule, shared_max: usize) -> bool {
+    if m.model() != Some("cs") {
+        return false;
+    }
+    let has_shuf = m.ins.iter().copied().any(|sp| {
+        let x = m.span_words(sp);
+        (x[0] & 0xffff) == OP_GROUP_NON_UNIFORM_SHUFFLE
+            && x.len() >= 6
+            && matches!(m.op(x[1]), Some(OP_TYPE_INT | OP_TYPE_FLOAT))
+            && m.type_words(x[1]).and_then(|tw| tw.get(2).copied()) == Some(32)
+            && m.consts
+                .get(&x[3])
+                .is_some_and(|(_, v)| v.as_slice() == [SCOPE_SUBGROUP])
+    });
+    if !has_shuf {
+        return false;
+    }
+    let ls = m.modes.iter().find_map(|md| {
+        (md.len() >= 4 && md[0] == EXEC_MODE_LOCAL_SIZE)
+            .then(|| [md[1] as usize, md[2] as usize, md[3] as usize])
+    });
+    let used = workgroup_bytes(m);
+    let (Some(ls), Some(used)) = (ls, used) else {
+        return false;
+    };
+    let total_inv = ls[0].saturating_mul(ls[1]).saturating_mul(ls[2]);
+    let words = total_inv.div_ceil(128) * 128;
+    used + 8 * words <= shared_max
+}
+
 /// Lower 32-bit `OpGroupNonUniformShuffle` in a compute shader through workgroup memory
 /// (`DMSH_VK_MOD_SHUFFLE_LDS`). Returns bytes of workgroup memory added (0 if unchanged).
 pub fn shuffle_lds(m: &mut SpvModule, shared_max: usize) -> SpvResult<usize> {
-    if m.model() != Some("cs") {
+    if !has_shuffle_lds_candidate(m, shared_max) {
         return Ok(0);
     }
     let shuf: HashSet<InsSpan> = m

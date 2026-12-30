@@ -23,6 +23,20 @@ pub struct PrepassResult {
     pub needs: u32,
 }
 
+/// Result of [`prepass_words`] returning rewritten SPIR-V words directly without a
+/// `to_le_bytes` / `from_le_bytes` round-trip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepassWordsResult {
+    /// Rewritten SPIR-V words including the 5-word header.
+    pub words: Vec<u32>,
+    /// Sorted canonical names of capabilities dropped by `strip_unused_caps`.
+    pub dropped_caps: Vec<String>,
+    /// Count of `FMin`/`FMax`/`FClamp` instructions rewritten to `NMin`/`NMax`/`NClamp`.
+    pub n_precise: u32,
+    /// Conservative `SPV_NEED_*` bitmask (including `SPV_NEED_PROMOTED_IN_C` when promoted here).
+    pub needs: u32,
+}
+
 /// Outcome of [`promote_locals_flat`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromoteFlatOutcome {
@@ -1117,6 +1131,38 @@ pub fn prepass_bytes(
     do_promote: bool,
     scratch: &mut SpvScratch,
 ) -> Option<PrepassResult> {
+    let p = prepass_words(data, do_promote, scratch)?;
+    let mut bytes = Vec::with_capacity(p.words.len() * 4);
+    for w in &p.words {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    scratch.mid = p.words;
+    let bsz = scratch.mid.get(3).copied().unwrap_or(0) as usize;
+    scratch.maybe_trim(bsz);
+    Some(PrepassResult {
+        bytes,
+        dropped_caps: p.dropped_caps,
+        n_precise: p.n_precise,
+        needs: p.needs,
+    })
+}
+
+/// Flat-buffer prepass returning rewritten SPIR-V words directly (no `to_le_bytes` round-trip).
+///
+/// Runs:
+/// 1. `strip_unused_caps`
+/// 2. `precise_minmax`
+/// 3. `safe_inversesqrt`
+/// 4. `txq_extra_components`
+/// 5. Conservative `SPV_NEED_*` bitmask scan
+/// 6. Optional `promote_locals_flat` when `do_promote` is true and no prerequisite pass is needed.
+///
+/// Returns `None` if malformed or `bound > SPV_MAX_FAST_BOUND` (caller falls back to `SpvModule`).
+pub fn prepass_words(
+    data: &[u8],
+    do_promote: bool,
+    scratch: &mut SpvScratch,
+) -> Option<PrepassWordsResult> {
     if data.len() < 20 || !data.len().is_multiple_of(4) {
         return None;
     }
@@ -1552,16 +1598,10 @@ pub fn prepass_bytes(
         std::mem::take(&mut scratch.mid)
     };
 
-    let mut bytes = Vec::with_capacity(final_words.len() * 4);
-    for w in &final_words {
-        bytes.extend_from_slice(&w.to_le_bytes());
-    }
-    // Return buffer to scratch.mid for reuse on next module.
-    scratch.mid = final_words;
     scratch.maybe_trim(bsz);
 
-    Some(PrepassResult {
-        bytes,
+    Some(PrepassWordsResult {
+        words: final_words,
         dropped_caps,
         n_precise,
         needs,
