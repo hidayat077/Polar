@@ -127,7 +127,7 @@ extern uint64_t vka_fence_last(void) __attribute__((weak));
 extern uint64_t vka_done(void) __attribute__((weak));
 static int g_cmdcache_env = -1;
 static inline int cmdmem_cache_on(void) {
-    if (g_cmdcache_env < 0) { const char *e = getenv("DM_NVN_CMDCACHE"); g_cmdcache_env = !e || atoi(e) != 0; }
+    if (g_cmdcache_env < 0) { const char *e = getenv("DM_NVN_CMDCACHE"); g_cmdcache_env = e && atoi(e) != 0; }
     return g_cmdcache_env && vka_cmdmem_cache_want && vka_cmdmem_cache_want();
 }
 static inline uint64_t cmdcache_free_fence(void) { return (cmdmem_cache_on() && vka_fence_last) ? vka_fence_last() + 1 : 0; }

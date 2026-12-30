@@ -2182,7 +2182,7 @@ static void mdx_scan(const uint8_t *p) {
         if (h.op == OP_DISPATCH || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_COPY_T2B || h.op == OP_UPDATE_UB) break;
         if (h.op == OP_DRAW) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t);
             if (d->prim == NVN_PRIM_MESH && d->ind && mdx_find(d->ind) < 0) { int dup = 0; for (int k = 0; k < nq && !dup; k++) dup = q[k] == d->ind; if (!dup) q[nq++] = d->ind; } }
-        if (h.size < 8) break;
+        if (h.size < 8 || (h.size & 7u)) break;
         p += h.size;
     }
     g_mdx_scan_ep = g_mdx_ep;
@@ -2262,8 +2262,8 @@ static int memu_walk(const uint8_t *p, int phase) {
         if (h.op == OP_END) { if (!nret) break; p = ret[--nret]; continue; }
         if (h.op == OP_JUMP) { if (h.size < 16) break; uint64_t t; memcpy(&t, a, 8); if (!t || (t & 7u)) break; p = (const uint8_t *)(uintptr_t)t; continue; }
         if (h.op == OP_CALL) { if (nret == 17 || h.size < 16) break; uint64_t t; memcpy(&t, a, 8); if (!t || (t & 7u)) break; ret[nret++] = p + h.size; p = (const uint8_t *)(uintptr_t)t; continue; }
-        if (h.op == OP_BARRIER && cross && h.size >= 8) { bars++; p += h.size; continue; }
-        if (!memu_allowed(h.op) || h.size < 8) { stop = memu_stop_kind(h.op); break; }
+        if (h.op == OP_BARRIER && cross && h.size >= 8 && !(h.size & 7u)) { bars++; p += h.size; continue; }
+        if (!memu_allowed(h.op) || h.size < 8 || (h.size & 7u)) { stop = memu_stop_kind(h.op); break; }
         if (h.op == OP_DRAW) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t);
             if (d->prim == NVN_PRIM_MESH && !d->mdi_cnt) {
                 if (n == 128) { stop = MEMU_STOP_LIMIT; break; }
@@ -2434,7 +2434,7 @@ static int tbdr_pass_scan(const uint8_t *p) {
             p = (const uint8_t *)(uintptr_t)t;
             continue;
         }
-        if (h.size < 8) break;
+        if (h.size < 8 || (h.size & 7u)) break;
         if (!pass_ended) {
             switch (h.op) {
             case OP_DRAW: case OP_DRAW_IDX: {
@@ -2707,7 +2707,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
     for (;;) {
         op_hdr h; memcpy(&h, p, sizeof h);
         const void *a = p + 8;
-        if ((h.op == OP_DRAW || h.op == OP_DRAW_IDX) && h.size >= 8 && mdi_rest(h.op, a, h.size)) { p += h.size; continue; }
+        if ((h.op == OP_DRAW || h.op == OP_DRAW_IDX) && h.size >= 8 && !(h.size & 7u) && mdi_rest(h.op, a, h.size)) { p += h.size; continue; }
         if (g_memu_cover && !memu_allowed(h.op) && !(h.op == OP_BARRIER && memu_cross())) g_memu_cover = 0;   // (mesh draws through compute: the look-ahead stopped here)
         int bar_kept = 0;   // a game barrier taken inside the open pass (vka_rp_game_barrier): no pass end, no full barrier
         switch (h.op) {   // GPU work other than a dispatch: after the barrier the dispatches before it left pending (vka_draw.c "Dispatch order"), and before a part ends at a draw
@@ -2909,7 +2909,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         default: break;   // state: taken by vka_state_op above
         }
         if (g_rcl) rcl_op(h.op, a);
-        if (h.size < 8) { VRED("command record of size %u at %p (op %u): the list is cut here", h.size, (const void *)p, h.op); return 0; }
+        if (h.size < 8 || (h.size & 7u)) { VRED("command record of size %u at %p (op %u): the list is cut here", h.size, (const void *)p, h.op); return 0; }
         p += h.size;
     }
 }

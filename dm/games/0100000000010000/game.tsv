@@ -30,3 +30,9 @@ app_pool	0xCD500000
 # ---- Shader split ----
 shader_groups	/ObjectData/=objectdata /StageData/=stagedata /SoundData/=sounddata /LayoutData/=layoutdata /LocalizedData/=localizeddata /EventData/=eventdata /MovieData/=moviedata /SystemData/=systemdata /ShaderData/=shaderdata /EffectData/=effectdata
 shader_note	Super Mario Odyssey shaders
+
+# ---- Runtime defaults (Android, measured on Snapdragon 870 / Adreno 650, TurnipZ v0.5.0, handheld) ----
+# Mid-pass chunk splitting capped by attachment bytes (DM_VK_CHUNK_PASS_MB=12) lets the 5-MRT+depth 560x630-640x720
+# pass overlap CPU and GPU; narrowed pass-end barriers, no block-linear RT writeback, and draw-anyway occlusion
+# cut stalls cleanly (verified visually clean through frame 11,153 at ~59.5 fps with DM_NVN_CMDCACHE=0).
+game_env	DM_VK_CHUNK=150 DM_VK_CHUNK_PASS=250 DM_VK_CHUNK_PASS_MB=12 DM_VK_RP_BAR_NARROW=1 DM_VK_RT_WB=0 DM_VK_OCCLUSION=0

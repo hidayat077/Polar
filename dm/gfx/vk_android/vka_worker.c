@@ -552,7 +552,7 @@ static void fence_syncs(const uint8_t *p, uint64_t fence, int depth, job_t *j, i
             if (!j->w0done) { p_wait_event w; memcpy(&w, a, sizeof w); j->w0done = 1; if (w.val) { j->w0kind = 1; j->w0word = w.val; j->w0mode = w.mode; j->w0value = w.value; } }
         }
         if (h.op == OP_SIGNAL_EVENT && j) j->w0done = 1;   // a wait after a signal of its own: another queue may wait for that signal, so it is cut at the wait instead
-        if (h.size < 8) return;
+        if (h.size < 8 || (h.size & 7u)) { VRED_ONCE("fence_syncs: invalid command size %u (op %u) at %p", h.size, h.op, (const void *)p); return; }
         p += h.size;
     }
 }
