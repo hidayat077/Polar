@@ -670,7 +670,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
         g_wk_hit[i] = 0; g_wk_tex_hit[i] = 0;
         g_wk_tsig0[i] = g_wk_tsig1[i] = 0; g_wk_ntex[i] = 0; g_wk_has_tbuf[i] = 0; g_wk_has_tbuf_img[i] = 0;
         g_wk_rsig0[i] = g_wk_rsig1[i] = 0; g_wk_rsig_ok[i] = 0;
-        g_wk_tm_um[i] = g_wk_tm_sm[i] = 0;
+        g_wk_tm_um[i] = vka_bmask_zero(); g_wk_tm_sm[i] = vka_bmask_zero();
     }
     { static uint32_t pgen = ~0u; uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
       if (g != pgen) { pgen = g; char b[64];
@@ -3180,7 +3180,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     uint64_t t0_ = g_prof ? cntvct() : 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st];
-        g_wk_tm_um[st] = 0; g_wk_tm_sm[st] = 0;   // tex_masks sets these for the stages it handles (graphics draws); dispatches keep no retype
+        g_wk_tm_um[st] = vka_bmask_zero(); g_wk_tm_sm[st] = vka_bmask_zero();   // tex_masks sets these for the stages it handles (graphics draws); dispatches keep no retype
         if (!s) { g_wk.n[st] = 0; g_wk.pool[st] = 0; g_wk.has_write[st] = 0; g_wk.hw_mask[st] = 0; g_wk.has_img_or_gmem[st] = 0; g_wk_hit[st] = 0; g_wk_tex_hit[st] = 0; g_wk_sel[st] = 0; g_wk.r[st] = g_wk_scratch[st];
                   g_wk_tsig0[st] = g_wk_tsig1[st] = 0; g_wk_ntex[st] = 0; g_wk_has_tbuf[st] = 0; g_wk_has_tbuf_img[st] = 0;
                   g_wk_rsig0[st] = g_wk_rsig1[st] = 0; g_wk_rsig_ok[st] = 0; continue; }
@@ -3490,11 +3490,14 @@ static void tex_masks(vka_shader *const sh[VKA_NSTAGE], vka_bmask tu[5], vka_bma
             *c = (typeof(*c)){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = tgen, .ntex = g_wk_ntex[st], .sh = s, .um = um, .sm = sm, .rg = rg, .ok = (uint8_t)mod_ok };
         }
         if (!mod_ok) continue;
-        tu[rg] |= um; ts[rg] |= sm;
+        tu[rg] = vka_bmask_or(tu[rg], um); ts[rg] = vka_bmask_or(ts[rg], sm);
         g_wk_tm_um[st] = um; g_wk_tm_sm[st] = sm;
         if (slot_owns) { slot->tm_mutated = 1; slot->tm_mut_tgen = tgen; slot->tm_ok = 1; slot->tm_tgen = tgen; slot->tm_um = um; slot->tm_sm = sm; slot->tm_rg = (uint8_t)rg; }   // keep the slot (r[] holds retyped dims; walk_all gates its hit on tm_mut_tgen)
-        for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG || r[i].what == VKA_R_TBUF) && r[i].binding >= lo && r[i].binding < lo + 64 && ((um | sm) >> (r[i].binding - lo) & 1))
-            r[i].dim |= um >> (r[i].binding - lo) & 1 ? DMSH_VK_DIM_UINT : DMSH_VK_DIM_SINT;
+        for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG || r[i].what == VKA_R_TBUF) && r[i].binding >= lo && r[i].binding < lo + DMSH_VK_STAGE_BINDINGS) {
+            uint32_t b = (uint32_t)(r[i].binding - lo);
+            if (vka_bmask_test(um, b)) r[i].dim |= DMSH_VK_DIM_UINT;
+            else if (vka_bmask_test(sm, b)) r[i].dim |= DMSH_VK_DIM_SINT;
+        }
     }
 }
 // Writes set 0 from the walk (walk_all, just before) and binds it (and set 1 for shaders that read the pools). c0: where the compute stage's c0 went (an indirect dispatch copies its counts there)
@@ -5200,7 +5203,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     vka_fbsnap_draw_begin((g_wk.pool[1] & VKA_POOL_READS) != 0);
     // Run tex_masks() BEFORE make_images() so integer-retyped buffer textures (e.g. deferred lighting UINT FETCH1D)
     // have DMSH_VK_DIM_UINT/SINT set on r[i].dim before vka_tbuf_refresh() creates and copies their VkImageView.
-    uint64_t tu[5] = {0}, ts[5] = {0};
+    vka_bmask tu[5] = {{0}}, ts[5] = {{0}};
     tex_masks(sh, tu, ts);
     if (g_prof) { uint64_t ipk_n_ = cntvct(); g_ipk[0] += ipk_n_ - ipk_t_; ipk_t_ = ipk_n_; }   // walk bucket ends (walk_all + tex_masks)
     {   // DM_VK_BIND_LOG: a draw whose vertex or pixel shader is one of those keys logs its stages' bindings too, as a dispatch does (the first 12 draws in all)
