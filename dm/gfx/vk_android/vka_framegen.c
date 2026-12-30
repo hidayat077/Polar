@@ -1,11 +1,11 @@
-// Frame generation in the present (Lossless Scaling's LSFG, ported from Eden in dm/gfx/vk_android/lsfg, GPL-3.0-or-later): the present thread hands each game frame here
-// before it presents it (vka_fg_frame, one call in vka_present.c present_main). The frame's picture (the window texture's crop) is copied into the chain's input, the shared
-// passes run, and the generated frames between the previous game frame and this one are written to images of their own, which the present shows before the game frame,
-// each held for an equal share of the game's measured frame interval (display timing). The work is one command buffer per game frame on the replay's queue: it waits for the
-// frame's own timeline value as the present does, and the presents after it read the outputs in queue order behind a full barrier. Off by default; the user's own
-// Lossless.dll (the launcher finds it and passes DM_LSFG_DLL) is read once. Without NX_LSFG (a build without the GPL folder) every call reports "not in this build".
-// Settings: DM_LSFG=1, DM_LSFG_MULT=2..4, DM_LSFG_TARGET=0|fps, DM_LSFG_FLOW=0 (auto: the optical flow at the game's own resolution) or 25..100 (%), changed while running by
-// nxhost_framegen_set (the launcher's in-game settings)
+// Frame generation in the present (ZeroFG 1.3, dm/third_party/zerofg, Apache-2.0 OR GPL-2.0-or-later; pacer in vka_fg_pacer.c from Eden, GPL-3.0-or-later):
+// the present thread hands each game frame here before it presents it (vka_fg_frame, one call in vka_present.c present_main). The frame's picture (the window texture's
+// crop) is copied or blitted into a 2-image RGBA8 input ring in GENERAL layout, and the generated frames between the previous game frame and this one are written directly
+// to images of their own (ZEROFG_DF_DIRECT_RGBA8=ON), which the present shows before the game frame, each held for an equal share of the game's measured frame interval
+// (display timing). The work is one command buffer per game frame on the replay's queue: it waits for the frame's own timeline value as the present does, and the presents
+// after it read the outputs in queue order behind a full barrier. Off by default; shaders are built in (no external DLL). Without NX_ZEROFG every call reports "not in this build".
+// Settings: DM_FG=1, DM_FG_MULT=2..4, DM_FG_TARGET=0|fps, DM_FG_BACKEND=auto|compat, DM_FG_MIN_FPS=30, DM_FG_DUMP=<n>, changed while running by
+// nxhost_framegen_set (the launcher's in-game settings) or DM_CTL.
 #if defined(__ANDROID__)
 #include "vka.h"
 #include "vk_android.h"
@@ -14,32 +14,51 @@
 #include <string.h>
 #include <time.h>
 #include <math.h>
-#ifdef NX_LSFG
-#include "lsfg/lsfg.h"
+#ifdef NX_ZEROFG
+#include "vka_fg_pacer.h"
+#include "vka_zerofg.h"
 #endif
 
-static _Atomic int g_on = -1, g_mult = 2, g_target, g_flow = 75, g_state;   // g_state: 0 off, 1 generating, 2 on and not generating, -1 unavailable
+static _Atomic int g_on = -1, g_mult = 2, g_target, g_backend, g_state;   // g_backend: 0 auto (fallback compat), 1 compat; g_state: 0 off, 1 generating, 2 on and not generating, -1 unavailable
 static char g_reason[256] = "off";
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER;
 static void reason(const char *fmt, const char *a) { pthread_mutex_lock(&g_rmu); snprintf(g_reason, sizeof g_reason, fmt, a); pthread_mutex_unlock(&g_rmu); }
+
+static int parse_backend(const char *s) { return s && (!strcmp(s, "compat") || !strcmp(s, "1")) ? 1 : 0; }
 
 static void settings_init(void) {
     int exp = -1;
     if (atomic_load(&g_on) != -1) return;
     const char *e;
-    if ((e = getenv("DM_LSFG_MULT"))) atomic_store(&g_mult, atoi(e));
-    if ((e = getenv("DM_LSFG_TARGET"))) atomic_store(&g_target, atoi(e));
-    if ((e = getenv("DM_LSFG_FLOW"))) atomic_store(&g_flow, atoi(e));
-    e = getenv("DM_LSFG");
+    if ((e = getenv("DM_FG_MULT"))) {
+        int m = atoi(e);
+        atomic_store(&g_mult, m < 2 ? 2 : m > 4 ? 4 : m);
+    }
+    if ((e = getenv("DM_FG_TARGET"))) {
+        int t = atoi(e);
+        atomic_store(&g_target, t < 0 ? 0 : t);
+    }
+    if ((e = getenv("DM_FG_BACKEND"))) atomic_store(&g_backend, parse_backend(e));
+    e = getenv("DM_FG");
     atomic_compare_exchange_strong(&g_on, &exp, e && atoi(e) ? 1 : 0);
 }
 
-void nxhost_framegen_set(int on, int multiplier, int target_rate, int flow_pct) {
+void vka_fg_get(int *on, int *mult, int *target, int *backend) {
+    settings_init();
+    if (on) *on = atomic_load(&g_on) > 0 ? 1 : 0;
+    if (mult) *mult = atomic_load(&g_mult);
+    if (target) *target = atomic_load(&g_target);
+    if (backend) *backend = atomic_load(&g_backend) ? 1 : 0;
+}
+
+void nxhost_framegen_set(int on, int multiplier, int target_rate, int backend) {
     atomic_store(&g_mult, multiplier < 2 ? 2 : multiplier > 4 ? 4 : multiplier);
     atomic_store(&g_target, target_rate < 0 ? 0 : target_rate);
-    atomic_store(&g_flow, flow_pct <= 0 ? 0 : flow_pct < 25 ? 25 : flow_pct > 100 ? 100 : flow_pct);
+    atomic_store(&g_backend, backend ? 1 : 0);
     atomic_store(&g_on, on ? 1 : 0);
-    VLOG("frame generation: %s, x%d, target %d fps, flow %d%%", on ? "on" : "off", atomic_load(&g_mult), atomic_load(&g_target), atomic_load(&g_flow));
+    VLOG("frame generation: %s, x%d, target %d fps, backend %s",
+         on ? "on" : "off", atomic_load(&g_mult), atomic_load(&g_target),
+         atomic_load(&g_backend) ? "compat" : "auto");
 }
 
 int nxhost_framegen_status(char *buf, int n) {
@@ -49,39 +68,49 @@ int nxhost_framegen_status(char *buf, int n) {
     return st;
 }
 
-#ifndef NX_LSFG
+#ifndef NX_ZEROFG
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format, vka_img **gen, double *hold, double *out_period) {
     (void)serial; (void)crop; (void)period; (void)fence; (void)format; (void)gen;
     settings_init(); *hold = 0; *out_period = 0;
-    if (atomic_load(&g_on) > 0) { atomic_store(&g_state, -1); reason("%s", "not in this build (built without NX_LSFG)"); vka_fps_fg(-1, 1); }
+    if (atomic_load(&g_on) > 0) { atomic_store(&g_state, -1); reason("%s", "not in this build (built without NX_ZEROFG)"); vka_fps_fg(-1, 1); }
     return 0;
 }
 #else
-enum { NFG = 3 };
+// ZeroFG caps frame_context_count at 8; with NFG=2 and VKA_FG_MAX=3 at most 6 slots are live concurrently (ctx_idx = k * VKA_FG_MAX + g).
+enum { NFG = 2, ZFG_CONTEXTS = 8 };
+static const VkImageUsageFlags IN_USAGE = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+static const VkImageUsageFlags OUT_USAGE = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
 static struct {
-    int state;                         // 0 not tried, 1 ready (modules loaded), -1 unavailable
-    lsfg_modules mods;
-    lsfg_chain *chain; VkExtent2D ext; int flow;
-    vka_img *out[LSFG_MAX_GENERATIONS]; VkImageView out_view[LSFG_MAX_GENERATIONS];
+    int state;                                     // 0 not tried, 1 device checked, -1 unavailable
+    vka_zfg *zfg; VkExtent2D ext; int backend;
+    VkImage in[2]; VkDeviceMemory in_mem[2]; VkImageView in_view[2];
+    uint64_t seq, prev_seq; uint32_t in_toggle; int have_prev;
+    vka_img *out[VKA_FG_MAX]; VkImageView out_view[VKA_FG_MAX];
     VkCommandPool pool; struct { VkCommandBuffer cb; VkFence fence; vka_img *held; } fr[NFG]; unsigned fi;
-    lsfg_pacer pacer; uint64_t count; uint32_t warm_streak;
-    double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
+    vka_fg_pacer pacer; uint64_t count; uint32_t warm_streak;
+    double out_period, longer_since;               // the output period the window's frame rate is set for, and since when a longer one is wanted
 } F;
 
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static void unavailable(const char *why, const char *a) { F.state = -1; reason(why, a); atomic_store(&g_state, -1); VRED("frame generation unavailable: %s", g_reason); }
 
-// The device must have what the shaders use (Float16, StorageImageExtendedFormats, StorageImageWriteWithoutFormat), null descriptors, and storage images of the chain's formats
+// Check ZeroFG 1.3's Vulkan 1.3 requirements against actual enabled device features (vka_dev.c) and optimal format support.
 static int device_ok(void) {
-    VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
-    vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);
-    const char *miss = !f12.shaderFloat16 ? "shaderFloat16" : !f2.features.shaderStorageImageExtendedFormats ? "shaderStorageImageExtendedFormats"
-                     : !f2.features.shaderStorageImageWriteWithoutFormat ? "shaderStorageImageWriteWithoutFormat" : !V.null_desc ? "null descriptors (robustness2)" : NULL;
-    VkFormat fmts[3] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT};
-    for (int i = 0; i < 3 && !miss; i++) {
-        VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, fmts[i], &fp);
-        if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) miss = "storage images of R8, RGBA8 or RGBA16F";
+    const char *miss = V.props.apiVersion < VK_API_VERSION_1_3 ? "Vulkan 1.3"
+                     : !V.sync2 ? "synchronization2"
+                     : !V.storage_ext_fmt ? "shaderStorageImageExtendedFormats"
+                     : NULL;
+    static const struct { VkFormat fmt; VkFormatFeatureFlags need; const char *name; } req[] = {
+        {VK_FORMAT_R16_SFLOAT,           VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT, "R16F storage/sampled-linear"},
+        {VK_FORMAT_R16G16B16A16_SFLOAT,  VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT, "RGBA16F storage/sampled-linear"},
+        {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT,                  "A2B10G10R10 storage/blit-src"},
+        {VK_FORMAT_R8G8B8A8_UNORM,       VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT, "RGBA8 storage/sampled-linear/blit-dst"},
+    };
+    for (size_t i = 0; i < sizeof req / sizeof *req && !miss; i++) {
+        VkFormatProperties fp;
+        vk.vkGetPhysicalDeviceFormatProperties(V.pd, req[i].fmt, &fp);
+        if ((fp.optimalTilingFeatures & req[i].need) != req[i].need) miss = req[i].name;
     }
     if (miss) { unavailable("the GPU lacks %s", miss); return 0; }
     return 1;
@@ -90,28 +119,48 @@ static int device_ok(void) {
 static int load(void) {
     if (F.state) return F.state > 0;
     if (!device_ok()) return 0;
-    const char *path = getenv("DM_LSFG_DLL");
-    if (!path || !*path) { unavailable("%s", "no Lossless.dll (the launcher looks in Documents/Emulation/bios, Switch2 and the app's files; or pick it in the launcher)"); return 0; }
-    uint64_t t0 = now_ns();
-    int r = lsfg_dll_load(path, &F.mods);
-    if (r) { char b[200]; snprintf(b, sizeof b, "%s: %s", path, lsfg_status_name(r)); unavailable("%s", b); return 0; }
-    VLOG("frame generation: %d shaders from %s (%.1f ms)", F.mods.n, path, (now_ns() - t0) / 1e6);
     F.state = 1;
     return 1;
 }
 
 static void teardown(void) {
-    if (!F.chain && !F.out[0]) return;
+    if (!F.zfg && !F.out[0] && !F.in[0]) return;
     vka_queue_idle();   // (a CPU wait: a gate holding the queue opens, vka_dev.c)
     for (int i = 0; i < NFG; i++) if (F.fr[i].held) { vka_tex_drop(F.fr[i].held); F.fr[i].held = NULL; }
-    lsfg_chain_free(F.chain); F.chain = NULL;
-    for (int i = 0; i < LSFG_MAX_GENERATIONS; i++) {
+    vka_zfg_destroy(F.zfg); F.zfg = NULL;
+    for (int i = 0; i < 2; i++) {
+        if (F.in_view[i]) { vk.vkDestroyImageView(V.dev, F.in_view[i], NULL); F.in_view[i] = VK_NULL_HANDLE; }
+        if (F.in[i]) { vk.vkDestroyImage(V.dev, F.in[i], NULL); F.in[i] = VK_NULL_HANDLE; }
+        if (F.in_mem[i]) { vk.vkFreeMemory(V.dev, F.in_mem[i], NULL); F.in_mem[i] = VK_NULL_HANDLE; }
+    }
+    for (int i = 0; i < VKA_FG_MAX; i++) {
         if (F.out_view[i]) vk.vkDestroyImageView(V.dev, F.out_view[i], NULL);
         F.out_view[i] = VK_NULL_HANDLE;
         if (F.out[i]) vka_tex_drop(F.out[i]);   // the last reference: destroyed by vka_tex.c (with the views the present made of it)
         F.out[i] = NULL;
     }
-    lsfg_pacer_reset(&F.pacer); F.count = 0; F.warm_streak = 0; F.out_period = 0; F.longer_since = 0;
+    vka_fg_pacer_reset(&F.pacer);
+    F.count = 0; F.warm_streak = 0; F.seq = 1; F.prev_seq = 0; F.in_toggle = 0; F.have_prev = 0;
+    F.out_period = 0; F.longer_since = 0;
+}
+
+static int in_new(VkExtent2D e, VkImage *img, VkDeviceMemory *mem, VkImageView *view) {
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .extent = {e.width, e.height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = IN_USAGE};
+    VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, img);
+    VkMemoryRequirements mr = {0};
+    if (!r) vk.vkGetImageMemoryRequirements(V.dev, *img, &mr);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size,
+        .memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
+    if (!r && ai.memoryTypeIndex == UINT32_MAX) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (!r) r = vk.vkAllocateMemory(V.dev, &ai, NULL, mem);
+    if (!r) r = vk.vkBindImageMemory(V.dev, *img, *mem, 0);
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = *img, .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, view);
+    if (r) { VRED("frame generation: input image %ux%u: %d", e.width, e.height, r); return 0; }
+    return 1;
 }
 
 // An output as a vka_img, so the present shows it as it shows the window texture (blit or the rotated copy) and keeps it alive while it reads it
@@ -121,7 +170,7 @@ static vka_img *out_new(VkExtent2D e, int i, VkImageView *view) {
     im->serial = 0xF6000000ull + (uint64_t)i; im->refs = 1; im->inited = 1; im->gpu_owned = 1;
     im->f = (vka_fmt){VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, 0, 0, 4, 1, 1};
     im->d.target = NVN_TEXTURE_TARGET_2D; im->d.width = e.width; im->d.height = e.height;
-    im->usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    im->usage = OUT_USAGE;
     im->aspect = VK_IMAGE_ASPECT_COLOR_BIT; im->w = e.width; im->h = e.height; im->depth = im->layers = im->levels = im->samples = 1;
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = im->f.vk, .extent = {e.width, e.height, 1}, .mipLevels = 1, .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = im->usage};
@@ -135,6 +184,57 @@ static vka_img *out_new(VkExtent2D e, int i, VkImageView *view) {
     if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, view);
     if (r) { VRED("frame generation: output image %ux%u: %d", e.width, e.height, r); vka_tex_drop(im); return NULL; }
     return im;
+}
+
+static int ensure_pool(void) {
+    if (F.pool) return 1;
+    VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = V.qf};
+    VkResult r = vk.vkCreateCommandPool(V.dev, &pi, NULL, &F.pool);
+    if (r) { VRED("frame generation: command pool: %d", r); return 0; }
+    return 1;
+}
+
+// Newly created images start in UNDEFINED; transition F.in[0..1] and F.out[0..VKA_FG_MAX-1] to GENERAL once after rebuild().
+static int init_layouts(void) {
+    if (!ensure_pool()) return 0;
+    static VkCommandBuffer icb;   // reused across rebuilds (the dispatch table has no vkFreeCommandBuffers)
+    if (!icb) {
+        VkCommandBufferAllocateInfo ca = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = F.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+        VkResult r = vk.vkAllocateCommandBuffers(V.dev, &ca, &icb);
+        if (r) { VRED("frame generation: init command buffer: %d", r); return 0; }
+    }
+    vk.vkResetCommandBuffer(icb, 0);
+    VkFence fe = VK_NULL_HANDLE;
+    VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkResult r = vk.vkCreateFence(V.dev, &fi, NULL, &fe);
+    if (!r) {
+        VkCommandBufferBeginInfo cbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        vk.vkBeginCommandBuffer(icb, &cbi);
+        VkImageMemoryBarrier bars[2 + VKA_FG_MAX];
+        int nb = 0;
+        for (int i = 0; i < 2; i++) {
+            bars[nb++] = (VkImageMemoryBarrier){VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0,
+                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = F.in[i], .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        }
+        for (int i = 0; i < VKA_FG_MAX; i++) {
+            bars[nb++] = (VkImageMemoryBarrier){VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0,
+                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = F.out[i]->img, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        }
+        vk.vkCmdPipelineBarrier(icb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, (uint32_t)nb, bars);
+        vk.vkEndCommandBuffer(icb);
+        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &icb};
+        pthread_mutex_lock(&V.qmu); r = vk.vkQueueSubmit(V.q, 1, &si, fe); pthread_mutex_unlock(&V.qmu);
+        if (!r) r = vk.vkWaitForFences(V.dev, 1, &fe, VK_TRUE, 2000000000ull);
+    }
+    if (fe) vk.vkDestroyFence(V.dev, fe, NULL);
+    if (r) { VRED("frame generation: initial layout transition failed: %d", r); return 0; }
+    return 1;
 }
 
 static VkFormat raw_unorm_twin(VkFormat f) {   // as vka_present.c's
@@ -157,36 +257,78 @@ static VkFormat own_fmt(const vka_img *im, int format) {
     return w;
 }
 
-static int rebuild_now(VkExtent2D e, int flow);
+static int rebuild_now(VkExtent2D e, int backend);
 // On the present thread, which the game's thread waits for: the gates' time stands still meanwhile (vka_gate_host_stall), or a GPU wait for the game's next signal
-// ran out during the chain's 327 ms and banned its event for the rest of the run
-static int rebuild(VkExtent2D e, int flow) { vka_gate_host_stall(1); int ok = rebuild_now(e, flow); vka_gate_host_stall(0); return ok; }
-static int rebuild_now(VkExtent2D e, int flow) {
+// ran out during pipeline creation and banned its event for the rest of the run
+static int rebuild(VkExtent2D e, int backend) { vka_gate_host_stall(1); int ok = rebuild_now(e, backend); vka_gate_host_stall(0); return ok; }
+static int rebuild_now(VkExtent2D e, int backend) {
     teardown();
-    VkImage imgs[LSFG_MAX_GENERATIONS];
-    for (int i = 0; i < LSFG_MAX_GENERATIONS; i++) { if (!(F.out[i] = out_new(e, i, &F.out_view[i]))) { teardown(); return 0; } imgs[i] = F.out[i]->img; }
+    for (int i = 0; i < 2; i++) {
+        if (!in_new(e, &F.in[i], &F.in_mem[i], &F.in_view[i])) { teardown(); return 0; }
+    }
+    for (int i = 0; i < VKA_FG_MAX; i++) {
+        if (!(F.out[i] = out_new(e, i, &F.out_view[i]))) { teardown(); return 0; }
+    }
+    if (!init_layouts()) { teardown(); return 0; }
+
     uint64_t t0 = now_ns();
-    F.chain = lsfg_chain_new(&F.mods, e, flow ? flow / 100.0f : 1.0f, imgs, F.out_view);
-    if (!F.chain) { teardown(); return 0; }
-    F.ext = e; F.flow = flow;
-    VLOG("frame generation: chain for %ux%u made in %.1f ms", e.width, e.height, (now_ns() - t0) / 1e6);
+    uint32_t eff_api = V.props.apiVersion < VK_API_VERSION_1_3 ? V.props.apiVersion : VK_API_VERSION_1_3;
+    vka_zfg_create_info ci = {
+        .instance = V.inst,
+        .physical_device = V.pd,
+        .device = V.dev,
+        .get_instance_proc_addr = vk.vkGetInstanceProcAddr,
+        .effective_api_version = eff_api,
+        .frame_context_count = ZFG_CONTEXTS,
+        .backend = backend,
+        .synchronization2 = V.sync2,
+        .storage_image_extended_formats = V.storage_ext_fmt,
+        .shader_float16 = V.float16,
+        .subgroup_size = V.subgroup_size,
+        .subgroup_min_size = V.subgroup_min,
+        .subgroup_max_size = V.subgroup_max,
+        .subgroup_supported_stages = V.subgroup_stages,
+        .subgroup_supported_operations = V.subgroup_ops,
+    };
+    int used_compat = 0;
+    char err[200] = "";
+    F.zfg = vka_zfg_create(&ci, &used_compat, err, sizeof err);
+    if (!F.zfg) {
+        VRED("frame generation: ZeroFG create failed: %s", err[0] ? err : "unknown error");
+        teardown();
+        return 0;
+    }
+    int r = vka_zfg_resize(F.zfg, e.width, e.height, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM);
+    if (r != VKA_ZFG_OK) {
+        VRED("frame generation: ZeroFG resize %ux%u failed: %s (%d)", e.width, e.height, vka_zfg_status_name(r), r);
+        teardown();
+        return 0;
+    }
+    F.ext = e; F.backend = backend; F.seq = 1; F.prev_seq = 0; F.in_toggle = 0; F.have_prev = 0;
+    int actual_compat = used_compat || vka_zfg_is_compat(F.zfg);
+    VLOG("frame generation: ZeroFG 1.3 for %ux%u made in %.1f ms (backend %s%s)",
+         e.width, e.height, (now_ns() - t0) / 1e6,
+         actual_compat ? "compat" : "auto/modern",
+         (!backend && actual_compat) ? " [fallback]" : "");
     return 1;
 }
 
-// DM_LSFG_DUMP=<n> (live; set it again to another value to dump again): the next n game frames that generate write their chain's images and their generated frames as
-// PNGs into the DM_CTL folder (lsfg-<count>-<name>.png), after the frame generation's submission is done; the present waits for it (a diagnostic: the frame hitches).
-// RGBA8 as it is, R8 as grey, RGBA16F (motion) channel by channel as grey around 128 scaled to the largest magnitude, logged
-static float half_f(uint16_t h) {
-    uint32_t s = h >> 15, e = h >> 10 & 31, m = h & 1023; float v = e == 0 ? m / 16777216.0f : e == 31 ? 65504.0f : (1.0f + m / 1024.0f) * (float)(1u << e) / 32768.0f;
-    return s ? -v : v;
-}
-static void fg_dump(unsigned k, uint64_t count, size_t ng) {
-    lsfg_dbg_img im[16]; int n = lsfg_chain_debug_images(F.chain, im, 12);
-    for (size_t g = 0; g < ng && n < 16; g++) { static const char *gn[3] = {"gen0", "gen1", "gen2"}; im[n++] = (lsfg_dbg_img){F.out[g]->img, F.ext, VK_FORMAT_R8G8B8A8_UNORM, gn[g]}; }
-    VkDeviceSize off[16], tot = 0;
-    for (int i = 0; i < n; i++) { int bpp = im[i].fmt == VK_FORMAT_R8_UNORM ? 1 : im[i].fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4; off[i] = tot; tot += ((VkDeviceSize)im[i].ext.width * im[i].ext.height * bpp + 255) & ~(VkDeviceSize)255; }
+// DM_FG_DUMP=<n> (live; set it again to another value to dump again): the next n game frames that generate write prev, cur, and gen0..gen<ng-1> as
+// PNGs into the DM_CTL folder (fg-<count>-<name>.png), after the frame generation's submission is done; the present waits for it (a diagnostic: the frame hitches).
+static void fg_dump(unsigned k, uint64_t count, uint32_t prev_idx, uint32_t cur_idx, size_t ng) {
+    struct { VkImage img; const char *name; } im[2 + VKA_FG_MAX];
+    int n = 0;
+    im[n].img = F.in[prev_idx]; im[n].name = "prev"; n++;
+    im[n].img = F.in[cur_idx];  im[n].name = "cur";  n++;
+    static const char *const gn[VKA_FG_MAX] = {"gen0", "gen1", "gen2"};
+    for (size_t g = 0; g < ng && g < VKA_FG_MAX; g++) { im[n].img = F.out[g]->img; im[n].name = gn[g]; n++; }
+
+    VkDeviceSize off[2 + VKA_FG_MAX], tot = 0;
+    VkDeviceSize row_sz = ((VkDeviceSize)F.ext.width * F.ext.height * 4 + 255) & ~(VkDeviceSize)255;
+    for (int i = 0; i < n; i++) { off[i] = tot; tot += row_sz; }
+
     vk.vkWaitForFences(V.dev, 1, &F.fr[k].fence, VK_TRUE, 2000000000ull);
-    VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; void *map = NULL; VkCommandBuffer cb = VK_NULL_HANDLE; VkFence fe = VK_NULL_HANDLE;
+    VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; void *map = NULL; VkFence fe = VK_NULL_HANDLE;
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = tot, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, &buf);
     VkMemoryRequirements mr = {0}; if (!r) vk.vkGetBufferMemoryRequirements(V.dev, buf, &mr);
@@ -199,13 +341,16 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng) {
     static VkCommandBuffer dcb;   // (one for every dump, from the frame generation's pool: the table has no vkFreeCommandBuffers)
     VkCommandBufferAllocateInfo ca = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = F.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
     if (!r && !dcb) r = vk.vkAllocateCommandBuffers(V.dev, &ca, &dcb);
-    cb = dcb; if (!r) vk.vkResetCommandBuffer(cb, 0);
+    VkCommandBuffer cb = dcb; if (!r) vk.vkResetCommandBuffer(cb, 0);
     VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (!r) r = vk.vkCreateFence(V.dev, &fi, NULL, &fe);
     if (!r) {
         VkCommandBufferBeginInfo cbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
         vk.vkBeginCommandBuffer(cb, &cbi); vka_barrier(cb);
-        for (int i = 0; i < n; i++) { VkBufferImageCopy c = {off[i], 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {im[i].ext.width, im[i].ext.height, 1}}; vk.vkCmdCopyImageToBuffer(cb, im[i].img, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &c); }
+        for (int i = 0; i < n; i++) {
+            VkBufferImageCopy c = {off[i], 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {F.ext.width, F.ext.height, 1}};
+            vk.vkCmdCopyImageToBuffer(cb, im[i].img, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &c);
+        }
         VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
         vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
         vk.vkEndCommandBuffer(cb);
@@ -213,20 +358,23 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng) {
         pthread_mutex_lock(&V.qmu); r = vk.vkQueueSubmit(V.q, 1, &si, fe); pthread_mutex_unlock(&V.qmu);
         if (!r) r = vk.vkWaitForFences(V.dev, 1, &fe, VK_TRUE, 2000000000ull);
     }
-    char line[600]; int o = snprintf(line, sizeof line, "frame generation: dump of game frame %llu (%zu generated, %ux%u, flow %d%%):", (unsigned long long)count, ng, F.ext.width, F.ext.height, F.flow);
+    char line[600];
+    int o = snprintf(line, sizeof line, "frame generation: dump of game frame %llu (%zu generated, %ux%u):", (unsigned long long)count, ng, F.ext.width, F.ext.height);
     for (int i = 0; !r && i < n; i++) {
-        int w = (int)im[i].ext.width, h = (int)im[i].ext.height; uint8_t *rgb = malloc((size_t)w * h * 3); if (!rgb) break;
-        const uint8_t *s = (const uint8_t *)map + off[i]; float mx[3] = {0, 0, 0};
-        if (im[i].fmt == VK_FORMAT_R16G16B16A16_SFLOAT) {
-            const uint16_t *p = (const uint16_t *)s;
-            for (size_t q = 0; q < (size_t)w * h; q++) for (int c = 0; c < 3; c++) { float v = fabsf(half_f(p[4 * q + c])); if (v > mx[c] && v < 65504.0f) mx[c] = v; }
-            for (size_t q = 0; q < (size_t)w * h; q++) for (int c = 0; c < 3; c++) { float v = mx[c] > 0 ? half_f(p[4 * q + c]) / mx[c] : 0; if (v > 1) v = 1; if (v < -1) v = -1; rgb[3 * q + c] = (uint8_t)(128 + v * 127); }
-        } else if (im[i].fmt == VK_FORMAT_R8_UNORM) { for (size_t q = 0; q < (size_t)w * h; q++) rgb[3 * q] = rgb[3 * q + 1] = rgb[3 * q + 2] = s[q]; }
-        else { for (size_t q = 0; q < (size_t)w * h; q++) { rgb[3 * q] = s[4 * q]; rgb[3 * q + 1] = s[4 * q + 1]; rgb[3 * q + 2] = s[4 * q + 2]; } }
-        char path[1200]; snprintf(path, sizeof path, "%s/lsfg-%llu-%s.png", vka_ctl_dir(), (unsigned long long)count, im[i].name);
-        int ok = vka_png_rgb(path, rgb, w, h); free(rgb);
+        int w = (int)F.ext.width, h = (int)F.ext.height;
+        uint8_t *rgb = malloc((size_t)w * h * 3);
+        if (!rgb) break;
+        const uint8_t *s = (const uint8_t *)map + off[i];
+        for (size_t q = 0; q < (size_t)w * h; q++) {
+            rgb[3 * q] = s[4 * q];
+            rgb[3 * q + 1] = s[4 * q + 1];
+            rgb[3 * q + 2] = s[4 * q + 2];
+        }
+        char path[1200];
+        snprintf(path, sizeof path, "%s/fg-%llu-%s.png", vka_ctl_dir(), (unsigned long long)count, im[i].name);
+        int ok = vka_png_rgb(path, rgb, w, h);
+        free(rgb);
         if (o < (int)sizeof line) o += snprintf(line + o, sizeof line - (size_t)o, " %s %dx%d%s", im[i].name, w, h, ok ? "" : " (not written)");
-        if (im[i].fmt == VK_FORMAT_R16G16B16A16_SFLOAT && o < (int)sizeof line) o += snprintf(line + o, sizeof line - (size_t)o, " [max %.3g %.3g %.3g]", mx[0], mx[1], mx[2]);
     }
     if (r) VLOG("frame generation: dump of game frame %llu failed (%d)", (unsigned long long)count, r); else VLOG("%s", line);
     if (fe) vk.vkDestroyFence(V.dev, fe, NULL);
@@ -237,9 +385,9 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng) {
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format, vka_img **gen, double *hold, double *out_period) {
     settings_init();
     *hold = 0; *out_period = 0;
-    int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
+    int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), backend = atomic_load(&g_backend) ? 1 : 0;
     if (!on) {
-        if (F.chain) { teardown(); VLOG("frame generation off"); }
+        if (F.zfg) { teardown(); VLOG("frame generation off"); }
         if (F.state >= 0) { atomic_store(&g_state, 0); reason("%s", "off"); }
         vka_fps_fg(F.state < 0 ? -1 : 0, 1);
         return 0;
@@ -264,41 +412,34 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     VkFormatProperties fp = {0}; vk.vkGetPhysicalDeviceFormatProperties(V.pd, im->f.vk, &fp);
     if (!im->inited || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT || im->f.kind || im->samples != 1 || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) || cw <= 0 || ch <= 0) {
         VRED_ONCE("frame generation: window texture serial %llu (format %#x) cannot be copied into the chain: not generating", (unsigned long long)im->serial, im->d.format);
-        vka_tex_drop(im); F.warm_streak = 0; atomic_store(&g_state, 2); vka_fps_fg(2, 1); return 0;
+        vka_tex_drop(im); F.warm_streak = 0; F.have_prev = 0; atomic_store(&g_state, 2); vka_fps_fg(2, 1); return 0;
     }
-    // A window texture over an image of another format: copied bit for bit (both 32-bit formats, one sample) into the RGBA8 input (lsfg_chain.c LSFG_FORMAT), so the chain reads it in its own format.
+    // A window texture over an image of another format: copied bit for bit (both 32-bit formats, one sample) into the RGBA8 input, so ZeroFG reads it in its own format.
     // Any other format has no such copy into the input: no frame generated
     VkFormat wv = own_fmt(im, format);
     if (wv && (wv != VK_FORMAT_R8G8B8A8_UNORM || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) || !(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))) {
         VRED_ONCE("frame generation: window texture serial %llu (NVN format %#x, VkFormat %d) shares an image of VkFormat %d (owner serial %llu) and cannot be copied into the chain in its own format: not generating",
                   (unsigned long long)serial, format, wv, im->f.vk, (unsigned long long)im->serial);
-        vka_tex_drop(im); F.warm_streak = 0; atomic_store(&g_state, 2); vka_fps_fg(2, 1); return 0;
+        vka_tex_drop(im); F.warm_streak = 0; F.have_prev = 0; atomic_store(&g_state, 2); vka_fps_fg(2, 1); return 0;
     }
     if (wv) { static int told; if (!told++) VLOG("frame generation: window texture serial %llu (NVN format %#x, VkFormat %d) shares an image of VkFormat %d (owner serial %llu): copied in its own format",
                                                 (unsigned long long)serial, format, wv, im->f.vk, (unsigned long long)im->serial); }
     VkExtent2D e = {(uint32_t)cw, (uint32_t)ch};
-    if (!F.chain || F.ext.width != e.width || F.ext.height != e.height || F.flow != flow) {
-        if (!rebuild(e, flow)) { vka_tex_drop(im); unavailable("%s", "the frame generation chain could not be made (see the [RED] lines)"); vka_fps_fg(-1, 1); return 0; }
+    if (!F.zfg || F.ext.width != e.width || F.ext.height != e.height || F.backend != backend) {
+        if (!rebuild(e, backend)) { vka_tex_drop(im); unavailable("%s", "the frame generation engine could not be made (see the [RED] lines)"); vka_fps_fg(-1, 1); return 0; }
     }
     F.pacer.decoupled = &nxhost_fps_decoupled && nxhost_fps_decoupled();   // the game's speed follows its measured rate (hle_fpslock.c sead_rate), not only held by the limiter
-    F.pacer.min_base = (float)VKA_ENV("DM_LSFG_MIN_FPS", 30);   // its floor (live)
-    lsfg_plan plan = lsfg_pacer_plan(&F.pacer, LSFG_MAX_GENERATIONS, mult, target, mono_s());
+    F.pacer.min_base = (float)VKA_ENV("DM_FG_MIN_FPS", 30);               // its floor (live)
+    vka_fg_plan plan = vka_fg_pacer_plan(&F.pacer, VKA_FG_MAX, mult, target, mono_s());
     uint64_t count = F.count++;
     int warm = plan.warm && count + 1 >= 2;
     F.warm_streak = warm ? F.warm_streak + 1 : 0;
-    size_t ng = warm && F.warm_streak >= 2 ? plan.generations : 0;
-    if (ng > LSFG_MAX_GENERATIONS) ng = LSFG_MAX_GENERATIONS;
+    size_t ng = warm && F.warm_streak >= 2 && F.have_prev ? plan.generations : 0;
+    if (ng > VKA_FG_MAX) ng = VKA_FG_MAX;
     // The panel shows one image a refresh (FIFO): more images per game frame than refreshes in the game's period hold the present thread, and the game behind it, to a
-    // fraction of its rate. The window asks for the output rate (out_period above), but the system may keep the panel lower: on the Honor phone (LTPO) it sometimes stayed at
-    // 60 Hz with the request for 120, and x2 held Donkey Kong Bananza's 60 fps menus at 30 fps (its level was reached 18 s later, int-792f6e4d t1). Generated frames only
-    // as many as the refreshes in the game's own period leave room for (its requested period, not the measured interval, which a throttled game would lengthen)
-    // DM_VK_FG_REFRESH_CAP=0: no cap (a driver whose display timing reports a refresh the panel does not run at)
+    // fraction of its rate. Generated frames only as many as the refreshes in the game's own period leave room for (DM_VK_FG_REFRESH_CAP=0: no cap)
     uint64_t rns = VKA_ENV("DM_VK_FG_REFRESH_CAP", 1) ? vka_refresh_ns() : 0; int capped = 0;
     if (ng && rns && period > 0) {
-        // The game's frame period: the present's (at least the frame limit's, above), or the measured one when longer. With DM_PRESENT_INTERVAL=display (Donkey Kong
-        // Bananza's uncapped mode) every present declares the host's tick (8.3 ms at 120 Hz) whatever the game's own rate, which left no refresh for a generated frame and
-        // generation never started; held at 60 on a 120 Hz panel its measured interval came out at 15.3-15.5 ms (1.85 refreshes, under the 1.9 below), where the limit's
-        // 16.7 ms leaves room for the one generated frame that fits
         double gp = F.pacer.smoothed_interval > period ? F.pacer.smoothed_interval : period;
         double n = gp * 1e9 / (double)rns;   // refreshes in a game frame (60 fps on 120.46 Hz: 2.01; on 60.00 Hz: 1.00)
         size_t fit = n < 1.9 ? 0 : (size_t)(n + 0.1) - 1;
@@ -307,7 +448,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
 
     unsigned k = F.fi++ % NFG;
     if (!F.fr[k].cb) {
-        if (!F.pool) { VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = V.qf}; vk.vkCreateCommandPool(V.dev, &pi, NULL, &F.pool); }
+        if (!ensure_pool()) { vka_tex_drop(im); return 0; }
         VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = F.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
         VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
         vk.vkAllocateCommandBuffers(V.dev, &ai, &F.fr[k].cb); vk.vkCreateFence(V.dev, &fi, NULL, &F.fr[k].fence);
@@ -315,19 +456,44 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     vk.vkWaitForFences(V.dev, 1, &F.fr[k].fence, VK_TRUE, UINT64_MAX);
     if (F.fr[k].held) { vka_tex_drop(F.fr[k].held); F.fr[k].held = NULL; }
     vk.vkResetFences(V.dev, 1, &F.fr[k].fence);
+
+    // Always copy/blit into F.in[cur_idx] and advance F.seq / F.in_toggle every valid frame while FG is on (even when ng == 0) so prev never goes stale.
+    uint32_t cur_idx = F.in_toggle;
+    uint32_t prev_idx = cur_idx ^ 1u;
+    uint64_t cur_seq = F.seq++;
+    if (F.seq == 0) F.seq = 1;   // ZeroFG reserves sequence 0 for unknown
+    F.in_toggle ^= 1u;
+
     VkCommandBuffer cb = F.fr[k].cb; vk.vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(cb, &bi);
     vka_barrier(cb);   // the replay's writes to the window texture, and the presents still reading the outputs (earlier submissions)
-    if (wv) {   // the same rectangle as the blit (1:1, no flip), without the read in the image's format
+    if (wv) {          // the same rectangle as the blit (1:1, no flip), without the read in the image's format
         VkImageCopy c = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)cw, (uint32_t)ch, 1}};
-        vk.vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        vk.vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, F.in[cur_idx], VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     } else {
         VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}}};
-        vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+        vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, F.in[cur_idx], VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
     }
-    if (warm) lsfg_chain_shared(F.chain, cb, count);
-    for (size_t g = 0; g < ng; g++) lsfg_chain_generate(F.chain, cb, count, ng, g);
+    int interp_ok = 1;
+    if (ng > 0 && F.have_prev) {
+        vka_barrier(cb);   // transfer write to F.in[cur_idx] -> ZeroFG compute read
+        vka_zfg_image zprev = {F.in[prev_idx], F.in_view[prev_idx], VK_IMAGE_LAYOUT_GENERAL, VK_FORMAT_R8G8B8A8_UNORM, F.ext.width, F.ext.height, IN_USAGE, F.prev_seq};
+        vka_zfg_image zcur  = {F.in[cur_idx],  F.in_view[cur_idx],  VK_IMAGE_LAYOUT_GENERAL, VK_FORMAT_R8G8B8A8_UNORM, F.ext.width, F.ext.height, IN_USAGE, cur_seq};
+        for (size_t g = 0; g < ng; g++) {
+            float phase = (float)(g + 1) / (float)(ng + 1);
+            vka_zfg_image zout = {F.out[g]->img, F.out_view[g], VK_IMAGE_LAYOUT_GENERAL, VK_FORMAT_R8G8B8A8_UNORM, F.ext.width, F.ext.height, OUT_USAGE, 0};
+            uint32_t ctx_idx = k * VKA_FG_MAX + (uint32_t)g;
+            int zrc = vka_zfg_interpolate(F.zfg, cb, ctx_idx, &zprev, &zcur, phase, &zout);
+            if (zrc != VKA_ZFG_OK) {
+                static _Atomic int zn;
+                if (atomic_fetch_add(&zn, 1) < 8) VRED("frame generation interpolate failed: %s (%d)", vka_zfg_status_name(zrc), zrc);
+                interp_ok = 0;
+                ng = 0;
+                break;
+            }
+        }
+    }
     vka_barrier(cb);   // the outputs for the presents after this
     vk.vkEndCommandBuffer(cb);
     VkPipelineStageFlags st = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -336,10 +502,11 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
                        .commandBufferCount = 1, .pCommandBuffers = &cb};
     pthread_mutex_lock(&V.qmu); VkResult r = vk.vkQueueSubmit(V.q, 1, &si, F.fr[k].fence); pthread_mutex_unlock(&V.qmu);
     F.fr[k].held = im;   // the window texture stays alive until this submission is done
-    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("frame generation submission %d", r); ng = 0; }
-    { static int last, left; int d = VKA_ENV("DM_LSFG_DUMP", 0);   // (see fg_dump)
+    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("frame generation submission %d", r); ng = 0; interp_ok = 0; }
+    if (interp_ok) { F.prev_seq = cur_seq; F.have_prev = 1; } else { F.have_prev = 0; }
+    { static int last, left; int d = VKA_ENV("DM_FG_DUMP", 0);   // (see fg_dump)
       if (d != last) { last = d; left = d > 0 ? d : 0; }
-      if (left > 0 && ng) { left--; fg_dump(k, count, ng); } }
+      if (left > 0 && ng) { left--; fg_dump(k, count, prev_idx, cur_idx, ng); } }
     for (size_t g = 0; g < ng; g++) gen[g] = F.out[g];
     double interval = F.pacer.smoothed_interval > 0 ? F.pacer.smoothed_interval : period;
     if (interval < period) interval = period;

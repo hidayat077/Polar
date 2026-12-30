@@ -447,10 +447,10 @@ JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_overlaySet(JNIEnv *e
 }
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_overlayState(JNIEnv *env, jclass cls) { (void)env; (void)cls; return nxhost_overlay_state ? nxhost_overlay_state() : -1; }
 
-// Frame generation (nxhost_framegen_set / _status): the in-game settings, and the state with its reason as "<state> <reason>" (state 0 off, 1 generating, 2 on and not
-// generating, -1 unavailable; "-2 ..." when this host has no frame generation)
-JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenSet(JNIEnv *env, jclass cls, jboolean on, jint mult, jint target, jint flow) {
-    (void)env; (void)cls; if (nxhost_framegen_set) nxhost_framegen_set(on, mult, target, flow);
+// Frame generation (nxhost_framegen_set / _status): the in-game settings (backend: 0 auto with compat fallback, 1 compat), and the state with its reason as "<state> <reason>"
+// (state 0 off, 1 generating, 2 on and not generating, -1 unavailable; "-2 ..." when this host has no frame generation)
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenSet(JNIEnv *env, jclass cls, jboolean on, jint mult, jint target, jint backend) {
+    (void)env; (void)cls; if (nxhost_framegen_set) nxhost_framegen_set(on, mult, target, backend);
 }
 JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_frameGenStatus(JNIEnv *env, jclass cls) {
     (void)cls; char buf[300], out[320];
