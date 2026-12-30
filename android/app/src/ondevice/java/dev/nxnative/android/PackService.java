@@ -634,21 +634,27 @@ public final class PackService extends Service {
             for (ShaderResults.Failed f : again) b.append("[retry] translating again, it failed before: ").append(f).append('\n');
             if (b.length() > 0) Files.write(log.toPath(), b.toString().getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
         }
-        ActivityManager.MemoryInfo mi = (s.equals("shaders") || s.equals("rewrite")) ? memoryInfo() : null;
+        ActivityManager.MemoryInfo mi = (s.equals("shaders") || s.equals("rewrite") || s.equals("split")) ? memoryInfo() : null;
         long availMem = mi != null ? mi.availMem : 0;
         boolean lowMem = mi != null && mi.lowMemory;
         int maxShaderProcs = s.equals("shaders") ? PackPolicy.memoryWorkers(CpuCores.shaderWorkers(), availMem, lowMem) : 1;
         int workers = PackPolicy.workers(Runtime.getRuntime().availableProcessors() - 2, thermal);   // heat: stepped down, never a pause (PackPolicy)
         // Pure-Rust polar-nso-rewrite uses a deterministic rayon pool (no GIL/fork), so rewrite scales safely with big/mid cores, free RAM, and thermal state.
         int rewriteWorkers = s.equals("rewrite") ? Math.max(1, Math.min(workers, PackPolicy.memoryWorkers(CpuCores.shaderWorkers(), availMem, lowMem))) : 1;
+        // Pure-Rust polar-shader-split uses a deterministic rayon pool with a bounded ByteBudget, so split scales safely with big/mid cores, free RAM, and thermal state.
+        int splitWorkers = s.equals("split") ? Math.max(1, Math.min(workers, PackPolicy.memoryWorkers(CpuCores.shaderWorkers(), availMem, lowMem))) : 1;
         PackEngine.setenv("DM_GAME", j.titleId());
         PackEngine.setenv("DM_REWRITE_J", String.valueOf(rewriteWorkers));
         if (s.equals("rewrite")) {
             String memNote = availMem > 0 ? (availMem / (1024L * 1024L)) + " MB free" + (lowMem ? ", lowMemory" : "") : "memory unknown";
             Files.write(log.toPath(), ("[pack] rewrite workers: " + rewriteWorkers + " (" + memNote + ", " + readings() + ")\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
         }
+        if (s.equals("split")) {
+            String memNote = availMem > 0 ? (availMem / (1024L * 1024L)) + " MB free" + (lowMem ? ", lowMemory" : "") : "memory unknown";
+            Files.write(log.toPath(), ("[pack] split workers: " + splitWorkers + " (" + memNote + ", " + readings() + ")\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+        }
         PackEngine.setenv("NX_PACK_JOBS", String.valueOf(workers));
-        PackEngine.setenv("J", s.equals("split") ? "1" : (s.equals("shaders") ? String.valueOf(maxShaderProcs) : String.valueOf(workers)));   // split: 1 = in this process; shaders: 1 thread per sub-interpreter, gated by workersFile
+        PackEngine.setenv("J", s.equals("split") ? String.valueOf(splitWorkers) : (s.equals("shaders") ? String.valueOf(maxShaderProcs) : String.valueOf(workers)));   // split: bounded pure-Rust pool (env.txt J=1 overrides); shaders: 1 thread per sub-interpreter, gated by workersFile
         PackEngine.setenv("DM_SPLIT_RESUME", splitScan.getPath());   // the split's kept scan results (only shader_split.py reads it)
         // the dump the split's RomFS is of: a program n > 0 (a Switch 2 Edition's program 1) keeps its shaders in its application's add-ons, which the split then
         // reads too, as pack_android.py does (scripts/pack_dump.py split_addons; Polar issue #356: only the base's RomFS was read)

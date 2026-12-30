@@ -41,7 +41,10 @@ use crate::writer::{build_split_tables, write_outputs, SplitTables};
 /// ASCII unit separator for list arguments containing commas in filenames.
 pub const LIST_SEP: char = '\x1f';
 
-/// Default in-flight working-set cap (256 MiB) for 8 GB RAM safety.
+/// Default in-flight working-set cap for 8 GB RAM safety (160 MiB on Android, 256 MiB elsewhere).
+#[cfg(target_os = "android")]
+const DEFAULT_BYTE_BUDGET: usize = 160 << 20;
+#[cfg(not(target_os = "android"))]
 const DEFAULT_BYTE_BUDGET: usize = 256 << 20;
 
 /// Arguments matching `dm/gfx/tools/shader_split.py` CLI invocation.
