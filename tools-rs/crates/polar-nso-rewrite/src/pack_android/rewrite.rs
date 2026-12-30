@@ -57,6 +57,13 @@ pub fn rewriter_src(src_spec: &str, out: &Path, m: &str, env: &EnvOverlay) -> Re
     Ok(dst)
 }
 
+fn in_process_rewrite_workers(env: &EnvOverlay) -> usize {
+    env.get_non_empty("DM_REWRITE_J")
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(1)
+}
+
 fn rewrite_workers(
     cpus: usize,
     max_procs: usize,
@@ -93,7 +100,16 @@ fn rewrite_one_aarch64(
     let _ = fs::remove_dir_all(st);
     fs::create_dir_all(st).map_err(|e| PolarError::io(st.display().to_string(), e))?;
 
-    let mod_log = LogSink::open(log_path)?;
+    let mod_log = match progress_window {
+        Some((base, width)) => {
+            let outer = outer_log.clone();
+            LogSink::open(log_path)?.with_progress_hook(move |done, total, _st| {
+                let scaled = base + width.saturating_mul(done.min(total)) / total.max(1);
+                let _ = outer.emit_progress(scaled, 1000, Some("code"));
+            })
+        }
+        None => LogSink::open(log_path)?,
+    };
     let cfg = RewriteConfig {
         src: src_file.to_path_buf(),
         outdir: st.to_path_buf(),
@@ -453,14 +469,16 @@ pub fn rewrite_modules(
         let log_path = out.join(format!("rewrite_{m}.log"));
         let width = (1000 * sz) / total_size;
         let rw_j = if in_process {
-            1
+            in_process_rewrite_workers(env)
         } else {
             rewrite_workers(cpus, 1, count - idx, env)
         };
         let t0 = Instant::now();
         if in_process {
             let _ = log.emit_stage(&format!("rewriting {m} ({} of {count})", idx + 1));
-            let _ = log.emit_line(&format!("  {m}: rewriting {src} (in process)"));
+            let _ = log.emit_line(&format!(
+                "  {m}: rewriting {src} (in process, DM_REWRITE_J={rw_j})"
+            ));
         } else {
             let _ = log.emit_line(&format!("  {m}: rewriting {src} (DM_REWRITE_J={rw_j})"));
         }
@@ -551,7 +569,7 @@ pub fn rewrite_variants(
             run_env.set("DM_GAME", &g.id);
             run_env.set("DM_PATCH_VARIANT", &v);
             if in_process {
-                run_env.set("DM_REWRITE_J", "1");
+                run_env.set("DM_REWRITE_J", in_process_rewrite_workers(env).to_string());
             }
             rewrite_one_aarch64(&src_file, &st, &m, &log_path, &run_env, log, None, cancel)?;
             cancel.check()?;
@@ -591,4 +609,26 @@ pub fn unfinished_nros(out: &Path) -> Vec<String> {
         }
     }
     gaps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_process_rewrite_workers_respects_explicit_env() {
+        let empty = EnvOverlay::empty();
+        assert_eq!(in_process_rewrite_workers(&empty), 1);
+
+        let mut env4 = EnvOverlay::empty();
+        env4.set("DM_REWRITE_J", "4");
+        assert_eq!(in_process_rewrite_workers(&env4), 4);
+
+        let mut env_bad = EnvOverlay::empty();
+        env_bad.set("DM_REWRITE_J", "0");
+        assert_eq!(in_process_rewrite_workers(&env_bad), 1);
+
+        env_bad.set("DM_REWRITE_J", "abc");
+        assert_eq!(in_process_rewrite_workers(&env_bad), 1);
+    }
 }

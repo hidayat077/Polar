@@ -937,16 +937,25 @@ pub fn run_split(
                     .iter()
                     .map(|m| build_id(m, env).unwrap_or_else(|| "None".to_owned()))
                     .collect();
-                log.emit_line(&format!(
-                    "targeted split: {} of {} RomFS files hold the shaders of the profile's shader_map.tsv (main build {}); only these are scanned",
-                    format_commas(want.len() as u64),
-                    format_commas(files.len() as u64),
-                    bids.join(", ")
-                ))?;
-                log.emit_stage(&format!(
-                    "reading the {} files that hold shaders",
-                    format_commas(want.len() as u64)
-                ))?;
+                if want.is_empty() {
+                    log.emit_line(&format!(
+                        "targeted split: 0 of {} RomFS files hold the shaders of the profile's shader_map.tsv (main build {}); checking decoded shader archives",
+                        format_commas(files.len() as u64),
+                        bids.join(", ")
+                    ))?;
+                    log.emit_stage("checking the shaders found")?;
+                } else {
+                    log.emit_line(&format!(
+                        "targeted split: {} of {} RomFS files hold the shaders of the profile's shader_map.tsv (main build {}); only these are scanned",
+                        format_commas(want.len() as u64),
+                        format_commas(files.len() as u64),
+                        bids.join(", ")
+                    ))?;
+                    log.emit_stage(&format!(
+                        "reading the {} files that hold shaders",
+                        format_commas(want.len() as u64)
+                    ))?;
+                }
                 let mut tcache = match &rd {
                     Some(d) => ScanCache::open(Some(&d.join("targeted")), &dg, log.clone()),
                     None => ScanCache::disabled(log.clone()),

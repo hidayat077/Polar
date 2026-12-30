@@ -27,10 +27,13 @@ enum SinkBackend {
     Memory(Vec<u8>),
 }
 
+type ProgressHook = Arc<dyn Fn(u64, u64, Option<&str>) + Send + Sync>;
+
 /// Thread-safe, cheaply cloneable log sink for Polar tools.
 #[derive(Clone)]
 pub struct LogSink {
     inner: Arc<Mutex<SinkBackend>>,
+    progress_hook: Option<ProgressHook>,
 }
 
 impl std::fmt::Debug for LogSink {
@@ -63,6 +66,7 @@ impl LogSink {
             .map_err(|e| PolarError::io(format!("opening log file {}", path.display()), e))?;
         Ok(Self {
             inner: Arc::new(Mutex::new(SinkBackend::File(LineWriter::new(file)))),
+            progress_hook: None,
         })
     }
 
@@ -70,6 +74,7 @@ impl LogSink {
     pub fn stdout() -> Self {
         Self {
             inner: Arc::new(Mutex::new(SinkBackend::Stdout)),
+            progress_hook: None,
         }
     }
 
@@ -77,6 +82,19 @@ impl LogSink {
     pub fn in_memory() -> Self {
         Self {
             inner: Arc::new(Mutex::new(SinkBackend::Memory(Vec::new()))),
+            progress_hook: None,
+        }
+    }
+
+    /// Return a clone of this sink that also forwards `emit_progress` calls to `hook`
+    /// after the line is written (without holding the inner writer lock).
+    pub fn with_progress_hook<F>(&self, hook: F) -> Self
+    where
+        F: Fn(u64, u64, Option<&str>) + Send + Sync + 'static,
+    {
+        Self {
+            inner: Arc::clone(&self.inner),
+            progress_hook: Some(Arc::new(hook)),
         }
     }
 
@@ -146,7 +164,7 @@ impl LogSink {
     /// Whitespace in `stage` is replaced with `_` because the `PackService` regex
     /// captures `(\S+)` for the optional third token.
     pub fn emit_progress(&self, done: u64, total: u64, stage: Option<&str>) -> Result<()> {
-        match stage.map(str::trim).filter(|s| !s.is_empty()) {
+        let res = match stage.map(str::trim).filter(|s| !s.is_empty()) {
             Some(st) => {
                 let token: String = st
                     .chars()
@@ -155,7 +173,13 @@ impl LogSink {
                 self.emit_line(&format!("progress {done} {total} {token}"))
             }
             None => self.emit_line(&format!("progress {done} {total}")),
+        };
+        if res.is_ok() {
+            if let Some(hook) = &self.progress_hook {
+                hook(done, total, stage);
+            }
         }
+        res
     }
 
     /// Emit a ratio progress line (`progress: <done>/<total>`), matching
@@ -251,6 +275,25 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progress_hook_forwards_without_blocking() {
+        let outer = LogSink::in_memory();
+        let outer_clone = outer.clone();
+        let inner = LogSink::in_memory().with_progress_hook(move |done, total, st| {
+            let _ = outer_clone.emit_progress(100 + done, total, st);
+        });
+        inner.emit_line("ignored").unwrap();
+        inner.emit_progress(25, 100, Some("functions")).unwrap();
+        assert_eq!(
+            inner.memory_contents().unwrap(),
+            "ignored\nprogress 25 100 functions\n"
+        );
+        assert_eq!(
+            outer.memory_contents().unwrap(),
+            "progress 125 100 functions\n"
+        );
     }
 
     #[test]
