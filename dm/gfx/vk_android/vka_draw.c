@@ -12,6 +12,7 @@ static void fbl_pass_begin(void);
 #include "vka_skipwarn.h"
 #include "vka_gmem.h"
 #include "../nvn/nvn_mtl.h"
+#include "../nvn/nvn_dirty.h"
 #include "../../host/plat/plat.h"
 #include "vka_gml.h"
 #include "game_profile.h"
@@ -21,6 +22,7 @@ static void fbl_pass_begin(void);
 #include "vka_gpl_stats.h"
 #include "vka_pass_rar.h"
 #include "vka_desc_stamp.h"
+#include "vka_ibscan.h"
 #include <math.h>
 #include <stdio.h>
 #include <stddef.h>
@@ -1891,7 +1893,7 @@ uint64_t vka_rp_att_bytes(uint32_t *w, uint32_t *h, int *nc, int *dep) {
     if (!R.on) return 0;
     uint32_t bpp = 0;
     for (int i = 0; i < R.nci; i++) if (R.cim[i]) bpp += R.cim[i]->f.bpb;
-    for (int i = 0; i < R.nbc; i++) if (R.bc[i].sh) bpp += R.bc[i].sh->f.bpb;
+    for (int i = 0; i < R.nbc; i++) if (R.bc[i].sh) bpp += R.bc[i].sh->f.bpb;   // disjoint from R.cim[] (bcrt_attach skips R.cim append)
     if (R.dim) bpp += R.dim->f.bpb;
     uint64_t aw = R.area.extent.width, ah = R.area.extent.height;
     uint64_t lay = R.layers ? R.layers : 1;
@@ -4328,6 +4330,36 @@ static void vin_bind_kept(const vka_dstate *d) {
     for (uint32_t st = 0; st < 16; st++) if (VI.used >> st & 1) { VBC.vba[st] = d->vbuf[st].address; VBC.vbs[st] = d->vbuf[st].size; }
 }
 
+static vka_ibscan_cache g_ibscan_cache;
+static int ibscan_cpu_read(uint64_t addr, uint32_t count, int itype, uint32_t restart_idx) {
+    size_t isz = itype == 1 ? 2 : 4;
+    uint32_t chunk_max = (uint32_t)(4096 / isz);
+    uint8_t buf[4096];
+    int hit = 0;
+    for (uint32_t off = 0; off < count; ) {
+        uint32_t n = count - off; if (n > chunk_max) n = chunk_max;
+        if (!cpu_read(addr + (uint64_t)off * isz, buf, (size_t)n * isz)) return VKA_IBSCAN_ERR;
+        int r = vka_ibscan_mem(buf, n, itype, restart_idx);
+        if (r == VKA_IBSCAN_CLASH) return VKA_IBSCAN_CLASH;
+        if (r == VKA_IBSCAN_HIT) hit = 1;
+        off += n;
+    }
+    return hit ? VKA_IBSCAN_HIT : VKA_IBSCAN_NONE;
+}
+static int ibscan_rewrite_cpu_read(uint64_t addr, void *dst, uint32_t count, int itype, uint32_t restart_idx) {
+    size_t isz = itype == 1 ? 2 : 4;
+    uint32_t chunk_max = (uint32_t)(4096 / isz);
+    uint8_t buf[4096];
+    uint8_t *out = dst;
+    for (uint32_t off = 0; off < count; ) {
+        uint32_t n = count - off; if (n > chunk_max) n = chunk_max;
+        size_t nb = (size_t)n * isz;
+        if (!cpu_read(addr + (uint64_t)off * isz, buf, nb)) return 0;
+        vka_ibscan_rewrite_mem(buf, out + (uint64_t)off * isz, n, itype, restart_idx);
+        off += n;
+    }
+    return 1;
+}
 // The guest indices of an indexed draw as 32-bit values (the CPU's view): for primitives Vulkan has no topology for and 8-bit indices on a device without them
 static uint32_t *read_indices(uint64_t addr, int itype, uint32_t count) {
     size_t isz = itype == 0 ? 1 : itype == 1 ? 2 : 4; uint8_t *raw = malloc(isz * count + 4); uint32_t *o = malloc(4 * (size_t)count + 4);
@@ -4508,11 +4540,11 @@ static void dprof_take(dprof *last, dprof *d) {   // the timed draws since the r
 }
 static double tick_us(void) { uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return 1e6 / (double)f; }
 static const char *g_pt_nm[8] = {"resolve", "layout", "images+pass+key", "vertex input", "pipeline", "sets", "vertex buffers+dynamic", "draw"};
-static uint64_t g_d7_rst_scan, g_d7_rst_hit, g_d7_exp_scan, g_d7_u8_widen, g_d7_fd_note, g_d7_mdi_cpu;
+static uint64_t g_d7_rst_scan, g_d7_rst_hit, g_d7_rst_hi, g_d7_rst_ch, g_d7_exp_scan, g_d7_u8_widen, g_d7_fd_note, g_d7_mdi_cpu;
 void vka_draw_prof(char *b, size_t n, double draws) {
     static dprof last; dprof d; dprof_take(&last, &d);
     if (!g_prof_all || draws <= 0 || !d.n) {
-        g_d7_rst_scan = g_d7_rst_hit = g_d7_exp_scan = g_d7_u8_widen = g_d7_fd_note = g_d7_mdi_cpu = 0;
+        g_d7_rst_scan = g_d7_rst_hit = g_d7_rst_hi = g_d7_rst_ch = g_d7_exp_scan = g_d7_u8_widen = g_d7_fd_note = g_d7_mdi_cpu = 0;
         if (n) b[0] = 0;
         return;
     }
@@ -4526,11 +4558,12 @@ void vka_draw_prof(char *b, size_t n, double draws) {
                                           (unsigned long long)g_inst_runs, g_inst_runs ? (double)g_inst_joined / (double)g_inst_runs : 0.0,
                                           g_inst_joined ? 100.0 * (double)g_inst_fast / (double)g_inst_joined : 0.0, (unsigned long long)g_inst_falls);
     g_inst_runs = g_inst_joined = g_inst_fast = g_inst_falls = 0;
-    if (o < n) o += snprintf(b + o, n - o, "; draw78: rst %llu/%llu, exp %llu, u8 %llu, fd %llu, mdi %llu",
+    if (o < n) o += snprintf(b + o, n - o, "; draw78: rst %llu/%llu (hi %llu, ch %llu), exp %llu, u8 %llu, fd %llu, mdi %llu",
                              (unsigned long long)g_d7_rst_scan, (unsigned long long)g_d7_rst_hit,
+                             (unsigned long long)g_d7_rst_hi, (unsigned long long)g_d7_rst_ch,
                              (unsigned long long)g_d7_exp_scan, (unsigned long long)g_d7_u8_widen,
                              (unsigned long long)g_d7_fd_note, (unsigned long long)g_d7_mdi_cpu);
-    g_d7_rst_scan = g_d7_rst_hit = g_d7_exp_scan = g_d7_u8_widen = g_d7_fd_note = g_d7_mdi_cpu = 0;
+    g_d7_rst_scan = g_d7_rst_hit = g_d7_rst_hi = g_d7_rst_ch = g_d7_exp_scan = g_d7_u8_widen = g_d7_fd_note = g_d7_mdi_cpu = 0;
 }
 // The pace line's view of the draw path (vka_perf.c pace_tick, on the recording thread): the timed draws' mean per draw (us) and by phase, and the shortcuts' shares.
 // *draw_us: the mean whole time of a draw (0: none timed)
@@ -5789,27 +5822,52 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (!ind && restart && !ib_vpool && di->itype != 0 && di->count > 0) {
             uint32_t all = di->itype == 1 ? 0xffffu : 0xffffffffu;
             if (d->restart.index != all) {
-                g_d7_rst_scan++;
-                uint32_t *src = read_indices(di->ibuf, di->itype, (uint32_t)di->count);
-                int hit = 0, clash = 0;
-                if (src) for (uint32_t k = 0; k < (uint32_t)di->count; k++) { if (src[k] == d->restart.index) hit = 1; else if (src[k] == all) clash = 1; }
-                const char *why = NULL;
-                if (!src) why = "the indices are not readable";
-                else if (clash) why = "an all-ones index is in the range too";
-                else if (hit) {
-                    vka_span s;
-                    if (vka_scratch((VkDeviceSize)di->count * isz, isz, &s)) {
-                        g_d7_rst_hit++;
-                        for (uint32_t k = 0; k < (uint32_t)di->count; k++) {
-                            uint32_t v = src[k] == d->restart.index ? all : src[k];
-                            if (isz == 2) ((uint16_t *)s.ptr)[k] = (uint16_t)v; else ((uint32_t *)s.ptr)[k] = v;
+                if (vka_ibscan_noop(di->itype, d->restart.index)) {
+                    g_d7_rst_hi++;   // UINT16 index [0..0xffff] can never equal restart_index > 0xffffu
+                } else {
+                    g_d7_rst_scan++;
+                    uint32_t cnt = (uint32_t)di->count;
+                    uint64_t bytes = (uint64_t)cnt * isz;
+                    const uint8_t *raw = NULL; uint64_t avail = 0;
+                    int direct = !(UB.n && ub_overlaps(di->ibuf, bytes)) && vka_host_span(di->ibuf, &raw, &avail) && avail >= bytes;
+                    const void *dspan = NULL; uint64_t stamp = 0, rwg = g_ub_cpu_gen;
+                    int sr = VKA_IBSCAN_ERR, cached = 0;
+                    if (direct) {
+                        dspan = nvn_dirty_span(raw, (size_t)bytes);
+                        if (dspan && nvn_dirty_span_all_protected(dspan, raw, (size_t)bytes)) {
+                            const vka_ibscan_ent *ce = vka_ibscan_cache_find(&g_ibscan_cache, di->ibuf, raw, cnt, di->itype, d->restart.index, dspan, rwg);
+                            if (ce && !nvn_dirty_since_span(dspan, raw, (size_t)bytes, ce->stamp)) {
+                                sr = VKA_IBSCAN_NONE; cached = 1; g_d7_rst_ch++;
+                            } else {
+                                stamp = nvn_dirty_now();
+                                sr = vka_ibscan_mem(raw, cnt, di->itype, d->restart.index);
+                            }
+                        } else {
+                            sr = vka_ibscan_mem(raw, cnt, di->itype, d->restart.index);
                         }
-                        ib = s.buf; io = s.off;
-                        static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("primitive restart index %#x rewritten to the all-ones index (%u indices)", d->restart.index, di->count);
-                    } else why = "no scratch room";
+                    } else {
+                        sr = ibscan_cpu_read(di->ibuf, cnt, di->itype, d->restart.index);
+                    }
+                    if (!cached && direct && sr == VKA_IBSCAN_NONE && dspan && nvn_dirty_span_all_protected(dspan, raw, (size_t)bytes)) {
+                        vka_ibscan_cache_store(&g_ibscan_cache, di->ibuf, raw, cnt, di->itype, d->restart.index, dspan, stamp, rwg);
+                    }
+                    const char *why = NULL;
+                    if (sr == VKA_IBSCAN_ERR) why = "the indices are not readable";
+                    else if (sr == VKA_IBSCAN_CLASH) why = "an all-ones index is in the range too";
+                    else if (sr == VKA_IBSCAN_HIT) {
+                        vka_span s;
+                        if (vka_scratch((VkDeviceSize)bytes, isz, &s)) {
+                            int rw_ok = direct ? (vka_ibscan_rewrite_mem(raw, s.ptr, cnt, di->itype, d->restart.index), 1)
+                                               : ibscan_rewrite_cpu_read(di->ibuf, s.ptr, cnt, di->itype, d->restart.index);
+                            if (rw_ok) {
+                                g_d7_rst_hit++;
+                                ib = s.buf; io = s.off;
+                                static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("primitive restart index %#x rewritten to the all-ones index (%u indices)", d->restart.index, di->count);
+                            } else why = "the indices are not readable";
+                        } else why = "no scratch room";
+                    }
+                    if (why) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at (%s)", d->restart.index, why);
                 }
-                if (why) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at (%s)", d->restart.index, why);
-                free(src);
             }
         }
         ib_bind(ib, io, it);
