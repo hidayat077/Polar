@@ -60,7 +60,12 @@ packer tooling.
   `41.22 s` (`-24.1%`, Peak RSS `76.6 MiB`), Layer B (707 shaders) from `11.91 s` to
   `8.69 s` (`-27.1%`, Peak RSS `51.4 MiB`), and full `polar-tool vk-build` `xlate`
   thread-sum from `386.79 s` (pre-O2) to `239.45 s` (`-38.1%`, byte-identical
-  `dmsh_vk.lib`). Unverified on device / CI build pending.
+  `dmsh_vk.lib`). Verified on Snapdragon 870 (`RMX3371`, `versionCode=629` / `732e177`,
+  *Hogwarts Legacy* 65,047 shaders with same-PID Pause/Resume at 26,880): full Prepare
+  dropped from `11 min 30 s` (`v620`) to `~8 min 34 s` (`-25.5%`: `rewrite 23.5 s`,
+  `split 92.5 s`, `shaders 337.9 s`, `pack 30.0 s`, `sync_r 0.20 s`, `read_r 4.68 s`,
+  0 `cut short`, `983,158,547 B` library SHA-256 `bdd1dd55...`; post-resume `VmHWM`
+  `1,962 MB`, safe on 8 GB RAM).
 
 ## Workspace Layout
 
