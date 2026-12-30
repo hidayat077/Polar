@@ -159,17 +159,18 @@ class BuildWorker(QtCore.QThread):
                     self.finished_ok.emit(True, f'{label} passed!')
                 return
 
+            val_mode = p.get('validate_mode', 'full')
             if mode == 'full':
                 self.stage_changed.emit('Running full build (Normal Mode)...')
                 if p['use_pack_android'] and ctx.game_source:
                     ooz_path = self._resolve_ooz(ctx)
                     lz5_path = self._resolve_lz5(ctx)
-                    cmd, env = sfr.build_pack_command(ctx, threads, keep_code=p['keep_code'], ooz_path=ooz_path, lz5_path=lz5_path, require_all=p['require_all'])
+                    cmd, env = sfr.build_pack_command(ctx, threads, keep_code=p['keep_code'], ooz_path=ooz_path, lz5_path=lz5_path, require_all=p['require_all'], validate_mode=val_mode)
                     rc = self._run_subprocess(cmd, env, 'Pack & Build')
                 else:
                     if not ctx.pkg_exists:
                         raise RuntimeError('pkg/ folder not found. Select a .nup file or dump folder for initial split.')
-                    cmd, env = sfr.build_vk_command(ctx, threads, require_all=p['require_all'])
+                    cmd, env = sfr.build_vk_command(ctx, threads, require_all=p['require_all'], validate_mode=val_mode)
                     rc = self._run_subprocess(cmd, env, 'Shader Build')
                     if rc == 0 and p['sync_pack'] and not self._stop:
                         self.stage_changed.emit('Copying library to android-pack/shaders/...')
@@ -189,7 +190,7 @@ class BuildWorker(QtCore.QThread):
                 self.stage_changed.emit('pkg/ missing: splitting dump & rewriting code first...')
                 ooz_path = self._resolve_ooz(ctx)
                 lz5_path = self._resolve_lz5(ctx)
-                cmd_sp, env_sp = sfr.build_pack_command(ctx, threads, ooz_path=ooz_path, lz5_path=lz5_path, require_all=p['require_all'])
+                cmd_sp, env_sp = sfr.build_pack_command(ctx, threads, ooz_path=ooz_path, lz5_path=lz5_path, require_all=p['require_all'], validate_mode=val_mode)
                 cmd_sp.append('--no-shaders')
                 rc = self._run_subprocess(cmd_sp, env_sp, 'Split & Code')
                 if rc != 0:
@@ -201,6 +202,7 @@ class BuildWorker(QtCore.QThread):
             rebuild_keys: set[str] = p['rebuild_keys']
             keep_keys: set[str] = p['keep_keys']
             res_dir = ctx.lib_dir / f'v-{ctx.target_vk}' / 'results'
+            val_stamp = sfr.validate_stamp_id(val_mode, ctx.val_id)
 
             self.stage_changed.emit(f'Phase 1/2: Migrating {len(keep_keys):,} unchanged shaders to results/...')
             self.log_line.emit(f'Source library: {src_lib}', False)
@@ -210,7 +212,7 @@ class BuildWorker(QtCore.QThread):
                 res_dir,
                 ctx.target_vk,
                 ctx.target_inputs,
-                ctx.val_id,
+                val_stamp,
                 keep_keys,
                 results_dirs=ctx.old_results_dirs,
                 progress_cb=lambda d, t, s: self.progress_changed.emit(
@@ -229,7 +231,7 @@ class BuildWorker(QtCore.QThread):
                 return
 
             self.stage_changed.emit(f'Phase 2/2: Rebuilding {len(rebuild_keys):,} selected shaders...')
-            cmd, env = sfr.build_vk_command(ctx, threads, require_all=p['require_all'])
+            cmd, env = sfr.build_vk_command(ctx, threads, require_all=p['require_all'], validate_mode=val_mode)
             rc = self._run_subprocess(cmd, env, 'Incremental Build')
             if self._stop:
                 self.finished_ok.emit(False, 'Build cancelled.')
@@ -493,6 +495,13 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
         self.chk_req_all = QtWidgets.QCheckBox('DMSH_VK_REQUIRE_ALL=1')
         self.chk_req_all.setChecked(True)
         self.chk_req_all.setToolTip('Fail the build if any shader fails to translate or validate.')
+        ctrl_row.addWidget(QtWidgets.QLabel('Validate:'))
+        self.val_combo = QtWidgets.QComboBox()
+        self.val_combo.addItem('full', 'full')
+        self.val_combo.addItem('fast', 'fast')
+        self.val_combo.addItem('off', 'off')
+        self.val_combo.setToolTip('DMSH_VK_VALIDATE: full (spirv-val, friendly_names=false), fast (polar-spv verify_fast), or off (skip validation).')
+        ctrl_row.addWidget(self.val_combo)
         ctrl_row.addWidget(self.chk_sync_pack)
         ctrl_row.addWidget(self.chk_req_all)
         ctrl_row.addStretch()
@@ -776,7 +785,7 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
 
         status_parts = [
             f'<b>{ctx.title_id} — {ctx.game_name}</b>',
-            f'Target Vulkan chain: <code>v-{ctx.target_vk}</code> | spirv-val: <code>{ctx.val_id}</code>',
+            f'Target Vulkan chain: <code>v-{ctx.target_vk}</code> | ABI: <code>{ctx.target_abi}</code> | spirv-val: <code>{ctx.val_id}</code>',
             f'Work: <code>{ctx.work_dir}</code> | pkg/ ready: <b>{"Yes" if ctx.pkg_exists else "No (will split)"}</b> | '
             f'v-{ctx.target_vk} built: <b>{"Yes (current)" if ctx.target_lib_current else ("File exists" if ctx.target_lib_exists else "No")}</b>',
         ]
@@ -868,6 +877,13 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
             self.preset_combo.blockSignals(True)
             self.preset_combo.setCurrentIndex(idx)
             self.preset_combo.blockSignals(False)
+        if self.ctx and self.scan and self.ctx.target_abi and self.scan.abi != self.ctx.target_abi:
+            self.preset_note_lbl.setText(
+                f'ABI mismatch (source abi={self.scan.abi or "none"} != target {self.ctx.target_abi}) — Full Build required.'
+            )
+            self.preset_note_lbl.setStyleSheet('color:#d03030; font-weight:bold;')
+            self._set_mask(0)
+            return
         since_ver = self.scan.version if self.scan else None
         mask, rec_full, note = sfr.detect_git_filter(since_ver)
         self.preset_note_lbl.setText(note)
@@ -942,6 +958,7 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
             'threads': self.spin_j.value(),
             'sync_pack': self.chk_sync_pack.isChecked(),
             'require_all': self.chk_req_all.isChecked(),
+            'validate_mode': self.val_combo.currentData() or 'full',
             'use_pack_android': self.chk_pack_android.isChecked(),
             'keep_code': self.chk_keep_code.isChecked(),
             'use_ooz': self.chk_ooz.isEnabled() and self.chk_ooz.isChecked(),
@@ -951,6 +968,16 @@ class ShaderRebuildWindow(QtWidgets.QMainWindow):
         if mode == 'fast':
             if not self.scan:
                 QtWidgets.QMessageBox.warning(self, 'Info', 'Select an older dmsh_vk.lib first (or switch to First-Time / Full Build).')
+                return
+            if self.ctx.target_abi and self.scan.abi != self.ctx.target_abi:
+                QtWidgets.QMessageBox.critical(
+                    self,
+                    'ABI Mismatch',
+                    f'Selected library uses DMSH_VK_ABI {self.scan.abi or "none"}, but this tree expects '
+                    f'{self.ctx.target_abi}.\n\nFast Hack Rebuild cannot migrate across ABI changes. '
+                    'Switching to First-Time / Full Build.',
+                )
+                self.rb_full.setChecked(True)
                 return
             ck = sfr.parse_custom_keys(self.custom_edit.text())
             pairs = self.ps_to_vs if self.chk_pair_vs.isChecked() else None

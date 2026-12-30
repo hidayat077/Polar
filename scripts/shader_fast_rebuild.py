@@ -217,6 +217,7 @@ class LibraryScan:
     total: int
     key_flags: dict[str, int]
     counts: dict[str, int]
+    abi: str = ''
 
 
 @dataclass
@@ -239,6 +240,7 @@ class GameContext:
     old_results_dirs: list[Path] = field(default_factory=list)
     profile_error: str | None = None
     target_tools: str = ''
+    target_abi: str = ''
 
 
 def current_vk_version() -> str:
@@ -246,6 +248,20 @@ def current_vk_version() -> str:
     if not m:
         raise RuntimeError(f'DMSH_VK_CHAIN not found in {HEADER_VK}')
     return m.group(1)
+
+
+def current_vk_abi() -> str:
+    m = re.search(r'#define\s+DMSH_VK_ABI\s+"([0-9a-f]+)"', HEADER_VK.read_text(encoding='utf-8'))
+    return m.group(1) if m else ''
+
+
+def validate_stamp_id(validate_mode: str, spirv_val_id: str) -> str:
+    """Return the validator stamp polar-vk-build writes to .r files for `DMSH_VK_VALIDATE`."""
+    if validate_mode == 'fast':
+        return 'fast-spv-v1'
+    if validate_mode == 'off':
+        return 'none'
+    return spirv_val_id
 
 
 def find_polar_tool() -> Path | None:
@@ -405,6 +421,7 @@ def inspect_source(path_str: str | Path) -> GameContext:
         old_results_dirs=old_results,
         profile_error=profile_err,
         target_tools=current_vk_tools_digest(),
+        target_abi=current_vk_abi(),
     )
 
 
@@ -465,6 +482,7 @@ def scan_library(lib_path: str | Path) -> LibraryScan:
             total=L.ne,
             key_flags=key_flags,
             counts=counts,
+            abi=L.abi,
         )
     finally:
         L.close()
@@ -680,7 +698,12 @@ def sync_to_pack_manual(work_dir: Path, pack_dir: Path, title_id: str, target_vk
         os.replace(tmp, pack_tsv)
 
 
-def build_vk_command(ctx: GameContext, threads: int, require_all: bool = True) -> tuple[list[str], dict[str, str]]:
+def build_vk_command(
+    ctx: GameContext,
+    threads: int,
+    require_all: bool = True,
+    validate_mode: str = 'full',
+) -> tuple[list[str], dict[str, str]]:
     """Build command and environment for `polar-tool vk-build` (falling back to `vk_android_win.py` when `polar-tool` is not built)."""
     polar_env.apply()
     env = os.environ.copy()
@@ -691,6 +714,8 @@ def build_vk_command(ctx: GameContext, threads: int, require_all: bool = True) -
     swork.mkdir(parents=True, exist_ok=True)
     env['WORK'] = str(swork)
     env['DMSH_VK_REQUIRE_ALL'] = '1' if require_all else '0'
+    if validate_mode in ('full', 'fast', 'off'):
+        env['DMSH_VK_VALIDATE'] = validate_mode
     ctx.lib_dir.mkdir(parents=True, exist_ok=True)
     pt = find_polar_tool()
     if pt is not None:
@@ -773,6 +798,7 @@ def build_pack_command(
     ooz_path: str | Path | None = None,
     lz5_path: str | Path | None = None,
     require_all: bool = True,
+    validate_mode: str = 'full',
 ) -> tuple[list[str], dict[str, str]]:
     """Build command for `polar-tool pack-android` (falling back to scripts/pack_android.py when `polar-tool` is not built)."""
     if not ctx.game_source:
@@ -781,6 +807,8 @@ def build_pack_command(
     env = os.environ.copy()
     env.setdefault('DMSH_VK_BATCH', '256')
     env['DMSH_VK_REQUIRE_ALL'] = '1' if require_all else '0'
+    if validate_mode in ('full', 'fast', 'off'):
+        env['DMSH_VK_VALIDATE'] = validate_mode
     if ooz_path:
         env['DM_OODLE_OOZ'] = str(ooz_path)
     else:
@@ -815,6 +843,7 @@ def _cli():
     ap.add_argument('--stages', default='', help='Comma-separated extra stages to rebuild (e.g. vs,ps,gs,ms)')
     ap.add_argument('--keys', type=Path, help='File containing hex shader keys to rebuild')
     ap.add_argument('-J', '--threads', type=int, default=min(4, os.cpu_count() or 4), help='Parallel translator jobs')
+    ap.add_argument('--validate', choices=('full', 'fast', 'off'), default='full', help='DMSH_VK_VALIDATE mode for polar-vk-build (default: full)')
     ap.add_argument('--no-sync-pack', action='store_true', help='Do not copy built library into android-pack/shaders/')
     ap.add_argument('--dry-run', action='store_true', help='Only print counts without running build')
     args = ap.parse_args()
@@ -826,13 +855,13 @@ def _cli():
     if ctx.profile_error:
         sys.exit(f'[RED] {ctx.profile_error}')
 
-    print(f'Game: {ctx.title_id} {ctx.game_name} | target vk: {ctx.target_vk} | pkg ready: {ctx.pkg_exists}')
+    print(f'Game: {ctx.title_id} {ctx.game_name} | target vk: {ctx.target_vk} | abi: {ctx.target_abi} | validate: {args.validate} | pkg ready: {ctx.pkg_exists}')
 
     if args.mode == 'full':
         if ctx.game_source:
-            cmd, env = build_pack_command(ctx, args.threads)
+            cmd, env = build_pack_command(ctx, args.threads, validate_mode=args.validate)
         elif ctx.pkg_exists:
-            cmd, env = build_vk_command(ctx, args.threads)
+            cmd, env = build_vk_command(ctx, args.threads, validate_mode=args.validate)
         else:
             sys.exit('[RED] Tidak ada sumber dump/.nup maupun folder pkg/ untuk build full.')
         print('CMD:', ' '.join(cmd))
@@ -849,18 +878,24 @@ def _cli():
     if not src_lib or not src_lib.is_file():
         sys.exit('[RED] Tidak ditemukan dmsh_vk.lib lama di work folder. Gunakan --mode full atau --from-lib.')
 
+    scan = scan_library(src_lib)
+    if ctx.target_abi and scan.abi != ctx.target_abi:
+        sys.exit(
+            f'[RED] ABI mismatch: {src_lib} has abi={scan.abi or "none"}, target requires {ctx.target_abi}. '
+            'Fast Hack Rebuild cannot migrate across ABI changes; run --mode full.'
+        )
+
     if not ctx.pkg_exists:
         if not ctx.game_source:
             sys.exit('[RED] Folder pkg/ belum ada dan sumber dump/.nup tidak diketahui.')
         print('pkg/ belum ada, menjalankan split & rewrite kode terlebih dahulu (--no-shaders)...')
         if not args.dry_run:
-            cmd_split, env_split = build_pack_command(ctx, args.threads)
+            cmd_split, env_split = build_pack_command(ctx, args.threads, validate_mode=args.validate)
             cmd_split.append('--no-shaders')
             r = subprocess.run(cmd_split, env=env_split)
             if r.returncode:
                 sys.exit(r.returncode)
 
-    scan = scan_library(src_lib)
     fmask = 0
     if args.cs: fmask |= F_CS
     if args.buf_combined: fmask |= F_BUF_COMBINED
@@ -882,15 +917,16 @@ def _cli():
 
     res_dir = ctx.lib_dir / f'v-{ctx.target_vk}' / 'results'
     _clean_stale_for_rebuild(res_dir, rebuild_keys)
+    val_stamp = validate_stamp_id(args.validate, ctx.val_id)
     st = migrate_to_results(
-        src_lib, res_dir, ctx.target_vk, ctx.target_inputs, ctx.val_id, keep_keys,
+        src_lib, res_dir, ctx.target_vk, ctx.target_inputs, val_stamp, keep_keys,
         results_dirs=ctx.old_results_dirs,
         progress_cb=lambda d, t, s: print(f'migrate {d}/{t} (r:{s["from_r"]} lib:{s["from_lib"]} cached:{s["already"]})', flush=True) if d == t or d % 10000 == 0 else None,
         tools_digest=ctx.target_tools,
     )
     print(f'Migrasi selesai: {st}')
 
-    cmd, env = build_vk_command(ctx, args.threads)
+    cmd, env = build_vk_command(ctx, args.threads, validate_mode=args.validate)
     print('Running:', ' '.join(cmd))
     r = subprocess.run(cmd, env=env)
     if r.returncode:
@@ -898,7 +934,7 @@ def _cli():
 
     if not args.no_sync_pack:
         if ctx.game_source and (ctx.pack_dir / 'main.android.key').is_file():
-            pk_cmd, pk_env = build_pack_command(ctx, args.threads, keep_code=True)
+            pk_cmd, pk_env = build_pack_command(ctx, args.threads, keep_code=True, validate_mode=args.validate)
             subprocess.run(pk_cmd, env=pk_env, check=True)
         sync_to_pack_manual(ctx.work_dir, ctx.pack_dir, ctx.title_id, ctx.target_vk)
         print(f'Pack diperbarui: {ctx.pack_dir / "shaders" / f"v-{ctx.target_vk}"}')
