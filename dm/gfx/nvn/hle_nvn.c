@@ -123,9 +123,15 @@ HLE_FORCE("nvnBootstrapLoader", "the NVN graphics API is replaced wholesale with
 #include "nvn_cmdcache.h"
 #if defined(__ANDROID__)
 extern int vka_cmdmem_cache_want(void) __attribute__((weak));
+extern uint64_t vka_fence_last(void) __attribute__((weak));
+extern uint64_t vka_done(void) __attribute__((weak));
 static inline int cmdmem_cache_on(void) { return vka_cmdmem_cache_want && vka_cmdmem_cache_want(); }
+static inline uint64_t cmdcache_free_fence(void) { return (cmdmem_cache_on() && vka_fence_last) ? vka_fence_last() + 1 : 0; }
+static inline uint64_t cmdcache_done_fence(void) { return vka_done ? vka_done() : UINT64_MAX; }
 #else
 static inline int cmdmem_cache_on(void) { return 0; }
+static inline uint64_t cmdcache_free_fence(void) { return 0; }
+static inline uint64_t cmdcache_done_fence(void) { return UINT64_MAX; }
 #endif
 
 // ---------- Device ----------
@@ -813,8 +819,10 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
     return 1;
 }
 static void fl_add(const uint8_t *a, uint64_t n); static void fl_drop(const uint8_t *a, uint64_t n);   // flushed ranges, see nvn_flushed
+static void cmdcache_release(uintptr_t lo, uintptr_t hi);
 NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) { lent_pool_put((const pool_t *)p); pthread_rwlock_wrlock(&g_pl_use); pl_del((const pool_t *)p); pthread_rwlock_unlock(&g_pl_use); pc_del((const pool_t *)p); shp_del((const pool_t *)p); if (((pool_t *)p)->flags & 0x200 && ((pool_t *)p)->vp) vpool_release((pool_t *)p);
     if (((pool_t *)p)->mem && !(((pool_t *)p)->flags & 0x200)) {   // A virtual pool's storage is borrowed from a physical pool; do not unregister it
+ if (((pool_t *)p)->size) cmdcache_release((uintptr_t)((pool_t *)p)->mem, (uintptr_t)((pool_t *)p)->mem + ((pool_t *)p)->size);
  nvn_dirty_remove_range(((pool_t *)p)->mem); mtl_pool_del(((pool_t *)p)->mem); fl_drop(((pool_t *)p)->mem, ((pool_t *)p)->size); } mtl_alias_drop_pool(p); ((pool_t *)p)->magic = 0; }
 static void ft_flush(const uint8_t *a, uint64_t n);
 NVN(nvnMemoryPoolFlushMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {   // see ft_add and nvn_flushed
@@ -1680,11 +1688,19 @@ static uint8_t *hostseg_take(const cmd_t *o, size_t n) {
     if (t == 1 || t % 1024 == 0) LOG("[nvn] the game's command memory ran short, the host lends a segment of %zu KB (%u times so far, frame %llu, segment pool %d segments, %llu KB)", n >> 10, t, (unsigned long long)f, ns, (unsigned long long)(bytes >> 10));
     return m;
 }
+// Release cached command-memory segments overlapping [lo, hi), quarantined until in-flight fences finish
+static void cmdcache_release(uintptr_t lo, uintptr_t hi) {
+    uint64_t ff = cmdcache_free_fence();
+    pthread_mutex_lock(&g_hostseg_mu);
+    nvn_cmdcache_release_at(&g_cmdcache, lo, hi, ff);
+    pthread_mutex_unlock(&g_hostseg_mu);
+}
 // The game gives out [lo, hi): segments whose recording's guest bytes overlap it are dead, reclaim them
 static void hostseg_release(uintptr_t lo, uintptr_t hi) {
+    uint64_t ff = cmdcache_free_fence();
     pthread_mutex_lock(&g_hostseg_mu);
     for (int i = 0; i < g_nhostseg; i++) if (g_hostseg[i].busy && g_hostseg[i].org_hi > lo && g_hostseg[i].org_lo < hi) g_hostseg[i].busy = 0;
-    nvn_cmdcache_release(&g_cmdcache, lo, hi);
+    nvn_cmdcache_release_at(&g_cmdcache, lo, hi, ff);
     pthread_mutex_unlock(&g_hostseg_mu);
 }
 NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {
@@ -1697,8 +1713,9 @@ NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemory
     hostseg_release((uintptr_t)(pl->mem + off), (uintptr_t)(pl->mem + off + n));
     uint8_t *dst = pl->mem + off; int cached_grant = 0;
     if (cmdmem_cache_on()) {
+        uint64_t done = cmdcache_done_fence();
         pthread_mutex_lock(&g_hostseg_mu);
-        uint8_t *cm = nvn_cmdcache_take(&g_cmdcache, (uintptr_t)(pl->mem + off), n);
+        uint8_t *cm = nvn_cmdcache_take_at(&g_cmdcache, (uintptr_t)(pl->mem + off), n, done);
         pthread_mutex_unlock(&g_hostseg_mu);
         if (cm) {
             dst = cm; cached_grant = 1;

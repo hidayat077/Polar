@@ -21,6 +21,7 @@ typedef struct {
     uintptr_t org_lo, org_hi;   // original guest grant [pl->mem+off, pl->mem+off+n)
     uintptr_t live_lo, live_hi; // remaining un-overwritten guest range, [org_lo, org_hi) at take
     uint64_t free_seq;       // monotonic counter when marked free (oldest-first FIFO reuse)
+    uint64_t free_fence;     // fence that must complete before reuse (0 = immediately reusable)
     uint8_t busy;            // 1 = live, 0 = free in pool
 } nvn_cmdseg_t;
 
@@ -51,14 +52,21 @@ static inline int nvn_cmdcache_trim(nvn_cmdseg_t *s, uintptr_t lo, uintptr_t hi)
     return 0;
 }
 
-static inline void nvn_cmdcache_release(nvn_cmdcache_t *c, uintptr_t lo, uintptr_t hi) {
+static inline void nvn_cmdcache_release_at(nvn_cmdcache_t *c, uintptr_t lo, uintptr_t hi, uint64_t free_fence) {
     for (int i = 0; i < c->n; i++)
-        if (nvn_cmdcache_trim(&c->segs[i], lo, hi)) c->segs[i].free_seq = ++c->free_seq;
+        if (nvn_cmdcache_trim(&c->segs[i], lo, hi)) {
+            c->segs[i].free_seq = ++c->free_seq;
+            c->segs[i].free_fence = free_fence;
+        }
+}
+static inline void nvn_cmdcache_release(nvn_cmdcache_t *c, uintptr_t lo, uintptr_t hi) {
+    nvn_cmdcache_release_at(c, lo, hi, 0);
 }
 
-// Takes a cached segment for guest grant [org_lo, org_lo + n): reuses the oldest free segment of the same bucket (FIFO),
-// else allocates one while within NVN_CMDCACHE_CAP; NULL when oversized or the cap is reached (caller falls back to guest)
-static inline uint8_t *nvn_cmdcache_take(nvn_cmdcache_t *c, uintptr_t org_lo, size_t n) {
+// Takes a cached segment for guest grant [org_lo, org_lo + n): reuses the oldest free segment of the same bucket (FIFO)
+// whose quarantine fence has completed (done_fence >= free_fence), else allocates one while within NVN_CMDCACHE_CAP;
+// NULL when oversized or the cap is reached (caller falls back to guest)
+static inline uint8_t *nvn_cmdcache_take_at(nvn_cmdcache_t *c, uintptr_t org_lo, size_t n, uint64_t done_fence) {
     if (!n) return NULL;
     size_t pad = (size_t)(org_lo & 7u);
     if (n > NVN_CMDCACHE_MAX_SEG - pad) return NULL;
@@ -68,7 +76,7 @@ static inline uint8_t *nvn_cmdcache_take(nvn_cmdcache_t *c, uintptr_t org_lo, si
     nvn_cmdseg_t *best = NULL;
     for (int i = 0; i < c->n; i++) {
         nvn_cmdseg_t *s = &c->segs[i];
-        if (!s->busy && s->alloc_n == alloc_n && (!best || s->free_seq < best->free_seq)) best = s;
+        if (!s->busy && s->alloc_n == alloc_n && done_fence >= s->free_fence && (!best || s->free_seq < best->free_seq)) best = s;
     }
     if (!best) {
         if (c->bytes > (uint64_t)NVN_CMDCACHE_CAP - alloc_n) return NULL;
@@ -89,8 +97,12 @@ static inline uint8_t *nvn_cmdcache_take(nvn_cmdcache_t *c, uintptr_t org_lo, si
     best->org_lo = org_lo; best->org_hi = org_lo + n;
     best->live_lo = org_lo; best->live_hi = org_lo + n;
     best->free_seq = 0;
+    best->free_fence = 0;
     best->busy = 1;
     return best->base;
+}
+static inline uint8_t *nvn_cmdcache_take(nvn_cmdcache_t *c, uintptr_t org_lo, size_t n) {
+    return nvn_cmdcache_take_at(c, org_lo, n, UINT64_MAX);
 }
 
 // Maps (begin, cur) inside a live cached segment back to its guest origin range [lo, hi); 0 if not in the cache

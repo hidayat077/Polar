@@ -504,13 +504,42 @@ static void push(const job_t *j) {
 // Syncs fenced inside the submission's command lists (OP_FENCE_SYNC), given the submission's fence now: the lists are walked as exec walks them (jumps, calls). On the
 // way, each WAIT_SYNC record's sync as it stands at that point (a fence earlier in the same submission included): what the replay's wait looks at (vka_qsched.h qs_wait_sync)
 static void fence_syncs(const uint8_t *p, uint64_t fence, int depth, job_t *j, int *cap) {
+    if (!p || ((uintptr_t)p & 7u)) {
+        static _Atomic int red;
+        if (atomic_fetch_add(&red, 1) < 4)
+            VRED("fence_syncs: invalid command pointer %p (fence %llu, depth %d): stopped walking", (const void *)p, (unsigned long long)fence, depth);
+        return;
+    }
     for (;;) {
         op_hdr h; memcpy(&h, p, sizeof h);
         const void *a = p + 8;
         if (h.op == OP_END) return;
-        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL) { uint64_t t; memcpy(&t, a, 8); if (depth < 16) fence_syncs((const uint8_t *)(uintptr_t)t, fence, depth + 1, j, cap); else if (j) j->has_any_wait = 1; }
-        if (h.op == OP_FENCE_SYNC) { sync_t *s; memcpy(&s, a, 8); s->fence = fence; s->fenced = 1; }
+        if (h.op == OP_JUMP) {
+            if (h.size < 16) { VRED_ONCE("fence_syncs: truncated OP_JUMP (size %u) at %p", h.size, (const void *)p); return; }
+            const uint8_t *next; memcpy(&next, a, 8);
+            if (!next || ((uintptr_t)next & 7u)) {
+                static _Atomic int red;
+                if (atomic_fetch_add(&red, 1) < 4)
+                    VRED("fence_syncs: invalid OP_JUMP target %p from %p (op %u size %u, fence %llu, depth %d)", (const void *)next, (const void *)p, h.op, h.size, (unsigned long long)fence, depth);
+                return;
+            }
+            p = next; continue;
+        }
+        if (h.op == OP_CALL) {
+            if (h.size < 16) { VRED_ONCE("fence_syncs: truncated OP_CALL (size %u) at %p", h.size, (const void *)p); return; }
+            uint64_t t; memcpy(&t, a, 8);
+            if (!t || (t & 7u)) {
+                static _Atomic int red;
+                if (atomic_fetch_add(&red, 1) < 4)
+                    VRED("fence_syncs: invalid OP_CALL target %#llx from %p (op %u size %u, fence %llu, depth %d)", (unsigned long long)t, (const void *)p, h.op, h.size, (unsigned long long)fence, depth);
+                return;
+            }
+            if (depth < 16) fence_syncs((const uint8_t *)(uintptr_t)t, fence, depth + 1, j, cap); else if (j) j->has_any_wait = 1;
+        }
+        if (h.op == OP_FENCE_SYNC) {
+            if (h.size < 16) return;
+            sync_t *s; memcpy(&s, a, 8); if (s) { s->fence = fence; s->fenced = 1; }
+        }
         if (h.op == OP_WAIT_SYNC && j) {
             const sync_t *s; memcpy(&s, a, 8);
             j->has_any_wait = 1;

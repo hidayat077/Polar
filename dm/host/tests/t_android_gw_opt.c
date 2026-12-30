@@ -364,6 +364,31 @@ int main(void) {
         CHECK(c.n == 0 && c.bytes == 0, "oversize grant allocates nothing");
         free(c.segs);
     }
+    {   // fence quarantine: freed segment is NOT reused while done_fence < free_fence, then reused FIFO once done
+        nvn_cmdcache_t c = {0};
+        uint8_t *a = nvn_cmdcache_take_at(&c, 0x10000, 0x8000, 5);
+        CHECK(a != NULL, "initial cached grant taken");
+        uint8_t *raw_a = c.segs[0].raw;
+        nvn_cmdcache_release_at(&c, 0x10000, 0x18000, 10);
+        CHECK(c.segs[0].busy == 0 && c.segs[0].free_fence == 10, "released with quarantine fence 10");
+        uint8_t *b = nvn_cmdcache_take_at(&c, 0x20000, 0x8000, 9);
+        CHECK(b && b != raw_a && c.n == 2, "quarantined segment not reused at done_fence=9");
+        uint8_t *a2 = nvn_cmdcache_take_at(&c, 0x30000, 0x8000, 10);
+        CHECK(a2 == raw_a && c.n == 2, "quarantined segment reused once done_fence reaches free_fence=10");
+        for (int i = 0; i < c.n; i++) free(c.segs[i].raw);
+        free(c.segs);
+    }
+    {   // fence quarantine under cap pressure: returns NULL instead of reusing an in-flight segment
+        nvn_cmdcache_t c = {0};
+        uint8_t *p = nvn_cmdcache_take_at(&c, 0x10000, NVN_CMDCACHE_MAX_SEG, 1);
+        CHECK(p != NULL, "max seg taken");
+        nvn_cmdcache_release_at(&c, 0x10000, 0x10000 + NVN_CMDCACHE_MAX_SEG, 20);
+        c.bytes = NVN_CMDCACHE_CAP;   // simulate pool at 128 MiB cap
+        CHECK(nvn_cmdcache_take_at(&c, 0x20000, NVN_CMDCACHE_MAX_SEG, 19) == NULL, "cap hit returns NULL while quarantined");
+        CHECK(nvn_cmdcache_take_at(&c, 0x20000, NVN_CMDCACHE_MAX_SEG, 20) == p, "reused once fence 20 completes");
+        for (int i = 0; i < c.n; i++) free(c.segs[i].raw);
+        free(c.segs);
+    }
     {   // Batch 9B: exact aspect / colour-slot / pre-cut-level pass-split predicates (vka_pass_rar.h)
         // D32_SFLOAT_S8_UINT: depth and stencil aspects are checked independently
         CHECK(vka_pass_inpass_raw_mask(VKA_IP_DEPTH, vka_pass_rwmask(0, 0, 1)) == 0,
