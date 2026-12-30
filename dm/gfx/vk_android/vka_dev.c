@@ -12,6 +12,7 @@
 #include "vka_remap_probe.h"
 #include "vka_tlsig.h"
 #include "vka_auto.h"
+#include "vka_gpufloor.h"
 _Static_assert(VKA_DRV_QCOM == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_DRV_TURNIP == VK_DRIVER_ID_MESA_TURNIP, "vka_auto.h driver IDs");
 
 // Probe-measured: the exported-alias CPU mapping reads much slower than anonymous RAM (WC/uncached on KGSL/Turnip); read by
@@ -1338,7 +1339,7 @@ static _Atomic uint64_t g_fspan[FSPAN], g_fspan_f[FSPAN];   // per frame (mod FS
 static uint64_t g_floor_frames[5];                            // frames at each step (statistics)
 static double g_p90_sum; static uint64_t g_p90_n;
 static _Atomic uint32_t g_fper_us[FSPAN], g_fper_n;           // rolling present periods in us (vka_floor_present)
-static _Atomic int g_floor_need;                              // adaptive host-DCVS tail floor state (0 = bypassed, 1 = engaged)
+static _Atomic int g_floor_need = 1;                          // adaptive host-DCVS tail floor state (1 = engaged by default for cold start, 0 = bypassed)
 static uint64_t g_ta_frames, g_ta_on;                         // adaptive tail floor telemetry counters
 void vka_floor_present(double period_s) {
     if (period_s < 0.004 || period_s > 0.2) return;
@@ -1619,20 +1620,31 @@ static int floor_top(void) { int s = VKA_ENV("DM_VK_GPU_FLOOR", 100); return s <
 // the game could run at. Before 2026-11-05 there was no floor at all there: on Turnip DKB stayed at 20 fps with 33-36 ms of GPU time a frame, as the system driver did with
 // DM_VK_GPU_FLOOR=0. It has no level: DM_VK_GPU_FLOOR > 0 turns it on, 0 off, as does DM_VK_GPU_FLOOR_ADPF=0 (live); DM_VK_ADPF_SPAN set explicitly decides the reports. On the Adreno 840 with Turnip it did not raise the GPU clock (282-646 MHz, mean 380; 2026-11-05)
 int vka_floor_adpf(void) { return !V.perf_hint && !g_kg_n && floor_top() > 0 && VKA_ENV("DM_VK_GPU_FLOOR_ADPF", 1); }
-static int floor_tail_adapt_on(void) {
-    if (floor_mode() != 2 || !g_kg_host) return 0;
-    const char *e = getenv("DM_VK_GPU_FLOOR_ADAPT");
-    if (e && *e) return atoi(e) != 0;
-    return VKA_ENV("DM_VK_GPU_FLOOR_TAIL_ADAPT", 0) != 0;
+static int floor_tail_adapt_mode(void) {
+    if (floor_mode() != 2 || !g_kg_host) return VKA_GF_MODE_OFF;
+    int v = VKA_ENV("DM_VK_GPU_FLOOR_ADAPT", -1);
+    if (v < 0) v = VKA_ENV("DM_VK_GPU_FLOOR_TAIL_ADAPT", VKA_GF_MODE_SAFE);
+    return v <= 0 ? VKA_GF_MODE_OFF : v == 1 ? VKA_GF_MODE_FULL : VKA_GF_MODE_SAFE;
 }
+static int floor_tail_adapt_on(void) { return floor_tail_adapt_mode() != VKA_GF_MODE_OFF; }
 int vka_floor_adapt_state(void) { return floor_tail_adapt_on() ? atomic_load_explicit(&g_floor_need, memory_order_relaxed) : -1; }
-// Hysteresis gate for host-DCVS mode 2 (Adreno 650): engages level-1 clock floor only when rolling GPU busy exceeds
-// 75% of active budget (85% under thermal >= 3) or frame misses target while GPU-bound, and releases after 60 frames
-// below 55% with exponential holdoff against rapid oscillation.
-static void floor_tail_adapt(uint64_t f) {
-    static uint64_t last_f, below_cnt, th_below_cnt, released_f, hold_until, backoff = 300;
-    if (f == last_f) return;
-    last_f = f;
+// Hysteresis + thermal-aware backoff gate for host-DCVS mode 2 (Adreno 650, vka_gpufloor.h):
+// starts engaged (cold-start safe), evaluates rolling GPU p90/p50 + span p90 against active budget,
+// releases under light 60 fps load or thermal >= 3 headroom (fixing Android 14 headroom <= 1.00),
+// protects 30 fps games from DCVS clock drops, and backs off exponentially (300..4800 frames) on bounce.
+static void floor_tail_adapt(uint64_t f, int mode) {
+    static vka_gpufloor_state st;
+    static uint64_t seen_f;
+    if (!st.initialized) vka_gpufloor_init(&st);
+    if (mode == VKA_GF_MODE_OFF) {
+        st.engaged = 1;
+        st.below_cnt = 0;
+        st.th_below_cnt = 0;
+        atomic_store_explicit(&g_floor_need, 1, memory_order_relaxed);
+        return;
+    }
+    if (f == seen_f) return;
+    seen_f = f;
     double mtl_gpu_ms(uint64_t f);
     double gpu[30], sp[30]; int ng = 0, ns = 0;
     for (uint64_t g = f > 3 ? f - 3 : 0; g > 0 && g + 34 > f && ng < 30; g--) {
@@ -1641,49 +1653,38 @@ static void floor_tail_adapt(uint64_t f) {
         uint64_t sn = vka_floor_span_of(g);
         if (sn && ns < 30) sp[ns++] = sn / 1e6;
     }
-    int cur = atomic_load_explicit(&g_floor_need, memory_order_relaxed), next = cur;
+    int next = st.engaged;
     if (ng >= 20) {
         qsort(gpu, (size_t)ng, sizeof *gpu, cmp_dbl);
         double gpu_p50 = gpu[ng / 2];
+        double gpu_p90 = gpu[ng * 9 / 10];
         double span_p90 = 0.0;
         if (ns >= 10) { qsort(sp, (size_t)ns, sizeof *sp, cmp_dbl); span_p90 = sp[ns * 9 / 10]; }
         double budget = vka_floor_budget_ms();
         int th = vka_perf_thermal_status();
         float hr = vka_perf_thermal_headroom();
-        int th_guard = th >= 4 || (th >= 3 && (hr < 0.0f || hr >= 1.05f));
-        double engage_thr = budget * (th_guard ? 0.85 : 0.75);
-        double release_thr = budget * 0.55;
-        int want_on = gpu_p50 > engage_thr || (!th_guard && span_p90 > budget && gpu_p50 > span_p90 * 0.55);
-        if (want_on) {
-            below_cnt = 0; th_below_cnt = 0;
-            if (!cur) {
-                next = 1;
-                if (released_f && f - released_f < 60) {
-                    hold_until = f + backoff;
-                    backoff = backoff * 2 > 300 ? 300 : backoff * 2;
-                    released_f = 0;
-                }
-            }
-        } else if (cur) {
-            if (th_guard && gpu_p50 < budget * 0.85) {
-                if (++th_below_cnt >= 30) { next = 0; th_below_cnt = 0; below_cnt = 0; released_f = f; }
-            } else th_below_cnt = 0;
-            if (next && gpu_p50 < release_thr) {
-                if (++below_cnt >= 60 && f >= hold_until) { next = 0; below_cnt = 0; released_f = f; }
-            } else if (gpu_p50 >= release_thr) below_cnt = 0;
-        } else {
-            below_cnt = 0; th_below_cnt = 0;
-            if (released_f && f - released_f > 600) { backoff = 300; released_f = 0; }
-        }
-        if (next != cur) {
+        vka_gpufloor_in in = {
+            .frame = f,
+            .gpu_p50_ms = gpu_p50,
+            .gpu_p90_ms = gpu_p90,
+            .span_p90_ms = span_p90,
+            .budget_ms = budget,
+            .thermal_status = th,
+            .thermal_headroom = hr,
+            .mode = mode,
+        };
+        int delta = vka_gpufloor_step(&st, &in);
+        next = st.engaged;
+        if (delta != 0) {
             atomic_store_explicit(&g_floor_need, next, memory_order_relaxed);
             if (VKA_ENV("DM_VK_GPU_FLOOR_LOG", 0))
-                VLOG("GPU clock floor (adaptive tail): %s at frame %llu (GPU p50 %.1f ms, span p90 %.1f ms, budget %.1f ms, thermal %d, headroom %.2f)",
-                     next ? "engaged" : "released", (unsigned long long)f, gpu_p50, span_p90, budget, th, (double)hr);
+                VLOG("GPU clock floor (adaptive tail): %s at frame %llu (GPU p50/p90 %.1f/%.1f ms, span p90 %.1f ms, budget %.1f ms, thermal %d, headroom %.2f, backoff %llu)",
+                     next ? "engaged" : "released", (unsigned long long)f, gpu_p50, gpu_p90, span_p90, budget, th, (double)hr, (unsigned long long)st.backoff);
         }
     }
+    // Release any lingering KGSL level-1 constraint safely under V.qmu (tail=1 rechecks g_tail_n under lock).
     if (!next && atomic_load_explicit(&g_tail_n, memory_order_relaxed) == 0 && atomic_load_explicit(&g_floor_cur, memory_order_relaxed) > 0)
-        floor_set_(0, 0, 0);
+        floor_set_(floor_top(), 1, 0);
     g_ta_frames++;
     if (next) g_ta_on++;
 }
@@ -1704,7 +1705,7 @@ void vka_gpu_floor(void) {
     uint64_t vka_frame(void);
     uint64_t f = vka_frame();
     if (mode == 2) {
-        if (floor_tail_adapt_on()) floor_tail_adapt(f);
+        floor_tail_adapt(f, floor_tail_adapt_mode());
         return;
     }
     int s = VKA_ENV("DM_VK_GPU_FLOOR", 100); if (s < 0) s = 0; if (s > 100) s = 100;
