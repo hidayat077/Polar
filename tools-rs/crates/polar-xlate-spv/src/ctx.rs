@@ -14,8 +14,9 @@ use std::collections::BTreeMap;
 use polar_xlate_emit::ShaderDefinitions;
 use polar_xlate_ir::ast::{AstNodeKind, AstOperandData, StructuredProgramInfo};
 use polar_xlate_ir::{
-    ir_consts, AggregateType, AstNodeId, AttributeUsage, IoDefinition, OperandType, SamplerType,
-    SetBindingPair, ShaderLogger, ShaderProperties, TargetApi, XlateError, XlateResult,
+    ir_consts, AggregateType, AstNodeId, AttributeUsage, FxHashMap, IoDefinition, OperandType,
+    SamplerType, SetBindingPair, ShaderLogger, ShaderProperties, TargetApi, XlateError,
+    XlateResult,
 };
 use polar_xlate_opt::HostCapabilities;
 
@@ -401,12 +402,12 @@ pub struct CodeGenContext<'a> {
     pub shared_spill_base: InstHandle,
     pub extra_interface: Vec<InstHandle>,
 
-    locals: BTreeMap<AstNodeId, InstHandle>,
-    func_args: BTreeMap<i32, InstHandle>,
-    functions: BTreeMap<i32, (usize, InstHandle)>,
-    labels: BTreeMap<AstNodeId, BlockState>,
+    locals: FxHashMap<AstNodeId, InstHandle>,
+    func_args: FxHashMap<i32, InstHandle>,
+    functions: FxHashMap<i32, (usize, InstHandle)>,
+    labels: FxHashMap<AstNodeId, BlockState>,
 
-    pub loop_targets: BTreeMap<AstNodeId, (InstHandle, InstHandle)>,
+    pub loop_targets: FxHashMap<AstNodeId, (InstHandle, InstHandle)>,
     pub current_block: AstNodeId,
 
     pub is_main_function: bool,
@@ -460,11 +461,11 @@ impl<'a> CodeGenContext<'a> {
             current_function_index: None,
             shared_spill_base: InstHandle::NONE,
             extra_interface: Vec::new(),
-            locals: BTreeMap::new(),
-            func_args: BTreeMap::new(),
-            functions: BTreeMap::new(),
-            labels: BTreeMap::new(),
-            loop_targets: BTreeMap::new(),
+            locals: FxHashMap::default(),
+            func_args: FxHashMap::default(),
+            functions: FxHashMap::default(),
+            labels: FxHashMap::default(),
+            loop_targets: FxHashMap::default(),
             current_block: AstNodeId::NONE,
             is_main_function: false,
             may_have_returned: false,

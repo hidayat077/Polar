@@ -4,9 +4,7 @@
 //! Ported 1:1 from `Ryujinx.Graphics.Shader/Translation/Optimizations/BranchElimination.cs`,
 //! including `nxnative:` marker `NX-133` (SSA fallthrough phi compatibility check).
 
-use std::collections::BTreeSet;
-
-use polar_xlate_ir::{BlockId, Instruction, IrArena, NodeId, OperandId};
+use polar_xlate_ir::{BlockId, Instruction, IrArena, NodeId, OperandId, SmallInlineVec};
 
 use super::utils;
 
@@ -109,9 +107,10 @@ fn is_on_fallthrough_path(
     first: BlockId,
     last: BlockId,
 ) -> bool {
-    let mut visited = BTreeSet::new();
+    let mut visited: SmallInlineVec<BlockId, 8> = SmallInlineVec::new();
     let mut p = first;
-    while p.is_some() && visited.insert(p) {
+    while p.is_some() && !visited.contains(&p) {
+        visited.push(p);
         if p == candidate {
             return true;
         }
@@ -148,10 +147,11 @@ fn find_incoming_phi_source(
 }
 
 fn next_non_empty(arena: &IrArena, block: BlockId) -> BlockId {
-    let mut visited = BTreeSet::new();
+    let mut visited: SmallInlineVec<BlockId, 8> = SmallInlineVec::new();
     let mut cur = arena.block(block).map_or(BlockId::NONE, |b| b.next);
 
-    while cur.is_some() && visited.insert(cur) {
+    while cur.is_some() && !visited.contains(&cur) {
+        visited.push(cur);
         let Some(bb) = arena.block(cur) else {
             return BlockId::NONE;
         };

@@ -6,9 +6,7 @@
 //! Includes Polar `nxnative:` marker `NX-194` (`declare_spec_constant_false`) and SPIR-V 1.4
 //! `global_variables()` interface exposure for `SPV_EXT_mesh_shader`.
 
-use std::collections::BTreeMap;
-
-use polar_xlate_ir::{XlateError, XlateResult};
+use polar_xlate_ir::{FxHashMap, XlateError, XlateResult};
 
 use super::legacy::encode_spv_string;
 use super::spec::{
@@ -154,14 +152,14 @@ impl SpvInst {
 }
 
 /// Deterministic deduplication key for type declarations (`TypeDeclarationKey.cs`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct TypeDeclarationKey {
     opcode: Op,
     operands: Vec<SpvOperand>,
 }
 
 /// Deterministic deduplication key for constants (`ConstantKey.cs`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ConstantKey {
     opcode: Op,
     result_type: Option<InstHandle>,
@@ -170,8 +168,9 @@ struct ConstantKey {
 
 /// Full SPIR-V binary module builder (`Spv.Generator/Module.cs`).
 ///
-/// Guarantees deterministic output via `BTreeMap` deduplication and insertion-ordered section
-/// vectors, with zero `unsafe`, zero `unwrap`/`expect`, and exact SPIR-V logical section layout.
+/// Guarantees deterministic output via lookup-only `FxHashMap` deduplication paired with
+/// insertion-ordered section vectors, with zero `unsafe`, zero `unwrap`/`expect`, and exact
+/// SPIR-V logical section layout.
 #[derive(Debug, Clone)]
 pub struct ModuleBuilder {
     version: u32,
@@ -182,7 +181,7 @@ pub struct ModuleBuilder {
 
     capabilities: Vec<Capability>,
     extensions: Vec<String>,
-    ext_inst_imports: BTreeMap<String, InstHandle>,
+    ext_inst_imports: FxHashMap<String, InstHandle>,
     ext_inst_imports_order: Vec<InstHandle>,
     addressing_model: AddressingModel,
     memory_model: MemoryModel,
@@ -192,10 +191,10 @@ pub struct ModuleBuilder {
     debug: Vec<InstHandle>,
     annotations: Vec<InstHandle>,
 
-    type_declarations: BTreeMap<TypeDeclarationKey, InstHandle>,
+    type_declarations: FxHashMap<TypeDeclarationKey, InstHandle>,
     type_declarations_list: Vec<InstHandle>,
     globals: Vec<InstHandle>,
-    constants: BTreeMap<ConstantKey, InstHandle>,
+    constants: FxHashMap<ConstantKey, InstHandle>,
     constants_list: Vec<InstHandle>,
     function_declarations: Vec<InstHandle>,
     function_definitions: Vec<InstHandle>,
@@ -211,7 +210,7 @@ impl ModuleBuilder {
             insts: Vec::new(),
             capabilities: Vec::new(),
             extensions: Vec::new(),
-            ext_inst_imports: BTreeMap::new(),
+            ext_inst_imports: FxHashMap::default(),
             ext_inst_imports_order: Vec::new(),
             addressing_model: AddressingModel::Logical,
             memory_model: MemoryModel::Simple,
@@ -219,10 +218,10 @@ impl ModuleBuilder {
             execution_modes: Vec::new(),
             debug: Vec::new(),
             annotations: Vec::new(),
-            type_declarations: BTreeMap::new(),
+            type_declarations: FxHashMap::default(),
             type_declarations_list: Vec::new(),
             globals: Vec::new(),
-            constants: BTreeMap::new(),
+            constants: FxHashMap::default(),
             constants_list: Vec::new(),
             function_declarations: Vec::new(),
             function_definitions: Vec::new(),

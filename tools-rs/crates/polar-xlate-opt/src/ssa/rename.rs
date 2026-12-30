@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! SSA register renaming and on-demand phi node materialization.
 //!
-//! Ported 1:1 from `Ryujinx.Graphics.Shader/Translation/Ssa.cs` with strictly
-//! deterministic `BTreeMap` / dense-vector maps (no hash-table iteration).
+//! Ported 1:1 from `Ryujinx.Graphics.Shader/Translation/Ssa.cs` with lookup-only
+//! `FxHashMap` / dense-vector maps (no hash-table iteration).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 use polar_xlate_ir::{
-    register_consts, BlockId, IrArena, NodeId, OperandId, Register, RegisterType,
+    register_consts, BlockId, FxHashMap, IrArena, NodeId, OperandId, Register, RegisterType,
 };
 
 const GPRS_AND_PREDS_COUNT: usize =
@@ -17,14 +17,14 @@ const UNIFORM_PREDS_BASE: usize = UNIFORMS_BASE + (register_consts::UNIFORMS_COU
 const SHADOWS_BASE: usize = UNIFORM_PREDS_BASE + (register_consts::UNIFORM_PREDS_COUNT as usize);
 
 struct DefMap {
-    map: BTreeMap<Register, OperandId>,
+    map: FxHashMap<Register, OperandId>,
     phi_masks: Vec<u64>,
 }
 
 impl DefMap {
     fn new(keys: usize) -> Self {
         Self {
-            map: BTreeMap::new(),
+            map: FxHashMap::default(),
             phi_masks: vec![0; keys.div_ceil(64)],
         }
     }
@@ -198,14 +198,12 @@ pub fn rename(arena: &mut IrArena, blocks: &[BlockId]) {
             df_phi_blocks.push_back(block_id);
 
             while let Some(df_phi_block) = df_phi_blocks.pop_front() {
-                let frontiers: Vec<BlockId> = arena
-                    .block(df_phi_block)
-                    .map(|b| b.dominance_frontiers.iter().copied().collect())
-                    .unwrap_or_default();
-                for dom_frontier in frontiers {
-                    if let Some(df_idx) = arena.block(dom_frontier).map(|b| b.index as usize) {
-                        if df_idx < global_defs.len() && global_defs[df_idx].add_phi(reg) {
-                            df_phi_blocks.push_back(dom_frontier);
+                if let Some(bb) = arena.block(df_phi_block) {
+                    for &dom_frontier in &bb.dominance_frontiers {
+                        if let Some(df_idx) = arena.block(dom_frontier).map(|b| b.index as usize) {
+                            if df_idx < global_defs.len() && global_defs[df_idx].add_phi(reg) {
+                                df_phi_blocks.push_back(dom_frontier);
+                            }
                         }
                     }
                 }

@@ -3,23 +3,21 @@
 //!
 //! Includes Polar `nxnative:` marker `NX-098` (`NoteUniformRead` in `get_operand_or_cb_load`).
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use polar_xlate_emit::{ResourceManager, ShaderDefinitions};
 use polar_xlate_ir::ast::{AstBlockType, GotoStatement, StructuredFunction, StructuredProgramInfo};
 use polar_xlate_ir::{
-    ir_consts, AggregateType, AstNodeId, AttributeUsage, BlockId, GpuAccessor, Instruction,
-    IoDefinition, IoVariable, IrArena, NodeId, OperandId, OperandType, StorageKind, XlateError,
-    XlateResult,
+    ir_consts, AggregateType, AstNodeId, AttributeUsage, BlockId, FxHashMap, FxHashSet,
+    GpuAccessor, Instruction, IoDefinition, IoVariable, IrArena, NodeId, OperandId, OperandType,
+    StorageKind, XlateError, XlateResult,
 };
 
 /// Mutable state maintained while converting IR basic blocks into a structured AST
 /// (`StructuredProgramContext.cs`).
 pub struct StructuredProgramContext<'a> {
-    loop_tails: BTreeSet<BlockId>,
+    loop_tails: FxHashSet<BlockId>,
     block_stack: Vec<(AstNodeId, i32, i32)>,
-    locals_map: BTreeMap<OperandId, AstNodeId>,
-    goto_temp_asgs: BTreeMap<i32, AstNodeId>,
+    locals_map: FxHashMap<OperandId, AstNodeId>,
+    goto_temp_asgs: FxHashMap<i32, AstNodeId>,
     gotos: Vec<GotoStatement>,
     curr_block: AstNodeId,
     curr_end_index: i32,
@@ -99,10 +97,10 @@ impl<'a> StructuredProgramContext<'a> {
         }
 
         Self {
-            loop_tails: BTreeSet::new(),
+            loop_tails: FxHashSet::default(),
             block_stack: Vec::new(),
-            locals_map: BTreeMap::new(),
-            goto_temp_asgs: BTreeMap::new(),
+            locals_map: FxHashMap::default(),
+            goto_temp_asgs: FxHashMap::default(),
             gotos: Vec::new(),
             curr_block: AstNodeId::NONE,
             curr_end_index: 0,

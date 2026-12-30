@@ -6,7 +6,7 @@
 //! - `NX-096`: uniform bounds (`ResourceManager::note_uniform_read` on CB `Load`)
 //! - `NX-097`: buffer image and buffer texture offsets (`ResourceManager::note_buffer_resource`)
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use polar_xlate_emit::{ResourceManager, ShaderDefinitions};
@@ -14,9 +14,9 @@ use polar_xlate_ir::ast::{
     phi_remove, HelperFunctionsMask, InstructionInfo, OperandInfo, StructuredProgramInfo,
 };
 use polar_xlate_ir::{
-    AggregateType, AstNodeId, AttributeUsage, FuncId, GpuAccessor, Instruction, IoDefinition,
-    IoVariable, IrArena, OperandId, OperandType, SamplerType, StorageKind, TargetLanguage,
-    TextureOpMeta, XlateError, XlatePhaseTimes, XlateResult,
+    AggregateType, AstNodeId, AttributeUsage, FuncId, FxHashSet, GpuAccessor, Instruction,
+    IoDefinition, IoVariable, IrArena, OperandId, OperandType, SamplerType, StorageKind,
+    TargetLanguage, TextureOpMeta, XlateError, XlatePhaseTimes, XlateResult,
 };
 
 use super::context::StructuredProgramContext;
@@ -540,7 +540,7 @@ fn build_ast_texture_op(
 }
 
 fn get_var_type_from_uses(ir_arena: &IrArena, dest: OperandId) -> XlateResult<AggregateType> {
-    let mut visited = BTreeSet::new();
+    let mut visited = FxHashSet::default();
     let mut pending = VecDeque::new();
 
     if visited.insert(dest) {

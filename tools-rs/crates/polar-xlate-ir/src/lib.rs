@@ -11,6 +11,7 @@ pub mod ast;
 pub mod block;
 pub mod cfg;
 pub mod flags;
+pub mod fxhash;
 pub mod handle;
 pub mod header;
 pub mod ir;
@@ -50,6 +51,7 @@ pub use flags::{
     AggregateType, AttributeType, BufferUsageFlags, SamplerType, TextureUsageFlags,
     TranslationFlags,
 };
+pub use fxhash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
 pub use handle::{TextureHandle, TextureHandleType};
 pub use properties::{
     BufferDefinition, BufferLayout, IoDefinition, MemoryDefinition, MeshShaderInfo,
