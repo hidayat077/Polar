@@ -134,6 +134,7 @@ typedef struct {
     // never (restart). cs_groups: maxComputeWorkGroupCount[0]
     int memu; uint32_t cs_groups;
     int fb_loop;                                    // VK_EXT_attachment_feedback_loop_layout + _dynamic_state are on (default on when advertised and supported; DM_VK_FB_LOOP=0 turns them off): a draw sampling its own attachment says so (vka_draw.c)
+    int sync2, storage_ext_fmt, float16;            // enabled Vulkan device features used by ZeroFG (vka_zerofg.cc): synchronization2, shaderStorageImageExtendedFormats, shaderFloat16
     int cache_ctl;                                  // pipelineCreationCacheControl (core 1.3): a pipeline may be asked for with FAIL_ON_PIPELINE_COMPILE_REQUIRED (vka_pso.c cs_obtain's cache-only try)
     int gpl;                                        // graphics pipeline libraries with fast linking (VK_EXT_graphics_pipeline_library): a pipeline the cache lacks is linked from stage libraries at once, the optimized one made in the background (vka_pso.c)
     int gpl_indep;                                  // DM_VK_GPL_PRECOMPILE: 4-set VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT (Set 0 pre-raster, Set 1 FS, Set 2 pool, Set 3 pool-fb)

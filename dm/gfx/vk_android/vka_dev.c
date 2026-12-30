@@ -343,6 +343,9 @@ static int init_once(void) {
     V.fb_loop = x_fbl && ffbl.attachmentFeedbackLoopLayout && ffbd.attachmentFeedbackLoopDynamicState;
     V.cond_render = x_cr && fcr.conditionalRendering;
     V.has_fragment_barycentric = x_bary && fbary.fragmentShaderBarycentric;
+    V.sync2 = f13.synchronization2;
+    V.storage_ext_fmt = f2.features.shaderStorageImageExtendedFormats;
+    V.float16 = f12.shaderFloat16;
     float prio = 1.f;
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = V.qf, .queueCount = 1, .pQueuePriorities = &prio};
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci, .enabledExtensionCount = ndext, .ppEnabledExtensionNames = dext};
