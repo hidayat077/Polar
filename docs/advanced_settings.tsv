@@ -73,6 +73,12 @@ DM_ENV_FILE_KEYS	internal	Input			text			both						Mac or iOS only
 DM_ENV_LAUNCH_KEYS	internal	Input			text			both						Mac or iOS only	
 DM_FASTBOOT	developer	Game			text			both							
 DM_FD_LOG	developer	Diagnostics			text			both							
+DM_FG	developer	Performance			text			both							
+DM_FG_BACKEND	developer	Performance			text			both							
+DM_FG_DUMP	developer	Performance			text			both							
+DM_FG_MIN_FPS	advanced	Performance	Frame generation floor	generated frames look bad when the game runs slowly (raise it); 0 always generates	number	0..120 fps|0,30,45,60	30 fps	game							
+DM_FG_MULT	developer	Performance			text			both							
+DM_FG_TARGET	developer	Performance			text			both							
 DM_FIXED_TIME	developer	Game			text			both							
 DM_FONT_DIR	developer	Diagnostics			text			both							
 DM_FORCE_STRICT	developer	Diagnostics			text			both							
@@ -138,13 +144,6 @@ DM_LINK_VTICK	internal	Game			text			both						Mac or iOS only
 DM_LOADHASH	developer	Diagnostics			text			both							
 DM_LONGFRAME	developer	Diagnostics			text			both							
 DM_LONGFRAME_THREADS	developer	Diagnostics			text			both							
-DM_LSFG	developer	Performance			text			both							
-DM_LSFG_DLL	developer	Diagnostics			text			both							
-DM_LSFG_DUMP	developer	Performance			text			both							
-DM_LSFG_FLOW	developer	Performance			text			both							
-DM_LSFG_MIN_FPS	advanced	Performance	Frame generation floor	generated frames look bad when the game runs slowly (raise it); 0 always generates	number	0..120 fps|0,30,45,60	30 fps	game							
-DM_LSFG_MULT	developer	Performance			text			both							
-DM_LSFG_TARGET	developer	Performance			text			both							
 DM_MARK_DRAWS	developer	Diagnostics			text			both							
 DM_MARK_KEYS_STOP	developer	Input			text			both							
 DM_MAX_RES	developer	Diagnostics			text			both							

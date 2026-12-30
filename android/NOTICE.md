@@ -3,12 +3,21 @@
 Polar (the Android launcher in `android/app` and the host it builds, `libnxhost.so`) is based on [nxnative](https://github.com/seedds/nxnative) by seedds,
 which is MIT-licensed ([LICENSE](../LICENSE)).
 
-**The Android build that includes LSFG is GPL-3.0-or-later.** By default the host links Lossless Scaling frame generation, a C port of
-[Eden](https://git.eden-emu.dev/eden-emu/eden)'s implementation (itself based on [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk)), in
-[`dm/gfx/vk_android/lsfg`](../dm/gfx/vk_android/lsfg/LICENSE.md), licensed GPL-3.0-or-later. An APK or `libnxhost.so` built with it is therefore distributed as a
-whole under the GNU General Public License, version 3 or later ([COPYING](../dm/gfx/vk_android/lsfg/COPYING)); whoever passes such an APK on must offer its
-complete source (this repository at the commit in the build tag). The MIT files keep their MIT license on their own; the rest of nxnative (the Mac and iPhone
-builds) stays MIT. `./gradlew apk -PnxLsfg=false` builds an APK without LSFG; `libnxhost.so` is still GPL-3.0-or-later as a whole due to compute mesh emulation (below).
+**Frame generation uses ZeroFG 1.3 (Apache-2.0 OR GPL-2.0-or-later, used under Apache-2.0) with a GPL-3.0-or-later pacer.** By default the host links the
+[ZeroFG 1.3](https://github.com/ZeroFGLabs/ZeroFG) engine subset vendored in [`dm/third_party/zerofg`](../dm/third_party/zerofg/ATTRIBUTION.md) (prebuilt SPIR-V shaders
+included; no external `Lossless.dll` is required). Dual-licensed `Apache-2.0 OR GPL-2.0-or-later`; Polar uses it under Apache-2.0 (both license texts and GLSL shader sources
+are kept in `dm/third_party/zerofg/`). The frame-generation pacer ([`dm/gfx/vk_android/vka_fg_pacer.c`](../dm/gfx/vk_android/vka_fg_pacer.c)) is ported to C from
+[Eden](https://git.eden-emu.dev/eden-emu/eden)'s `frame_gen_pacer.cpp`, licensed GPL-3.0-or-later. `./gradlew apk -PnxZeroFg=false` builds an APK without ZeroFG;
+`libnxhost.so` is still GPL-3.0-or-later as a whole due to compute mesh emulation (below), `vka_fg_pacer.c`, and the optional wide patches.
+
+```text
+ZeroFG — frame generation for mobile GPUs
+https://github.com/ZeroFGLabs/ZeroFG
+Copyright 2026 hy300leosquizz and the ZeroFG contributors
+Version: 1.3.0 (commit 3103dd4, v1.3.0-29-g3103dd4)
+Used under: Apache-2.0
+Local changes: engine subset only (no host/ or legacy/), direct RGBA8 output enabled via CMake
+```
 
 **The on-device shader translator is pure-Rust `polar-xlate` (MIT + optional GPL-3.0-or-later).** Android APKs no longer bundle the .NET NativeAOT `libdmsh_xlate.so` binary.
 Shader translation runs in-memory inside `libnxpack.so` via `polar-xlate` (`tools-rs/crates/polar-xlate*`): the six core crates (`polar-xlate-ir`, `polar-xlate-decoders`,
@@ -93,8 +102,7 @@ headers (MIT, [dm/third_party/fidelityfx-fsr1](../dm/third_party/fidelityfx-fsr1
 Super Resolution 3.1's upscaler passes from the FidelityFX SDK 1.1.4, compiled to SPIR-V (`dm/gfx/vk_android/fsr3/*.h`): Copyright (c) Advanced Micro Devices, Inc., under the MIT
 license in [dm/third_party/fidelityfx-fsr3](../dm/third_party/fidelityfx-fsr3/LICENSE.txt).
 
-`Lossless.dll` belongs to Lossless Scaling (proprietary, sold separately). It is never in this repository or in an APK: the user supplies their own copy, which the
-launcher finds on the phone or lets the user pick, and copies into the app's private files.
+Frame generation shaders are built into `libnxhost.so` via ZeroFG 1.3; no external `Lossless.dll` is needed or loaded.
 
 Custom GPU drivers are never in this repository or in an APK either. The launcher's **Download…** (`DriverFetch.java`) fetches a driver zip only when the user
 taps it, from the public GitHub release pages of [MrPurple666/purple-turnip](https://github.com/MrPurple666/purple-turnip),

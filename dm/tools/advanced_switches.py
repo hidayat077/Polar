@@ -46,7 +46,7 @@ AREA_RULES = (   # first match wins, for a seeded row of class switch or player
     ('Input', r'PAD|MOTION|RUMBLE|TOUCH|HID|KEY|GYRO|XBOX'),
     ('Audio', r'AUDIO|SND|SOUND|OPUS|AUD_'),
     ('Packing', r'PACK|SPLIT|DMSH|PREPARE|ROMFS|NSO|CHEATS'),
-    ('Performance', r'FPS|LSFG|PRESENT|PACE|THREAD|PIN|PSO|WATCH|STALL'),
+    ('Performance', r'FPS|(^|_)FG(_|$)|PRESENT|PACE|THREAD|PIN|PSO|WATCH|STALL'),
     ('Graphics', r'VK|NVN|GFX|RENDER|FSR|NDSR|DLSS|GSR|DRS|WINDOW|PICTURE|SHADER|TEX'),
 )
 
