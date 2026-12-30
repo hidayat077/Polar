@@ -777,7 +777,7 @@ impl ResourceManager {
                 while node.is_some() {
                     let next = arena.next_node(node);
                     if let Some(op) = arena.op(node) {
-                        if let Some(tex) = op.texture {
+                        if let Some(tex) = op.texture.as_deref() {
                             if !op.inst.is_image()
                                 && !tex.flags.contains(TextureFlags::BINDLESS)
                                 && tex.ty != SamplerType::NONE
@@ -800,7 +800,11 @@ impl ResourceManager {
                 continue;
             }
 
-            let Some(first_type) = arena.op(list[0]).and_then(|o| o.texture).map(|t| t.ty) else {
+            let Some(first_type) = arena
+                .op(list[0])
+                .and_then(|o| o.texture.as_deref())
+                .map(|t| t.ty)
+            else {
                 continue;
             };
             let kind = first_type & SamplerType::MASK;
@@ -813,7 +817,11 @@ impl ResourceManager {
             let mut has_plain = false;
 
             for &node in &list {
-                let Some(st) = arena.op(node).and_then(|o| o.texture).map(|t| t.ty) else {
+                let Some(st) = arena
+                    .op(node)
+                    .and_then(|o| o.texture.as_deref())
+                    .map(|t| t.ty)
+                else {
                     same_kind = false;
                     break;
                 };
@@ -835,7 +843,7 @@ impl ResourceManager {
             for &node in &list {
                 let Some((inst, st, flags)) = arena
                     .op(node)
-                    .and_then(|o| o.texture.map(|t| (o.inst, t.ty, t.flags)))
+                    .and_then(|o| o.texture.as_deref().map(|t| (o.inst, t.ty, t.flags)))
                 else {
                     continue;
                 };
@@ -1292,7 +1300,7 @@ mod tests {
         // Plain 2D sample must now be 2D|ARRAY with a 0.0f layer inserted at source index 2.
         let op = arena.op(plain_op).unwrap_or_else(|| unreachable!());
         assert_eq!(
-            op.texture.map(|t| t.ty),
+            op.texture.as_deref().map(|t| t.ty),
             Some(SamplerType::TEXTURE_2D | SamplerType::ARRAY)
         );
         assert_eq!(op.sources.len(), 3);

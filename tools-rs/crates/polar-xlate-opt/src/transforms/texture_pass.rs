@@ -30,7 +30,7 @@ pub fn run_pass(ctx: &mut TransformContext<'_>, mut node: NodeId) -> NodeId {
     let Some((inst, ty)) = ctx
         .arena
         .op(node)
-        .and_then(|op| op.texture.map(|m| (op.inst, m.ty)))
+        .and_then(|op| op.texture.as_deref().map(|m| (op.inst, m.ty)))
     else {
         return node;
     };
@@ -76,10 +76,11 @@ fn insert_texel_fetch_scale(
     resource_manager: &ResourceManager,
     stage: ShaderStage,
 ) -> NodeId {
-    let Some((inst, ty, flags, binding)) = arena
-        .op(node)
-        .and_then(|op| op.texture.map(|m| (op.inst, m.ty, m.flags, m.binding)))
-    else {
+    let Some((inst, ty, flags, binding)) = arena.op(node).and_then(|op| {
+        op.texture
+            .as_deref()
+            .map(|m| (op.inst, m.ty, m.flags, m.binding))
+    }) else {
         return node;
     };
 
@@ -160,7 +161,7 @@ fn insert_texture_size_unscale(
     stage: ShaderStage,
 ) -> NodeId {
     let Some((inst, ty, flags, binding, comp_index, dests)) = arena.op(node).and_then(|op| {
-        let m = op.texture?;
+        let m = op.texture.as_deref()?;
         Some((
             op.inst,
             m.ty,
@@ -218,6 +219,7 @@ fn insert_coord_normalization(
 ) -> NodeId {
     let Some((ty, format, flags, set, binding)) = arena.op(node).and_then(|op| {
         op.texture
+            .as_deref()
             .map(|m| (m.ty, m.format, m.flags, m.set, m.binding))
     }) else {
         return node;
@@ -294,6 +296,7 @@ fn insert_coord_gather_bias(
 ) -> NodeId {
     let Some((ty, format, flags, set, binding)) = arena.op(node).and_then(|op| {
         op.texture
+            .as_deref()
             .map(|m| (m.ty, m.format, m.flags, m.set, m.binding))
     }) else {
         return node;
@@ -391,7 +394,7 @@ fn insert_const_offsets(
 ) -> NodeId {
     let Some((ty, format, flags, set, binding, comp_index, orig_dests, orig_sources)) =
         arena.op(node).and_then(|op| {
-            let m = op.texture?;
+            let m = op.texture.as_deref()?;
             Some((
                 m.ty,
                 m.format,
@@ -749,10 +752,11 @@ fn insert_snorm_normalization(
     resource_manager: &ResourceManager,
     gpu_accessor: &mut dyn GpuAccessor,
 ) -> NodeId {
-    let Some((flags, binding, dests)) = arena
-        .op(node)
-        .and_then(|op| op.texture.map(|m| (m.flags, m.binding, op.dests.clone())))
-    else {
+    let Some((flags, binding, dests)) = arena.op(node).and_then(|op| {
+        op.texture
+            .as_deref()
+            .map(|m| (m.flags, m.binding, op.dests.clone()))
+    }) else {
         return node;
     };
 
@@ -784,7 +788,7 @@ fn insert_snorm_normalization(
     let scale = 1.0f32 / (max_positive as f32);
 
     for dest in dests {
-        let uses: Vec<NodeId> = arena
+        let uses = arena
             .operand(dest)
             .map(|o| o.use_ops.clone())
             .unwrap_or_default();

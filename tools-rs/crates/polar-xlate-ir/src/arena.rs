@@ -2,15 +2,14 @@
 //! Dense index-handle IR arena with O(1) intrusive doubly-linked lists per basic block,
 //! deterministic def-use maintenance, and reusable heap capacity via [`IrArena::clear`].
 
-use std::collections::BTreeSet;
-
 use crate::block::BasicBlock;
 use crate::cfg::IrFunction;
 use crate::flags::SamplerType;
 use crate::ir::{
     ir_consts, Instruction, IrNodeKind, IrNodeSlot, Operand, OperandType, OperationData,
-    PhiNodeData, PhiSource, Register, RegisterType, StorageKind, TextureFlags, TextureOpMeta,
+    PhiNodeData, Register, RegisterType, StorageKind, TextureFlags, TextureOpMeta,
 };
+use crate::small_list::SmallInlineVec;
 use crate::types::{SetBindingPair, TextureFormat};
 use crate::{BlockId, FuncId, NodeId, OperandId};
 
@@ -257,16 +256,16 @@ impl IrArena {
         sources: &[OperandId],
     ) -> NodeId {
         let dests = if dest.is_some() {
-            vec![dest]
+            SmallInlineVec::from_one(dest)
         } else {
-            Vec::new()
+            SmallInlineVec::new()
         };
         self.alloc_op_full(
             inst,
             StorageKind::None,
             0,
             dests,
-            sources.to_vec(),
+            SmallInlineVec::from_slice(sources),
             None,
             None,
         )
@@ -281,11 +280,19 @@ impl IrArena {
         sources: &[OperandId],
     ) -> NodeId {
         let dests = if dest.is_some() {
-            vec![dest]
+            SmallInlineVec::from_one(dest)
         } else {
-            Vec::new()
+            SmallInlineVec::new()
         };
-        self.alloc_op_full(inst, storage_kind, 0, dests, sources.to_vec(), None, None)
+        self.alloc_op_full(
+            inst,
+            storage_kind,
+            0,
+            dests,
+            SmallInlineVec::from_slice(sources),
+            None,
+            None,
+        )
     }
 
     /// Allocate an indexed operation node (e.g. `Call`, `VectorExtract`).
@@ -297,16 +304,16 @@ impl IrArena {
         sources: &[OperandId],
     ) -> NodeId {
         let dests = if dest.is_some() {
-            vec![dest]
+            SmallInlineVec::from_one(dest)
         } else {
-            Vec::new()
+            SmallInlineVec::new()
         };
         self.alloc_op_full(
             inst,
             StorageKind::None,
             index,
             dests,
-            sources.to_vec(),
+            SmallInlineVec::from_slice(sources),
             None,
             None,
         )
@@ -324,8 +331,8 @@ impl IrArena {
             inst,
             StorageKind::None,
             index,
-            dests.to_vec(),
-            sources.to_vec(),
+            SmallInlineVec::from_slice(dests),
+            SmallInlineVec::from_slice(sources),
             None,
             None,
         )
@@ -350,9 +357,9 @@ impl IrArena {
             inst,
             StorageKind::None,
             comp_index,
-            dests.to_vec(),
-            sources.to_vec(),
-            Some(meta),
+            SmallInlineVec::from_slice(dests),
+            SmallInlineVec::from_slice(sources),
+            Some(Box::new(meta)),
             None,
         )
     }
@@ -363,10 +370,10 @@ impl IrArena {
             Instruction::COMMENT,
             StorageKind::None,
             0,
-            Vec::new(),
-            Vec::new(),
+            SmallInlineVec::new(),
+            SmallInlineVec::new(),
             None,
-            Some(comment.into()),
+            Some(comment.into().into_boxed_str()),
         )
     }
 
@@ -376,26 +383,14 @@ impl IrArena {
         inst: Instruction,
         storage_kind: StorageKind,
         index: i32,
-        dests: Vec<OperandId>,
-        sources: Vec<OperandId>,
-        texture: Option<TextureOpMeta>,
-        comment: Option<String>,
+        dests: SmallInlineVec<OperandId, 2>,
+        sources: SmallInlineVec<OperandId, 4>,
+        texture: Option<Box<TextureOpMeta>>,
+        comment: Option<Box<str>>,
     ) -> NodeId {
-        let id = self.push_node(IrNodeKind::Operation(OperationData {
-            inst,
-            storage_kind,
-            force_precise: false,
-            global_vector_count: 0,
-            global_vector_word: 0,
-            global_vector_group: 0,
-            index,
-            dests: dests.clone(),
-            sources: sources.clone(),
-            texture,
-            comment,
-        }));
+        let id = NodeId(self.nodes.len() as u32);
         // Mirror Operation.cs: non-null single dest sets AsgOp; multi-dest checks LocalVariable.
-        for d in dests {
+        for &d in &dests {
             if d.is_some() {
                 if let Some(op) = self.operand_mut(d) {
                     if op.ty == OperandType::LocalVariable || op.asg_op.is_none() {
@@ -404,10 +399,22 @@ impl IrArena {
                 }
             }
         }
-        for s in sources {
+        for &s in &sources {
             self.attach_local_use(s, id);
         }
-        id
+        self.push_node(IrNodeKind::Operation(OperationData {
+            inst,
+            storage_kind,
+            force_precise: false,
+            global_vector_count: 0,
+            global_vector_word: 0,
+            global_vector_group: 0,
+            index,
+            dests,
+            sources,
+            texture,
+            comment,
+        }))
     }
 
     /// Allocate an SSA phi node (`PhiNode.cs`).
@@ -415,8 +422,8 @@ impl IrArena {
         let id = self.push_node(IrNodeKind::Phi(PhiNodeData {
             block,
             dest,
-            sources: Vec::new(),
-            blocks_seen: BTreeSet::new(),
+            sources: SmallInlineVec::new(),
+            blocks_seen: None,
         }));
         if dest.is_some() {
             if let Some(op) = self.operand_mut(dest) {
@@ -689,18 +696,19 @@ impl IrArena {
     /// Unlink `node`, mark it dead, and detach all `LocalVariable` def/use edges.
     pub fn remove_node(&mut self, node: NodeId) {
         self.unlink(node);
-        let (dests, sources) = match self.node_slot(node).map(|s| &s.kind) {
-            Some(IrNodeKind::Operation(op)) => (op.dests.clone(), op.sources.clone()),
-            Some(IrNodeKind::Phi(phi)) => (
-                if phi.dest.is_some() {
-                    vec![phi.dest]
-                } else {
-                    Vec::new()
-                },
-                phi.sources.iter().map(|s| s.operand).collect(),
-            ),
-            None => return,
-        };
+        let (dests, sources): (SmallInlineVec<OperandId, 2>, SmallInlineVec<OperandId, 4>) =
+            match self.node_slot(node).map(|s| &s.kind) {
+                Some(IrNodeKind::Operation(op)) => (op.dests.clone(), op.sources.clone()),
+                Some(IrNodeKind::Phi(phi)) => (
+                    if phi.dest.is_some() {
+                        SmallInlineVec::from_one(phi.dest)
+                    } else {
+                        SmallInlineVec::new()
+                    },
+                    phi.sources.iter().map(|s| s.operand).collect(),
+                ),
+                None => return,
+            };
         if let Some(slot) = self.node_slot_mut(node) {
             slot.alive = false;
         }
@@ -723,13 +731,13 @@ impl IrArena {
     // ---- SSA / Def-Use mutations ----
 
     pub fn set_single_dest(&mut self, node: NodeId, dest: OperandId) {
-        let old_dests = match self.node_slot(node).map(|s| &s.kind) {
+        let old_dests: SmallInlineVec<OperandId, 2> = match self.node_slot(node).map(|s| &s.kind) {
             Some(IrNodeKind::Operation(op)) => op.dests.clone(),
             Some(IrNodeKind::Phi(phi)) => {
                 if phi.dest.is_some() {
-                    vec![phi.dest]
+                    SmallInlineVec::from_one(phi.dest)
                 } else {
-                    Vec::new()
+                    SmallInlineVec::new()
                 }
             }
             None => return,
@@ -853,17 +861,7 @@ impl IrArena {
     /// Add a `(predecessor_block, operand)` source to a phi node if `pred_block` is not yet present.
     pub fn phi_add_source(&mut self, phi_node: NodeId, pred_block: BlockId, operand: OperandId) {
         let inserted = match self.node_slot_mut(phi_node).map(|s| &mut s.kind) {
-            Some(IrNodeKind::Phi(phi)) => {
-                if phi.blocks_seen.insert(pred_block) {
-                    phi.sources.push(PhiSource {
-                        block: pred_block,
-                        operand,
-                    });
-                    true
-                } else {
-                    false
-                }
-            }
+            Some(IrNodeKind::Phi(phi)) => phi.add_source(pred_block, operand),
             _ => false,
         };
         if inserted {
@@ -877,7 +875,7 @@ impl IrArena {
         let old_sources = match self.op_mut(node) {
             Some(op) => {
                 op.inst = new_inst;
-                std::mem::replace(&mut op.sources, vec![source])
+                std::mem::replace(&mut op.sources, SmallInlineVec::from_one(source))
             }
             None => return,
         };
@@ -949,27 +947,28 @@ impl IrArena {
         if old == new || old.is_none() {
             return 0;
         }
-        let users: Vec<NodeId> = match self.operand(old) {
+        let users = match self.operand(old) {
             Some(op) => op.use_ops.clone(),
             None => return 0,
         };
         let mut replaced = 0usize;
         for user in users {
-            let matching_indices: Vec<usize> = match self.node_slot(user).map(|s| &s.kind) {
-                Some(IrNodeKind::Operation(op)) => op
-                    .sources
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, &src)| (src == old).then_some(idx))
-                    .collect(),
-                Some(IrNodeKind::Phi(phi)) => phi
-                    .sources
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, s)| (s.operand == old).then_some(idx))
-                    .collect(),
-                None => Vec::new(),
-            };
+            let matching_indices: SmallInlineVec<usize, 4> =
+                match self.node_slot(user).map(|s| &s.kind) {
+                    Some(IrNodeKind::Operation(op)) => op
+                        .sources
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, &src)| (src == old).then_some(idx))
+                        .collect(),
+                    Some(IrNodeKind::Phi(phi)) => phi
+                        .sources
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, s)| (s.operand == old).then_some(idx))
+                        .collect(),
+                    None => SmallInlineVec::new(),
+                };
             for idx in matching_indices {
                 self.set_source(user, idx, new);
                 replaced += 1;
@@ -1083,7 +1082,7 @@ mod tests {
         assert_eq!(arena.phi(n_phi).map(PhiNodeData::sources_count), Some(2));
 
         assert_eq!(
-            arena.operand(x).map(|o| o.use_ops.clone()),
+            arena.operand(x).map(|o| o.use_ops.to_vec()),
             Some(vec![n_dup, n_other, n_phi])
         );
         assert_eq!(arena.operand(x).map(|o| o.asg_op), Some(n_def_x));
@@ -1099,10 +1098,13 @@ mod tests {
         assert_eq!(replaced, 4); // 2 in n_dup + 1 in n_other + 1 in n_phi
         assert!(arena.operand(x).is_some_and(|o| o.use_ops.is_empty()));
         assert_eq!(
-            arena.operand(y).map(|o| o.use_ops.clone()),
+            arena.operand(y).map(|o| o.use_ops.to_vec()),
             Some(vec![n_phi, n_dup, n_other])
         );
-        assert_eq!(arena.op(n_dup).map(|o| o.sources.clone()), Some(vec![y, y]));
+        assert_eq!(
+            arena.op(n_dup).map(|o| o.sources.to_vec()),
+            Some(vec![y, y])
+        );
         assert_eq!(arena.phi(n_phi).and_then(|p| p.get_source(0)), Some(y));
     }
 
@@ -1204,11 +1206,11 @@ mod tests {
         assert_eq!(arena.operand(handle).map(|o| o.use_ops.len()), Some(1));
         arena.tex_set_binding(tex, SetBindingPair::new(0, 12));
         assert!(arena.operand(handle).is_some_and(|o| o.use_ops.is_empty()));
-        assert_eq!(arena.op(tex).map(|o| o.sources.clone()), Some(vec![coord]));
+        assert_eq!(arena.op(tex).map(|o| o.sources.to_vec()), Some(vec![coord]));
         assert_eq!(
             arena
                 .op(tex)
-                .and_then(|o| o.texture.map(|t| (t.set, t.binding, t.flags))),
+                .and_then(|o| o.texture.as_deref().map(|t| (t.set, t.binding, t.flags))),
             Some((0, 12, TextureFlags::NONE))
         );
 

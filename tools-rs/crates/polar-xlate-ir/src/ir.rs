@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 
 use crate::flags::SamplerType;
+use crate::small_list::SmallInlineVec;
 use crate::types::TextureFormat;
 use crate::{BlockId, NodeId, OperandId};
 
@@ -652,7 +653,7 @@ pub struct Operand {
     /// Assigning operation or phi node (`NodeId::NONE` when unassigned).
     pub asg_op: NodeId,
     /// Deterministic insertion-ordered list of nodes referencing this local variable.
-    pub use_ops: Vec<NodeId>,
+    pub use_ops: SmallInlineVec<NodeId, 4>,
 }
 
 impl Operand {
@@ -666,7 +667,7 @@ impl Operand {
             ty,
             value,
             asg_op: NodeId::NONE,
-            use_ops: Vec::new(),
+            use_ops: SmallInlineVec::new(),
         }
     }
 
@@ -767,10 +768,10 @@ pub struct OperationData {
     /// `nxnative:` unique group ID shared by all words of one split `LDG.64`/`LDG.128` access.
     pub global_vector_group: i32,
     pub index: i32,
-    pub dests: Vec<OperandId>,
-    pub sources: Vec<OperandId>,
-    pub texture: Option<TextureOpMeta>,
-    pub comment: Option<String>,
+    pub dests: SmallInlineVec<OperandId, 2>,
+    pub sources: SmallInlineVec<OperandId, 4>,
+    pub texture: Option<Box<TextureOpMeta>>,
+    pub comment: Option<Box<str>>,
 }
 
 impl OperationData {
@@ -798,22 +799,41 @@ impl OperationData {
     pub fn get_source(&self, index: usize) -> Option<OperandId> {
         self.sources.get(index).copied()
     }
+
+    #[inline]
+    pub fn texture_meta(&self) -> Option<&TextureOpMeta> {
+        self.texture.as_deref()
+    }
+
+    #[inline]
+    pub fn texture_meta_mut(&mut self) -> Option<&mut TextureOpMeta> {
+        self.texture.as_deref_mut()
+    }
+
+    #[inline]
+    pub fn comment_str(&self) -> Option<&str> {
+        self.comment.as_deref()
+    }
 }
 
 /// One incoming `(predecessor_block, operand)` pair of a [`PhiNodeData`] (`PhiNode.cs`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PhiSource {
     pub block: BlockId,
     pub operand: OperandId,
 }
+
+const PHI_BLOCK_SET_THRESHOLD: usize = 16;
 
 /// SSA phi node (`PhiNode.cs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhiNodeData {
     pub block: BlockId,
     pub dest: OperandId,
-    pub sources: Vec<PhiSource>,
-    pub(crate) blocks_seen: BTreeSet<BlockId>,
+    pub sources: SmallInlineVec<PhiSource, 4>,
+    // Boxed to keep PhiNodeData compact (8 B vs 24 B); allocated only when len > 16.
+    #[allow(clippy::box_collection)]
+    pub(crate) blocks_seen: Option<Box<BTreeSet<BlockId>>>,
 }
 
 impl PhiNodeData {
@@ -835,6 +855,36 @@ impl PhiNodeData {
     #[inline]
     pub fn get_block(&self, index: usize) -> Option<BlockId> {
         self.sources.get(index).map(|s| s.block)
+    }
+
+    /// Insert `(pred_block, operand)` if `pred_block` is not yet present, promoting to a
+    /// `BTreeSet` lazily only when a phi accumulates more than [`PHI_BLOCK_SET_THRESHOLD`] inputs.
+    pub(crate) fn add_source(&mut self, pred_block: BlockId, operand: OperandId) -> bool {
+        if let Some(set) = self.blocks_seen.as_mut() {
+            if !set.insert(pred_block) {
+                return false;
+            }
+            self.sources.push(PhiSource {
+                block: pred_block,
+                operand,
+            });
+            return true;
+        }
+        if self.sources.iter().any(|s| s.block == pred_block) {
+            return false;
+        }
+        self.sources.push(PhiSource {
+            block: pred_block,
+            operand,
+        });
+        if self.sources.len() > PHI_BLOCK_SET_THRESHOLD {
+            let mut set = BTreeSet::new();
+            for s in &self.sources {
+                set.insert(s.block);
+            }
+            self.blocks_seen = Some(Box::new(set));
+        }
+        true
     }
 }
 

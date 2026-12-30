@@ -100,14 +100,15 @@ fn mark_precise(arena: &mut IrArena, value: OperandId) {
             continue;
         }
 
-        let next_sources: Vec<OperandId> = match arena.node_slot_mut(def).map(|s| &mut s.kind) {
-            Some(IrNodeKind::Operation(op)) => {
-                op.force_precise = true;
-                op.sources.clone()
-            }
-            Some(IrNodeKind::Phi(phi)) => phi.sources.iter().map(|s| s.operand).collect(),
-            None => Vec::new(),
-        };
+        let next_sources: polar_xlate_ir::SmallInlineVec<OperandId, 4> =
+            match arena.node_slot_mut(def).map(|s| &mut s.kind) {
+                Some(IrNodeKind::Operation(op)) => {
+                    op.force_precise = true;
+                    op.sources.clone()
+                }
+                Some(IrNodeKind::Phi(phi)) => phi.sources.iter().map(|s| s.operand).collect(),
+                None => polar_xlate_ir::SmallInlineVec::new(),
+            };
 
         for src in next_sources {
             todo.push(src);

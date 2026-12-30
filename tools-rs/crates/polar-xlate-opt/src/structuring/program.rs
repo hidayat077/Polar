@@ -210,8 +210,8 @@ fn add_operation(
     let op_index = op.index;
     let op_dests = op.dests.clone();
     let op_sources = op.sources.clone();
-    let op_texture = op.texture;
-    let op_comment = op.comment.clone();
+    let op_texture = op.texture.as_deref().copied();
+    let op_comment = op.comment.as_deref().map(str::to_owned);
 
     if matches!(inst, Instruction::LOAD | Instruction::STORE) {
         if storage_kind.is_input_or_output() {

@@ -1001,17 +1001,17 @@ fn dominates(arena: &IrArena, a: BlockId, b: BlockId) -> bool {
     false
 }
 
-fn node_dests(arena: &IrArena, node: NodeId) -> Vec<OperandId> {
+fn node_dests(arena: &IrArena, node: NodeId) -> polar_xlate_ir::SmallInlineVec<OperandId, 2> {
     match arena.node_slot(node).map(|s| &s.kind) {
         Some(IrNodeKind::Operation(op)) => op.dests.clone(),
         Some(IrNodeKind::Phi(phi)) => {
             if phi.dest.is_some() {
-                vec![phi.dest]
+                polar_xlate_ir::SmallInlineVec::from_one(phi.dest)
             } else {
-                Vec::new()
+                polar_xlate_ir::SmallInlineVec::new()
             }
         }
-        None => Vec::new(),
+        None => polar_xlate_ir::SmallInlineVec::new(),
     }
 }
 

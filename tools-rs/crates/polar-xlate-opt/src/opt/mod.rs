@@ -35,7 +35,7 @@ use std::time::Instant;
 use polar_xlate_emit::ResourceManager;
 use polar_xlate_ir::{
     BlockId, FeatureFlags, Instruction, IoVariable, IrArena, IrNodeKind, NodeId, OperandId,
-    OperandType, ShaderStage, TargetApi, XlatePhaseTimes, XlateResult,
+    OperandType, ShaderStage, SmallInlineVec, TargetApi, XlatePhaseTimes, XlateResult,
 };
 
 use crate::translator::LoweringPassContext;
@@ -498,7 +498,7 @@ pub fn remove_node(arena: &mut IrArena, node: NodeId) {
     queue.push_back(node);
 
     while let Some(cur) = queue.pop_front() {
-        let sources: Vec<OperandId> = match arena.node_slot(cur).map(|s| &s.kind) {
+        let sources: SmallInlineVec<OperandId, 4> = match arena.node_slot(cur).map(|s| &s.kind) {
             Some(IrNodeKind::Operation(op)) => op.sources.clone(),
             Some(IrNodeKind::Phi(phi)) => phi.sources.iter().map(|s| s.operand).collect(),
             None => continue,

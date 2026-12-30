@@ -68,10 +68,11 @@ pub fn run_pass(
     while cur.is_some() {
         let next = arena.next_node(cur);
 
-        let Some((inst, ty, format, flags)) = arena
-            .op(cur)
-            .and_then(|op| op.texture.map(|m| (op.inst, m.ty, m.format, m.flags)))
-        else {
+        let Some((inst, ty, format, flags)) = arena.op(cur).and_then(|op| {
+            op.texture
+                .as_deref()
+                .map(|m| (op.inst, m.ty, m.format, m.flags))
+        }) else {
             cur = next;
             continue;
         };
@@ -133,8 +134,8 @@ pub fn run_pass(
             let (cur_inst, cur_ty, cur_fmt, dests, handle_src) = match arena.op(cur) {
                 Some(op) => (
                     op.inst,
-                    op.texture.map_or(ty, |m| m.ty),
-                    op.texture.map_or(format, |m| m.format),
+                    op.texture.as_deref().map_or(ty, |m| m.ty),
+                    op.texture.as_deref().map_or(format, |m| m.format),
                     op.dests.clone(),
                     op.get_source(0).unwrap_or(OperandId::NONE),
                 ),
@@ -210,7 +211,7 @@ fn try_table_handle(
 ) -> XlateResult<TableHandle> {
     let Some((inst, ty, format, flags, set, binding, comp_index, handle)) =
         arena.op(node).and_then(|op| {
-            let meta = op.texture?;
+            let meta = op.texture.as_deref()?;
             Some((
                 op.inst,
                 meta.ty,
@@ -629,7 +630,7 @@ fn generate_bindless_access(
     }
 
     let Some((inst, ty, format, flags, bindless_handle)) = arena.op(node).and_then(|op| {
-        let meta = op.texture?;
+        let meta = op.texture.as_deref()?;
         Some((op.inst, meta.ty, meta.format, meta.flags, op.get_source(0)?))
     }) else {
         return false;
@@ -772,7 +773,7 @@ fn try_convert_bindless(
     node: NodeId,
 ) -> XlateResult<bool> {
     let Some((inst, ty, format, flags, raw_handle)) = arena.op(node).and_then(|op| {
-        let meta = op.texture?;
+        let meta = op.texture.as_deref()?;
         Some((op.inst, meta.ty, meta.format, meta.flags, op.get_source(0)?))
     }) else {
         return Ok(false);
@@ -1124,7 +1125,7 @@ fn set_handle(
         let mut new_type = gpu_accessor.query_sampler_type(cbuf_offset, cbuf_slot);
         let op_info = arena
             .op(node)
-            .and_then(|op| op.texture.map(|m| (op.inst, m.ty, m.flags)));
+            .and_then(|op| op.texture.as_deref().map(|m| (op.inst, m.ty, m.flags)));
 
         if let Some((inst, cur_ty, cur_flags)) = op_info {
             if inst.is_texture_query() {
@@ -1156,10 +1157,11 @@ fn set_handle(
         }
     }
 
-    let Some((inst, ty, format, flags)) = arena
-        .op(node)
-        .and_then(|op| op.texture.map(|m| (op.inst, m.ty, m.format, m.flags)))
-    else {
+    let Some((inst, ty, format, flags)) = arena.op(node).and_then(|op| {
+        op.texture
+            .as_deref()
+            .map(|m| (op.inst, m.ty, m.format, m.flags))
+    }) else {
         return;
     };
 

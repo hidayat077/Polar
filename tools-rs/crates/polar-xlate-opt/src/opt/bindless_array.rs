@@ -418,10 +418,11 @@ fn turn_into_array(
     handle_index: i32,
     length: i32,
 ) {
-    let Some((inst, ty, format, flags)) = arena
-        .op(node)
-        .and_then(|op| op.texture.map(|m| (op.inst, m.ty, m.format, m.flags)))
-    else {
+    let Some((inst, ty, format, flags)) = arena.op(node).and_then(|op| {
+        op.texture
+            .as_deref()
+            .map(|m| (op.inst, m.ty, m.format, m.flags))
+    }) else {
         return;
     };
 
@@ -445,7 +446,7 @@ fn bindless_tex_handle(
     node: NodeId,
 ) -> Option<(OperandId, (Instruction, SamplerType))> {
     let op = arena.op(node)?;
-    let meta = op.texture?;
+    let meta = op.texture.as_deref()?;
     if !meta.flags.intersects(TextureFlags::BINDLESS) || op.sources.is_empty() {
         return None;
     }

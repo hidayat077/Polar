@@ -137,7 +137,7 @@ impl AmpereWriteDeferrer {
             let Some(node_id) = context.get_operation(i) else {
                 continue;
             };
-            let dests: Vec<OperandId> = match context.arena.op(node_id) {
+            let dests = match context.arena.op(node_id) {
                 Some(op) => op.dests.clone(),
                 None => continue,
             };

@@ -131,7 +131,7 @@ fn bindless_elim_star_fox_sampler_first_or_and_static_patterns_nx126() {
 
     assert!(bindless_elim::run_pass(&mut arena, blk, &mut rm, &mut gpu, false).is_ok());
 
-    let meta = arena.op(tex_op).and_then(|o| o.texture);
+    let meta = arena.op(tex_op).and_then(|o| o.texture.as_deref());
     assert!(meta.is_some_and(|m| !m.flags.intersects(TextureFlags::BINDLESS)));
     // Handle source was stripped from tex_op.
     assert_eq!(arena.op(tex_op).map(|o| o.sources.len()), Some(2));
@@ -198,7 +198,7 @@ fn bindless_elim_loop_phi_and_constant_sampler_nx127_nx128() {
     assert!(bindless_elim::run_pass(&mut arena, b2, &mut rm, &mut gpu, false).is_ok());
     assert!(arena
         .op(tex_op)
-        .and_then(|o| o.texture)
+        .and_then(|o| o.texture.as_deref())
         .is_some_and(|m| !m.flags.intersects(TextureFlags::BINDLESS)));
     let expected = TextureHandle::pack_offsets(
         0x20 / 4,
@@ -273,18 +273,18 @@ fn bindless_elim_defer_several_shape_filter_and_c3_or_nx114_to_nx122() {
     assert!(bindless_elim::run_pass(&mut arena, b2, &mut rm, &mut gpu, true).is_ok());
     assert!(arena
         .op(static_arr)
-        .and_then(|o| o.texture)
+        .and_then(|o| o.texture.as_deref())
         .is_some_and(|m| !m.flags.intersects(TextureFlags::BINDLESS)));
     assert!(arena
         .op(phi_tex)
-        .and_then(|o| o.texture)
+        .and_then(|o| o.texture.as_deref())
         .is_some_and(|m| m.flags.intersects(TextureFlags::BINDLESS)));
 
     // Sweep 2 (defer_several = false): c[2][0x28] filtered out by shape, leaving only c[2][0x20]!
     assert!(bindless_elim::run_pass(&mut arena, b2, &mut rm, &mut gpu, false).is_ok());
     assert!(arena
         .op(phi_tex)
-        .and_then(|o| o.texture)
+        .and_then(|o| o.texture.as_deref())
         .is_some_and(|m| !m.flags.intersects(TextureFlags::BINDLESS)));
     assert!(gpu
         .logs
@@ -323,7 +323,7 @@ fn bindless_elim_defer_several_shape_filter_and_c3_or_nx114_to_nx122() {
     assert!(bindless_elim::run_pass(&mut arena, b3, &mut rm, &mut gpu, false).is_ok());
     assert!(arena
         .op(tex_c3)
-        .and_then(|o| o.texture)
+        .and_then(|o| o.texture.as_deref())
         .is_some_and(|m| !m.flags.intersects(TextureFlags::BINDLESS)));
     let expected_c3 =
         TextureHandle::pack_offsets(0x10 / 4, 0x18 / 4, TextureHandleType::SeparateSamplerHandle);
@@ -387,7 +387,7 @@ fn bindless_elim_pooled_arbitrary_handle_vs_buffer_texture_and_describe_nx123_to
     // tex_2d turned into pooled array with separate sampler source inserted at index 1.
     assert!(arena
         .op(tex_2d)
-        .and_then(|o| o.texture)
+        .and_then(|o| o.texture.as_deref())
         .is_some_and(|m| !m.flags.intersects(TextureFlags::BINDLESS) && m.sampler_binding >= 0));
     assert_eq!(arena.op(tex_2d).map(|o| o.sources.len()), Some(4));
 
@@ -429,7 +429,7 @@ fn bindless_elim_1d_rewrite_and_multi_candidate_select() {
     arena.push_back(b0, tex1d);
 
     assert!(bindless_elim::run_pass(&mut arena, b0, &mut rm, &mut gpu, false).is_ok());
-    let meta = arena.op(tex1d).and_then(|o| o.texture);
+    let meta = arena.op(tex1d).and_then(|o| o.texture.as_deref());
     assert_eq!(meta.map(|m| m.ty), Some(SamplerType::TEXTURE_2D));
     assert!(meta.is_some_and(|m| m.flags.contains(TextureFlags::LOD_LEVEL)));
     // Sources after stripping handle: [x, y=0, lod=0].
@@ -596,7 +596,7 @@ fn bindless_to_array_cap32_fire_emblem_base_and_ampere_c0_nx129_to_nx132() {
     for node in [img_op, fe_op, c0_op] {
         assert!(arena
             .op(node)
-            .and_then(|o| o.texture)
+            .and_then(|o| o.texture.as_deref())
             .is_some_and(|m| !m.flags.intersects(TextureFlags::BINDLESS)));
     }
 

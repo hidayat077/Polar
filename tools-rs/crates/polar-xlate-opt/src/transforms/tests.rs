@@ -480,11 +480,14 @@ fn texture_pass_gather_bias_non_const_offset_and_snorm() {
     assert!(has_512, "gather bias precision=8 must scale by 512.0");
 
     let has_stripped_gather = nodes.iter().any(|&nid| {
-        arena.op(nid).and_then(|o| o.texture).is_some_and(|m| {
-            m.ty == SamplerType::TEXTURE_2D
-                && m.flags.contains(TextureFlags::GATHER)
-                && !m.flags.intersects(TextureFlags::OFFSET)
-        })
+        arena
+            .op(nid)
+            .and_then(|o| o.texture.as_deref())
+            .is_some_and(|m| {
+                m.ty == SamplerType::TEXTURE_2D
+                    && m.flags.contains(TextureFlags::GATHER)
+                    && !m.flags.intersects(TextureFlags::OFFSET)
+            })
     });
     assert!(
         has_stripped_gather,

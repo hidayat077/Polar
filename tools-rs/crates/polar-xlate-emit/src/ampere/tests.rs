@@ -1245,6 +1245,7 @@ fn test_nx056_pokopia_tld_1d_row_wrap_and_txd_uniform_handle() {
             op.inst == Instruction::TEXTURE_SAMPLE
                 && op
                     .texture
+                    .as_deref()
                     .is_some_and(|m| m.ty == polar_xlate_ir::SamplerType::TEXTURE_2D)
         })
     }));
@@ -1263,7 +1264,7 @@ fn test_nx056_pokopia_tld_1d_row_wrap_and_txd_uniform_handle() {
         panic!("expected TextureOperation for TXD");
     };
     assert_eq!(tex_op.inst, Instruction::TEXTURE_SAMPLE);
-    let Some(meta) = tex_op.texture else {
+    let Some(meta) = tex_op.texture.as_deref() else {
         panic!("expected TextureOpMeta");
     };
     assert!(meta.flags.contains(polar_xlate_ir::TextureFlags::BINDLESS));

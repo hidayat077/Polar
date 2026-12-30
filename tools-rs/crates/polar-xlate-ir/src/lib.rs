@@ -16,6 +16,7 @@ pub mod header;
 pub mod ir;
 pub mod profile;
 pub mod properties;
+pub mod small_list;
 pub mod state;
 pub mod types;
 pub mod usage;
@@ -43,6 +44,7 @@ pub use ir::{
     TextureFlags, TextureOpMeta,
 };
 pub use profile::XlatePhaseTimes;
+pub use small_list::{SmallInlineIntoIter, SmallInlineVec};
 
 pub use flags::{
     AggregateType, AttributeType, BufferUsageFlags, SamplerType, TextureUsageFlags,
