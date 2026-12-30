@@ -37,8 +37,9 @@ use crate::reflect::{
     raw_res_json_field, storage_slots, tess_mode_of, write_index_json, HmmaVal, TessMode,
 };
 use crate::results::{
-    cleanup_stale_tmps, read_result, result_file, result_path, sync_batch_results, sync_results,
-    write_result_with_hash, ReadModule, ReadResultError, ResultHead,
+    cleanup_stale_tmps, encode_result_record, read_result_at, result_head_at, result_path,
+    scan_results, sync_batch_results, sync_results, write_result_with_hash, ReadModule,
+    ReadResultError, ResultHead, ResultIndex, ResultLoc, ShardSeq, ShardWriter, SHARD_FLUSH_BYTES,
 };
 use crate::tool_lock;
 
@@ -864,6 +865,9 @@ fn run_build(
     let raw_mode = env.get("DMSH_VK_RAW") == Some("1");
     let zlevel = zstd_level(env);
     let loose = env.get("DMSH_VK_LOOSE") == Some("1");
+    let use_shards = env
+        .get("DMSH_VK_RESULT_SHARDS")
+        .is_some_and(|v| v.trim() == "1");
     let require_all_env = env.get("DMSH_VK_REQUIRE_ALL");
     let keep_results = env.get("DMSH_VK_KEEP") != Some("0");
     let workers_file = env.get_non_empty("DMSH_VK_WORKERS_FILE").map(PathBuf::from);
@@ -895,16 +899,16 @@ fn run_build(
         .map_err(|e| PolarError::io(format!("creating {}", res_dir.display()), e))?;
     cleanup_stale_tmps(&res_dir, !want.is_empty());
 
-    let mut heads: HashMap<String, ResultHead> = HashMap::new();
-    let mut cut_keys: Vec<String> = Vec::new();
-    for k in &keys {
-        let p = result_path(&res_dir, k);
-        let (h, cut) = result_file(&p, &tools_dig, &inputs_dig, raw_mode, &val_id);
-        if let Some(head) = h {
-            heads.insert(k.clone(), head);
-        } else if cut {
-            cut_keys.push(k.clone());
-        }
+    let scanned = scan_results(&res_dir, &keys, &tools_dig, &inputs_dig, raw_mode, &val_id);
+    let mut heads = scanned.heads;
+    let result_index = Arc::new(Mutex::new(scanned.index));
+    let cut_keys = scanned.cut_keys;
+    let shard_seq = Arc::new(ShardSeq::new());
+    if scanned.corrupt_shards > 0 {
+        let _ = log.emit_red(&format!(
+            "{} result shards are cut short or corrupt: removed so their shaders are translated again",
+            scanned.corrupt_shards
+        ));
     }
     if !cut_keys.is_empty() {
         let _ = log.emit_red(&format!(
@@ -970,139 +974,289 @@ fn run_build(
                 version: Option<String>,
                 err: Option<String>,
                 tmp: Option<PathBuf>,
+                record: Option<Vec<u8>>,
             }
-            let found_items: Vec<ReuseOutcome> = pool.install(|| {
-                kc.par_iter()
-                    .map(|k| {
-                        if cancel.is_cancelled() {
-                            return ReuseOutcome {
-                                key: k.clone(),
-                                version: None,
-                                err: None,
-                                tmp: None,
-                            };
-                        }
-                        let (lib_opt, ent_opt, errs) = find_entry(man, k, &libs, vk);
-                        let err_str = if errs.is_empty() {
-                            None
-                        } else {
-                            Some(errs.join("; "))
-                        };
-                        let (Some(lib), Some(ent)) = (lib_opt, ent_opt) else {
-                            return ReuseOutcome {
-                                key: k.clone(),
-                                version: None,
-                                err: err_str,
-                                tmp: None,
-                            };
-                        };
-                        let st = stage_of.get(k).map(String::as_str).unwrap_or("");
-                        let z_entry = zeroed_entry(&ent.entry);
-                        let refl_json = format_reused_refl_json(
-                            st,
-                            &lib.version,
-                            &hex_lower(&z_entry),
-                            &hex_lower(&ent.binds),
-                            &hex_lower(&ent.c1),
-                        );
-                        let mod_refs: Vec<(u8, u32, &[u8], u8)> = ent
-                            .mods
-                            .iter()
-                            .map(|m| (m.variant, m.size, m.stored.as_slice(), m.codec))
-                            .collect();
-                        // `find_entry` already verified `lib.hash_of(i, vk) == man.hashes[k]`.
-                        let reused_hash = man.hashes.get(k).map(String::as_str);
-                        match write_result_with_hash(
-                            &res_dir,
-                            &tools_dig,
-                            &inputs_dig,
-                            raw_mode,
-                            &val_id,
-                            k,
-                            st,
-                            "ok",
-                            "",
-                            Some(&refl_json),
-                            Some(&lib.version),
-                            &mod_refs,
-                            None,
-                            reused_hash,
-                            false,
-                        ) {
-                            Ok(tmp_opt) => ReuseOutcome {
-                                key: k.clone(),
-                                version: Some(lib.version.clone()),
-                                err: None,
-                                tmp: tmp_opt,
-                            },
-                            Err(e) => ReuseOutcome {
-                                key: k.clone(),
-                                version: None,
-                                err: Some(e.to_string()),
-                                tmp: None,
-                            },
-                        }
-                    })
-                    .collect()
-            });
+            let total_kc = kc.len();
             let mut shown = Instant::now();
-            let total_kc = found_items.len();
-            for (idx, item) in found_items.into_iter().enumerate() {
-                let ReuseOutcome {
-                    key: k,
-                    version: v_opt,
-                    err: err_opt,
-                    tmp: tmp_opt,
-                } = item;
-                let n = idx + 1;
-                if shown.elapsed() >= Duration::from_millis(500) || n == total_kc {
-                    let _ = log.emit_progress(n as u64, total_kc as u64, Some("keep"));
-                    shown = Instant::now();
+            let mut n_done = 0usize;
+            if use_shards {
+                let mut shard_writer =
+                    ShardWriter::new(&res_dir, &shard_seq, batch_size, SHARD_FLUSH_BYTES);
+                let mut committed: Vec<(String, ResultLoc)> = Vec::new();
+                for chunk in kc.chunks(batch_size) {
+                    if cancel.is_cancelled() {
+                        return Err(PolarError::Interrupted);
+                    }
+                    let chunk_items: Vec<ReuseOutcome> = pool.install(|| {
+                        chunk
+                            .par_iter()
+                            .map(|k| {
+                                if cancel.is_cancelled() {
+                                    return ReuseOutcome {
+                                        key: k.clone(),
+                                        version: None,
+                                        err: None,
+                                        tmp: None,
+                                        record: None,
+                                    };
+                                }
+                                let (lib_opt, ent_opt, errs) = find_entry(man, k, &libs, vk);
+                                let err_str = if errs.is_empty() {
+                                    None
+                                } else {
+                                    Some(errs.join("; "))
+                                };
+                                let (Some(lib), Some(ent)) = (lib_opt, ent_opt) else {
+                                    return ReuseOutcome {
+                                        key: k.clone(),
+                                        version: None,
+                                        err: err_str,
+                                        tmp: None,
+                                        record: None,
+                                    };
+                                };
+                                let st = stage_of.get(k).map(String::as_str).unwrap_or("");
+                                let z_entry = zeroed_entry(&ent.entry);
+                                let refl_json = format_reused_refl_json(
+                                    st,
+                                    &lib.version,
+                                    &hex_lower(&z_entry),
+                                    &hex_lower(&ent.binds),
+                                    &hex_lower(&ent.c1),
+                                );
+                                let mod_refs: Vec<(u8, u32, &[u8], u8)> = ent
+                                    .mods
+                                    .iter()
+                                    .map(|m| (m.variant, m.size, m.stored.as_slice(), m.codec))
+                                    .collect();
+                                let reused_hash = man.hashes.get(k).map(String::as_str);
+                                match encode_result_record(
+                                    &tools_dig,
+                                    &inputs_dig,
+                                    raw_mode,
+                                    &val_id,
+                                    k,
+                                    st,
+                                    "ok",
+                                    "",
+                                    Some(&refl_json),
+                                    Some(&lib.version),
+                                    &mod_refs,
+                                    None,
+                                    reused_hash,
+                                ) {
+                                    Ok(rec) => ReuseOutcome {
+                                        key: k.clone(),
+                                        version: Some(lib.version.clone()),
+                                        err: None,
+                                        tmp: None,
+                                        record: Some(rec),
+                                    },
+                                    Err(e) => ReuseOutcome {
+                                        key: k.clone(),
+                                        version: None,
+                                        err: Some(e.to_string()),
+                                        tmp: None,
+                                        record: None,
+                                    },
+                                }
+                            })
+                            .collect()
+                    });
+                    for item in chunk_items {
+                        n_done += 1;
+                        if shown.elapsed() >= Duration::from_millis(500) || n_done == total_kc {
+                            let _ = log.emit_progress(n_done as u64, total_kc as u64, Some("keep"));
+                            shown = Instant::now();
+                        }
+                        if let Some(err) = item.err {
+                            let _ = log.emit_red(&format!(
+                                "delta: {}: the older library's entry cannot be read ({err}): translated",
+                                item.key
+                            ));
+                        }
+                        if let (Some(v), Some(rec)) = (item.version, item.record) {
+                            committed.extend(shard_writer.push(item.key.clone(), &rec)?);
+                            *from_counts.entry(v.clone()).or_insert(0) += 1;
+                            reused.insert(item.key.clone());
+                            heads.insert(
+                                item.key.clone(),
+                                ResultHead {
+                                    vk: tools_dig.clone(),
+                                    inputs: inputs_dig.clone(),
+                                    raw: raw_mode,
+                                    val: val_id.clone(),
+                                    key: item.key.clone(),
+                                    stage: stage_of.get(&item.key).cloned().unwrap_or_default(),
+                                    st: "ok".to_owned(),
+                                    err: String::new(),
+                                    ps_inputs: None,
+                                    reused: Some(v),
+                                    refl: None,
+                                    modules: Vec::new(),
+                                    entry_hash: man.hashes.get(&item.key).cloned(),
+                                },
+                            );
+                        }
+                    }
                 }
-                if let Some(err) = err_opt {
-                    let _ = log.emit_red(&format!(
-                        "delta: {k}: the older library's entry cannot be read ({err}): translated"
-                    ));
+                if cancel.is_cancelled() {
+                    return Err(PolarError::Interrupted);
                 }
-                if let (Some(v), Some(tmp)) = (v_opt, tmp_opt) {
-                    *from_counts.entry(v.clone()).or_insert(0) += 1;
-                    reused.insert(k.clone());
-                    tmps.push((tmp, k.clone()));
-                    heads.insert(
-                        k.clone(),
-                        ResultHead {
-                            vk: tools_dig.clone(),
-                            inputs: inputs_dig.clone(),
-                            raw: raw_mode,
-                            val: val_id.clone(),
-                            key: k.clone(),
-                            stage: stage_of.get(&k).cloned().unwrap_or_default(),
-                            st: "ok".to_owned(),
-                            err: String::new(),
-                            ps_inputs: None,
-                            reused: Some(v),
-                            refl: None,
-                            modules: Vec::new(),
-                            entry_hash: man.hashes.get(&k).cloned(),
-                        },
+                committed.extend(shard_writer.flush()?);
+                if !committed.is_empty() {
+                    let mut idx = match result_index.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    for (k, loc) in committed {
+                        idx.insert(k, loc);
+                    }
+                }
+            } else {
+                let found_items: Vec<ReuseOutcome> = pool.install(|| {
+                    kc.par_iter()
+                        .map(|k| {
+                            if cancel.is_cancelled() {
+                                return ReuseOutcome {
+                                    key: k.clone(),
+                                    version: None,
+                                    err: None,
+                                    tmp: None,
+                                    record: None,
+                                };
+                            }
+                            let (lib_opt, ent_opt, errs) = find_entry(man, k, &libs, vk);
+                            let err_str = if errs.is_empty() {
+                                None
+                            } else {
+                                Some(errs.join("; "))
+                            };
+                            let (Some(lib), Some(ent)) = (lib_opt, ent_opt) else {
+                                return ReuseOutcome {
+                                    key: k.clone(),
+                                    version: None,
+                                    err: err_str,
+                                    tmp: None,
+                                    record: None,
+                                };
+                            };
+                            let st = stage_of.get(k).map(String::as_str).unwrap_or("");
+                            let z_entry = zeroed_entry(&ent.entry);
+                            let refl_json = format_reused_refl_json(
+                                st,
+                                &lib.version,
+                                &hex_lower(&z_entry),
+                                &hex_lower(&ent.binds),
+                                &hex_lower(&ent.c1),
+                            );
+                            let mod_refs: Vec<(u8, u32, &[u8], u8)> = ent
+                                .mods
+                                .iter()
+                                .map(|m| (m.variant, m.size, m.stored.as_slice(), m.codec))
+                                .collect();
+                            // `find_entry` already verified `lib.hash_of(i, vk) == man.hashes[k]`.
+                            let reused_hash = man.hashes.get(k).map(String::as_str);
+                            match write_result_with_hash(
+                                &res_dir,
+                                &tools_dig,
+                                &inputs_dig,
+                                raw_mode,
+                                &val_id,
+                                k,
+                                st,
+                                "ok",
+                                "",
+                                Some(&refl_json),
+                                Some(&lib.version),
+                                &mod_refs,
+                                None,
+                                reused_hash,
+                                false,
+                            ) {
+                                Ok(tmp_opt) => ReuseOutcome {
+                                    key: k.clone(),
+                                    version: Some(lib.version.clone()),
+                                    err: None,
+                                    tmp: tmp_opt,
+                                    record: None,
+                                },
+                                Err(e) => ReuseOutcome {
+                                    key: k.clone(),
+                                    version: None,
+                                    err: Some(e.to_string()),
+                                    tmp: None,
+                                    record: None,
+                                },
+                            }
+                        })
+                        .collect()
+                });
+                for item in found_items {
+                    let ReuseOutcome {
+                        key: k,
+                        version: v_opt,
+                        err: err_opt,
+                        tmp: tmp_opt,
+                        record: _,
+                    } = item;
+                    n_done += 1;
+                    if shown.elapsed() >= Duration::from_millis(500) || n_done == total_kc {
+                        let _ = log.emit_progress(n_done as u64, total_kc as u64, Some("keep"));
+                        shown = Instant::now();
+                    }
+                    if let Some(err) = err_opt {
+                        let _ = log.emit_red(&format!(
+                            "delta: {k}: the older library's entry cannot be read ({err}): translated"
+                        ));
+                    }
+                    if let (Some(v), Some(tmp)) = (v_opt, tmp_opt) {
+                        *from_counts.entry(v.clone()).or_insert(0) += 1;
+                        reused.insert(k.clone());
+                        tmps.push((tmp, k.clone()));
+                        heads.insert(
+                            k.clone(),
+                            ResultHead {
+                                vk: tools_dig.clone(),
+                                inputs: inputs_dig.clone(),
+                                raw: raw_mode,
+                                val: val_id.clone(),
+                                key: k.clone(),
+                                stage: stage_of.get(&k).cloned().unwrap_or_default(),
+                                st: "ok".to_owned(),
+                                err: String::new(),
+                                ps_inputs: None,
+                                reused: Some(v),
+                                refl: None,
+                                modules: Vec::new(),
+                                entry_hash: man.hashes.get(&k).cloned(),
+                            },
+                        );
+                    }
+                }
+                if cancel.is_cancelled() {
+                    for (tmp, _) in &tmps {
+                        let _ = fs::remove_file(tmp);
+                    }
+                    return Err(PolarError::Interrupted);
+                }
+                if !tmps.is_empty() {
+                    tracker.stage(
+                        &format!(
+                            "saving the {} kept shaders to storage",
+                            fmt_commas(tmps.len() as u64)
+                        ),
+                        0.0,
                     );
+                    sync_results(&res_dir, &tmps)?;
+                    let mut idx = match result_index.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    for (_, k) in &tmps {
+                        idx.insert_single(k.clone(), result_path(&res_dir, k));
+                    }
                 }
-            }
-            if cancel.is_cancelled() {
-                for (tmp, _) in &tmps {
-                    let _ = fs::remove_file(tmp);
-                }
-                return Err(PolarError::Interrupted);
-            }
-            if !tmps.is_empty() {
-                tracker.stage(
-                    &format!(
-                        "saving the {} kept shaders to storage",
-                        fmt_commas(tmps.len() as u64)
-                    ),
-                    0.0,
-                );
-                sync_results(&res_dir, &tmps)?;
             }
         }
         if libs.is_empty() && reused.is_empty() {
@@ -1204,10 +1358,13 @@ fn run_build(
         ps_inputs: &ps_inputs_map,
         work_dir: &work_dir,
         res_dir: &res_dir,
+        result_index: &result_index,
+        shard_seq: &shard_seq,
         tools_dig: &tools_dig,
         inputs_dig: &inputs_dig,
         val_id: &val_id,
         raw_mode,
+        use_shards,
         zlevel,
         batch_size,
         max_workers,
@@ -1240,8 +1397,12 @@ fn run_build(
                 true,
             )?;
         }
+        let idx_snap = match result_index.lock() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        };
         let t_read_r = Instant::now();
-        let mut results = read_all(&order, &res_dir, loose, abi, vk, nj, &tracker)?;
+        let mut results = read_all(&order, &res_dir, &idx_snap, loose, abi, vk, nj, &tracker)?;
         StageTimers::add(&timers.read_r_ns, t_read_r);
         if !results.1.is_empty() {
             let cut = results.1;
@@ -1250,11 +1411,26 @@ fn run_build(
                 cut.len(),
                 cut[0]
             ));
-            for k in &cut {
-                let _ = fs::remove_file(result_path(&res_dir, k));
+            let mut reschedule: BTreeSet<String> = BTreeSet::new();
+            {
+                let mut idx = match result_index.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                for k in &cut {
+                    let rloc = idx.loc_or_single(&res_dir, k);
+                    let bad_path = rloc.path().to_path_buf();
+                    let _ = fs::remove_file(&bad_path);
+                    reschedule.insert(k.clone());
+                    for other in idx.remove_by_path(&bad_path) {
+                        reschedule.insert(other);
+                    }
+                    idx.remove(k);
+                }
             }
+            let cut_list: Vec<String> = reschedule.into_iter().collect();
             let found_cut = open_packs(
-                &cut,
+                &cut_list,
                 dm_dir,
                 &mut packs,
                 &mut loc,
@@ -1277,14 +1453,19 @@ fn run_build(
                 require_all_env,
                 false,
             )?;
+            let idx_snap2 = match result_index.lock() {
+                Ok(g) => g.clone(),
+                Err(p) => p.into_inner().clone(),
+            };
             let t_read_r2 = Instant::now();
-            results = read_all(&order, &res_dir, loose, abi, vk, nj, &tracker)?;
+            results = read_all(&order, &res_dir, &idx_snap2, loose, abi, vk, nj, &tracker)?;
             StageTimers::add(&timers.read_r_ns, t_read_r2);
             if !results.1.is_empty() {
+                let first_loc = idx_snap2.loc_or_single(&res_dir, &results.1[0]);
                 return Err(PolarError::InvalidInput(format!(
                     "{} result files are still cut short after translating them again (from {}): the storage does not keep whole files",
                     results.1.len(),
-                    result_path(&res_dir, &results.1[0]).display()
+                    first_loc.path().display()
                 )));
             }
         }
@@ -1628,10 +1809,13 @@ struct BuildCtx<'a> {
     ps_inputs: &'a Arc<Mutex<HashMap<String, BTreeSet<u32>>>>,
     work_dir: &'a Path,
     res_dir: &'a Path,
+    result_index: &'a Arc<Mutex<ResultIndex>>,
+    shard_seq: &'a Arc<ShardSeq>,
     tools_dig: &'a str,
     inputs_dig: &'a str,
     val_id: &'a str,
     raw_mode: bool,
+    use_shards: bool,
     zlevel: i32,
     batch_size: usize,
     max_workers: usize,
@@ -1782,9 +1966,17 @@ fn translate_keys(
                 if already {
                     continue;
                 }
-                let p = result_path(ctx.res_dir, k);
-                let (h_opt, _) =
-                    result_file(&p, ctx.tools_dig, ctx.inputs_dig, ctx.raw_mode, ctx.val_id);
+                let rloc = match ctx.result_index.lock() {
+                    Ok(g) => g.loc_or_single(ctx.res_dir, k),
+                    Err(p) => p.into_inner().loc_or_single(ctx.res_dir, k),
+                };
+                let (h_opt, _) = result_head_at(
+                    &rloc,
+                    ctx.tools_dig,
+                    ctx.inputs_dig,
+                    ctx.raw_mode,
+                    ctx.val_id,
+                );
                 if let Some(h) = h_opt {
                     if let Some(ins) = h.ps_inputs {
                         let mut g = match ctx.ps_inputs.lock() {
@@ -1793,7 +1985,7 @@ fn translate_keys(
                         };
                         g.insert(k.clone(), ins.into_iter().collect());
                     } else if h.reused.is_some() && need_ps.contains(k) {
-                        match read_result(ctx.res_dir, k, false, ctx.vk) {
+                        match read_result_at(&rloc, k, false, ctx.vk) {
                             Ok(r) => {
                                 if let Some(base_mod) =
                                     r.modules.iter().find(|m| m.variant == ctx.vk.mod_base)
@@ -1813,12 +2005,20 @@ fn translate_keys(
                                     g.insert(k.clone(), ins);
                                 }
                             }
-                            Err(ReadResultError::Cut(_)) => {
+                            Err(ReadResultError::Cut(bad_path)) => {
                                 let _ = ctx.log.emit_red(&format!(
                                     "{} is cut short: translated again",
-                                    p.display()
+                                    bad_path.display()
                                 ));
-                                let _ = fs::remove_file(&p);
+                                let _ = fs::remove_file(&bad_path);
+                                {
+                                    let mut idx = match ctx.result_index.lock() {
+                                        Ok(g) => g,
+                                        Err(p) => p.into_inner(),
+                                    };
+                                    idx.remove_by_path(&bad_path);
+                                    idx.remove(k);
+                                }
                                 let dm_dir = packs
                                     .values()
                                     .next()
@@ -2339,6 +2539,15 @@ fn run_batch(
     StageTimers::add(&ctx.timers.xlate_ns, t_xlate);
 
     let mut tmps: Vec<(PathBuf, String)> = Vec::with_capacity(batch.len());
+    let mut shard_writer = ctx.use_shards.then(|| {
+        ShardWriter::new(
+            ctx.res_dir,
+            ctx.shard_seq,
+            ctx.batch_size,
+            SHARD_FLUSH_BYTES,
+        )
+    });
+    let mut committed_shards: Vec<(String, ResultLoc)> = Vec::new();
     for (i, payload) in payloads.into_iter().enumerate() {
         if ctx.cancel.is_cancelled() {
             for (tmp, _) in &tmps {
@@ -2396,7 +2605,24 @@ fn run_batch(
             .map(|(v, sz, stored, codec)| (*v, *sz, stored.as_slice(), *codec))
             .collect();
         let t_wr = Instant::now();
-        if let Some(tmp) = write_result_with_hash(
+        if let (true, Some(sw)) = (out.st == "ok", shard_writer.as_mut()) {
+            let rec = encode_result_record(
+                ctx.tools_dig,
+                ctx.inputs_dig,
+                ctx.raw_mode,
+                ctx.val_id,
+                key,
+                stage,
+                &out.st,
+                &out.err,
+                out.refl_json.as_deref(),
+                None,
+                &mod_refs,
+                ps_in_vec.as_deref(),
+                out.entry_hash.as_deref(),
+            )?;
+            committed_shards.extend(sw.push(key.clone(), &rec)?);
+        } else if let Some(tmp) = write_result_with_hash(
             ctx.res_dir,
             ctx.tools_dig,
             ctx.inputs_dig,
@@ -2419,8 +2645,23 @@ fn run_batch(
     }
 
     let t_sync = Instant::now();
+    if let Some(mut sw) = shard_writer {
+        committed_shards.extend(sw.flush()?);
+    }
     sync_batch_results(ctx.res_dir, &tmps)?;
     StageTimers::add(&ctx.timers.sync_r_ns, t_sync);
+    if !committed_shards.is_empty() || !tmps.is_empty() {
+        let mut idx = match ctx.result_index.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        for (k, loc) in committed_shards {
+            idx.insert(k, loc);
+        }
+        for (_, k) in &tmps {
+            idx.insert_single(k.clone(), result_path(ctx.res_dir, k));
+        }
+    }
     drop(bd_tmp);
     if count {
         ctx.tracker.progress("translate", batch.len() as u64);
@@ -3152,9 +3393,11 @@ impl SummaryAcc {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_all(
     order: &[String],
     res_dir: &Path,
+    index: &ResultIndex,
     loose: bool,
     abi: &DmshAbi,
     vk: &VkAbi,
@@ -3172,7 +3415,8 @@ fn read_all(
         let mut local_sum = SummaryAcc::default();
         let mut out = Vec::with_capacity(chunk.len());
         for k in chunk {
-            let item = match read_result(res_dir, k, loose, vk) {
+            let loc = index.loc_or_single(res_dir, k);
+            let item = match read_result_at(&loc, k, loose, vk) {
                 Ok(mut r) => {
                     if r.st == "ok" {
                         let Some(refl) = r.refl.take() else {
@@ -3440,6 +3684,37 @@ fn write_library(
         );
         let mut pos: u64 = 0;
         let zeros = [0u8; 16];
+        const FD_CACHE_CAP: usize = 32;
+        struct FdCache {
+            cap: usize,
+            entries: Vec<(PathBuf, File)>,
+        }
+        impl FdCache {
+            fn read_payload(&mut self, payload: &crate::results::StoredPayload) -> Result<Vec<u8>> {
+                let crate::results::StoredPayload::FileSlice { path, .. } = payload else {
+                    return payload.read_bytes();
+                };
+                if let Some(pos) = self.entries.iter().position(|(p, _)| p == path) {
+                    let last = self.entries.len() - 1;
+                    if pos != last {
+                        self.entries.swap(pos, last);
+                    }
+                    return payload.read_bytes_from(&mut self.entries[last].1);
+                }
+                let mut file = File::open(path)
+                    .map_err(|e| PolarError::io(format!("opening {}", path.display()), e))?;
+                let bytes = payload.read_bytes_from(&mut file)?;
+                if self.entries.len() >= self.cap {
+                    self.entries.remove(0);
+                }
+                self.entries.push((path.clone(), file));
+                Ok(bytes)
+            }
+        }
+        let mut fd_cache = FdCache {
+            cap: FD_CACHE_CAP,
+            entries: Vec::with_capacity(FD_CACHE_CAP),
+        };
         for (off, piece) in pieces {
             cancel.check()?;
             let pad = (off - pos) as usize;
@@ -3454,7 +3729,7 @@ fn write_library(
                     pos = off + bytes.len() as u64;
                 }
                 BlobPiece::Payload(payload) => {
-                    let bytes = payload.read_bytes()?;
+                    let bytes = fd_cache.read_payload(payload)?;
                     w.write_all(&bytes)
                         .map_err(|e| PolarError::io(format!("writing mod {}", tmp.display()), e))?;
                     pos = off + bytes.len() as u64;
@@ -4054,8 +4329,10 @@ mod tests {
         let tracker = ProgressTracker::new(2, None, log);
         let cancel = CancelToken::new();
         let order = vec![key_ps.to_owned(), key_vs.to_owned()];
+        let empty_idx = ResultIndex::new();
         let (mut compact, cut, summary) =
-            read_all(&order, &res_dir, false, &abi, &vk, 2, &tracker).expect("read_all");
+            read_all(&order, &res_dir, &empty_idx, false, &abi, &vk, 2, &tracker)
+                .expect("read_all");
         assert!(cut.is_empty());
         assert_eq!(summary.fresh_ok_cnt, 2);
         assert_eq!(compact[0].entry_hash.as_deref(), Some(h_ps.as_str()));
@@ -4121,5 +4398,174 @@ mod tests {
         let bad_extent_path = out_dir.join("bad_extent.lib");
         fs::write(&bad_extent_path, &bad_extent).expect("write bad extent");
         assert!(verify_library_structure(&bad_extent_path, &vk).is_err());
+    }
+
+    #[test]
+    fn sharded_vs_single_library_and_index_are_byte_identical() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let res_single = dir.path().join("single");
+        let res_shard = dir.path().join("shard");
+        let out_single = dir.path().join("out_single");
+        let out_shard = dir.path().join("out_shard");
+        fs::create_dir_all(&res_single).unwrap();
+        fs::create_dir_all(&res_shard).unwrap();
+        fs::create_dir_all(&out_single).unwrap();
+        fs::create_dir_all(&out_shard).unwrap();
+
+        let repo = chain::default_repo_root();
+        let abi = DmshAbi::load(repo.join("dm/gfx/nvn/dmsh_abi.h")).expect("abi");
+        let vk = VkAbi::load(repo.join("dm/gfx/nvn/dmsh_abi_vk.h")).expect("vk abi");
+
+        let seq = ShardSeq::new();
+        let mut sw = ShardWriter::new(&res_shard, &seq, 256, SHARD_FLUSH_BYTES);
+        let mut order = Vec::new();
+        let mut idx_shard = ResultIndex::new();
+        let refl_ps = r#"{"stage":"ps","flags":0,"c1":"","bindings":[],"variants":[0]}"#;
+        let refl_vs = r#"{"stage":"vs","flags":2,"c1":"","bindings":[],"variants":[0]}"#;
+
+        for i in 0..40u32 {
+            let key = format!("{:016x}", 0x100 + i);
+            let is_ps = i % 2 == 0;
+            let stage = if is_ps { "ps" } else { "vs" };
+            let refl = if is_ps { refl_ps } else { refl_vs };
+            let spv = [0x03u8, 0x02, 0x23, 0x07].repeat(16 + (i as usize % 5));
+            let (stored, codec) = pack_module(&spv, false, 1, &vk);
+            let ps_in = is_ps.then_some([0u32, 1u32]);
+            let ps_in_ref = ps_in.as_ref().map(|a| a.as_slice());
+
+            write_result_with_hash(
+                &res_single,
+                "vk0",
+                "in0",
+                false,
+                "fast-spv-v1",
+                &key,
+                stage,
+                "ok",
+                "",
+                Some(refl),
+                None,
+                &[(0, spv.len() as u32, &stored, codec)],
+                ps_in_ref,
+                None,
+                true,
+            )
+            .unwrap();
+            let rec = encode_result_record(
+                "vk0",
+                "in0",
+                false,
+                "fast-spv-v1",
+                &key,
+                stage,
+                "ok",
+                "",
+                Some(refl),
+                None,
+                &[(0, spv.len() as u32, &stored, codec)],
+                ps_in_ref,
+                None,
+            )
+            .unwrap();
+            for (k, loc) in sw.push(key.clone(), &rec).unwrap() {
+                idx_shard.insert(k, loc);
+            }
+            order.push(key);
+        }
+        for (k, loc) in sw.flush().unwrap() {
+            idx_shard.insert(k, loc);
+        }
+
+        let log = LogSink::in_memory();
+        let tracker = ProgressTracker::new(order.len(), None, log);
+        let cancel = CancelToken::new();
+        let idx_single = ResultIndex::new();
+
+        let (mut c_single, cut0, sum0) = read_all(
+            &order,
+            &res_single,
+            &idx_single,
+            false,
+            &abi,
+            &vk,
+            2,
+            &tracker,
+        )
+        .unwrap();
+        let (mut c_shard, cut1, sum1) = read_all(
+            &order, &res_shard, &idx_shard, false, &abi, &vk, 2, &tracker,
+        )
+        .unwrap();
+        assert!(cut0.is_empty() && cut1.is_empty());
+        assert_eq!(sum0.fresh_ok_cnt, sum1.fresh_ok_cnt);
+
+        let (lib0, sz0) = write_library(
+            &mut c_single,
+            &out_single,
+            "chain0000000",
+            "vk0000000000",
+            "0100000000000000",
+            "inputs000000",
+            "abi000000000",
+            &vk,
+            &tracker,
+            &cancel,
+        )
+        .unwrap();
+        let (lib1, sz1) = write_library(
+            &mut c_shard,
+            &out_shard,
+            "chain0000000",
+            "vk0000000000",
+            "0100000000000000",
+            "inputs000000",
+            "abi000000000",
+            &vk,
+            &tracker,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(sz0, sz1);
+        assert_eq!(fs::read(&lib0).unwrap(), fs::read(&lib1).unwrap());
+
+        let rows0: Vec<(String, String)> = c_single
+            .iter()
+            .filter_map(|r| r.refl_raw.as_ref().map(|s| (r.key.clone(), s.clone())))
+            .collect();
+        let rows1: Vec<(String, String)> = c_shard
+            .iter()
+            .filter_map(|r| r.refl_raw.as_ref().map(|s| (r.key.clone(), s.clone())))
+            .collect();
+        let mut idx0_bytes = Vec::new();
+        let mut idx1_bytes = Vec::new();
+        write_index_json(
+            &mut idx0_bytes,
+            "chain0000000",
+            "vk0000000000",
+            "0100000000000000",
+            "inputs000000",
+            |jw| {
+                for (k, raw) in &rows0 {
+                    jw.write_entry(k, raw)?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        write_index_json(
+            &mut idx1_bytes,
+            "chain0000000",
+            "vk0000000000",
+            "0100000000000000",
+            "inputs000000",
+            |jw| {
+                for (k, raw) in &rows1 {
+                    jw.write_entry(k, raw)?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(idx0_bytes, idx1_bytes);
     }
 }

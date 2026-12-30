@@ -10,6 +10,7 @@ DMSH_VK_PROGRESS	developer	Diagnostics			text			both
 DMSH_VK_RAW	developer	Diagnostics			text			both							
 DMSH_VK_REQUIRE_ALL	developer	Packing			text			both							
 DMSH_VK_RESULTS	developer	Diagnostics			text			both							
+DMSH_VK_RESULT_SHARDS	developer	Packing			text			both							
 DMSH_VK_VALIDATE	developer	Packing			text			both							
 DMSH_VK_XLATE_BACKEND	developer	Packing			text			both							
 DMSH_VK_XLATE_FALLBACK	developer	Packing			text			both							

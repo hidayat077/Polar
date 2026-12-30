@@ -56,11 +56,12 @@ class Retry(unittest.TestCase):
         write_result(d, '00000000000000dd', 'reflection failed', 'ValueError: no slot')
         (d / '00000000000000ee.r').write_bytes(b'DMVKRES1\x00')   # cut short: left for the tool, which rebuilds it
         (d / '00000000000000ff.r').write_bytes(b'not a result')
+        (d / 'shard_123_000000.rsb').write_bytes(b'DMVKSHD1\x00\x00\x00\x00ENDSHD1\x00\x18\x00\x00\x00')
         (d / 'x.r.tmp').write_bytes(b'')
         got = self.run_on(d)
         self.assertEqual([g[:2] for g in got], [['00000000000000bb', 'translation failed'], ['00000000000000cc', 'spirv-val failed'], ['00000000000000dd', 'reflection failed']])
         self.assertEqual(got[1][2], 'ID 12 has not been defined')
-        self.assertEqual(sorted(p.name for p in d.iterdir()), ['00000000000000aa.r', '00000000000000ee.r', '00000000000000ff.r', 'x.r.tmp'])
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ['00000000000000aa.r', '00000000000000ee.r', '00000000000000ff.r', 'shard_123_000000.rsb', 'x.r.tmp'])
         self.assertEqual(self.run_on(d), [])   # a second Retry finds nothing more to drop
 
     def test_no_folder(self):   # a first run: the tool has made no results yet

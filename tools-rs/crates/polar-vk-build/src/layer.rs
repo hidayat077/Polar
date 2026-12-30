@@ -1007,6 +1007,7 @@ pub fn run_cli(
     build_env.set("DMSH_VK_DELTA_FROM", "");
     build_env.set("DMSH_VK_REQUIRE_ALL", "");
     build_env.set("DMSH_VK_RESULTS", "");
+    build_env.set("DMSH_VK_RESULT_SHARDS", "0");
 
     let clock = Arc::new(Mutex::new(PhaseClock::new(t0, c0)));
     let mem0 = PhaseClock::meminfo();

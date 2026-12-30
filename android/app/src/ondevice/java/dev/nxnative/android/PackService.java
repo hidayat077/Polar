@@ -687,6 +687,7 @@ public final class PackService extends Service {
         // vk_android_build.py: the per-shader results (kept until the job is done: a rerun resumes from them); translation runs in-memory via pure-Rust polar-xlate
         // inside libnxpack.so, and SPIRV-Tools validation loads libSPIRV-Tools-shared.so from the APK's lib/ (bare name: the linker finds it in the APK).
         PackEngine.setenv("DMSH_VK_RESULTS", xlate.getPath());
+        PackEngine.setenv("DMSH_VK_RESULT_SHARDS", s.equals("shaders") ? "1" : "0");   // batch ok results into DMVKSHD1 shards during full Prepare; failed shaders stay .r for ShaderResults.dropFailed; env.txt can override
         // the delta update: entries of the pack's older libraries that the profile's manifest has unchanged are kept, only the rest translated (android/SHADERS.md#delta-updates)
         // and the library the run-time shader layer built for the game (<pack>/shaders/layer/lib/v-<V>, LayerService): its entries are taken only at the manifest's hash like any
         // older library's, so a full-build entry the layer holds is kept and any other (a vertex entry padded for a request-only pair differs) is translated; no manifest row, no reuse
