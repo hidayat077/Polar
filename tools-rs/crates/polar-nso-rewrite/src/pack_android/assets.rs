@@ -19,6 +19,7 @@ use crate::scene_res;
 pub const VK_LIB: &str = "dmsh_vk.lib";
 pub const VK_PREFIX: &str = "v-";
 pub const STAMP_FILE: &str = "inputs.tsv";
+const COPY_CHUNK: usize = 8 * 1024 * 1024;
 
 /// Verify `guest_vulkan` or `guest_spirv` declarations against rewritten `main.patched.bin`.
 pub fn verified_guest_bank(
@@ -314,6 +315,13 @@ pub fn same_copy(src: &Path, dst: &Path) -> bool {
     let (Ok(sm), Ok(dm)) = (fs::metadata(src), fs::metadata(dst)) else {
         return false;
     };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if sm.dev() == dm.dev() && sm.ino() == dm.ino() {
+            return true;
+        }
+    }
     if sm.len() != dm.len() {
         return false;
     }
@@ -323,26 +331,39 @@ pub fn same_copy(src: &Path, dst: &Path) -> bool {
     matches!((fs::read(src), fs::read(dst)), (Ok(a), Ok(b)) if a == b)
 }
 
-pub fn copy_counted(
+struct CopyProgress<'a> {
+    total: u64,
+    last: Instant,
+    what: &'a str,
+    log: &'a LogSink,
+    cancel: &'a CancelToken,
+}
+
+impl CopyProgress<'_> {
+    fn maybe_report(&mut self, done: u64) {
+        if self.last.elapsed().as_millis() >= 500 {
+            let _ = self.log.emit_stage(&format!(
+                "{}: {} of {} MB",
+                self.what,
+                done >> 20,
+                self.total >> 20
+            ));
+            self.last = Instant::now();
+        }
+    }
+}
+
+fn copy_read_write_loop(
+    input: &mut File,
+    output: &mut File,
     src: &Path,
     dst: &Path,
-    what: &str,
-    log: &LogSink,
-    cancel: &CancelToken,
+    mut done: u64,
+    progress: &mut CopyProgress<'_>,
 ) -> Result<()> {
-    let total = fs::metadata(src)
-        .map_err(|e| PolarError::io(src.display().to_string(), e))?
-        .len();
-    let mut done = 0u64;
-    let _ = log.emit_stage(&format!("{what}: 0 of {} MB", total >> 20));
-    let mut input = File::open(src).map_err(|e| PolarError::io(src.display().to_string(), e))?;
-    let mut output = File::create(dst).map_err(|e| PolarError::io(dst.display().to_string(), e))?;
-    let mut buf = vec![0u8; 8 * 1024 * 1024];
-    let mut last = Instant::now();
+    let mut buf = vec![0u8; COPY_CHUNK];
     loop {
-        if cancel.is_cancelled() {
-            drop(output);
-            let _ = fs::remove_file(dst);
+        if progress.cancel.is_cancelled() {
             return Err(PolarError::Interrupted);
         }
         let n = input
@@ -355,14 +376,144 @@ pub fn copy_counted(
             .write_all(&buf[..n])
             .map_err(|e| PolarError::io(dst.display().to_string(), e))?;
         done += n as u64;
-        if last.elapsed().as_millis() >= 500 {
-            let _ = log.emit_stage(&format!("{what}: {} of {} MB", done >> 20, total >> 20));
-            last = Instant::now();
+        progress.maybe_report(done);
+    }
+    Ok(())
+}
+
+/// Try kernel-side `copy_file_range` in 8 MiB chunks via raw `libc::syscall` (bionic NDK API 31
+/// does not export `libc::copy_file_range`). Returns `Ok(Ok(done))` when EOF is reached or
+/// `Ok(Err(done))` when the caller should fall back to userspace `read`/`write` starting from the
+/// current file offsets.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn try_copy_file_range(
+    input: &File,
+    output: &File,
+    dst: &Path,
+    progress: &mut CopyProgress<'_>,
+) -> Result<std::result::Result<u64, u64>> {
+    use std::os::fd::AsRawFd;
+
+    let in_fd = input.as_raw_fd();
+    let out_fd = output.as_raw_fd();
+    let mut done = 0u64;
+    loop {
+        if progress.cancel.is_cancelled() {
+            return Err(PolarError::Interrupted);
         }
+        // SAFETY: `in_fd` and `out_fd` are live open descriptors borrowed from `input`/`output`;
+        // passing NULL offsets instructs the kernel to advance each file's own offset.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_copy_file_range,
+                in_fd,
+                std::ptr::null_mut::<libc::loff_t>(),
+                out_fd,
+                std::ptr::null_mut::<libc::loff_t>(),
+                COPY_CHUNK,
+                0usize,
+            )
+        };
+        if rc > 0 {
+            done += rc as u64;
+            progress.maybe_report(done);
+            continue;
+        }
+        if rc == 0 {
+            return Ok(if done >= progress.total {
+                Ok(done)
+            } else {
+                Err(done)
+            });
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::EXDEV | libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL | libc::EPERM)
+        ) {
+            return Ok(Err(done));
+        }
+        return Err(PolarError::io(dst.display().to_string(), err));
+    }
+}
+
+pub fn copy_counted(
+    src: &Path,
+    dst: &Path,
+    what: &str,
+    log: &LogSink,
+    cancel: &CancelToken,
+) -> Result<()> {
+    let total = fs::metadata(src)
+        .map_err(|e| PolarError::io(src.display().to_string(), e))?
+        .len();
+    let _ = log.emit_stage(&format!("{what}: 0 of {} MB", total >> 20));
+    let mut input = File::open(src).map_err(|e| PolarError::io(src.display().to_string(), e))?;
+    let mut output = File::create(dst).map_err(|e| PolarError::io(dst.display().to_string(), e))?;
+    let mut progress = CopyProgress {
+        total,
+        last: Instant::now(),
+        what,
+        log,
+        cancel,
+    };
+
+    let copied = {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            match try_copy_file_range(&input, &output, dst, &mut progress) {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(done)) => {
+                    copy_read_write_loop(&mut input, &mut output, src, dst, done, &mut progress)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            copy_read_write_loop(&mut input, &mut output, src, dst, 0, &mut progress)
+        }
+    };
+
+    if let Err(e) = copied {
+        drop(output);
+        let _ = fs::remove_file(dst);
+        return Err(e);
     }
     output
         .flush()
         .map_err(|e| PolarError::io(dst.display().to_string(), e))?;
+    Ok(())
+}
+
+/// Stage `dmsh_vk.lib` via a same-filesystem `hard_link` when possible (keeping `src` intact for
+/// retry recovery), falling back to `copy_counted` on `EXDEV`/`EPERM` (e.g., Android FUSE).
+fn stage_vk_lib(
+    src: &Path,
+    dst: &Path,
+    tmp: &Path,
+    log: &LogSink,
+    cancel: &CancelToken,
+) -> Result<()> {
+    let _ = fs::remove_file(tmp);
+    if fs::hard_link(src, tmp).is_ok() {
+        let _ = log.emit_line(&format!(
+            "shaders: hard-linked {} -> {}",
+            src.display(),
+            dst.display()
+        ));
+    } else {
+        copy_counted(
+            src,
+            tmp,
+            "copying the shader library into the pack",
+            log,
+            cancel,
+        )?;
+    }
     Ok(())
 }
 
@@ -494,13 +645,7 @@ pub fn pack_shaders(
         }
         let tmp = dst.join(format!("{f}.partial"));
         if f == VK_LIB {
-            copy_counted(
-                &s,
-                &tmp,
-                "copying the shader library into the pack",
-                log,
-                cancel,
-            )?;
+            stage_vk_lib(&s, &d, &tmp, log, cancel)?;
         } else {
             fs::copy(&s, &tmp).map_err(|e| PolarError::io(tmp.display().to_string(), e))?;
         }
@@ -508,4 +653,77 @@ pub fn pack_shaders(
     }
     let _ = nup::split_virtual(""); // keep import clear across targets
     Ok(Some(dst_lib))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn stage_vk_lib_hard_links_same_fs_and_same_copy_matches() {
+        let dir = TempDir::new().unwrap();
+        let src = dir.path().join("src.lib");
+        let tmp = dir.path().join("dst.lib.partial");
+        let dst = dir.path().join("dst.lib");
+        let payload = b"DMVKLIB-test-payload";
+        fs::write(&src, payload).unwrap();
+        // A stale `.partial` must not prevent hard-linking.
+        fs::write(&tmp, b"stale").unwrap();
+
+        let log = LogSink::in_memory();
+        let cancel = CancelToken::new();
+        stage_vk_lib(&src, &dst, &tmp, &log, &cancel).unwrap();
+        fs::rename(&tmp, &dst).unwrap();
+
+        assert!(same_copy(&src, &dst));
+        assert_eq!(fs::read(&dst).unwrap(), payload);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let sm = fs::metadata(&src).unwrap();
+            let dm = fs::metadata(&dst).unwrap();
+            assert_eq!((sm.dev(), sm.ino()), (dm.dev(), dm.ino()));
+            assert_eq!(sm.nlink(), 2);
+        }
+    }
+
+    #[test]
+    fn copy_counted_and_fallback_copy_bytes_and_cancel_cleans_partial() {
+        let dir = TempDir::new().unwrap();
+        let src = dir.path().join("src.bin");
+        let dst = dir.path().join("dst.bin.partial");
+        let payload: Vec<u8> = (0..128 * 1024).map(|i| (i % 251) as u8).collect();
+        fs::write(&src, &payload).unwrap();
+
+        let log = LogSink::in_memory();
+        let cancel = CancelToken::new();
+        copy_counted(&src, &dst, "copy test", &log, &cancel).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), payload);
+        assert!(same_copy(&src, &dst));
+
+        // Exercise the userspace read/write fallback directly.
+        let fb_dst = dir.path().join("fb.bin.partial");
+        let mut input = File::open(&src).unwrap();
+        let mut output = File::create(&fb_dst).unwrap();
+        let mut progress = CopyProgress {
+            total: payload.len() as u64,
+            last: Instant::now(),
+            what: "fallback test",
+            log: &log,
+            cancel: &cancel,
+        };
+        copy_read_write_loop(&mut input, &mut output, &src, &fb_dst, 0, &mut progress).unwrap();
+        output.flush().unwrap();
+        drop(output);
+        assert_eq!(fs::read(&fb_dst).unwrap(), payload);
+
+        // Cancellation returns Interrupted and removes the `.partial` file.
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let cancel_dst = dir.path().join("cancelled.bin.partial");
+        let err = copy_counted(&src, &cancel_dst, "cancel test", &log, &cancelled).unwrap_err();
+        assert!(err.is_interrupted(), "expected Interrupted, got {err:?}");
+        assert!(!cancel_dst.exists());
+    }
 }
