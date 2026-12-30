@@ -22,7 +22,7 @@ pub use polar_xlate_ir::{
     BlockId, FuncId, NodeId, OperandId, PolarAccessor, TargetApi, TargetLanguage, TranslationFlags,
     TranslationOptions, XlateError, XlateJob, XlatePhaseTimes, XlateResult, NONE,
 };
-pub use polar_xlate_spv::XlateOutput;
+pub use polar_xlate_spv::{XlateOutput, XlateScratch};
 
 /// Environment switch selecting which shader translator backend `polar-vk-build` uses
 /// (`csharp`, `shadow`, or `rust`).
@@ -93,7 +93,16 @@ pub fn translation_flags_for_job(job: &XlateJob) -> TranslationFlags {
 /// CFG/SSA/Optimizer/Transforms/`SharedMemoryFence` → `make_structured_program` →
 /// `polar-xlate-spv::gen` / `mesh_entry` → `VertexCounterLowering` → [`XlateOutput`]).
 pub fn translate_job_in_memory(code: &[u8], job: &XlateJob) -> XlateResult<XlateOutput> {
-    translate_job_in_memory_impl(code, job, None)
+    translate_job_in_memory_impl(code, job, None, None)
+}
+
+/// Same as [`translate_job_in_memory`], reusing a per-worker [`XlateScratch`] across shaders.
+pub fn translate_job_in_memory_with_scratch(
+    code: &[u8],
+    job: &XlateJob,
+    scratch: &mut XlateScratch,
+) -> XlateResult<XlateOutput> {
+    translate_job_in_memory_impl(code, job, Some(scratch), None)
 }
 
 /// Same as [`translate_job_in_memory`], recording opt-in per-phase timings into `profile`.
@@ -102,12 +111,23 @@ pub fn translate_job_in_memory_profiled(
     job: &XlateJob,
     profile: &mut XlatePhaseTimes,
 ) -> XlateResult<XlateOutput> {
-    translate_job_in_memory_impl(code, job, Some(profile))
+    translate_job_in_memory_impl(code, job, None, Some(profile))
+}
+
+/// Same as [`translate_job_in_memory`], reusing [`XlateScratch`] and recording phase timings.
+pub fn translate_job_in_memory_profiled_with_scratch(
+    code: &[u8],
+    job: &XlateJob,
+    scratch: &mut XlateScratch,
+    profile: &mut XlatePhaseTimes,
+) -> XlateResult<XlateOutput> {
+    translate_job_in_memory_impl(code, job, Some(scratch), Some(profile))
 }
 
 fn translate_job_in_memory_impl(
     code: &[u8],
     job: &XlateJob,
+    scratch: Option<&mut XlateScratch>,
     profile: Option<&mut XlatePhaseTimes>,
 ) -> XlateResult<XlateOutput> {
     #[cfg(feature = "ampere-mesh-gpl")]
@@ -135,10 +155,13 @@ fn translate_job_in_memory_impl(
         }
     };
 
-    let output = if let Some(p) = profile {
-        spv::runner::run_job_profiled(code, job, &mut emitter, p)?
-    } else {
-        spv::runner::run_job(code, job, &mut emitter)?
+    let output = match (scratch, profile) {
+        (Some(sc), Some(p)) => {
+            spv::runner::run_job_profiled_with_scratch(code, job, &mut emitter, sc, p)?
+        }
+        (Some(sc), None) => spv::runner::run_job_with_scratch(code, job, &mut emitter, sc)?,
+        (None, Some(p)) => spv::runner::run_job_profiled(code, job, &mut emitter, p)?,
+        (None, None) => spv::runner::run_job(code, job, &mut emitter)?,
     };
     if let Some(err) = emit_error {
         return Err(err);
@@ -298,6 +321,77 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn xlate_scratch_clear_capped_shrinks_oversized_buffers() {
+        let mut scratch = XlateScratch::new();
+        let over_nodes = spv::runner::SCRATCH_MAX_IR_NODES + 2_048;
+        let over_ops = spv::runner::SCRATCH_MAX_IR_OPERANDS + 2_048;
+        let over_ast = spv::runner::SCRATCH_MAX_AST_NODES + 2_048;
+        let over_spv = spv::runner::SCRATCH_MAX_SPV_INSTS + 2_048;
+
+        for _ in 0..over_nodes {
+            scratch.ir_arena.alloc_comment("c");
+        }
+        for _ in 0..over_ops {
+            scratch.ir_arena.const_i32(1);
+        }
+        for _ in 0..over_ast {
+            scratch.ast_arena.alloc_comment("a");
+        }
+        let _ = scratch.spv_module.type_void();
+        for _ in 0..over_spv {
+            let _ = scratch.spv_module.new_label();
+        }
+
+        let (ir_nodes_before, ir_ops_before) = scratch.ir_arena.capacities();
+        assert!(ir_nodes_before > spv::runner::SCRATCH_MAX_IR_NODES);
+        assert!(ir_ops_before > spv::runner::SCRATCH_MAX_IR_OPERANDS);
+        assert!(scratch.ast_arena.capacity() > spv::runner::SCRATCH_MAX_AST_NODES);
+        assert!(scratch.spv_module.insts_capacity() > spv::runner::SCRATCH_MAX_SPV_INSTS);
+
+        scratch.clear_capped();
+
+        let (ir_nodes_after, ir_ops_after) = scratch.ir_arena.capacities();
+        assert_eq!(scratch.ir_arena.nodes_len(), 0);
+        assert_eq!(scratch.ir_arena.operands_len(), 0);
+        assert_eq!(scratch.ast_arena.len(), 0);
+        assert!(ir_nodes_after <= spv::runner::SCRATCH_MAX_IR_NODES);
+        assert!(ir_ops_after <= spv::runner::SCRATCH_MAX_IR_OPERANDS);
+        assert!(scratch.ast_arena.capacity() <= spv::runner::SCRATCH_MAX_AST_NODES);
+        assert!(scratch.spv_module.insts_capacity() <= spv::runner::SCRATCH_MAX_SPV_INSTS);
+    }
+
+    #[test]
+    fn xlate_scratch_reused_across_20_shaders_matches_fresh() {
+        let mut reused = XlateScratch::new();
+        let base_code = build_maxwell_ps_micro_shader();
+
+        // Always test 20 distinct synthetic job configurations so CI validates scratch isolation
+        // even without an external corpus.
+        for i in 0..20usize {
+            let job = XlateJob {
+                key: format!("scratch_test_{i:02}"),
+                stage: "ps".to_owned(),
+                ssbo_align: if i % 2 == 0 { Some(16) } else { None },
+                debug: i % 3 == 0,
+                ..Default::default()
+            };
+            let mut code = base_code.clone();
+            // Vary the fragment output target mask across runs (RT0 subsets).
+            let omap = ((i as u32) % 15) + 1;
+            code[0x48..0x4c].copy_from_slice(&omap.to_le_bytes());
+
+            let out_reused = translate_job_in_memory_with_scratch(&code, &job, &mut reused)
+                .unwrap_or_else(|e| panic!("reused translation {i} failed: {e}"));
+            let out_fresh = translate_job_in_memory(&code, &job)
+                .unwrap_or_else(|e| panic!("fresh translation {i} failed: {e}"));
+            assert_eq!(
+                out_reused, out_fresh,
+                "state leaked in XlateScratch on synthetic shader {i}"
+            );
         }
     }
 }

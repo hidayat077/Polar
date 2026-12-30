@@ -41,7 +41,29 @@ impl<'a> StructuredProgramContext<'a> {
         gpu_accessor: &'a mut dyn GpuAccessor,
         debug_mode: bool,
     ) -> Self {
-        let mut info = StructuredProgramInfo::new();
+        Self::new_with_arena(
+            polar_xlate_ir::AstArena::new(),
+            attribute_usage,
+            definitions,
+            resource_manager,
+            gpu_accessor,
+            debug_mode,
+        )
+    }
+
+    /// Construct a context reusing a pre-cleared [`polar_xlate_ir::AstArena`].
+    pub fn new_with_arena(
+        arena: polar_xlate_ir::AstArena,
+        attribute_usage: &AttributeUsage,
+        definitions: &'a ShaderDefinitions,
+        resource_manager: &'a mut ResourceManager,
+        gpu_accessor: &'a mut dyn GpuAccessor,
+        debug_mode: bool,
+    ) -> Self {
+        let mut info = StructuredProgramInfo {
+            arena,
+            ..StructuredProgramInfo::new()
+        };
 
         if definitions.gp_passthrough {
             let mut passthrough = attribute_usage.passthrough_attributes as u32;

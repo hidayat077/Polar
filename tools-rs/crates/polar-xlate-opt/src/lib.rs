@@ -31,7 +31,8 @@ pub use ssa::{
     AttributeUsage, ControlFlowGraph, FunctionRegisterUsage, IoUsage,
 };
 pub use structuring::{
-    make_structured_program, make_structured_program_profiled, StructuredProgramContext,
+    make_structured_program, make_structured_program_profiled, make_structured_program_with_arena,
+    StructuredProgramContext,
 };
 pub use translator::{
     combine_functions, get_transform_feedback_outputs, FunctionCode, HostCapabilities,

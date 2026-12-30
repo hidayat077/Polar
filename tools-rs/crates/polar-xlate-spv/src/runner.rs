@@ -16,20 +16,64 @@ use std::time::Instant;
 use polar_xlate_decoders::InstOp;
 use polar_xlate_emit::EmitterContext;
 use polar_xlate_ir::{
-    GpuAccessor, PolarAccessor, SamplerType, TargetApi, TargetLanguage, TranslationFlags,
-    TranslationOptions, XlateError, XlateJob, XlatePhaseTimes, XlateResult,
+    AstArena, GpuAccessor, IrArena, PolarAccessor, SamplerType, TargetApi, TargetLanguage,
+    TranslationFlags, TranslationOptions, XlateError, XlateJob, XlatePhaseTimes, XlateResult,
 };
 use polar_xlate_opt::{
-    make_structured_program, make_structured_program_profiled, run_opt_and_transforms,
-    run_opt_and_transforms_profiled, transforms::shared_fence, PipelineHooks, TranslatedIr,
-    TranslatorContext,
+    make_structured_program, make_structured_program_profiled, make_structured_program_with_arena,
+    run_opt_and_transforms, run_opt_and_transforms_profiled, transforms::shared_fence,
+    PipelineHooks, TranslatedIr, TranslatorContext,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::ctx::CodeGenParameters;
 use crate::gen;
+use crate::writer::{ModuleBuilder, SPV_VERSION_1_3};
 use crate::XlateOutput;
+
+/// Maximum retained backing capacity for per-thread `XlateScratch` arenas (8 GB RAM safe).
+pub const SCRATCH_MAX_IR_NODES: usize = 65_536;
+pub const SCRATCH_MAX_IR_OPERANDS: usize = 131_072;
+pub const SCRATCH_MAX_AST_NODES: usize = 65_536;
+pub const SCRATCH_MAX_SPV_INSTS: usize = 131_072;
+
+/// Reusable per-worker translation scratch buffers (`IrArena`, `AstArena`, `ModuleBuilder`).
+///
+/// Every buffer is cleared and capacity-capped between shaders so no state can leak across
+/// translations and one unusually large shader cannot pin heap memory on 8 GB devices.
+#[derive(Debug, Clone)]
+pub struct XlateScratch {
+    pub ir_arena: IrArena,
+    pub ast_arena: AstArena,
+    pub spv_module: ModuleBuilder,
+}
+
+impl Default for XlateScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl XlateScratch {
+    /// Allocate an empty scratch bundle.
+    pub fn new() -> Self {
+        Self {
+            ir_arena: IrArena::new(),
+            ast_arena: AstArena::new(),
+            spv_module: ModuleBuilder::new(SPV_VERSION_1_3),
+        }
+    }
+
+    /// Clear all scratch buffers and shrink any capacity that exceeded the retention caps.
+    pub fn clear_capped(&mut self) {
+        self.ir_arena
+            .clear_capped(SCRATCH_MAX_IR_NODES, SCRATCH_MAX_IR_OPERANDS);
+        self.ast_arena.clear_capped(SCRATCH_MAX_AST_NODES);
+        self.spv_module
+            .reset_capped(SPV_VERSION_1_3, SCRATCH_MAX_SPV_INSTS);
+    }
+}
 
 /// Compute `TranslationFlags` for a shader job matching `dm/gfx/tools/dmsh_xlate/Program.cs`.
 pub fn translation_flags_for_job(job: &XlateJob) -> TranslationFlags {
@@ -72,18 +116,36 @@ pub fn generate_spirv_from_ir(
         target_api,
         debug_mode,
         None,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn generate_spirv_from_ir_impl(
     translated: &mut TranslatedIr,
     gpu_accessor: &mut dyn GpuAccessor,
     target_language: TargetLanguage,
     target_api: TargetApi,
     debug_mode: bool,
+    mut scratch: Option<&mut XlateScratch>,
     mut profile: Option<&mut XlatePhaseTimes>,
 ) -> XlateResult<Vec<u32>> {
-    let mut structured = if let Some(p) = profile.as_deref_mut() {
+    let mut structured = if let Some(sc) = scratch.as_deref_mut() {
+        sc.ast_arena.clear_capped(SCRATCH_MAX_AST_NODES);
+        let ast_in = std::mem::take(&mut sc.ast_arena);
+        make_structured_program_with_arena(
+            &mut translated.arena,
+            ast_in,
+            &translated.functions,
+            &translated.attribute_usage,
+            &translated.definitions,
+            &mut translated.resource_manager,
+            gpu_accessor,
+            target_language,
+            debug_mode,
+            profile.as_deref_mut(),
+        )?
+    } else if let Some(p) = profile.as_deref_mut() {
         make_structured_program_profiled(
             &mut translated.arena,
             &translated.functions,
@@ -118,11 +180,24 @@ fn generate_spirv_from_ir_impl(
         logger: gpu_accessor,
         target_api,
     };
-    if let Some(p) = profile {
+    let words_res = if let Some(sc) = scratch.as_deref_mut() {
+        gen::generate_words_with_module(
+            &mut structured,
+            params,
+            &mut sc.spv_module,
+            SCRATCH_MAX_SPV_INSTS,
+            profile,
+        )
+    } else if let Some(p) = profile {
         gen::generate_words_profiled(&mut structured, params, p)
     } else {
         gen::generate_words(&mut structured, params)
+    };
+    if let Some(sc) = scratch {
+        sc.ast_arena = std::mem::take(&mut structured.arena);
+        sc.ast_arena.clear_capped(SCRATCH_MAX_AST_NODES);
     }
+    words_res
 }
 
 /// Return `true` when the SPIR-V module declares a 64-bit float type (`OpTypeFloat 64`)
@@ -153,7 +228,17 @@ pub fn run_job(
     job: &XlateJob,
     emit_inst: &mut dyn FnMut(&mut EmitterContext<'_>, InstOp),
 ) -> XlateResult<XlateOutput> {
-    run_job_impl(code, job, emit_inst, None)
+    run_job_impl(code, job, emit_inst, None, None)
+}
+
+/// Same as [`run_job`], reusing a per-worker [`XlateScratch`] across calls.
+pub fn run_job_with_scratch(
+    code: &[u8],
+    job: &XlateJob,
+    emit_inst: &mut dyn FnMut(&mut EmitterContext<'_>, InstOp),
+    scratch: &mut XlateScratch,
+) -> XlateResult<XlateOutput> {
+    run_job_impl(code, job, emit_inst, Some(scratch), None)
 }
 
 /// Same as [`run_job`], accumulating opt-in per-phase timings into `profile`.
@@ -163,13 +248,33 @@ pub fn run_job_profiled(
     emit_inst: &mut dyn FnMut(&mut EmitterContext<'_>, InstOp),
     profile: &mut XlatePhaseTimes,
 ) -> XlateResult<XlateOutput> {
-    run_job_impl(code, job, emit_inst, Some(profile))
+    run_job_impl(code, job, emit_inst, None, Some(profile))
+}
+
+/// Same as [`run_job`], combining reusable [`XlateScratch`] with opt-in phase profiling.
+pub fn run_job_profiled_with_scratch(
+    code: &[u8],
+    job: &XlateJob,
+    emit_inst: &mut dyn FnMut(&mut EmitterContext<'_>, InstOp),
+    scratch: &mut XlateScratch,
+    profile: &mut XlatePhaseTimes,
+) -> XlateResult<XlateOutput> {
+    run_job_impl(code, job, emit_inst, Some(scratch), Some(profile))
+}
+
+fn reclaim_ir_arena(scratch: Option<&mut XlateScratch>, translated: &mut TranslatedIr) {
+    if let Some(sc) = scratch {
+        sc.ir_arena = std::mem::take(&mut translated.arena);
+        sc.ir_arena
+            .clear_capped(SCRATCH_MAX_IR_NODES, SCRATCH_MAX_IR_OPERANDS);
+    }
 }
 
 fn run_job_impl(
     code: &[u8],
     job: &XlateJob,
     emit_inst: &mut dyn FnMut(&mut EmitterContext<'_>, InstOp),
+    mut scratch: Option<&mut XlateScratch>,
     mut profile: Option<&mut XlatePhaseTimes>,
 ) -> XlateResult<XlateOutput> {
     let t_job = profile.as_ref().map(|_| Instant::now());
@@ -187,6 +292,7 @@ fn run_job_impl(
         geometry,
         debug_mode,
         emit_inst,
+        scratch.as_deref_mut(),
         profile.as_deref_mut(),
     )?;
 
@@ -212,6 +318,7 @@ fn run_job_impl(
     };
 
     if image_types.is_some() || texture_types.is_some() {
+        reclaim_ir_arena(scratch.as_deref_mut(), &mut translated);
         let t_p2 = profile.as_ref().map(|_| Instant::now());
         let pass2 = run_single_pass(
             code,
@@ -222,6 +329,7 @@ fn run_job_impl(
             geometry,
             debug_mode,
             emit_inst,
+            scratch.as_deref_mut(),
             profile.as_deref_mut(),
         )?;
         if let (Some(t), Some(p)) = (t_p2, profile.as_deref_mut()) {
@@ -242,6 +350,7 @@ fn run_job_impl(
         p.post_pass_ns += t.elapsed().as_nanos() as u64;
     }
     if has_f64 {
+        reclaim_ir_arena(scratch.as_deref_mut(), &mut translated);
         let t_retry = profile.as_ref().map(|_| Instant::now());
         effective_job.softfloat64 = true;
         let retry = run_single_pass(
@@ -253,6 +362,7 @@ fn run_job_impl(
             geometry,
             debug_mode,
             emit_inst,
+            scratch.as_deref_mut(),
             profile.as_deref_mut(),
         )?;
         if let (Some(t), Some(p)) = (t_retry, profile.as_deref_mut()) {
@@ -279,6 +389,7 @@ fn run_job_impl(
             TargetLanguage::Spirv,
             TargetApi::Vulkan,
             debug_mode,
+            scratch.as_deref_mut(),
             None,
         )?;
         if let (Some(t), Some(p)) = (t_reader, profile.as_deref_mut()) {
@@ -316,6 +427,7 @@ fn run_job_impl(
         &fetch1d,
         geometry_stride,
     );
+    reclaim_ir_arena(scratch, &mut translated);
     if let (Some(t), Some(p)) = (t_res, profile.as_deref_mut()) {
         p.res_json_build_ns += t.elapsed().as_nanos() as u64;
     }
@@ -343,6 +455,7 @@ fn run_single_pass<'a>(
     geometry: bool,
     debug_mode: bool,
     emit_inst: &mut dyn FnMut(&mut EmitterContext<'_>, InstOp),
+    mut scratch: Option<&mut XlateScratch>,
     mut profile: Option<&mut XlatePhaseTimes>,
 ) -> XlateResult<(TranslatorContext, PolarAccessor<'a>, TranslatedIr, Vec<u32>)> {
     let t_dec = profile.as_ref().map(|_| Instant::now());
@@ -351,6 +464,14 @@ fn run_single_pass<'a>(
     if let (Some(t), Some(p)) = (t_dec, profile.as_deref_mut()) {
         p.decode_cfg_ns += t.elapsed().as_nanos() as u64;
     }
+
+    let ir_in = if let Some(sc) = scratch.as_deref_mut() {
+        sc.ir_arena
+            .clear_capped(SCRATCH_MAX_IR_NODES, SCRATCH_MAX_IR_OPERANDS);
+        std::mem::take(&mut sc.ir_arena)
+    } else {
+        IrArena::new()
+    };
 
     let mut fence_hook = shared_fence::run_pass;
     let mut translated = if let Some(p) = profile.as_deref_mut() {
@@ -363,7 +484,7 @@ fn run_single_pass<'a>(
             run_opt_and_transforms: Some(&mut opt_hook),
             run_shared_memory_fence: Some(&mut fence_hook),
         };
-        let ir = ctx.emit_and_lower_profiled(&mut acc, geometry, &mut hooks, p)?;
+        let ir = ctx.emit_and_lower_with_arena(ir_in, &mut acc, geometry, &mut hooks, Some(p))?;
         p.opt_fixpoint_ns += opt_times.opt_fixpoint_ns;
         p.global_to_storage_ns += opt_times.global_to_storage_ns;
         p.bindless_ns += opt_times.bindless_ns;
@@ -376,7 +497,7 @@ fn run_single_pass<'a>(
             run_opt_and_transforms: Some(&mut opt_hook),
             run_shared_memory_fence: Some(&mut fence_hook),
         };
-        ctx.emit_and_lower(&mut acc, geometry, &mut hooks)?
+        ctx.emit_and_lower_with_arena(ir_in, &mut acc, geometry, &mut hooks, None)?
     };
     let words = generate_spirv_from_ir_impl(
         &mut translated,
@@ -384,6 +505,7 @@ fn run_single_pass<'a>(
         options.target_language,
         options.target_api,
         debug_mode,
+        scratch,
         profile,
     )?;
 

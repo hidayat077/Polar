@@ -216,6 +216,16 @@ impl XlateRunner {
         polar_xlate::translate_job_in_memory(code, &xlate_job)
     }
 
+    /// Translate one shader in RAM while reusing a per-worker [`polar_xlate::XlateScratch`].
+    pub fn translate_in_memory_with_scratch(
+        code: &[u8],
+        job: &Map<String, Value>,
+        scratch: &mut polar_xlate::XlateScratch,
+    ) -> std::result::Result<XlateOutput, XlateError> {
+        let xlate_job = XlateJob::from_json_object(job)?;
+        polar_xlate::translate_job_in_memory_with_scratch(code, &xlate_job, scratch)
+    }
+
     pub fn translate(
         &self,
         job_json_path: &Path,

@@ -239,6 +239,59 @@ impl ModuleBuilder {
         self.bound
     }
 
+    /// Return current capacity of the instruction buffer for memory-budget tests.
+    #[inline]
+    pub fn insts_capacity(&self) -> usize {
+        self.insts.capacity()
+    }
+
+    /// Reset every header field, section vector, and deduplication map so this builder can be
+    /// reused across shaders without leaking state, shrinking oversized buffers above `max_insts`.
+    pub fn reset_capped(&mut self, version: u32, max_insts: usize) {
+        self.version = version;
+        self.generator_id = 0;
+        self.bound = 1;
+        self.addressing_model = AddressingModel::Logical;
+        self.memory_model = MemoryModel::Simple;
+
+        self.insts.clear();
+        self.capabilities.clear();
+        self.extensions.clear();
+        self.ext_inst_imports.clear();
+        self.ext_inst_imports_order.clear();
+        self.entrypoints.clear();
+        self.execution_modes.clear();
+        self.debug.clear();
+        self.annotations.clear();
+        self.type_declarations.clear();
+        self.type_declarations_list.clear();
+        self.globals.clear();
+        self.constants.clear();
+        self.constants_list.clear();
+        self.function_declarations.clear();
+        self.function_definitions.clear();
+
+        if self.insts.capacity() > max_insts {
+            self.insts.shrink_to(max_insts);
+        }
+        let section_cap = (max_insts / 4).max(1_024);
+        if self.annotations.capacity() > section_cap {
+            self.annotations.shrink_to(section_cap);
+        }
+        if self.debug.capacity() > section_cap {
+            self.debug.shrink_to(section_cap);
+        }
+        if self.globals.capacity() > section_cap {
+            self.globals.shrink_to(section_cap);
+        }
+        if self.type_declarations_list.capacity() > section_cap {
+            self.type_declarations_list.shrink_to(section_cap);
+        }
+        if self.constants_list.capacity() > section_cap {
+            self.constants_list.shrink_to(section_cap);
+        }
+    }
+
     /// Look up an instruction slot by handle.
     #[inline]
     pub fn inst(&self, handle: InstHandle) -> Option<&SpvInst> {

@@ -30,7 +30,7 @@ pub fn generate_words<'a>(
     info: &'a mut StructuredProgramInfo,
     params: CodeGenParameters<'a>,
 ) -> XlateResult<Vec<u32>> {
-    generate_words_impl(info, params, None)
+    generate_words_impl(info, params, None, None)
 }
 
 /// Same as [`generate_words`], recording declaration, function emission, and serialization timings.
@@ -39,12 +39,37 @@ pub fn generate_words_profiled<'a>(
     params: CodeGenParameters<'a>,
     profile: &mut XlatePhaseTimes,
 ) -> XlateResult<Vec<u32>> {
-    generate_words_impl(info, params, Some(profile))
+    generate_words_impl(info, params, None, Some(profile))
+}
+
+/// Same as [`generate_words`], reusing `module`'s backing buffers (reset to the target SPIR-V
+/// version before use and reclaimed back into `module` before returning).
+pub fn generate_words_with_module<'a>(
+    info: &'a mut StructuredProgramInfo,
+    params: CodeGenParameters<'a>,
+    module: &mut crate::writer::ModuleBuilder,
+    max_insts: usize,
+    profile: Option<&mut XlatePhaseTimes>,
+) -> XlateResult<Vec<u32>> {
+    let version = if params.properties.mesh.is_some() {
+        crate::writer::SPV_VERSION_1_4
+    } else {
+        crate::writer::SPV_VERSION_1_3
+    };
+    module.reset_capped(version, max_insts);
+    let owned = std::mem::replace(module, crate::writer::ModuleBuilder::new(version));
+    let mut returned = Some(owned);
+    let res = generate_words_impl(info, params, Some(&mut returned), profile);
+    if let Some(m) = returned {
+        *module = m;
+    }
+    res
 }
 
 fn generate_words_impl<'a>(
     info: &'a mut StructuredProgramInfo,
     params: CodeGenParameters<'a>,
+    mut reuse_module: Option<&mut Option<crate::writer::ModuleBuilder>>,
     mut profile: Option<&mut XlatePhaseTimes>,
 ) -> XlateResult<Vec<u32>> {
     let t_total = profile.as_ref().map(|_| Instant::now());
@@ -61,74 +86,86 @@ fn generate_words_impl<'a>(
         ));
     }
 
-    let mut context = CodeGenContext::new(info, params);
+    let mut context = if let Some(slot) = reuse_module.as_deref_mut().and_then(Option::take) {
+        CodeGenContext::new_with_module(slot, info, params)
+    } else {
+        CodeGenContext::new(info, params)
+    };
 
-    emit_capabilities_and_memory_model(&mut context);
+    let result: XlateResult<Vec<u32>> = (|| {
+        emit_capabilities_and_memory_model(&mut context);
 
-    decl::declare_all(&mut context)?;
+        decl::declare_all(&mut context)?;
 
-    // Forward-declare all functions (preserving exact C# declaration order).
-    let func_count = context.info.functions.len();
-    for func_index in 0..func_count {
-        let (ret_ty, arg_types, func_name) = {
-            let func = &context.info.functions[func_index];
-            let mut args = Vec::with_capacity(func.in_arguments.len() + func.out_arguments.len());
-            args.extend_from_slice(&func.in_arguments);
-            args.extend_from_slice(&func.out_arguments);
-            (func.return_type, args, func.name.clone())
-        };
+        // Forward-declare all functions (preserving exact C# declaration order).
+        let func_count = context.info.functions.len();
+        for func_index in 0..func_count {
+            let (ret_ty, arg_types, func_name) = {
+                let func = &context.info.functions[func_index];
+                let mut args =
+                    Vec::with_capacity(func.in_arguments.len() + func.out_arguments.len());
+                args.extend_from_slice(&func.in_arguments);
+                args.extend_from_slice(&func.out_arguments);
+                (func.return_type, args, func.name.clone())
+            };
 
-        let spv_ret_type = context.get_type(ret_ty, 1)?;
-        let mut spv_func_args = Vec::with_capacity(arg_types.len());
-        for arg_ty in arg_types {
-            let spv_arg_type = context.get_type(arg_ty, 1)?;
-            let arg_ptr_type = context
-                .module
-                .type_pointer(StorageClass::Function, spv_arg_type);
-            spv_func_args.push(arg_ptr_type);
+            let spv_ret_type = context.get_type(ret_ty, 1)?;
+            let mut spv_func_args = Vec::with_capacity(arg_types.len());
+            for arg_ty in arg_types {
+                let spv_arg_type = context.get_type(arg_ty, 1)?;
+                let arg_ptr_type = context
+                    .module
+                    .type_pointer(StorageClass::Function, spv_arg_type);
+                spv_func_args.push(arg_ptr_type);
+            }
+
+            let func_type = context.module.type_function(spv_ret_type, &spv_func_args);
+            let spv_func =
+                context
+                    .module
+                    .function(spv_ret_type, FunctionControlMask::MASK_NONE, func_type);
+
+            // Polar nxnative (NX-040): helpers whose body the shader build replaces in the Metal
+            // source keep their name (`dmsh_hmma16816_f16`).
+            if func_name.starts_with("dmsh_") {
+                context.module.name(spv_func, &func_name);
+            }
+
+            context.declare_function(func_index as i32, func_index, spv_func);
+        }
+        if let (Some(t), Some(p)) = (t_decl, profile.as_deref_mut()) {
+            p.spv_decl_ns += t.elapsed().as_nanos() as u64;
         }
 
-        let func_type = context.module.type_function(spv_ret_type, &spv_func_args);
-        let spv_func =
-            context
-                .module
-                .function(spv_ret_type, FunctionControlMask::MASK_NONE, func_type);
-
-        // Polar nxnative (NX-040): helpers whose body the shader build replaces in the Metal
-        // source keep their name (`dmsh_hmma16816_f16`).
-        if func_name.starts_with("dmsh_") {
-            context.module.name(spv_func, &func_name);
+        let t_funcs = profile.as_ref().map(|_| Instant::now());
+        for func_index in 0..func_count {
+            generate_function(&mut context, func_index)?;
         }
 
-        context.declare_function(func_index as i32, func_index, spv_func);
-    }
-    if let (Some(t), Some(p)) = (t_decl, profile.as_deref_mut()) {
-        p.spv_decl_ns += t.elapsed().as_nanos() as u64;
-    }
+        // Polar nxnative (NX-041): a Switch 2 task / mesh program's entry point wraps function 0
+        // (`SpirvMeshEntry.cs`).
+        if let Some(mesh) = context.properties.mesh.clone() {
+            crate::mesh_entry::generate(&mut context, &mesh)?;
+        }
+        if let (Some(t), Some(p)) = (t_funcs, profile.as_deref_mut()) {
+            p.spv_funcs_ns += t.elapsed().as_nanos() as u64;
+        }
 
-    let t_funcs = profile.as_ref().map(|_| Instant::now());
-    for func_index in 0..func_count {
-        generate_function(&mut context, func_index)?;
-    }
+        let t_ser = profile.as_ref().map(|_| Instant::now());
+        let words = context.module.generate_words()?;
+        if let (Some(t), Some(p)) = (t_ser, profile.as_deref_mut()) {
+            p.spv_serialize_ns += t.elapsed().as_nanos() as u64;
+        }
+        if let (Some(t), Some(p)) = (t_total, profile) {
+            p.spv_codegen_ns += t.elapsed().as_nanos() as u64;
+        }
+        Ok(words)
+    })();
 
-    // Polar nxnative (NX-041): a Switch 2 task / mesh program's entry point wraps function 0
-    // (`SpirvMeshEntry.cs`).
-    if let Some(mesh) = context.properties.mesh.clone() {
-        crate::mesh_entry::generate(&mut context, &mesh)?;
+    if let Some(slot) = reuse_module {
+        *slot = Some(context.module);
     }
-    if let (Some(t), Some(p)) = (t_funcs, profile.as_deref_mut()) {
-        p.spv_funcs_ns += t.elapsed().as_nanos() as u64;
-    }
-
-    let t_ser = profile.as_ref().map(|_| Instant::now());
-    let words = context.module.generate_words()?;
-    if let (Some(t), Some(p)) = (t_ser, profile.as_deref_mut()) {
-        p.spv_serialize_ns += t.elapsed().as_nanos() as u64;
-    }
-    if let (Some(t), Some(p)) = (t_total, profile) {
-        p.spv_codegen_ns += t.elapsed().as_nanos() as u64;
-    }
-    Ok(words)
+    result
 }
 
 /// Generate a complete SPIR-V binary as little-endian bytes (`SpirvGenerator.Generate`).

@@ -48,6 +48,7 @@ pub fn make_structured_program(
         target_language,
         debug_mode,
         None,
+        None,
     )
 }
 
@@ -73,7 +74,37 @@ pub fn make_structured_program_profiled(
         gpu_accessor,
         target_language,
         debug_mode,
+        None,
         Some(profile),
+    )
+}
+
+/// Same as [`make_structured_program`], reusing `ast_arena` (moved in and cleared before return
+/// on caller reclaim) and optionally recording sub-stage timings.
+#[allow(clippy::too_many_arguments)]
+pub fn make_structured_program_with_arena(
+    ir_arena: &mut IrArena,
+    ast_arena: polar_xlate_ir::AstArena,
+    functions: &[FuncId],
+    attribute_usage: &AttributeUsage,
+    definitions: &ShaderDefinitions,
+    resource_manager: &mut ResourceManager,
+    gpu_accessor: &mut dyn GpuAccessor,
+    target_language: TargetLanguage,
+    debug_mode: bool,
+    profile: Option<&mut XlatePhaseTimes>,
+) -> XlateResult<StructuredProgramInfo> {
+    make_structured_program_impl(
+        ir_arena,
+        functions,
+        attribute_usage,
+        definitions,
+        resource_manager,
+        gpu_accessor,
+        target_language,
+        debug_mode,
+        Some(ast_arena),
+        profile,
     )
 }
 
@@ -87,10 +118,12 @@ fn make_structured_program_impl(
     gpu_accessor: &mut dyn GpuAccessor,
     target_language: TargetLanguage,
     debug_mode: bool,
+    ast_arena: Option<polar_xlate_ir::AstArena>,
     mut profile: Option<&mut XlatePhaseTimes>,
 ) -> XlateResult<StructuredProgramInfo> {
     let t_total = profile.as_ref().map(|_| Instant::now());
-    let mut context = StructuredProgramContext::new(
+    let mut context = StructuredProgramContext::new_with_arena(
+        ast_arena.unwrap_or_default(),
         attribute_usage,
         definitions,
         resource_manager,

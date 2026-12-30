@@ -12,4 +12,6 @@ pub mod program;
 mod tests;
 
 pub use context::StructuredProgramContext;
-pub use program::{make_structured_program, make_structured_program_profiled};
+pub use program::{
+    make_structured_program, make_structured_program_profiled, make_structured_program_with_arena,
+};

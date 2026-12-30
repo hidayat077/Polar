@@ -2039,6 +2039,7 @@ fn translate_keys(
                                 )?;
                                 if !found_one.is_empty() {
                                     let mut scratch = spv::SpvScratch::new();
+                                    let mut xlate_scratch = polar_xlate::XlateScratch::new();
                                     let mut vh = ctx.validator.handle()?;
                                     run_batch(
                                         ctx,
@@ -2046,6 +2047,7 @@ fn translate_keys(
                                         packs,
                                         loc,
                                         &mut scratch,
+                                        &mut xlate_scratch,
                                         &mut vh,
                                         false,
                                     )?;
@@ -2080,10 +2082,20 @@ fn run_batches_parallel(
     let n_threads = ctx.max_workers.min(batches.len()).max(1);
     if n_threads == 1 {
         let mut scratch = spv::SpvScratch::new();
+        let mut xlate_scratch = polar_xlate::XlateScratch::new();
         let mut vh = ctx.validator.handle()?;
         for batch in batches {
             ctx.cancel.check()?;
-            run_batch(ctx, batch, packs, loc, &mut scratch, &mut vh, count)?;
+            run_batch(
+                ctx,
+                batch,
+                packs,
+                loc,
+                &mut scratch,
+                &mut xlate_scratch,
+                &mut vh,
+                count,
+            )?;
         }
         return Ok(());
     }
@@ -2106,6 +2118,7 @@ fn run_batches_parallel(
         for _ in 0..n_threads {
             s.spawn(|| {
                 let mut scratch = spv::SpvScratch::new();
+                let mut xlate_scratch = polar_xlate::XlateScratch::new();
                 let mut vh = match ctx.validator.handle() {
                     Ok(v) => v,
                     Err(e) => {
@@ -2156,6 +2169,7 @@ fn run_batches_parallel(
                         packs,
                         loc,
                         &mut scratch,
+                        &mut xlate_scratch,
                         &mut vh,
                         count,
                     );
@@ -2214,11 +2228,12 @@ fn translate_one_in_memory(
     key: &str,
     code: &[u8],
     job: &Map<String, Value>,
+    xlate_scratch: &mut polar_xlate::XlateScratch,
 ) -> Result<std::result::Result<(Vec<u8>, Value), String>> {
     ctx.cancel.check()?;
     let res = {
         let _permit = ctx.xlate_gate.acquire(ctx.cancel)?;
-        XlateRunner::translate_in_memory(code, job)
+        XlateRunner::translate_in_memory_with_scratch(code, job, xlate_scratch)
     };
     match res {
         Ok(out) => {
@@ -2414,12 +2429,14 @@ fn populate_vk_job_fields(ctx: &BuildCtx<'_>, stage: &str, job: &mut Map<String,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_batch(
     ctx: &BuildCtx<'_>,
     batch: &[String],
     packs: &BTreeMap<String, PackFile>,
     loc: &BTreeMap<String, (String, usize)>,
     scratch: &mut spv::SpvScratch,
+    xlate_scratch: &mut polar_xlate::XlateScratch,
     vh: &mut ValidatorHandle,
     count: bool,
 ) -> Result<()> {
@@ -2472,7 +2489,7 @@ fn run_batch(
         for i in 0..batch.len() {
             let key = &batch[i];
             let code = std::mem::take(&mut codes[i]);
-            match translate_one_in_memory(ctx, key, &code, &jobs[i])? {
+            match translate_one_in_memory(ctx, key, &code, &jobs[i], xlate_scratch)? {
                 Ok((raw_spv, res_val)) => {
                     payloads.push(TranslatedPayload::InMemory {
                         raw_spv,
@@ -2571,6 +2588,7 @@ fn run_batch(
             &xerr,
             tmodes[i].as_ref(),
             scratch,
+            xlate_scratch,
             vh,
         );
 
@@ -2703,6 +2721,7 @@ fn finish_one(
     xerr: &HashMap<String, String>,
     tess_mode: Option<&TessMode>,
     scratch: &mut spv::SpvScratch,
+    xlate_scratch: &mut polar_xlate::XlateScratch,
     vh: &mut ValidatorHandle,
 ) -> Result<FinishOutcome> {
     let t_spv = Instant::now();
@@ -2772,7 +2791,7 @@ fn finish_one(
             job.insert("attr".to_owned(), Value::Object(new_attr));
             let tx = Instant::now();
             if let Some(code) = in_mem_code {
-                let re_res = translate_one_in_memory(ctx, key, &code, &job)?;
+                let re_res = translate_one_in_memory(ctx, key, &code, &job, xlate_scratch)?;
                 StageTimers::add(&ctx.timers.xlate_ns, tx);
                 match re_res {
                     Ok((new_raw, new_res_val)) => {

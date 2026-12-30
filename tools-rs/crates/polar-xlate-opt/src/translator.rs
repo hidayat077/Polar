@@ -601,7 +601,7 @@ impl TranslatorContext {
         as_compute: bool,
         hooks: &mut PipelineHooks<'_>,
     ) -> XlateResult<TranslatedIr> {
-        self.emit_and_lower_impl(gpu_accessor, as_compute, hooks, None)
+        self.emit_and_lower_impl(IrArena::new(), gpu_accessor, as_compute, hooks, None)
     }
 
     /// Same as [`Self::emit_and_lower`], recording IR emit, SSA, and optimizer/transform timings.
@@ -612,11 +612,31 @@ impl TranslatorContext {
         hooks: &mut PipelineHooks<'_>,
         profile: &mut XlatePhaseTimes,
     ) -> XlateResult<TranslatedIr> {
-        self.emit_and_lower_impl(gpu_accessor, as_compute, hooks, Some(profile))
+        self.emit_and_lower_impl(
+            IrArena::new(),
+            gpu_accessor,
+            as_compute,
+            hooks,
+            Some(profile),
+        )
+    }
+
+    /// Same as [`Self::emit_and_lower`], reusing a pre-cleared [`IrArena`] and optionally
+    /// recording sub-phase timings.
+    pub fn emit_and_lower_with_arena(
+        &mut self,
+        arena: IrArena,
+        gpu_accessor: &mut dyn GpuAccessor,
+        as_compute: bool,
+        hooks: &mut PipelineHooks<'_>,
+        profile: Option<&mut XlatePhaseTimes>,
+    ) -> XlateResult<TranslatedIr> {
+        self.emit_and_lower_impl(arena, gpu_accessor, as_compute, hooks, profile)
     }
 
     fn emit_and_lower_impl(
         &mut self,
+        mut arena: IrArena,
         gpu_accessor: &mut dyn GpuAccessor,
         as_compute: bool,
         hooks: &mut PipelineHooks<'_>,
@@ -648,7 +668,6 @@ impl TranslatorContext {
             );
         }
 
-        let mut arena = IrArena::new();
         let (code, _) = self.emit_shader(
             &mut arena,
             &mut resource_manager,

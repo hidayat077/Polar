@@ -22,6 +22,7 @@ use polar_xlate_opt::optimize_placeholder;
 use serde_json::Value;
 
 pub use codegen::{build_res_json, generate_vertical_slice};
+pub use runner::XlateScratch;
 pub use structuring::{
     make_straight_line_program, StructuredBlock, StructuredFunction, StructuredProgramSkeleton,
 };

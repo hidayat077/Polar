@@ -36,6 +36,30 @@ impl IrArena {
         self.functions.clear();
     }
 
+    /// Clear all stored IR entities and shrink oversized backing buffers so one huge shader
+    /// cannot pin memory indefinitely on 8 GB devices.
+    pub fn clear_capped(&mut self, max_nodes: usize, max_operands: usize) {
+        self.clear();
+        if self.nodes.capacity() > max_nodes {
+            self.nodes.shrink_to(max_nodes);
+        }
+        if self.operands.capacity() > max_operands {
+            self.operands.shrink_to(max_operands);
+        }
+        if self.blocks.capacity() > 4_096 {
+            self.blocks.shrink_to(4_096);
+        }
+        if self.functions.capacity() > 256 {
+            self.functions.shrink_to(256);
+        }
+    }
+
+    /// Return `(nodes_capacity, operands_capacity)` for memory-budget tests and diagnostics.
+    #[inline]
+    pub fn capacities(&self) -> (usize, usize) {
+        (self.nodes.capacity(), self.operands.capacity())
+    }
+
     #[inline]
     pub fn operands_len(&self) -> usize {
         self.operands.len()

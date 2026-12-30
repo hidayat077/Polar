@@ -42,6 +42,19 @@ impl AstArena {
         self.nodes.clear();
     }
 
+    /// Clear all AST nodes and shrink backing capacity down to `max_nodes` if oversized.
+    pub fn clear_capped(&mut self, max_nodes: usize) {
+        self.nodes.clear();
+        if self.nodes.capacity() > max_nodes {
+            self.nodes.shrink_to(max_nodes);
+        }
+    }
+
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.nodes.capacity()
+    }
+
     fn push_slot(&mut self, kind: AstNodeKind) -> AstNodeId {
         let id = AstNodeId(self.nodes.len() as u32);
         self.nodes.push(AstNodeSlot {

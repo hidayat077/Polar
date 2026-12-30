@@ -27,7 +27,8 @@ use polar_vk_build::{
     },
 };
 use polar_xlate::{
-    translate_job_in_memory, translate_job_in_memory_profiled, XlateJob, XlatePhaseTimes,
+    translate_job_in_memory_profiled_with_scratch, translate_job_in_memory_with_scratch, XlateJob,
+    XlatePhaseTimes, XlateScratch,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -763,6 +764,7 @@ fn run_profile_mode(args: &XlateDiffArgs, log: &LogSink) -> Result<i32> {
     let mut errors: Vec<(String, String)> = Vec::new();
     let mut by_stage: BTreeMap<String, StageProfile> = BTreeMap::new();
     let mut slowest: Vec<SlowShaderEntry> = Vec::new();
+    let mut scratch = XlateScratch::new();
 
     for job in &jobs {
         let key = job
@@ -801,7 +803,12 @@ fn run_profile_mode(args: &XlateDiffArgs, log: &LogSink) -> Result<i32> {
         job_parse_ns += t_parse.elapsed().as_nanos() as u64;
 
         let mut sample = XlatePhaseTimes::default();
-        match translate_job_in_memory_profiled(&code, &xlate_job, &mut sample) {
+        match translate_job_in_memory_profiled_with_scratch(
+            &code,
+            &xlate_job,
+            &mut scratch,
+            &mut sample,
+        ) {
             Ok(out) => {
                 ok += 1;
                 let t_ser = Instant::now();
@@ -1108,6 +1115,7 @@ fn run_rust_candidate(
 
     let mut per_key_err = BTreeMap::new();
     let mut bad = 0usize;
+    let mut scratch = XlateScratch::new();
 
     for job in jobs {
         let key = job
@@ -1139,7 +1147,7 @@ fn run_rust_candidate(
                 continue;
             }
         };
-        match translate_job_in_memory(&code, &xlate_job) {
+        match translate_job_in_memory_with_scratch(&code, &xlate_job, &mut scratch) {
             Ok(out) => {
                 let spv_bytes: Vec<u8> = out
                     .spirv_words
@@ -1785,6 +1793,7 @@ fn sha256_hex(data: &[u8]) -> String {
 mod tests {
     use super::*;
     use polar_spv::{lit_string, op_word};
+    use polar_xlate::{translate_job_in_memory, translate_job_in_memory_profiled};
 
     /// Construct a valid minimal Vulkan 1.3 compute SPIR-V module (`OpExecutionMode LocalSize 1 1 1`).
     fn minimal_compute_spv(generator_magic: u32, extra_cap: Option<u32>) -> Vec<u8> {

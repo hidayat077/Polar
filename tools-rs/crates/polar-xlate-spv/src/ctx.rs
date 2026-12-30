@@ -425,9 +425,17 @@ impl<'a> CodeGenContext<'a> {
         } else {
             SPV_VERSION_1_3
         };
+        Self::new_with_module(ModuleBuilder::new(version), info, params)
+    }
 
+    /// Construct a code generation context reusing a pre-reset [`ModuleBuilder`].
+    pub fn new_with_module(
+        module: ModuleBuilder,
+        info: &'a StructuredProgramInfo,
+        params: CodeGenParameters<'a>,
+    ) -> Self {
         Self {
-            module: ModuleBuilder::new(version),
+            module,
             info,
             attribute_usage: params.attribute_usage,
             definitions: params.definitions,
