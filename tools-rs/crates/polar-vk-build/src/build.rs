@@ -38,9 +38,10 @@ use crate::reflect::{
     write_index_json, HmmaVal, TessMode,
 };
 use crate::results::{
-    cleanup_stale_tmps, encode_result_record, read_result_at, result_head_at, result_path,
-    scan_results, sync_batch_results, sync_results, write_result_with_hash, ReadModule,
-    ReadResultError, ResultHead, ResultIndex, ResultLoc, ShardSeq, ShardWriter, SHARD_FLUSH_BYTES,
+    cleanup_stale_tmps, encode_result_record, next_shard_seq, read_result_at, result_head_at,
+    result_path, scan_results, sync_batch_results, sync_results, write_result_with_hash,
+    ReadModule, ReadResultError, ResultHead, ResultIndex, ResultLoc, ShardSeq, ShardWriter,
+    SHARD_FLUSH_BYTES,
 };
 use crate::tool_lock;
 
@@ -904,7 +905,10 @@ fn run_build(
     let mut heads = scanned.heads;
     let result_index = Arc::new(Mutex::new(scanned.index));
     let cut_keys = scanned.cut_keys;
-    let shard_seq = Arc::new(ShardSeq::new());
+    let shard_seq = Arc::new(ShardSeq::starting_at(next_shard_seq(
+        &res_dir,
+        std::process::id(),
+    )));
     if scanned.corrupt_shards > 0 {
         let _ = log.emit_red(&format!(
             "{} result shards are cut short or corrupt: removed so their shaders are translated again",
@@ -1419,8 +1423,13 @@ fn run_build(
                     Err(p) => p.into_inner(),
                 };
                 for k in &cut {
-                    let rloc = idx.loc_or_single(&res_dir, k);
-                    let bad_path = rloc.path().to_path_buf();
+                    if reschedule.contains(k) {
+                        continue;
+                    }
+                    let bad_path = match idx.get(k) {
+                        Some(rloc) => rloc.path().to_path_buf(),
+                        None => res_dir.join(format!("{k}.r")),
+                    };
                     let _ = fs::remove_file(&bad_path);
                     reschedule.insert(k.clone());
                     for other in idx.remove_by_path(&bad_path) {

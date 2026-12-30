@@ -114,9 +114,43 @@ impl ShardSeq {
         Self(AtomicU64::new(0))
     }
 
+    pub fn starting_at(start: u64) -> Self {
+        Self(AtomicU64::new(start))
+    }
+
     pub fn next(&self) -> u64 {
         self.0.fetch_add(1, Ordering::Relaxed)
     }
+}
+
+/// Parse `<seq>` from `shard_<pid>_<seq>.rsb` or `shard_<pid>_<seq>.rsb.tmp` for `pid`.
+fn parse_shard_seq_for_pid(name: &str, pid: u32) -> Option<u64> {
+    let prefix = format!("shard_{pid}_");
+    let rest = name.strip_prefix(&prefix)?;
+    let seq_s = rest
+        .strip_suffix(".rsb.tmp")
+        .or_else(|| rest.strip_suffix(".rsb"))?;
+    if seq_s.is_empty() || !seq_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    seq_s.parse::<u64>().ok()
+}
+
+/// Return the first unused shard sequence number for `pid` in `res_dir` so resuming inside
+/// the same `:pack` process PID never overwrites pre-pause `shard_<pid>_<seq>.rsb` files.
+pub fn next_shard_seq(res_dir: &Path, pid: u32) -> u64 {
+    let Ok(entries) = fs::read_dir(res_dir) else {
+        return 0;
+    };
+    let mut max_seq: Option<u64> = None;
+    for ent in entries.flatten() {
+        let name = ent.file_name();
+        let name_s = name.to_string_lossy();
+        if let Some(seq) = parse_shard_seq_for_pid(&name_s, pid) {
+            max_seq = Some(max_seq.map_or(seq, |m| m.max(seq)));
+        }
+    }
+    max_seq.map_or(0, |m| m.saturating_add(1))
 }
 
 /// Parsed JSON header of a `<key>.r` result file.
@@ -849,12 +883,30 @@ impl<'a> ShardWriter<'a> {
     fn ensure_open(&mut self) -> Result<&mut OpenShard> {
         if self.cur.is_none() {
             let pid = std::process::id();
-            let id = self.seq.next();
-            let name = format!("shard_{pid}_{id:06}.rsb");
-            let final_path = self.res_dir.join(&name);
-            let tmp_path = self.res_dir.join(format!("{name}.tmp"));
-            let f = File::create(&tmp_path)
-                .map_err(|e| PolarError::io(format!("creating {}", tmp_path.display()), e))?;
+            let (tmp_path, final_path, f) = loop {
+                let id = self.seq.next();
+                let name = format!("shard_{pid}_{id:06}.rsb");
+                let final_path = self.res_dir.join(&name);
+                let tmp_path = self.res_dir.join(format!("{name}.tmp"));
+                // Never clobber an existing finalized shard (e.g. same-PID resume or PID reuse).
+                if final_path.exists() {
+                    continue;
+                }
+                match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp_path)
+                {
+                    Ok(f) => break (tmp_path, final_path, f),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => {
+                        return Err(PolarError::io(
+                            format!("creating {}", tmp_path.display()),
+                            e,
+                        ));
+                    }
+                }
+            };
             let mut writer = BufWriter::with_capacity(256 * 1024, f);
             writer
                 .write_all(SHARD_MAGIC)
@@ -1506,5 +1558,139 @@ mod tests {
         assert!(tmp_owner_gone(&own));
         let dead = "shard_999999999_000001.rsb.tmp";
         assert!(tmp_owner_gone(dead));
+    }
+
+    #[test]
+    fn same_pid_pause_resume_does_not_overwrite_existing_shards() {
+        let dir = TempDir::new().unwrap();
+        let res_dir = dir.path();
+        let pid = std::process::id();
+        let refl = r#"{"stage":"ps","flags":0,"c1":"","bindings":[],"variants":[0]}"#;
+        let payload_a = [0x03u8, 0x02, 0x23, 0x07].repeat(16);
+        let payload_b = [0x11u8, 0x22, 0x33, 0x44].repeat(24);
+
+        // Run 1 (before pause): writes shard_<pid>_000000.rsb.
+        let seq1 = ShardSeq::starting_at(next_shard_seq(res_dir, pid));
+        let mut sw1 = ShardWriter::new(res_dir, &seq1, 16, SHARD_FLUSH_BYTES);
+        let key1 = format!("{:016x}", 0x100u32);
+        let rec1 = encode_result_record(
+            "vk0",
+            "in0",
+            false,
+            "fast",
+            &key1,
+            "ps",
+            "ok",
+            "",
+            Some(refl),
+            None,
+            &[(0, payload_a.len() as u32, &payload_a, 0)],
+            None,
+            None,
+        )
+        .unwrap();
+        sw1.push(key1.clone(), &rec1).unwrap();
+        let c1 = sw1.flush().unwrap();
+        assert_eq!(c1.len(), 1);
+        let shard0 = res_dir.join(format!("shard_{pid}_000000.rsb"));
+        let shard0_before = fs::read(&shard0).unwrap();
+
+        // Run 2 (resume inside the same PID): must advance to shard_<pid>_000001.rsb.
+        let key2 = format!("{:016x}", 0x200u32);
+        let keys = vec![key1.clone(), key2.clone()];
+        let scanned = scan_results(res_dir, &keys, "vk0", "in0", false, "fast");
+        assert!(scanned.heads.contains_key(&key1));
+        assert_eq!(scanned.corrupt_shards, 0);
+
+        let start2 = next_shard_seq(res_dir, pid);
+        assert_eq!(start2, 1);
+        let seq2 = ShardSeq::starting_at(start2);
+        let mut sw2 = ShardWriter::new(res_dir, &seq2, 16, SHARD_FLUSH_BYTES);
+        let rec2 = encode_result_record(
+            "vk0",
+            "in0",
+            false,
+            "fast",
+            &key2,
+            "ps",
+            "ok",
+            "",
+            Some(refl),
+            None,
+            &[(0, payload_b.len() as u32, &payload_b, 0)],
+            None,
+            None,
+        )
+        .unwrap();
+        sw2.push(key2.clone(), &rec2).unwrap();
+        let c2 = sw2.flush().unwrap();
+        assert_eq!(c2.len(), 1);
+        let shard1 = res_dir.join(format!("shard_{pid}_000001.rsb"));
+        assert!(shard1.is_file());
+        assert_eq!(fs::read(&shard0).unwrap(), shard0_before);
+
+        // Both pre-pause and post-resume entries must read cleanly with zero Cut errors.
+        let mut idx = scanned.index;
+        for (k, loc) in c2 {
+            idx.insert(k, loc);
+        }
+        let vk = test_vk();
+        let r1 = read_result_at(&idx.loc_or_single(res_dir, &key1), &key1, false, &vk).unwrap();
+        let r2 = read_result_at(&idx.loc_or_single(res_dir, &key2), &key2, false, &vk).unwrap();
+        assert_eq!(r1.modules[0].stored.read_bytes().unwrap(), payload_a);
+        assert_eq!(r2.modules[0].stored.read_bytes().unwrap(), payload_b);
+    }
+
+    #[test]
+    fn shard_writer_skips_preexisting_shard_filename() {
+        let dir = TempDir::new().unwrap();
+        let res_dir = dir.path();
+        let pid = std::process::id();
+        let sentinel_path = res_dir.join(format!("shard_{pid}_000000.rsb"));
+        let sentinel = b"KEEP_PREEXISTING_SHARD";
+        fs::write(&sentinel_path, sentinel).unwrap();
+
+        let seq = ShardSeq::new();
+        let mut sw = ShardWriter::new(res_dir, &seq, 16, SHARD_FLUSH_BYTES);
+        let refl = r#"{"stage":"ps","flags":0,"c1":"","bindings":[],"variants":[0]}"#;
+        let payload = [0x03u8, 0x02, 0x23, 0x07].repeat(8);
+        let key = format!("{:016x}", 0x300u32);
+        let rec = encode_result_record(
+            "vk0",
+            "in0",
+            false,
+            "fast",
+            &key,
+            "ps",
+            "ok",
+            "",
+            Some(refl),
+            None,
+            &[(0, payload.len() as u32, &payload, 0)],
+            None,
+            None,
+        )
+        .unwrap();
+        sw.push(key.clone(), &rec).unwrap();
+        let committed = sw.flush().unwrap();
+        assert_eq!(committed.len(), 1);
+        assert_eq!(fs::read(&sentinel_path).unwrap(), sentinel);
+        assert!(res_dir.join(format!("shard_{pid}_000001.rsb")).is_file());
+        assert_eq!(
+            committed[0].1.path(),
+            res_dir.join(format!("shard_{pid}_000001.rsb"))
+        );
+    }
+
+    #[test]
+    fn next_shard_seq_ignores_other_pids_and_handles_tmp_files() {
+        let dir = TempDir::new().unwrap();
+        let res_dir = dir.path();
+        let pid = std::process::id();
+        fs::write(res_dir.join(format!("shard_{pid}_000002.rsb")), b"x").unwrap();
+        fs::write(res_dir.join(format!("shard_{pid}_000007.rsb.tmp")), b"y").unwrap();
+        fs::write(res_dir.join(format!("shard_{}_000099.rsb", pid + 1)), b"z").unwrap();
+        assert_eq!(next_shard_seq(res_dir, pid), 8);
+        assert_eq!(next_shard_seq(res_dir, pid + 2), 0);
     }
 }
