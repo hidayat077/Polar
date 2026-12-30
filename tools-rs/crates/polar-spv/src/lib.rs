@@ -12,6 +12,7 @@ pub mod passes;
 pub mod prepass;
 pub mod reflect;
 pub mod scratch;
+pub mod verify;
 
 pub use consts::*;
 pub use error::{SpvError, SpvResult};
@@ -36,6 +37,7 @@ pub use reflect::{
     workgroup_bytes, ImageDimInfo, ResourceInfo,
 };
 pub use scratch::{CfgEdge, DomScratch, DomTree, SpvScratch};
+pub use verify::{verify_fast, verify_fast_with_scratch, VerifyScratch};
 
 #[cfg(test)]
 mod tests {
