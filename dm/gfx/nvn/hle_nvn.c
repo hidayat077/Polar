@@ -125,7 +125,11 @@ HLE_FORCE("nvnBootstrapLoader", "the NVN graphics API is replaced wholesale with
 extern int vka_cmdmem_cache_want(void) __attribute__((weak));
 extern uint64_t vka_fence_last(void) __attribute__((weak));
 extern uint64_t vka_done(void) __attribute__((weak));
-static inline int cmdmem_cache_on(void) { return vka_cmdmem_cache_want && vka_cmdmem_cache_want(); }
+static int g_cmdcache_env = -1;
+static inline int cmdmem_cache_on(void) {
+    if (g_cmdcache_env < 0) { const char *e = getenv("DM_NVN_CMDCACHE"); g_cmdcache_env = !e || atoi(e) != 0; }
+    return g_cmdcache_env && vka_cmdmem_cache_want && vka_cmdmem_cache_want();
+}
 static inline uint64_t cmdcache_free_fence(void) { return (cmdmem_cache_on() && vka_fence_last) ? vka_fence_last() + 1 : 0; }
 static inline uint64_t cmdcache_done_fence(void) { return vka_done ? vka_done() : UINT64_MAX; }
 #else
@@ -1768,8 +1772,36 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     return (NVNcommandHandle)o->begin;
 }
 NVN(nvnCommandBufferIsRecording, NVNboolean, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->recording != 0; }
+static void copy_commands(NVNcommandBuffer *c, int n, const NVNcommandHandle *h, uint64_t ra) {
+    if (n <= 0) return;
+    if (!h) {
+        static _Atomic int red;
+        if (atomic_fetch_add(&red, 1) < 4) {
+            module_t *m = module_of((void *)ra);
+            LOG("[RED] Copy/CallCommands: null handle array (cmd=%p, n=%d, caller=%s+%#llx)", (void *)c, n,
+                m ? m->name : "?", m ? (unsigned long long)(ra - (uint64_t)m->base) : (unsigned long long)ra);
+        }
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        uint64_t t = (uint64_t)h[i];
+        if (!t || (t & 7u)) {
+            static _Atomic int red;
+            if (atomic_fetch_add(&red, 1) < 8) {
+                module_t *m = module_of((void *)ra);
+                const cmd_t *o = CB(c);
+                LOG("[RED] Copy/CallCommands: invalid handle %#llx (cmd=%p, i=%d/%d, caller=%s+%#llx, h=%p, rec=%d begin=%p cur=%p end=%p)",
+                    (unsigned long long)t, (void *)c, i, n,
+                    m ? m->name : "?", m ? (unsigned long long)(ra - (uint64_t)m->base) : (unsigned long long)ra,
+                    (const void *)h, o->recording, (const void *)o->begin, (const void *)o->cur, (const void *)o->end);
+            }
+            continue;
+        }
+        uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_CALL, 16); memcpy(p + 8, &t, 8);
+    }
+}
 NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
-    for (int i = 0; i < n; i++) { uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_CALL, 16); memcpy(p + 8, &h[i], 8); }
+    copy_commands(c, n, h, (uint64_t)__builtin_return_address(0));
 }
 NVN(nvnCommandBufferSignalEvent, void, NVNcommandBuffer *c, const NVNevent *e, NVNeventSignalMode m, NVNeventSignalLocation loc, int flags, uint32_t v) {
     (void)loc; (void)flags;
@@ -3913,7 +3945,7 @@ NVN_NOPROTO(nvnProgramSetSampleShading, NVNboolean, NVNprogram *p, int mode) { (
 // Singular / combined forms → plural / separate forms; state the replay layer does not have yet (conditional render, depth bounds, ...) is logged once and drawing continues (better to over-draw than to drop).
 #include "../tex/nvn_deswizzle.h"
 
-NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) { h_nvnCommandBufferCopyCommands(c, n, h); }   // the replay layer treats CALL and COPY alike
+NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) { copy_commands(c, n, h, (uint64_t)__builtin_return_address(0)); }   // the replay layer treats CALL and COPY alike
 // Combined texture handle (texture id | sampler id << 20) is recorded into the texture slot as is: the replay layer takes the texture from the low 20 bits and the sampler from the high bits (nvn_mtl.m NVN_RB_SAMPT)
 // One combined handle: recorded as the hardware lays the command out, the handle 16 bytes in, where Luigi's Mansion 3 patches it after recording (nvn_obj.h p_bind_tex1)
 NVN(nvnCommandBufferBindTexture, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNtextureHandle h) {

@@ -204,6 +204,7 @@ DM_NVN_CBDUMP	diagnostic	`=<dir>`: saves each draw's whole uniform blocks as `F<
 DM_NVN_CBDUMP_KEY	diagnostic	`=<shader key>`: limits `DM_NVN_CBDUMP` to draws using that shader; for a vertex shader key also saves the draw's vertex streams and index buffer
 DM_NVN_CBLOG	diagnostic	`=1` logs the command memory the game adds to command buffers (`AddCommandMemory`: the first 60, then every 500th) and the out-of-memory callbacks
 DM_NVN_CLEARLOG	diagnostic	`=1` logs the first 40 colour clears drawn as a triangle (inside a pass, with a partial channel mask or a partial scissor)
+DM_NVN_CMDCACHE	switch	`0` / `1` (Android, restart, default `1` = auto when exported guest memory alias reads are slow) disables (`0`) pooled cached host-RAM command memory (`nvn_cmdcache.h`, `hle_nvn.c`) so commands are recorded directly into guest RAM for A/B debugging
 DM_NVN_CMDSTAT	diagnostic	`=1` logs every 300 frames the command recording usage: bytes and records per frame, command memory segment sizes, out-of-memory callbacks, host segments, count and bytes per command type
 DM_NVN_COUNT	diagnostic	`1` hands the game the counting NVN trampolines (per-function call counts); without it, and without a `DM_NVN_TSV` with its call rows, the game gets the uncounted ones, which save an atomic add on a shared cache line per NVN call
 DM_NVN_CPUPROF	diagnostic	1 records CPU wall/time/instruction totals by renderer operation; off by default.

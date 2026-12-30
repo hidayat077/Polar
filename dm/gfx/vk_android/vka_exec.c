@@ -2177,8 +2177,8 @@ static void mdx_scan(const uint8_t *p) {
     for (int guard = 0; guard < 200000 && nq < QMAX; guard++) {
         op_hdr h; memcpy(&h, p, sizeof h); const void *a = p + 8;
         if (h.op == OP_END) { if (!nret) break; p = ret[--nret]; continue; }
-        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
+        if (h.op == OP_JUMP) { if (h.size < 16) break; uint64_t t; memcpy(&t, a, 8); if (!t || (t & 7u)) break; p = (const uint8_t *)(uintptr_t)t; continue; }
+        if (h.op == OP_CALL) { if (nret == 17 || h.size < 16) break; uint64_t t; memcpy(&t, a, 8); if (!t || (t & 7u)) break; ret[nret++] = p + h.size; p = (const uint8_t *)(uintptr_t)t; continue; }
         if (h.op == OP_DISPATCH || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_COPY_T2B || h.op == OP_UPDATE_UB) break;
         if (h.op == OP_DRAW) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t);
             if (d->prim == NVN_PRIM_MESH && d->ind && mdx_find(d->ind) < 0) { int dup = 0; for (int k = 0; k < nq && !dup; k++) dup = q[k] == d->ind; if (!dup) q[nq++] = d->ind; } }
@@ -2260,8 +2260,8 @@ static int memu_walk(const uint8_t *p, int phase) {
     for (int guard = 0; guard < 200000; guard++) {
         op_hdr h; memcpy(&h, p, sizeof h); const void *a = p + 8;
         if (h.op == OP_END) { if (!nret) break; p = ret[--nret]; continue; }
-        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
+        if (h.op == OP_JUMP) { if (h.size < 16) break; uint64_t t; memcpy(&t, a, 8); if (!t || (t & 7u)) break; p = (const uint8_t *)(uintptr_t)t; continue; }
+        if (h.op == OP_CALL) { if (nret == 17 || h.size < 16) break; uint64_t t; memcpy(&t, a, 8); if (!t || (t & 7u)) break; ret[nret++] = p + h.size; p = (const uint8_t *)(uintptr_t)t; continue; }
         if (h.op == OP_BARRIER && cross && h.size >= 8) { bars++; p += h.size; continue; }
         if (!memu_allowed(h.op) || h.size < 8) { stop = memu_stop_kind(h.op); break; }
         if (h.op == OP_DRAW) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t);
@@ -2419,6 +2419,7 @@ static int tbdr_pass_scan(const uint8_t *p) {
         if (h.op == OP_CALL) {
             if (nret < 16 && h.size >= 16) {
                 uint64_t t; memcpy(&t, a, 8);
+                if (!t || (t & 7u)) break;
                 ret[nret++] = p + h.size;
                 p = (const uint8_t *)(uintptr_t)t;
                 st_dirty = 1;
@@ -2426,7 +2427,13 @@ static int tbdr_pass_scan(const uint8_t *p) {
             }
             break;
         }
-        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
+        if (h.op == OP_JUMP) {
+            if (h.size < 16) break;
+            uint64_t t; memcpy(&t, a, 8);
+            if (!t || (t & 7u)) break;
+            p = (const uint8_t *)(uintptr_t)t;
+            continue;
+        }
         if (h.size < 8) break;
         if (!pass_ended) {
             switch (h.op) {
@@ -2692,6 +2699,11 @@ void vka_exec_tbdr_scan_stats(uint64_t *scans, uint64_t *ops, uint64_t *ns, uint
     if (placed) *placed = g_tbdr_placed;
 }
 static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk holds where it goes on)
+    if (!p || ((uintptr_t)p & 7u)) {
+        static _Atomic int red;
+        if (atomic_fetch_add(&red, 1) < 4) VRED("exec: invalid command pointer %p (depth %d): skipped", (const void *)p, depth);
+        return 0;
+    }
     for (;;) {
         op_hdr h; memcpy(&h, p, sizeof h);
         const void *a = p + 8;
@@ -2724,10 +2736,27 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         switch (h.op) {
         case OP_END: return 0;
         case OP_BEGIN: break;
-        case OP_JUMP: memcpy(&p, a, 8); continue;
-        case OP_CALL: { uint64_t t; memcpy(&t, a, 8);
+        case OP_JUMP: {
+            if (h.size < 16) { VRED_ONCE("exec: truncated OP_JUMP (size %u) at %p", h.size, (const void *)p); return 0; }
+            uint64_t t; memcpy(&t, a, 8);
+            if (!t || (t & 7u)) {
+                static _Atomic int red;
+                if (atomic_fetch_add(&red, 1) < 4) VRED("exec: invalid OP_JUMP target %#llx from %p (op %u size %u, depth %d)", (unsigned long long)t, (const void *)p, h.op, h.size, depth);
+                return 0;
+            }
+            p = (const uint8_t *)(uintptr_t)t; continue;
+        }
+        case OP_CALL: {
+            if (h.size < 16) { VRED_ONCE("exec: truncated OP_CALL (size %u) at %p", h.size, (const void *)p); return 0; }
+            uint64_t t; memcpy(&t, a, 8);
+            if (!t || (t & 7u)) {
+                static _Atomic int red;
+                if (atomic_fetch_add(&red, 1) < 4) VRED("exec: invalid OP_CALL target %#llx from %p (op %u size %u, depth %d)", (unsigned long long)t, (const void *)p, h.op, h.size, depth);
+                break;
+            }
             if (depth < 16) { g_xret[g_nxret++] = p + h.size; int pk = exec((const uint8_t *)(uintptr_t)t, depth + 1); g_nxret--; if (pk) return 1; } else VRED_ONCE("command lists nested deeper than 16");
-            break; }
+            break;
+        }
         case OP_SIGNAL_EVENT: { uint64_t val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4); post((pop){1, m, v, 0, val});
             vka_event_replayed((volatile uint32_t *)(uintptr_t)val, m, v); break; }
         case OP_WAIT_EVENT: case OP_WAIT_SYNC:

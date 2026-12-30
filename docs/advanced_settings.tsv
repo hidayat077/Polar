@@ -196,6 +196,7 @@ DM_NVN_CBDUMP	developer	Diagnostics			text			both
 DM_NVN_CBDUMP_KEY	developer	Diagnostics			text			both							
 DM_NVN_CBLOG	developer	Diagnostics			text			both							
 DM_NVN_CLEARLOG	developer	Diagnostics			text			both							
+DM_NVN_CMDCACHE	developer	Graphics			text			both							
 DM_NVN_CMDSTAT	developer	Diagnostics			text			both							
 DM_NVN_COUNT	developer	Diagnostics			text			both							
 DM_NVN_CPUPROF	developer	Diagnostics			text			both							
