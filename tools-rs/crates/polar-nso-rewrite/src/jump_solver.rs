@@ -986,6 +986,53 @@ pub type SolveResult = (BTreeMap<u64, Vec<u64>>, BTreeMap<u64, String>);
 
 struct Unsupported(String);
 
+struct RunState {
+    states: Vec<Option<State>>,
+    visits: Vec<usize>,
+    loads: LoadMap,
+    reached: Vec<bool>,
+    work: VecDeque<usize>,
+    in_work: Vec<bool>,
+    steps: usize,
+    done_calls: usize,
+}
+
+impl RunState {
+    fn new(len: usize) -> Self {
+        Self {
+            states: vec![None; len],
+            visits: vec![0; len],
+            loads: BTreeMap::new(),
+            reached: vec![false; len],
+            work: VecDeque::new(),
+            in_work: vec![false; len],
+            steps: 0,
+            done_calls: 0,
+        }
+    }
+
+    fn seed_node(&mut self, k: usize) {
+        let regs: [Rc<Val>; 31] = std::array::from_fn(|n| {
+            Rc::new(Val::Sym {
+                root: Root::Seed(k, n as u8, 64),
+                chain: Vec::new(),
+            })
+        });
+        if k < self.states.len() {
+            self.states[k] = Some(State {
+                regs,
+                cons: BTreeMap::new(),
+                flags: None,
+            });
+            self.visits[k] = 1;
+            if !self.in_work[k] {
+                self.in_work[k] = true;
+                self.work.push_back(k);
+            }
+        }
+    }
+}
+
 struct SolverFn<'a> {
     insl: &'a [Arm64Insn],
     img: &'a [u8],
@@ -2037,49 +2084,17 @@ impl<'a> SolverFn<'a> {
         st
     }
 
-    fn run(
+    fn run_incremental(
         &mut self,
-        seeds: &BTreeSet<usize>,
+        rs: &mut RunState,
         edges: &BTreeMap<usize, Vec<u64>>,
-    ) -> std::result::Result<(BTreeMap<usize, State>, LoadMap), Unsupported> {
-        let mut states: BTreeMap<usize, State> = BTreeMap::new();
-        let mut visits: HashMap<usize, usize> = HashMap::new();
-        let mut loads: LoadMap = BTreeMap::new();
-        let mut work: VecDeque<usize> = VecDeque::new();
-        let mut in_work: Vec<bool> = vec![false; self.insl.len()];
-        let mut steps = 0usize;
-        self.calls.clear();
-
-        for &k in seeds {
-            let regs: [Rc<Val>; 31] = std::array::from_fn(|n| {
-                Rc::new(Val::Sym {
-                    root: Root::Seed(k, n as u8, 64),
-                    chain: Vec::new(),
-                })
-            });
-            states.insert(
-                k,
-                State {
-                    regs,
-                    cons: BTreeMap::new(),
-                    flags: None,
-                },
-            );
-            visits.insert(k, 1);
-            if k < in_work.len() && !in_work[k] {
-                in_work[k] = true;
-                work.push_back(k);
-            }
-        }
-        let mut reached = vec![false; self.insl.len()];
-        let mut done_calls = 0usize;
-
+    ) -> std::result::Result<(), Unsupported> {
         loop {
-            if work.is_empty() {
-                if done_calls == self.calls.len() {
+            if rs.work.is_empty() {
+                if rs.done_calls == self.calls.len() {
                     break;
                 }
-                done_calls = self.calls.len();
+                rs.done_calls = self.calls.len();
                 let landing_keys: Vec<(usize, Vec<(usize, usize)>)> =
                     self.landing.iter().map(|(&k, r)| (k, r.clone())).collect();
                 for (k, ranges) in landing_keys {
@@ -2103,16 +2118,16 @@ impl<'a> SolverFn<'a> {
                         land = self.join(&land, c, -1, 1);
                     }
                     land.tidy();
-                    let next_vis = visits.get(&k).copied().unwrap_or(0) + 1;
-                    let changed = match states.get(&k) {
+                    let next_vis = rs.visits[k] + 1;
+                    let changed = match &rs.states[k] {
                         None => {
-                            states.insert(k, land);
+                            rs.states[k] = Some(land);
                             true
                         }
                         Some(old) => {
                             let new = self.join(old, &land, k as i64, next_vis);
                             if new != *old {
-                                states.insert(k, new);
+                                rs.states[k] = Some(new);
                                 true
                             } else {
                                 false
@@ -2120,37 +2135,37 @@ impl<'a> SolverFn<'a> {
                         }
                     };
                     if changed {
-                        visits.insert(k, next_vis);
-                        if k < in_work.len() && !in_work[k] {
-                            in_work[k] = true;
-                            work.push_back(k);
+                        rs.visits[k] = next_vis;
+                        if k < rs.in_work.len() && !rs.in_work[k] {
+                            rs.in_work[k] = true;
+                            rs.work.push_back(k);
                         }
                     }
                 }
-                if work.is_empty() {
+                if rs.work.is_empty() {
                     break;
                 }
             }
-            while let Some(mut k) = work.pop_front() {
-                if k < in_work.len() {
-                    in_work[k] = false;
+            while let Some(mut k) = rs.work.pop_front() {
+                if k < rs.in_work.len() {
+                    rs.in_work[k] = false;
                 }
-                let Some(mut st) = states.get(&k).cloned() else {
+                let Some(mut st) = rs.states[k].clone() else {
                     continue;
                 };
                 loop {
-                    steps += 1;
-                    if k < reached.len() {
-                        reached[k] = true;
+                    rs.steps += 1;
+                    if k < rs.reached.len() {
+                        rs.reached[k] = true;
                     }
-                    if steps > STEPS {
+                    if rs.steps > STEPS {
                         return Err(Unsupported("no fixpoint".to_owned()));
                     }
-                    let succ = self.step(st, k, edges, &mut loads, true)?;
+                    let succ = self.step(st, k, edges, &mut rs.loads, true)?;
                     if succ.len() == 1
                         && succ[0].0 == k + 1
                         && !self.is_leader.get(k + 1).copied().unwrap_or(false)
-                        && !states.contains_key(&(k + 1))
+                        && rs.states.get(k + 1).is_none_or(Option::is_none)
                     {
                         k += 1;
                         st = succ
@@ -2161,26 +2176,29 @@ impl<'a> SolverFn<'a> {
                     }
                     for (dest, mut s2) in succ {
                         s2.tidy();
-                        if let Some(old) = states.get(&dest) {
-                            let v = visits.entry(dest).or_insert(0);
-                            *v += 1;
+                        if dest >= rs.states.len() {
+                            continue;
+                        }
+                        if let Some(old) = &rs.states[dest] {
+                            rs.visits[dest] += 1;
+                            let next_vis = rs.visits[dest];
                             if *old == s2 {
                                 continue;
                             }
-                            let new = self.join(old, &s2, dest as i64, *v);
+                            let new = self.join(old, &s2, dest as i64, next_vis);
                             if new != *old {
-                                states.insert(dest, new);
-                                if dest < in_work.len() && !in_work[dest] {
-                                    in_work[dest] = true;
-                                    work.push_back(dest);
+                                rs.states[dest] = Some(new);
+                                if !rs.in_work[dest] {
+                                    rs.in_work[dest] = true;
+                                    rs.work.push_back(dest);
                                 }
                             }
                         } else {
-                            states.insert(dest, s2);
-                            visits.insert(dest, 1);
-                            if dest < in_work.len() && !in_work[dest] {
-                                in_work[dest] = true;
-                                work.push_back(dest);
+                            rs.states[dest] = Some(s2);
+                            rs.visits[dest] = 1;
+                            if !rs.in_work[dest] {
+                                rs.in_work[dest] = true;
+                                rs.work.push_back(dest);
                             }
                         }
                     }
@@ -2188,8 +2206,8 @@ impl<'a> SolverFn<'a> {
                 }
             }
         }
-        self.reached = reached;
-        Ok((states, loads))
+        self.reached = rs.reached.clone();
+        Ok(())
     }
 
     fn starts(&self) -> BTreeSet<usize> {
@@ -2228,12 +2246,13 @@ impl<'a> SolverFn<'a> {
         out
     }
 
-    fn read_tables(&mut self, states: &BTreeMap<usize, State>, loads: &LoadMap) -> ReadTablesOut {
+    fn read_tables(&mut self, states: &[Option<State>], loads: &LoadMap) -> ReadTablesOut {
         let mut values: BTreeMap<usize, Vec<Val>> = BTreeMap::new();
         let empty_edges = BTreeMap::new();
         let mut dummy_loads = BTreeMap::new();
 
-        for (&k0, st0) in states {
+        for (k0, st0_opt) in states.iter().enumerate() {
+            let Some(st0) = st0_opt else { continue };
             let mut st = st0.clone();
             let mut k = k0;
             loop {
@@ -2253,7 +2272,7 @@ impl<'a> SolverFn<'a> {
                 if succ.len() == 1
                     && succ[0].0 == k + 1
                     && !self.is_leader.get(k + 1).copied().unwrap_or(false)
-                    && !states.contains_key(&(k + 1))
+                    && states.get(k + 1).is_none_or(Option::is_none)
                 {
                     k += 1;
                     st = succ
@@ -2501,26 +2520,49 @@ impl<'a> SolverFn<'a> {
         }
         self.edges.clear();
 
+        let mut rs_opt: Option<RunState> = None;
+        let mut pending_seeds: BTreeSet<usize> = BTreeSet::new();
+
         for _ in 0..OUTER {
-            let mut is_leader = vec![false; self.insl.len()];
-            for &k in direct.iter().chain(seeds.iter()).chain(self.landing.keys()) {
-                if k < is_leader.len() {
-                    is_leader[k] = true;
-                }
-            }
-            for ts in edges.values() {
-                for &t in ts {
-                    if let Some(&k) = self.at.get(&t) {
+            let rs = match rs_opt.as_mut() {
+                None => {
+                    let mut is_leader = vec![false; self.insl.len()];
+                    for &k in direct.iter().chain(seeds.iter()).chain(self.landing.keys()) {
                         if k < is_leader.len() {
                             is_leader[k] = true;
                         }
                     }
+                    for ts in edges.values() {
+                        for &t in ts {
+                            if let Some(&k) = self.at.get(&t) {
+                                if k < is_leader.len() {
+                                    is_leader[k] = true;
+                                }
+                            }
+                        }
+                    }
+                    self.is_leader = is_leader;
+                    self.calls.clear();
+                    let mut fresh = RunState::new(self.insl.len());
+                    for &k in &seeds {
+                        fresh.seed_node(k);
+                    }
+                    rs_opt.insert(fresh)
                 }
-            }
-            self.is_leader = is_leader;
+                Some(existing) => {
+                    for &k in &pending_seeds {
+                        if k < self.is_leader.len() {
+                            self.is_leader[k] = true;
+                        }
+                        existing.seed_node(k);
+                    }
+                    pending_seeds.clear();
+                    existing
+                }
+            };
 
-            let (states, loads) = self.run(&seeds, &edges)?;
-            let (found, failed, spread) = self.read_tables(&states, &loads);
+            self.run_incremental(rs, &edges)?;
+            let (found, failed, spread) = self.read_tables(&rs.states, &rs.loads);
             let mut new_edges = edges.clone();
             for (a, ts) in found.iter().chain(spread.iter()) {
                 if let Some(&k) = self.at.get(a) {
@@ -2543,10 +2585,13 @@ impl<'a> SolverFn<'a> {
                         .collect();
                     return Ok((found, failed));
                 }
-                seeds.extend(more);
+                seeds.extend(more.iter().copied());
+                pending_seeds = more;
                 continue;
             }
             edges = new_edges;
+            rs_opt = None;
+            pending_seeds.clear();
         }
         self.edges = edges
             .into_iter()
