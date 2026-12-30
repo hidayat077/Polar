@@ -19,6 +19,7 @@
 #include <string.h>
 #include "vka_tstick.h"
 #include "vka_tbdr_ckpt.h"
+#include "vka_chunk.h"
 #include "vka_rcm.h"
 
 typedef struct { uint64_t serial; p_set_rt rt; int has_rt; p_scissor sc; int has_sc; int64_t copy_stride, copy_img_stride; int rc_skip; vka_dstate d; } qstate;   // what a queue keeps between submissions (d: the draw state, vka_draw.c)
@@ -58,7 +59,7 @@ static void tbdr_cache_reset(void) {
     g_tbdr_cache_gen++;
     if (!g_tbdr_cache_gen) { memset(g_tbdr_cache, 0, sizeof g_tbdr_cache); memset(g_tbdr_lru, 0, sizeof g_tbdr_lru); g_tbdr_cache_gen = 1; }
 }
-static int g_chunk_draws = -1, g_chunk_pass = 300, g_partlog, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, mid-pass split threshold, parts this submission, draws at its part's start
+static int g_chunk_draws = -1, g_chunk_pass = 300, g_chunk_pass_mb, g_partlog, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, mid-pass split threshold, MRT byte cap (MiB), parts this submission, draws at its part's start
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
@@ -1020,6 +1021,7 @@ void vka_rp_sub_begin(void) {
     // 500 trades idle gap against fewer part splits and barriers; override with DM_VK_CHUNK=<n>).
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 500);   // live: from the next submission
     g_chunk_pass = VKA_ENV("DM_VK_CHUNK_PASS", 600);   // live: from the next submission (600 reduces Adreno TBDR mid-pass GMEM store+load roundtrips)
+    g_chunk_pass_mb = VKA_ENV("DM_VK_CHUNK_PASS_MB", 0);   // live: opt-in byte cap (MiB) allowing small MRT mid-pass splits; 0 = legacy guard
     if (g_oq == 1) OQ.precise = OQ.has_precise && VKA_ENV("DM_VK_OCCLUSION_PRECISE", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 0 : 1);   // live: from the next submission (0 on Turnip by default)
     CR.in_cb = 0; CR.want = 0; CR.need_copy = 0;   // fresh submission command buffer
     CR.sub_q0 = g_oq_head;
@@ -1126,10 +1128,10 @@ static inline void chunk_check(void) {
     if (g_chunk_draws > 0 && in >= (uint64_t)g_chunk_draws && vka_rp_split_ok(&S.rt, S.has_rt)) { OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_CHUNK_PART); OPROF_END(1); chunk(); return; }
     int cp = g_chunk_pass;
     if (cp > 0 && in >= (uint64_t)cp && vka_rp_open_for(&S.rt, S.has_rt)) {
-        uint32_t w = 0, h = 0; int dep = vka_rp_depth(&w, &h);
-        int nc = vka_rp_color_count();
-        if ((uint64_t)w * h >= (16ull << 20) || nc >= 3 || (nc >= 2 && in < 900)) return;   // heavy targets / MRT passes cost too much TBDR GMEM bandwidth to split mid-pass
-        if (g_partlog) VLOG("part split inside a pass of %ux%u%s", w, h, dep ? " with depth" : "");
+        uint32_t w = 0, h = 0; int nc = 0, dep = 0;
+        uint64_t bytes = vka_rp_att_bytes(&w, &h, &nc, &dep);
+        if (!vka_chunk_pass_split_ok(w, h, nc, in, bytes, g_chunk_pass_mb)) return;   // heavy targets / MRT passes cost too much TBDR GMEM bandwidth to split mid-pass
+        if (g_partlog) VLOG("part split inside a pass of %ux%u%s (nc=%d, %.1f MiB)", w, h, dep ? " with depth" : "", nc, bytes / 1048576.0);
         OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_CHUNK_PART); OPROF_END(1); chunk();
     }
 }

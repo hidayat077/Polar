@@ -454,7 +454,7 @@ static void vpool_ib_sync(uint64_t addr, uint64_t need) {
                         (unsigned long long)addr, span / 1048576.0, copied_bytes / 1048576.0, copied_runs, cap / 1048576.0);
 }
 static int vpool_ib_get(uint64_t addr, uint64_t need, VkBuffer *buf, VkDeviceSize *off) {
-    if (!vpool_ib_on() || !addr) return 0;
+    if (!vpool_ib_on() || !addr || !atomic_load_explicit(&g_nibm_any, memory_order_relaxed)) return 0;
     pthread_mutex_lock(&g_ibm_mu);
     for (int i = 0; i < g_nibm; i++) if (g_ibm[i].base == addr && g_ibm[i].active && g_ibm[i].buf && (!need || need <= g_ibm[i].span)) {
         *buf = g_ibm[i].buf; *off = 0;
@@ -1883,6 +1883,26 @@ int vka_rp_open_for(const p_set_rt *rt, int has_rt) { return R.on && rt_same(rt,
 // The open pass has a depth or stencil attachment; *w, *h: its render area (vka_exec.c chunk_check: a pass ended to split a submission is begun again with LOAD)
 int vka_rp_depth(uint32_t *w, uint32_t *h) { if (w) *w = R.area.extent.width; if (h) *h = R.area.extent.height; return R.on && (R.df || R.sf); }
 int vka_rp_color_count(void) { return R.on ? R.nci : 0; }
+uint64_t vka_rp_att_bytes(uint32_t *w, uint32_t *h, int *nc, int *dep) {
+    if (w) *w = R.area.extent.width;
+    if (h) *h = R.area.extent.height;
+    if (nc) *nc = R.on ? R.nci : 0;
+    if (dep) *dep = R.on && (R.df || R.sf);
+    if (!R.on) return 0;
+    uint32_t bpp = 0;
+    for (int i = 0; i < R.nci; i++) if (R.cim[i]) bpp += R.cim[i]->f.bpb;
+    for (int i = 0; i < R.nbc; i++) if (R.bc[i].sh) bpp += R.bc[i].sh->f.bpb;
+    if (R.dim) bpp += R.dim->f.bpb;
+    uint64_t aw = R.area.extent.width, ah = R.area.extent.height;
+    uint64_t lay = R.layers ? R.layers : 1;
+    uint64_t samp = R.samples ? R.samples : 1;
+    if (!aw || !ah || !bpp) return 0;
+    uint64_t bytes = aw * ah;
+    if (lay > 1) { if (bytes > UINT64_MAX / lay) return UINT64_MAX; bytes *= lay; }
+    if (samp > 1) { if (bytes > UINT64_MAX / samp) return UINT64_MAX; bytes *= samp; }
+    if (bytes > UINT64_MAX / bpp) return UINT64_MAX;
+    return bytes * bpp;
+}
 // Target-pass throttling (DM_VK_PASS_THROTTLE=<hex_pixel_key>:<N>): learns colour[0] target serials drawn by pixel key and updates each target 1 in N frames
 typedef struct { uint64_t serial, last_frame; } pth_ent;
 static pth_ent g_pth[8]; static int g_pth_cnt;
@@ -4488,9 +4508,14 @@ static void dprof_take(dprof *last, dprof *d) {   // the timed draws since the r
 }
 static double tick_us(void) { uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return 1e6 / (double)f; }
 static const char *g_pt_nm[8] = {"resolve", "layout", "images+pass+key", "vertex input", "pipeline", "sets", "vertex buffers+dynamic", "draw"};
+static uint64_t g_d7_rst_scan, g_d7_rst_hit, g_d7_exp_scan, g_d7_u8_widen, g_d7_fd_note, g_d7_mdi_cpu;
 void vka_draw_prof(char *b, size_t n, double draws) {
     static dprof last; dprof d; dprof_take(&last, &d);
-    if (!g_prof_all || draws <= 0 || !d.n) { if (n) b[0] = 0; return; }
+    if (!g_prof_all || draws <= 0 || !d.n) {
+        g_d7_rst_scan = g_d7_rst_hit = g_d7_exp_scan = g_d7_u8_widen = g_d7_fd_note = g_d7_mdi_cpu = 0;
+        if (n) b[0] = 0;
+        return;
+    }
     double us = tick_us() / (double)d.n;
     const char **nm = g_pt_nm;
     size_t o = 0; for (int i = 0; i < 8 && o < n; i++) o += snprintf(b + o, n - o, "%s%s %.2f", i ? ", " : "", nm[i], d.pt[i] * us);
@@ -4501,6 +4526,11 @@ void vka_draw_prof(char *b, size_t n, double draws) {
                                           (unsigned long long)g_inst_runs, g_inst_runs ? (double)g_inst_joined / (double)g_inst_runs : 0.0,
                                           g_inst_joined ? 100.0 * (double)g_inst_fast / (double)g_inst_joined : 0.0, (unsigned long long)g_inst_falls);
     g_inst_runs = g_inst_joined = g_inst_fast = g_inst_falls = 0;
+    if (o < n) o += snprintf(b + o, n - o, "; draw78: rst %llu/%llu, exp %llu, u8 %llu, fd %llu, mdi %llu",
+                             (unsigned long long)g_d7_rst_scan, (unsigned long long)g_d7_rst_hit,
+                             (unsigned long long)g_d7_exp_scan, (unsigned long long)g_d7_u8_widen,
+                             (unsigned long long)g_d7_fd_note, (unsigned long long)g_d7_mdi_cpu);
+    g_d7_rst_scan = g_d7_rst_hit = g_d7_exp_scan = g_d7_u8_widen = g_d7_fd_note = g_d7_mdi_cpu = 0;
 }
 // The pace line's view of the draw path (vka_perf.c pace_tick, on the recording thread): the timed draws' mean per draw (us) and by phase, and the shortcuts' shares.
 // *draw_us: the mean whole time of a draw (0: none timed)
@@ -4878,6 +4908,7 @@ static int mdi_ranges(uint64_t ind, uint64_t cnt, uint32_t n, uint32_t st, uint3
 }
 // They are not (or DM_VK_MDI_GPU=0): the count as the CPU reads it now, a draw per record below it
 static void mdi_cpu(int indexed, uint64_t ind, uint64_t cnt, uint32_t n, uint32_t st, int from_gpu) {
+    g_d7_mdi_cpu++;
     uint32_t c = 0; if (!cpu_read(cnt, &c, 4)) return;
     if (from_gpu) VRED_ONCE("indirect-count multi-draw whose records or count are not one buffer range each: its count read on the CPU at replay");
     for (uint32_t i = 0; i < c && i < n; i++) {
@@ -5010,6 +5041,7 @@ static void fault_dump_note(uint64_t vs, uint64_t fs, const p_draw *dw, const p_
                           (unsigned long long)dw->ind, (unsigned)dw->mdi_i, (unsigned)dw->mdi_n);
     else { pthread_mutex_unlock(&g_fd_mu); return; }
     g_fd_seq++;
+    g_d7_fd_note++;
     pthread_mutex_unlock(&g_fd_mu);
 }
 void vka_fault_dump_flush(void) {
@@ -5704,6 +5736,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             vk.vkCmdDrawMeshTasksEXT(g_cb, (uint32_t)dw->count, 1, 1);
         }
     } else if (expand) {   // quads or a line loop: the indices made here, 32-bit, in scratch memory
+        g_d7_exp_scan++;
         if (restart) { uint32_t all = di->itype == 0 ? 0xff : di->itype == 1 ? 0xffff : 0xffffffffu; if (d->restart.index != all) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at (expanded indices)", d->restart.index); }
         uint32_t count = (uint32_t)(dw ? dw->count : di->count), *src = NULL;
         if (di && !(src = read_indices(di->ibuf, di->itype, count))) SKIP("indices at %#llx are not readable: the draw is skipped", (unsigned long long)di->ibuf);
@@ -5728,6 +5761,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         VkBuffer ib; VkDeviceSize io; VkIndexType it = di->itype == 0 ? VK_INDEX_TYPE_UINT8 : di->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32; int ib_vpool = 0;
         size_t isz = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4;
         if (it == VK_INDEX_TYPE_UINT8 && !V.idx8) {   // 8-bit indices on a device without them: widened on the CPU
+            g_d7_u8_widen++;
             if (ind) SKIPD(VKS_FEATURE, "an indirect draw of 8-bit indices on a device without them: skipped");
             uint32_t *src = read_indices(di->ibuf, 0, (uint32_t)di->count); vka_span s;
             if (!src || !vka_scratch(2 * (VkDeviceSize)di->count + 4, 4, &s)) { free(src); SKIP("8-bit indices at %#llx not readable: skipped", (unsigned long long)di->ibuf); }
@@ -5755,6 +5789,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (!ind && restart && !ib_vpool && di->itype != 0 && di->count > 0) {
             uint32_t all = di->itype == 1 ? 0xffffu : 0xffffffffu;
             if (d->restart.index != all) {
+                g_d7_rst_scan++;
                 uint32_t *src = read_indices(di->ibuf, di->itype, (uint32_t)di->count);
                 int hit = 0, clash = 0;
                 if (src) for (uint32_t k = 0; k < (uint32_t)di->count; k++) { if (src[k] == d->restart.index) hit = 1; else if (src[k] == all) clash = 1; }
@@ -5764,6 +5799,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 else if (hit) {
                     vka_span s;
                     if (vka_scratch((VkDeviceSize)di->count * isz, isz, &s)) {
+                        g_d7_rst_hit++;
                         for (uint32_t k = 0; k < (uint32_t)di->count; k++) {
                             uint32_t v = src[k] == d->restart.index ? all : src[k];
                             if (isz == 2) ((uint16_t *)s.ptr)[k] = (uint16_t)v; else ((uint32_t *)s.ptr)[k] = v;
