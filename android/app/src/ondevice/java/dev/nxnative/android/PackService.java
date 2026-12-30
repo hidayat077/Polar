@@ -680,6 +680,9 @@ public final class PackService extends Service {
         // older library's, so a full-build entry the layer holds is kept and any other (a vertex entry padded for a request-only pair differs) is translated; no manifest row, no reuse
         PackEngine.setenv("DMSH_VK_DELTA_FROM", new File(pack, "shaders").getPath() + File.pathSeparator + new File(pack, "shaders/layer/lib").getPath());
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
+        // Verified profile builds use the fast pure-Rust structural SPIR-V verifier (~2x faster Prepare);
+        // "Try anyway" builds (untested game versions) keep full spirv-val. ondevice/env.txt can override.
+        PackEngine.setenv("DMSH_VK_VALIDATE", j.tryAnyway() ? "full" : "fast");
         // a library without every shader is a failed step, never a finished one; with Try anyway (the player's choice, warned that parts may not show) it is written
         PackEngine.setenv("DMSH_VK_REQUIRE_ALL", j.tryAnyway() ? "0" : "1");
         PackEngine.setenv("DMSH_VK_XLATE_J", s.equals("shaders") ? String.valueOf(Math.min(4, maxShaderProcs)) : "2");       // up to 4 translator calls at once across pure-Rust workers; env.txt can override
