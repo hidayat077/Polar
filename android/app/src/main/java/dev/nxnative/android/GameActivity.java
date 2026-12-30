@@ -672,7 +672,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
         if (prof != null && prof.vegetationDetail && !Prefs.fullVegetation(this, id)) env.add("DM_VK_VEGETATION=0");
         if (prof != null) env.addAll(prof.optionsEnv(optEnv -> Prefs.gameOption(this, id, optEnv)));
-        Lsfg.env(this, env);   // frame generation: the user's Lossless.dll and the settings
+        FrameGen.env(this, env);   // built-in ZeroFG 1.3 frame generation settings
         GameUpscaler.env(this, id, env);   // the Upscaler (Game settings, the in-game panel): the game's own upscaler and the present's scaling
         String packPath = getIntent().getStringExtra("pack");
         File packDir = packPath == null ? null : new File(packPath);
@@ -1091,8 +1091,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 android.widget.Toast.makeText(this, Tx.s(R.string.game_environment_lines, msg), android.widget.Toast.LENGTH_LONG).show();
             }
             if (testSave != null) Native.note("[nxlaunch] test app: DM_SAVE from env-" + id + ".txt: " + testSave);
-            Native.note("frame generation: " + (Lsfg.on(this) ? "on" : "off") + "; " + Lsfg.note);
-            if (Prefs.ramSaver(this, id)) Native.note("RAM saver: on (DM_VK_RAM_SAVER=1); frame generation " + (Lsfg.on(this) ? "on" : "off"));
+            Native.note("frame generation: " + (FrameGen.on(this) ? "on" : "off") + "; " + FrameGen.logNote(this));
+            if (Prefs.ramSaver(this, id)) Native.note("RAM saver: on (DM_VK_RAM_SAVER=1); frame generation " + (FrameGen.on(this) ? "on" : "off"));
             Native.note(gpuNote + " (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)");
             Native.note(Recommend.logLine(Prefs.recStates(this, id)));   // each recommended setting with its value and source (yours / recommended / default); env.txt lines come later and win
             if (resNote != null) Native.note(resNote);

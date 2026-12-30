@@ -268,7 +268,7 @@ final class Overlay {
                 else if (rate[3] == 1 || rate[3] == 2) s.append(String.format(Locale.ROOT, "%.0f→%.0f fps", rate[0], rate[1]));
                 else s.append(String.format(Locale.ROOT, "%.0f fps", rate[0]));
                 if (fresh) s.append(String.format(Locale.ROOT, " · %.1fms", rate[2]));
-                if (rate[3] == 1 || rate[3] == 2) s.append(" · LSFG");
+                if (rate[3] == 1 || rate[3] == 2) s.append(" · FG");
             }
             if (gpu && fresh && rate[5] >= 0) sep(s).append(String.format(Locale.ROOT, "GPU %.1fms", rate[5]));
             if (cpu && clusters != null && !clusters.isEmpty() && clusters.get(0).capKHz > 0)
@@ -290,8 +290,8 @@ final class Overlay {
             else s.append(String.format(Locale.ROOT, "%.0f fps", rate[0]));
         }
         if (fps && fresh) line(s, String.format(Locale.ROOT, "%.1f ms", rate[2]));
-        if (fps && (rate[3] == 1 || rate[3] == 2)) line(s, "LSFG");
-        if (fps && rate[3] < 0) line(s, "no LSFG");
+        if (fps && (rate[3] == 1 || rate[3] == 2)) line(s, "FG");
+        if (fps && rate[3] < 0) line(s, "no FG");
         if (gpu && fresh && rate[5] >= 0) line(s, String.format(Locale.ROOT, "GPU %.1f ms", rate[5]));
         if (cpu) caps(s);
         if (bat && batLevel >= 0)

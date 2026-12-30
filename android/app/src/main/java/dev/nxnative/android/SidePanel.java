@@ -23,7 +23,7 @@ import android.widget.TextView;
 /**
  * The in-game panel: slides in from the right over the running game, which goes on behind it, in four tabs (TAB_NAMES: Performance, Display, Controls, General;
  * a tab bar at its top with a close button, switched by a tap or a controller's L / R) so that each fits the screen of a phone held in landscape. It holds the frame rate cap (Native.fpsCapSet), frame generation
- * (Lsfg.rows, Native.frameGenSet), the Upscaler and the dynamic resolution (GameUpscaler.rows, DrsSlider), Game resolution (resolutionRow, in Display: live for a game with graphics_scale rows), the picture (Fit / Stretch, its size and position: GameActivity.picture, TouchControls.positionRows),
+ * (FrameGen.rows, Native.frameGenSet), the Upscaler and the dynamic resolution (GameUpscaler.rows, DrsSlider), Game resolution (resolutionRow, in Display: live for a game with graphics_scale rows), the picture (Fit / Stretch, its size and position: GameActivity.picture, TouchControls.positionRows),
  * the overlay's items (Overlay.rows), which gamepad is Player 1 (PadOrder), the on-screen controls' rows (TouchControls.controlRows), the panel's own size and text size (PanelLook), a shortcut to this
  * game's Button mapping (which applies at the next start) and Stop. Every other change applies at once, without going back to the launcher, and is
  * kept for the next start. Opened by Back (the phone's button or its edge swipe), a long press on the on-screen controls'
@@ -38,7 +38,7 @@ final class SidePanel extends FrameLayout {
     private final View sheet;
     private final ScrollView scroll;
     private final Rows rows;
-    private TextView fpsNow, lsfgNow, layerNow;
+    private TextView fpsNow, fgNow, layerNow;
     private RadioGroup caps;
     private boolean open;
     private final Runnable tick = this::refresh;
@@ -415,7 +415,7 @@ final class SidePanel extends FrameLayout {
     /** The tab's rows (TAB_NAMES); Performance's here: the frame rate cap, a render_cfg game's Upscaling quality and Graphics quality, the dynamic resolution and frame generation (Upscaler is on Display) */
     private void build() {
         tabBar();
-        fpsNow = lsfgNow = layerNow = null;
+        fpsNow = fgNow = layerNow = null;
         caps = null;
         if (tab == TAB_DISPLAY) { display(); return; }
         if (tab == TAB_CONTROLS) { controls(); return; }
@@ -484,7 +484,7 @@ final class SidePanel extends FrameLayout {
             box.addView(DrsSlider.view(act, Prefs.drs(act, game()), drsHead::setText, i -> { Prefs.drs(act, game(), i); Native.drsSet(Prefs.DRS[i][0], Prefs.DRS[i][1]); }));
         }
 
-        lsfgNow = Lsfg.rows(act, box, "", () -> { Lsfg.push(act); refresh(); });
+        fgNow = FrameGen.rows(act, box, "", () -> { FrameGen.push(act); refresh(); });
 
         Profile prof = Profile.of(game());
         if (prof != null) {
@@ -980,7 +980,7 @@ final class SidePanel extends FrameLayout {
                     : cap > 0 ? Tx.s(R.string.game_now_fps_capped, now, cap) : Tx.s(R.string.game_now_fps_own, now);
             fpsNow.setText(s);
         }
-        if (lsfgNow != null) { String st = Native.frameGenStatus(); int sp = st.indexOf(' '); lsfgNow.setText(Tx.s(R.string.game_now_status, sp > 0 ? st.substring(sp + 1) : st)); }
+        if (fgNow != null) { String st = Native.frameGenStatus(); int sp = st.indexOf(' '); fgNow.setText(Tx.s(R.string.game_now_status, sp > 0 ? st.substring(sp + 1) : st)); }
         removeCallbacks(tick);   // a change calls refresh too: one loop, not one more per change
         postDelayed(tick, 500);
     }
