@@ -47,6 +47,20 @@ packer tooling.
   shader builds. Verified across Layer B (707/707), Layer C (7 full games / 66,652
   shaders), and physical Snapdragon 870 testing (*Octopath Traveler 0* + *The Witcher 3:
   Wild Hunt*).
+- **Pipeline optimizations (O1–O4, chain unchanged at `6192da237ead`):** Adaptive parallel
+  `shader-split` workers (`pipeline.rs`, `PackService.java`), `hard_link`/`copy_file_range`
+  staging in `polar-nso-rewrite/src/pack_android/assets.rs`, opt-in sharded `DMVKSHD1`
+  result storage (`DMSH_VK_RESULT_SHARDS=1` in full Prepare; failed shaders stay `<key>.r`
+  for `ShaderResults.dropFailed()`, `layer.rs` forces `0`), single-parse `polar-spv` with
+  `FxHash` and reusable dense scratch tables, compacted `IrNodeSlot` (`SmallInlineVec`,
+  boxed rare metadata, lazy `PhiNodeData` dedup), capped per-thread `XlateScratch` reuse
+  across shaders, and `FxHash` lookup-only tables in `polar-xlate-{opt,spv}` (all output
+  and declaration `BTreeMap`s preserved). On Linux `dev-bench` (2-core / 8 GB),
+  *Octopath Traveler 0* (10,324 shaders) `xlate-diff --profile` dropped from `54.30 s` to
+  `41.22 s` (`-24.1%`, Peak RSS `76.6 MiB`), Layer B (707 shaders) from `11.91 s` to
+  `8.69 s` (`-27.1%`, Peak RSS `51.4 MiB`), and full `polar-tool vk-build` `xlate`
+  thread-sum from `386.79 s` (pre-O2) to `239.45 s` (`-38.1%`, byte-identical
+  `dmsh_vk.lib`). Unverified on device / CI build pending.
 
 ## Workspace Layout
 
