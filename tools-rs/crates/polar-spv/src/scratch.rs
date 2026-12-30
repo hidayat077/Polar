@@ -320,6 +320,10 @@ pub struct SpvScratch {
     pub(crate) out_words: Vec<u32>,
 
     // Per-ID dense scratch (sized to `bound` on demand; reset via clear/resize or active lists).
+    pub(crate) defs: Vec<u32>,
+    pub(crate) ptrs: Vec<u32>,
+    pub(crate) chain_of: Vec<u32>,
+    pub(crate) load_of: Vec<u32>,
     pub(crate) type_off: Vec<u32>,
     pub(crate) txq_type: Vec<u32>,
     pub(crate) pre_flags: Vec<u16>,
@@ -377,6 +381,10 @@ impl SpvScratch {
                 v.shrink_to(SCRATCH_RETAIN_MAX_IDS);
             }
         }
+        trim_vec(&mut self.defs);
+        trim_vec(&mut self.ptrs);
+        trim_vec(&mut self.chain_of);
+        trim_vec(&mut self.load_of);
         trim_vec(&mut self.type_off);
         trim_vec(&mut self.txq_type);
         trim_vec(&mut self.pre_flags);

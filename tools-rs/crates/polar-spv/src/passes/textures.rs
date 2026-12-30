@@ -1,6 +1,8 @@
 //! Texture, image, and descriptor-indexing SPIR-V passes.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+
+use crate::ir::{FxHashMap, FxHashSet};
 
 use crate::consts::*;
 use crate::error::SpvResult;
@@ -15,14 +17,14 @@ pub fn buffer_textures_split(m: &mut SpvModule) -> usize {
             return 0;
         }
     }
-    let mut imgs = HashSet::new();
+    let mut imgs = FxHashSet::default();
     for (&id, &sp) in m.types.iter() {
         let x = m.span_words(sp);
         if (x[0] & 0xffff) == OP_TYPE_IMAGE && x.len() >= 8 && x[3] == DIM_BUFFER && x[7] == 1 {
             imgs.insert(id);
         }
     }
-    let mut si: HashMap<u32, u32> = HashMap::new();
+    let mut si: FxHashMap<u32, u32> = FxHashMap::default();
     for (&id, &sp) in m.types.iter() {
         let x = m.span_words(sp);
         if (x[0] & 0xffff) == OP_TYPE_SAMPLED_IMAGE && x.len() >= 3 && imgs.contains(&x[2]) {
@@ -33,7 +35,7 @@ pub fn buffer_textures_split(m: &mut SpvModule) -> usize {
         return 0;
     }
 
-    let mut loaded = HashSet::new();
+    let mut loaded = FxHashSet::default();
     for &sp in &m.ins {
         let x = m.span_words(sp);
         let op = x[0] & 0xffff;
@@ -90,7 +92,7 @@ pub fn buffer_textures_split(m: &mut SpvModule) -> usize {
     }
 
     // Drop orphaned OpTypeSampledImage(Buffer) declarations (invalid in SPIR-V 1.6).
-    let mut used = HashSet::new();
+    let mut used = FxHashSet::default();
     for &sp in &m.ins {
         let x = m.span_words(sp);
         let op = x[0] & 0xffff;
@@ -124,7 +126,7 @@ pub fn query_image_loads(m: &mut SpvModule) -> usize {
             return 0;
         }
     }
-    let mut si: HashMap<u32, u32> = HashMap::new();
+    let mut si: FxHashMap<u32, u32> = FxHashMap::default();
     for (&id, &sp) in m.types.iter() {
         let x = m.span_words(sp);
         if (x[0] & 0xffff) == OP_TYPE_SAMPLED_IMAGE && x.len() >= 3 {
@@ -135,7 +137,7 @@ pub fn query_image_loads(m: &mut SpvModule) -> usize {
         return 0;
     }
 
-    let mut chains: HashMap<u32, InsSpan> = HashMap::new();
+    let mut chains: FxHashMap<u32, InsSpan> = FxHashMap::default();
     for &sp in &m.ins {
         let x = m.span_words(sp);
         let op = x[0] & 0xffff;
@@ -212,7 +214,7 @@ pub fn nonuniform_arrays(m: &mut SpvModule) -> usize {
             return 0;
         }
     }
-    let mut arrays = HashSet::new();
+    let mut arrays = FxHashSet::default();
     let mut storage = false;
     for (&vid, &(ptr, sc)) in m.vars.iter() {
         if sc != SC_UNIFORM_CONSTANT {
@@ -232,7 +234,7 @@ pub fn nonuniform_arrays(m: &mut SpvModule) -> usize {
         }
     }
 
-    let mut marked = HashSet::new();
+    let mut marked = FxHashSet::default();
     for &sp in &m.ins {
         let x = m.span_words(sp);
         let op = x[0] & 0xffff;
@@ -352,7 +354,7 @@ pub fn promote_pool_storage(m: &mut SpvModule, vids: &[u32]) -> usize {
         return 0;
     };
 
-    let mut defs: HashMap<u32, InsSpan> = HashMap::new();
+    let mut defs: FxHashMap<u32, InsSpan> = FxHashMap::default();
     for &sp in &m.ins {
         let x = m.span_words(sp);
         let op = x[0] & 0xffff;
@@ -479,7 +481,7 @@ pub fn promote_pool_storage(m: &mut SpvModule, vids: &[u32]) -> usize {
             })
             .collect();
         for mut idx in ac_indices {
-            let mut seen = HashSet::new();
+            let mut seen = FxHashSet::default();
             while let Some(&dsp) = defs.get(&idx) {
                 if !seen.insert(idx) {
                     break;
@@ -527,7 +529,7 @@ pub fn lower_image_offsets(m: &mut SpvModule) -> SpvResult<bool> {
         return lower_sample_offsets(m);
     }
 
-    let mut type_of: HashMap<u32, u32> = HashMap::new();
+    let mut type_of: FxHashMap<u32, u32> = FxHashMap::default();
     for &sp in &m.ins {
         let x = m.span_words(sp);
         if x.len() >= 3 && m.types.contains_key(&x[1]) {
@@ -662,7 +664,7 @@ pub fn lower_sample_offsets(m: &mut SpvModule) -> SpvResult<bool> {
     let c0 = m.add_const(i32_ty, 0);
     let c1 = m.add_const(i32_ty, 1);
 
-    let mut type_of: HashMap<u32, u32> = HashMap::new();
+    let mut type_of: FxHashMap<u32, u32> = FxHashMap::default();
     for &sp in &m.ins {
         let x = m.span_words(sp);
         if x.len() >= 3 && m.types.contains_key(&x[1]) {
@@ -671,7 +673,7 @@ pub fn lower_sample_offsets(m: &mut SpvModule) -> SpvResult<bool> {
     }
 
     let todo = find_todo(m);
-    let mut lowered: HashMap<usize, Vec<InsSpan>> = HashMap::new();
+    let mut lowered: FxHashMap<usize, Vec<InsSpan>> = FxHashMap::default();
 
     for k in todo {
         let x = m.ins_words(k).to_vec();
@@ -694,7 +696,7 @@ pub fn lower_sample_offsets(m: &mut SpvModule) -> SpvResult<bool> {
             _ => continue,
         };
 
-        let mut pos_map: HashMap<u32, usize> = HashMap::new();
+        let mut pos_map: FxHashMap<u32, usize> = FxHashMap::default();
         let mut cur = mi + 1;
         for &(bit, cnt) in &IMAGE_OPERAND_WORDS {
             if (mask & bit) != 0 {

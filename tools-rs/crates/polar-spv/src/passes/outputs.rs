@@ -1,7 +1,9 @@
 //! Stage I/O, depth/alpha specialization constants, tessellation mode, viewport privates,
 //! mesh per-primitive inputs, dual-source blending, integer output retyping, and TF capture.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+
+use crate::ir::{FxHashMap, FxHashSet};
 
 use crate::consts::*;
 use crate::error::{SpvError, SpvResult};
@@ -312,12 +314,12 @@ pub fn retype_outputs(m: &mut SpvModule, locs: &[u32]) -> SpvResult<Vec<u32>> {
         .iter()
         .map(|(&var, &(loc, t, n))| (var, loc, t, n))
         .collect();
-    let mut newptr: HashMap<u32, u32> = HashMap::new();
+    let mut newptr: FxHashMap<u32, u32> = FxHashMap::default();
     for &(var, _, _, n) in &want_vec {
         let ut = utype(m, n);
         newptr.insert(var, m.add_type(OP_TYPE_POINTER, &[SC_OUTPUT, ut]));
     }
-    let mut ptr_of: HashMap<u32, (u32, u32)> = HashMap::new();
+    let mut ptr_of: FxHashMap<u32, (u32, u32)> = FxHashMap::default();
     for &(var, _, t, n) in &want_vec {
         let ut = utype(m, n);
         ptr_of.insert(var, (t, ut));
@@ -477,7 +479,7 @@ pub fn per_primitive_inputs(m: &mut SpvModule, locs: &[u32]) -> SpvResult<Vec<u3
 
     if m.header[1] < 0x10400 {
         m.header[1] = 0x10400;
-        let have: HashSet<u32> = m.interface().into_iter().collect();
+        let have: FxHashSet<u32> = m.interface().into_iter().collect();
         let glob: Vec<u32> = m
             .ins
             .iter()
@@ -501,7 +503,7 @@ pub fn per_primitive_inputs(m: &mut SpvModule, locs: &[u32]) -> SpvResult<Vec<u3
 
 /// Convert SPIR-V 1.3 `Uniform` + `BufferBlock` storage buffers to SPIR-V 1.4 `StorageBuffer` + `Block`.
 pub fn buffer_block_to_storage(m: &mut SpvModule) -> SpvResult<usize> {
-    let blocks: HashSet<u32> = m
+    let blocks: FxHashSet<u32> = m
         .ins
         .iter()
         .filter_map(|&sp| {
@@ -551,7 +553,7 @@ pub fn buffer_block_to_storage(m: &mut SpvModule) -> SpvResult<usize> {
     // Preserve declaration order of `m.types` (exact Python `list(m.types.items())`).
     let type_items: Vec<(u32, crate::ir::InsSpan)> =
         m.types.iter().map(|(&k, &v)| (k, v)).collect();
-    let mut ptrs: HashMap<u32, u32> = HashMap::new();
+    let mut ptrs: FxHashMap<u32, u32> = FxHashMap::default();
     for (id, sp) in type_items {
         let x = m.span_words(sp);
         if (x[0] & 0xffff) == OP_TYPE_POINTER
@@ -564,7 +566,7 @@ pub fn buffer_block_to_storage(m: &mut SpvModule) -> SpvResult<usize> {
         }
     }
 
-    let mut sb: HashSet<u32> = HashSet::new();
+    let mut sb: FxHashSet<u32> = FxHashSet::default();
     let snapshot: Vec<crate::ir::InsSpan> = m.ins.clone();
     for sp in snapshot {
         let (op, w1, w2, w3, len) = {
@@ -660,7 +662,7 @@ pub fn alpha_test(m: &mut SpvModule, spec_id: u32) -> SpvResult<bool> {
     let pu = m.add_type(OP_TYPE_POINTER, &[SC_UNIFORM, u32_ty]);
     let zero = m.add_const(i32_ty, 0);
 
-    let mut fconst: HashMap<u32, u32> = HashMap::new();
+    let mut fconst: FxHashMap<u32, u32> = FxHashMap::default();
     fconst.insert(1, m.add_const(u32_ty, 1));
     for &(fn_num, _) in &ALPHA_CMP {
         fconst.insert(fn_num, m.add_const(u32_ty, fn_num));
@@ -812,7 +814,7 @@ fn private_output_builtin(m: &mut SpvModule, builtin: u32, what: &str) -> SpvRes
         }
     }
 
-    let mut twins: HashMap<u32, u32> = HashMap::new();
+    let mut twins: FxHashMap<u32, u32> = FxHashMap::default();
     for sp in chains {
         let old_pt = m.span_words(sp)[1];
         let new_pt = if let Some(&tw) = twins.get(&old_pt) {
@@ -1011,7 +1013,7 @@ pub fn tf_capture(m: &mut SpvModule, tf: &[Option<TfStream>]) -> SpvResult<bool>
     let mut out = Vec::with_capacity(old_ins.len() + 64);
     let mut n = 0usize;
 
-    let bufs_map: HashMap<usize, u32> = bufs.into_iter().collect();
+    let bufs_map: FxHashMap<usize, u32> = bufs.into_iter().collect();
 
     for (k, span) in old_ins.into_iter().enumerate() {
         let op = m.words[span.off as usize] & 0xffff;

@@ -7,19 +7,93 @@
 //! insertion order matching `dm/gfx/tools/vk_android_spv.py::Module`.
 
 use std::collections::HashMap;
-use std::hash::Hash;
+use std::hash::{BuildHasher, Hash, Hasher};
 
 use crate::consts::*;
 use crate::error::{SpvError, SpvResult};
 
-/// Insertion-order-preserving map backed by a dense `Vec` and an index `HashMap`.
+const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
+
+/// Deterministic non-cryptographic `BuildHasher` (FxHash) for lookup-only ID maps/sets.
+///
+/// Never iterate `FxHashMap` / `FxHashSet` in a way that determines SPIR-V ID or declaration order.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FxBuildHasher;
+
+impl BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> FxHasher {
+        FxHasher(0)
+    }
+}
+
+/// Fast pure-Rust FxHash state (~10× faster than SipHash on integer SPIR-V IDs).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FxHasher(u64);
+
+impl FxHasher {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(FX_SEED);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &c in chunks {
+            self.add(u64::from_ne_bytes(c));
+        }
+        if !rem.is_empty() {
+            let mut tail = [0u8; 8];
+            tail[..rem.len()].copy_from_slice(rem);
+            self.add(u64::from_ne_bytes(tail));
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.add(i as u64);
+    }
+}
+
+/// Deterministic fast hash map for lookup-only ID tables.
+pub type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+
+/// Deterministic fast hash set for membership-only ID tables.
+pub type FxHashSet<K> = std::collections::HashSet<K, FxBuildHasher>;
+
+/// Insertion-order-preserving map backed by a dense `Vec` and an index `FxHashMap`.
 ///
 /// Mirrors Python 3.7+ `dict` iteration order so ID allocation and declaration emission
 /// are 100% deterministic and byte-identical to `vk_android_spv.py`.
 #[derive(Debug, Clone)]
 pub struct OrderedMap<K, V> {
     entries: Vec<(K, V)>,
-    index: HashMap<K, usize>,
+    index: FxHashMap<K, usize>,
 }
 
 impl<K: Eq + Hash + Copy, V> Default for OrderedMap<K, V> {
@@ -32,14 +106,14 @@ impl<K: Eq + Hash + Copy, V> OrderedMap<K, V> {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
-            index: HashMap::new(),
+            index: FxHashMap::default(),
         }
     }
 
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             entries: Vec::with_capacity(cap),
-            index: HashMap::with_capacity(cap),
+            index: FxHashMap::with_capacity_and_hasher(cap, FxBuildHasher),
         }
     }
 

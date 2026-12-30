@@ -1,11 +1,9 @@
 //! Local variable promotion, GlobalToStorage helper simplification, render-scale identity
 //! folding, and pool search loop folding.
 
-use std::collections::{HashMap, HashSet};
-
 use crate::consts::*;
 use crate::error::SpvResult;
-use crate::ir::{op_word, spv_str_eq, InsSpan, SpvModule};
+use crate::ir::{op_word, spv_str_eq, FxHashMap, FxHashSet, InsSpan, SpvModule};
 use crate::passes::remap_operands_map;
 use crate::passes::textures::lower_image_offsets;
 use crate::prepass::{promote_locals_flat, PromoteFlatOutcome};
@@ -34,7 +32,7 @@ pub fn gmem_sink(m: &mut SpvModule, body: &mut Vec<InsSpan>, cond: u32) -> SpvRe
         return Ok(false);
     }
 
-    let mut defs: HashMap<u32, InsSpan> = HashMap::new();
+    let mut defs: FxHashMap<u32, InsSpan> = FxHashMap::default();
     for &sp in body.iter() {
         let x = m.span_words(sp);
         if x.len() > 2 && !is_no_result_op(x[0] & 0xffff) {
@@ -150,7 +148,7 @@ pub fn simplify_helpers(m: &mut SpvModule) -> SpvResult<bool> {
         })
         .collect();
 
-    let mut ro_fns: HashMap<u32, Vec<(usize, u32, u32)>> = HashMap::new();
+    let mut ro_fns: FxHashMap<u32, Vec<(usize, u32, u32)>> = FxHashMap::default();
     let mut changed = false;
 
     for f in non_entry_fns {
@@ -180,7 +178,7 @@ pub fn simplify_helpers(m: &mut SpvModule) -> SpvResult<bool> {
                     (x[0] & 0xffff) == OP_LABEL && x.len() >= 2 && x[1] == mlbl
                 });
                 if let Some(km) = km {
-                    let mut gone = HashSet::new();
+                    let mut gone = FxHashSet::default();
                     for &sp in &body[k0 + 1..=km] {
                         let x = m.span_words(sp);
                         let op = x[0] & 0xffff;
@@ -316,8 +314,8 @@ pub fn simplify_helpers(m: &mut SpvModule) -> SpvResult<bool> {
         if params.is_empty() {
             continue;
         }
-        let p_ids: HashSet<u32> = params.iter().map(|&(_, _, pid)| pid).collect();
-        let mut bad = HashSet::new();
+        let p_ids: FxHashSet<u32> = params.iter().map(|&(_, _, pid)| pid).collect();
+        let mut bad = FxHashSet::default();
         for &sp in &body[k..] {
             let x = m.span_words(sp);
             let op = x[0] & 0xffff;
@@ -349,8 +347,8 @@ pub fn simplify_helpers(m: &mut SpvModule) -> SpvResult<bool> {
             continue;
         }
 
-        let ro_pid: HashSet<u32> = ro.iter().map(|&(_, pid, _)| pid).collect();
-        let mut remap: HashMap<u32, u32> = HashMap::new();
+        let ro_pid: FxHashSet<u32> = ro.iter().map(|&(_, pid, _)| pid).collect();
+        let mut remap: FxHashMap<u32, u32> = FxHashMap::default();
         let mut new_body = Vec::with_capacity(body.len());
         for sp in body {
             let x = m.span_words(sp);
@@ -415,7 +413,7 @@ pub fn scale_identity(m: &mut SpvModule) -> SpvResult<usize> {
             return Ok(0);
         }
     }
-    let sup: HashSet<u32> = m
+    let sup: FxHashSet<u32> = m
         .vars
         .iter()
         .filter_map(|(&v, &(_, sc))| {
@@ -427,7 +425,7 @@ pub fn scale_identity(m: &mut SpvModule) -> SpvResult<usize> {
         return Ok(0);
     }
 
-    let glsl: HashSet<u32> = m
+    let glsl: FxHashSet<u32> = m
         .ins
         .iter()
         .filter_map(|&sp| {
@@ -438,7 +436,7 @@ pub fn scale_identity(m: &mut SpvModule) -> SpvResult<usize> {
             .then(|| x[1])
         })
         .collect();
-    let ones: HashSet<u32> = m
+    let ones: FxHashSet<u32> = m
         .consts
         .iter()
         .filter_map(|(&c, (t, v))| {
@@ -456,7 +454,7 @@ pub fn scale_identity(m: &mut SpvModule) -> SpvResult<usize> {
         })
         .collect();
 
-    let mut helpers = HashSet::new();
+    let mut helpers = FxHashSet::default();
     for (fid, ret_ty) in fns {
         let (a, e) = m.function_range(fid)?;
         let body = &m.ins[a..=e];
@@ -488,7 +486,7 @@ pub fn scale_identity(m: &mut SpvModule) -> SpvResult<usize> {
         if (term[0] & 0xffff) != OP_BRANCH_CONDITIONAL || term.len() < 3 {
             continue;
         }
-        let mut defs: HashMap<u32, InsSpan> = HashMap::new();
+        let mut defs: FxHashMap<u32, InsSpan> = FxHashMap::default();
         for &sp in first {
             let y = m.span_words(sp);
             if y.len() > 2 {
@@ -567,7 +565,7 @@ pub fn scale_identity(m: &mut SpvModule) -> SpvResult<usize> {
         }
     }
 
-    let called: HashSet<u32> = m
+    let called: FxHashSet<u32> = m
         .ins
         .iter()
         .filter_map(|&sp| {
@@ -613,7 +611,7 @@ pub fn loop_pool_search(m: &mut SpvModule) -> SpvResult<usize> {
         {
             continue;
         }
-        let mut at: HashMap<u32, usize> = HashMap::new();
+        let mut at: FxHashMap<u32, usize> = FxHashMap::default();
         for (k, &sp) in body.iter().enumerate() {
             let x = m.span_words(sp);
             let op = x[0] & 0xffff;
@@ -688,7 +686,7 @@ pub fn loop_pool_search(m: &mut SpvModule) -> SpvResult<usize> {
         }) {
             continue;
         }
-        let defs: HashSet<u32> = (lo_k..=hi_k).map(|j| m.span_words(body[j])[2]).collect();
+        let defs: FxHashSet<u32> = (lo_k..=hi_k).map(|j| m.span_words(body[j])[2]).collect();
         let last = m.span_words(body[hi_k])[2];
         let escaped = body[..lo_k]
             .iter()
@@ -707,7 +705,7 @@ pub fn loop_pool_search(m: &mut SpvModule) -> SpvResult<usize> {
             .iter()
             .map(|&sp| m.span_words(sp).to_vec())
             .collect();
-        let tdefs: HashSet<u32> = tpl.iter().map(|x| x[2]).collect();
+        let tdefs: FxHashSet<u32> = tpl.iter().map(|x| x[2]).collect();
         if tpl.iter().any(|x| {
             x.iter()
                 .skip(3)
@@ -804,7 +802,7 @@ pub fn loop_pool_search(m: &mut SpvModule) -> SpvResult<usize> {
         }
 
         m.ins.splice(a..=e, body);
-        let gone: HashSet<u32> = defs
+        let gone: FxHashSet<u32> = defs
             .into_iter()
             .filter(|id| !tdefs.contains(id) && *id != last)
             .collect();
@@ -848,12 +846,12 @@ fn promote_locals_sparse(m: &mut SpvModule, scratch: &mut SpvScratch) {
         return;
     };
 
-    let mut all_good: HashSet<u32> = HashSet::new();
-    let mut new_bodies: HashMap<usize, Vec<InsSpan>> = HashMap::new();
+    let mut all_good: FxHashSet<u32> = FxHashSet::default();
+    let mut new_bodies: FxHashMap<usize, Vec<InsSpan>> = FxHashMap::default();
 
     for &(a, e) in &fn_spans {
         let mut body: Vec<InsSpan> = m.ins[a..=e].to_vec();
-        let mut fvars: HashSet<u32> = body
+        let mut fvars: FxHashSet<u32> = body
             .iter()
             .filter_map(|&sp| {
                 let x = m.span_words(sp);
@@ -869,8 +867,8 @@ fn promote_locals_sparse(m: &mut SpvModule, scratch: &mut SpvScratch) {
         }
 
         let mut dom_ok = false;
-        let mut lbl_to_blk: HashMap<u32, u32> = HashMap::new();
-        let mut always_bad: HashSet<u32> = HashSet::new();
+        let mut lbl_to_blk: FxHashMap<u32, u32> = FxHashMap::default();
+        let mut always_bad: FxHashSet<u32> = FxHashSet::default();
         let mut changed_fn = false;
 
         while !fvars.is_empty() {
@@ -878,9 +876,9 @@ fn promote_locals_sparse(m: &mut SpvModule, scratch: &mut SpvScratch) {
             let mut raw_edges: Vec<(u32, u32)> = Vec::new();
             let mut cur_blk = 0u32;
             let mut has_blk = false;
-            let mut bad: HashSet<u32> = HashSet::new();
-            let mut stores: HashMap<u32, (u32, usize, u32)> = HashMap::new();
-            let mut loads: HashMap<u32, Vec<(u32, usize, u32)>> = HashMap::new();
+            let mut bad: FxHashSet<u32> = FxHashSet::default();
+            let mut stores: FxHashMap<u32, (u32, usize, u32)> = FxHashMap::default();
+            let mut loads: FxHashMap<u32, Vec<(u32, usize, u32)>> = FxHashMap::default();
 
             if need_cfg {
                 lbl_to_blk.clear();
@@ -971,8 +969,8 @@ fn promote_locals_sparse(m: &mut SpvModule, scratch: &mut SpvScratch) {
                 dom_ok = true;
             }
 
-            let mut good: HashSet<u32> = HashSet::new();
-            let mut remap: HashMap<u32, u32> = HashMap::new();
+            let mut good: FxHashSet<u32> = FxHashSet::default();
+            let mut remap: FxHashMap<u32, u32> = FxHashMap::default();
             for v in cand {
                 let ls = loads.get(&v);
                 let Some(&(sblk, sidx, val)) = stores.get(&v) else {

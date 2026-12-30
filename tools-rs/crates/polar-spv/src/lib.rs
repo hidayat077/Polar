@@ -16,7 +16,10 @@ pub mod verify;
 
 pub use consts::*;
 pub use error::{SpvError, SpvResult};
-pub use ir::{lit_string, op_word, spv_str_eq, string_at, InsSpan, OrderedMap, SpvModule};
+pub use ir::{
+    lit_string, op_word, spv_str_eq, string_at, FxBuildHasher, FxHashMap, FxHashSet, FxHasher,
+    InsSpan, OrderedMap, SpvModule,
+};
 pub use passes::{
     alpha_test, buffer_block_to_storage, buffer_textures_split, cache_raw_loads, dual_source,
     ensure_glsl, first_block_insert_point, formatless_storage_caps, gl_depth,

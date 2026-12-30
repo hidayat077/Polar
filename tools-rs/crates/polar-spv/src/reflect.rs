@@ -1,6 +1,8 @@
 //! SPIR-V reflection queries matching `dm/gfx/tools/vk_android_spv.py` and `vk_android_build.py`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use crate::ir::{FxHashMap, FxHashSet};
 
 use serde::Serialize;
 
@@ -294,9 +296,9 @@ pub fn int_outputs(m: &SpvModule) -> BTreeSet<u32> {
     if outs.is_empty() {
         return BTreeSet::new();
     }
-    let mut ptrs: HashMap<u32, u32> = outs.iter().map(|(&loc, &(var, _))| (var, loc)).collect();
+    let mut ptrs: FxHashMap<u32, u32> = outs.iter().map(|(&loc, &(var, _))| (var, loc)).collect();
     let var_loc = ptrs.clone();
-    let mut bitcasts = HashSet::new();
+    let mut bitcasts = FxHashSet::default();
     let mut stores = Vec::new();
     for &span in &m.ins {
         let x = m.span_words(span);
@@ -321,7 +323,7 @@ pub fn int_outputs(m: &SpvModule) -> BTreeSet<u32> {
 
 /// Colour outputs every store to which writes a constant; empty unless EVERY written output is such.
 pub fn const_written_outputs(m: &SpvModule) -> BTreeSet<u32> {
-    let mut consts = HashSet::new();
+    let mut consts = FxHashSet::default();
     for &span in &m.ins {
         let x = m.span_words(span);
         let op = x[0] & 0xffff;
@@ -330,7 +332,7 @@ pub fn const_written_outputs(m: &SpvModule) -> BTreeSet<u32> {
         }
     }
     let outs = io(m, SC_OUTPUT);
-    let mut ptrs: HashMap<u32, u32> = outs.iter().map(|(&loc, &(var, _))| (var, loc)).collect();
+    let mut ptrs: FxHashMap<u32, u32> = outs.iter().map(|(&loc, &(var, _))| (var, loc)).collect();
     for &span in &m.ins {
         let x = m.span_words(span);
         let op = x[0] & 0xffff;
@@ -390,10 +392,10 @@ pub fn workgroup_bytes(m: &SpvModule) -> Option<usize> {
 
 /// Single O(N) pass over `m.ins` returning `(atomic_vids, write_vids)` (matches `vk_android_build._img_usage`).
 pub fn img_usage(m: &SpvModule) -> (HashSet<u32>, HashSet<u32>) {
-    let mut chain_of: HashMap<u32, u32> = HashMap::new();
+    let mut chain_of: FxHashMap<u32, u32> = FxHashMap::default();
     let mut texel_ptrs: Vec<u32> = Vec::new();
-    let mut load_of: HashMap<u32, u32> = HashMap::new();
-    let mut written_loads: HashSet<u32> = HashSet::new();
+    let mut load_of: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut written_loads: FxHashSet<u32> = FxHashSet::default();
 
     for &span in &m.ins {
         let x = m.span_words(span);
@@ -432,7 +434,7 @@ pub fn img_usage(m: &SpvModule) -> (HashSet<u32>, HashSet<u32>) {
 /// Returns sorted list of input location numbers (which callers map to `{str(loc): "uint"}`).
 pub fn integer_only_inputs(m: &SpvModule) -> Vec<u32> {
     // Build value_uses map: id -> Vec<(ins_idx, operand_pos)>
-    let mut uses: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
+    let mut uses: FxHashMap<u32, Vec<(usize, usize)>> = FxHashMap::default();
     for (k, &span) in m.ins.iter().enumerate() {
         let x = m.span_words(span);
         let op = x[0] & 0xffff;
@@ -466,9 +468,9 @@ pub fn integer_only_inputs(m: &SpvModule) -> Vec<u32> {
 
     fn int_bits(
         m: &SpvModule,
-        uses: &HashMap<u32, Vec<(usize, usize)>>,
+        uses: &FxHashMap<u32, Vec<(usize, usize)>>,
         val: u32,
-        seen: &mut HashSet<u32>,
+        seen: &mut FxHashSet<u32>,
     ) -> bool {
         if !seen.insert(val) {
             return true;
@@ -552,7 +554,7 @@ pub fn integer_only_inputs(m: &SpvModule) -> Vec<u32> {
             && !vals.is_empty()
             && vals
                 .iter()
-                .all(|&v| int_bits(m, &uses, v, &mut HashSet::new()))
+                .all(|&v| int_bits(m, &uses, v, &mut FxHashSet::default()))
         {
             out.push(loc);
         }

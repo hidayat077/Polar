@@ -7,11 +7,11 @@ pub mod promote;
 pub mod subgroups;
 pub mod textures;
 
-use std::collections::HashMap;
+use std::hash::BuildHasher;
 
 use crate::consts::*;
 use crate::error::{SpvError, SpvResult};
-use crate::ir::{lit_string, op_word, spv_str_eq, SpvModule};
+use crate::ir::{lit_string, op_word, spv_str_eq, FxHashMap, SpvModule};
 use crate::reflect::builtin_var;
 
 pub use caps::{
@@ -185,7 +185,10 @@ pub fn maybe_ids(x: &[u32]) -> Vec<u32> {
 }
 
 /// Remap SSA operand IDs in instruction `x` according to `remap` (matches `vk_android_spv.py::_remap_operands`).
-pub fn remap_operands_map(x: &mut [u32], remap: &HashMap<u32, u32>) {
+pub fn remap_operands_map<S: BuildHasher>(
+    x: &mut [u32],
+    remap: &std::collections::HashMap<u32, u32, S>,
+) {
     let op = x[0] & 0xffff;
     let len = x.len();
     if op == OP_EXT_INST {
@@ -254,27 +257,27 @@ enum RawValKey {
 
 /// Intra-block value numbering matching `vk_android_spv.py::BlockValues`.
 pub struct BlockValues {
-    intern: HashMap<RawValKey, u32>,
+    intern: FxHashMap<RawValKey, u32>,
     next_vn: u32,
-    inptr: HashMap<u32, Vec<u32>>,
-    fvars: HashMap<u32, ()>,
-    fbase: HashMap<u32, u32>,
-    ver: HashMap<u32, u32>,
-    stored: HashMap<u32, u32>,
-    vn: HashMap<u32, u32>,
+    inptr: FxHashMap<u32, Vec<u32>>,
+    fvars: FxHashMap<u32, ()>,
+    fbase: FxHashMap<u32, u32>,
+    ver: FxHashMap<u32, u32>,
+    stored: FxHashMap<u32, u32>,
+    vn: FxHashMap<u32, u32>,
 }
 
 impl BlockValues {
     pub fn new() -> Self {
         Self {
-            intern: HashMap::new(),
+            intern: FxHashMap::default(),
             next_vn: 1,
-            inptr: HashMap::new(),
-            fvars: HashMap::new(),
-            fbase: HashMap::new(),
-            ver: HashMap::new(),
-            stored: HashMap::new(),
-            vn: HashMap::new(),
+            inptr: FxHashMap::default(),
+            fvars: FxHashMap::default(),
+            fbase: FxHashMap::default(),
+            ver: FxHashMap::default(),
+            stored: FxHashMap::default(),
+            vn: FxHashMap::default(),
         }
     }
 
@@ -418,7 +421,7 @@ mod tests {
 
     #[test]
     fn remap_operands_preserves_image_operands_mask_literal() {
-        let mut remap = HashMap::new();
+        let mut remap = FxHashMap::default();
         remap.insert(64, 999);
         remap.insert(8, 888);
         remap.insert(100, 200);

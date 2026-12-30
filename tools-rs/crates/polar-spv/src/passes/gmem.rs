@@ -4,7 +4,9 @@
 //! generated cached loader function keeping the last matched GMEM_MAP pool entry in six
 //! `Private` u32 variables.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
+
+use crate::ir::{FxHashMap, FxHashSet};
 
 use crate::consts::*;
 use crate::error::SpvResult;
@@ -29,13 +31,13 @@ struct CachedLoadTypes {
     v4: u32,
     u64_ty: u32,
     z4: u32,
-    u_consts: HashMap<u32, u32>,
+    u_consts: FxHashMap<u32, u32>,
 }
 
 type AddrKey = (u32, u32, u32);
 type RunCall = (usize, InsSpan, Option<AddrKey>);
 
-fn store_class(m: &SpvModule, defs: &HashMap<u32, InsSpan>, mut p: u32) -> Option<u32> {
+fn store_class(m: &SpvModule, defs: &FxHashMap<u32, InsSpan>, mut p: u32) -> Option<u32> {
     while let Some(&sp) = defs.get(&p) {
         let x = m.span_words(sp);
         if matches!(
@@ -143,7 +145,7 @@ fn raw_load_helper(
     let load_res = load_w[2];
     let load_mem = load_w[4..].to_vec();
 
-    let mut defs: HashMap<u32, InsSpan> = HashMap::new();
+    let mut defs: FxHashMap<u32, InsSpan> = FxHashMap::default();
     for &sp in body {
         let x = m.span_words(sp);
         let op = x[0] & 0xffff;
@@ -270,7 +272,7 @@ fn cached_load_fn(
     let table = h.table;
     let tword_ty = m.pointee(tptr)?.1;
 
-    let mut ic: HashMap<u32, u32> = HashMap::new();
+    let mut ic: FxHashMap<u32, u32> = FxHashMap::default();
     for v in [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 4096] {
         ic.insert(v, m.add_const(ity, v));
     }
@@ -574,7 +576,7 @@ pub fn cache_raw_loads(m: &mut SpvModule, tables: &HashSet<u32>) -> SpvResult<us
         }
         let (a, e) = m.function_range(f)?;
         let body = &m.ins[a..=e];
-        let mut defs: HashMap<u32, InsSpan> = HashMap::new();
+        let mut defs: FxHashMap<u32, InsSpan> = FxHashMap::default();
         for &sp in body {
             let x = m.span_words(sp);
             let op = x[0] & 0xffff;
@@ -706,7 +708,7 @@ pub fn cache_raw_loads(m: &mut SpvModule, tables: &HashSet<u32>) -> SpvResult<us
     let u64_ty = m.add_type(OP_TYPE_INT, &[64, 0]);
     let ppriv = m.add_type(OP_TYPE_POINTER, &[SC_PRIVATE, u32_ty]);
 
-    let mut u_consts = HashMap::new();
+    let mut u_consts = FxHashMap::default();
     for v in [0u32, 1, 4, 11, 13, 21, 256, 8191, 0xffff_ffff] {
         u_consts.insert(v, m.add_const(u32_ty, v));
     }
@@ -717,7 +719,7 @@ pub fn cache_raw_loads(m: &mut SpvModule, tables: &HashSet<u32>) -> SpvResult<us
     let z4 = m.new_id();
     m.insert_decl(&[op_word(3, OP_CONSTANT_NULL), v4, z4]);
 
-    let mut caches: HashMap<u32, [u32; 6]> = HashMap::new();
+    let mut caches: FxHashMap<u32, [u32; 6]> = FxHashMap::default();
     let mut new_globals: Vec<u32> = Vec::new();
     for h in helpers.values() {
         if caches.contains_key(&h.table) {
@@ -751,7 +753,7 @@ pub fn cache_raw_loads(m: &mut SpvModule, tables: &HashSet<u32>) -> SpvResult<us
         u_consts,
     };
 
-    let mut gfns: HashMap<(u32, usize), u32> = HashMap::new();
+    let mut gfns: FxHashMap<(u32, usize), u32> = FxHashMap::default();
     for (&f, h) in helpers.iter() {
         let mut run_lens: BTreeSet<usize> = BTreeSet::new();
         for (_, c) in &runs {
@@ -782,7 +784,7 @@ pub fn cache_raw_loads(m: &mut SpvModule, tables: &HashSet<u32>) -> SpvResult<us
         }
         let (a, e) = m.function_range(f)?;
         let body = m.ins[a..=e].to_vec();
-        let mut rep: HashMap<usize, Vec<InsSpan>> = HashMap::new();
+        let mut rep: FxHashMap<usize, Vec<InsSpan>> = FxHashMap::default();
         for c in mine {
             let (k0, sp0, _) = c[0];
             let n = c.len();
@@ -838,7 +840,7 @@ pub fn cache_raw_loads(m: &mut SpvModule, tables: &HashSet<u32>) -> SpvResult<us
     }
 
     // Remove helpers with no remaining callers.
-    let called: HashSet<u32> = m
+    let called: FxHashSet<u32> = m
         .ins
         .iter()
         .filter_map(|&sp| {
@@ -852,7 +854,7 @@ pub fn cache_raw_loads(m: &mut SpvModule, tables: &HashSet<u32>) -> SpvResult<us
             continue;
         }
         let (a, e) = m.function_range(f)?;
-        let mut gone = HashSet::new();
+        let mut gone = FxHashSet::default();
         for &sp in &m.ins[a..=e] {
             let x = m.span_words(sp);
             let op = x[0] & 0xffff;

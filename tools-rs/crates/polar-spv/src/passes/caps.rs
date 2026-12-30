@@ -1,6 +1,8 @@
 //! Capability cleanup, NaN-safe math, and TXQ component clamping passes.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
+
+use crate::ir::{FxHashMap, FxHashSet};
 
 use crate::consts::*;
 use crate::ir::{op_word, spv_str_eq, SpvModule};
@@ -8,7 +10,7 @@ use crate::ir::{op_word, spv_str_eq, SpvModule};
 /// Drop unused `Float64`, fragment shader interlock, and subgroup capabilities (and interlock
 /// extension/modes when unused). Returns sorted names of dropped capabilities.
 pub fn strip_unused_caps(m: &mut SpvModule) -> Vec<String> {
-    let caps_set: HashSet<u32> = m.caps.iter().copied().collect();
+    let caps_set: FxHashSet<u32> = m.caps.iter().copied().collect();
     let chk_f64 = caps_set.contains(&CAP_FLOAT64);
     let chk_il = caps_set.iter().any(|&c| is_interlock_cap(c));
     let chk_sg = caps_set.iter().any(|&c| is_subgroup_cap(c));
@@ -48,7 +50,7 @@ pub fn strip_unused_caps(m: &mut SpvModule) -> Vec<String> {
         }
     }
 
-    let mut drop: HashSet<u32> = HashSet::new();
+    let mut drop: FxHashSet<u32> = FxHashSet::default();
     if !has_f64 && caps_set.contains(&CAP_FLOAT64) {
         drop.insert(CAP_FLOAT64);
     }
@@ -110,7 +112,7 @@ pub fn formatless_storage_caps(m: &mut SpvModule) -> Vec<String> {
             return Vec::new();
         }
     }
-    let mut imgs = HashSet::new();
+    let mut imgs = FxHashSet::default();
     for (&id, &span) in m.types.iter() {
         let x = m.span_words(span);
         if (x[0] & 0xffff) == OP_TYPE_IMAGE && x.len() >= 9 && x[7] == 2 && x[8] == 0 {
@@ -121,7 +123,7 @@ pub fn formatless_storage_caps(m: &mut SpvModule) -> Vec<String> {
         return Vec::new();
     }
 
-    let mut typed = HashSet::new();
+    let mut typed = FxHashSet::default();
     for &span in &m.ins {
         let x = m.span_words(span);
         if (x[0] & 0xffff) == OP_LOAD && x.len() >= 3 && imgs.contains(&x[1]) {
@@ -228,7 +230,7 @@ pub fn safe_inversesqrt(m: &mut SpvModule) -> usize {
 /// Rewrite float `GLSL.std.450` `FMin`/`FMax`/`FClamp` to NaN-propagating `NMin`/`NMax`/`NClamp`.
 /// Returns number of instructions rewritten.
 pub fn precise_minmax(m: &mut SpvModule) -> usize {
-    let mut glsl = HashSet::new();
+    let mut glsl = FxHashSet::default();
     for &span in &m.ins {
         let x = m.span_words(span);
         if (x[0] & 0xffff) == OP_EXT_INST_IMPORT
@@ -262,7 +264,7 @@ pub fn precise_minmax(m: &mut SpvModule) -> usize {
 /// Replace out-of-bounds `OpCompositeExtract` on `OpImageQuerySize{Lod}` with constant `1`.
 /// Returns number of components replaced.
 pub fn txq_extra_components(m: &mut SpvModule) -> usize {
-    let mut sizes = std::collections::HashMap::new();
+    let mut sizes = FxHashMap::default();
     for &span in &m.ins {
         let x = m.span_words(span);
         let op = x[0] & 0xffff;

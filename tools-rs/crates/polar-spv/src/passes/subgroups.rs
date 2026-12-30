@@ -1,10 +1,8 @@
 //! Subgroup shuffle-via-LDS (`shuffle_lds`) and HMMA.16816 lowering (`hmma_lds`).
 
-use std::collections::{HashMap, HashSet};
-
 use crate::consts::*;
 use crate::error::SpvResult;
-use crate::ir::{lit_string, op_word, InsSpan, SpvModule};
+use crate::ir::{lit_string, op_word, FxHashMap, FxHashSet, InsSpan, SpvModule};
 use crate::passes::promote::promote_locals;
 use crate::passes::{ensure_glsl, input_builtin, BlockValues};
 use crate::reflect::{find_function_by_name, workgroup_bytes};
@@ -48,7 +46,7 @@ pub fn shuffle_lds(m: &mut SpvModule, shared_max: usize) -> SpvResult<usize> {
     if !has_shuffle_lds_candidate(m, shared_max) {
         return Ok(0);
     }
-    let shuf: HashSet<InsSpan> = m
+    let shuf: FxHashSet<InsSpan> = m
         .ins
         .iter()
         .copied()
@@ -119,14 +117,14 @@ pub fn shuffle_lds(m: &mut SpvModule, shared_max: usize) -> SpvResult<usize> {
     m.reindex();
 
     // Compute transitive set of functions that perform a shuffle exchange.
-    let mut calls: HashMap<u32, (bool, HashSet<u32>)> = HashMap::new();
+    let mut calls: FxHashMap<u32, (bool, FxHashSet<u32>)> = FxHashMap::default();
     let mut cur_fn: Option<u32> = None;
     for &sp in &m.ins {
         let x = m.span_words(sp);
         let op = x[0] & 0xffff;
         if op == OP_FUNCTION && x.len() >= 3 {
             cur_fn = Some(x[2]);
-            calls.insert(x[2], (false, HashSet::new()));
+            calls.insert(x[2], (false, FxHashSet::default()));
         } else if op == OP_GROUP_NON_UNIFORM_SHUFFLE && shuf.contains(&sp) {
             if let Some(f) = cur_fn {
                 if let Some(entry) = calls.get_mut(&f) {
@@ -141,7 +139,7 @@ pub fn shuffle_lds(m: &mut SpvModule, shared_max: usize) -> SpvResult<usize> {
             }
         }
     }
-    let mut exch: HashSet<u32> = calls
+    let mut exch: FxHashSet<u32> = calls
         .iter()
         .filter_map(|(&f, (h, _))| h.then_some(f))
         .collect();
@@ -498,7 +496,7 @@ pub fn hmma_lds(
             }
         }
 
-        let mut uses: HashMap<TileKey, Vec<usize>> = HashMap::new();
+        let mut uses: FxHashMap<TileKey, Vec<usize>> = FxHashMap::default();
         for (i, (ka, kb)) in seq.iter().enumerate() {
             uses.entry(ka.clone()).or_default().push(i);
             uses.entry(kb.clone()).or_default().push(i);
@@ -716,7 +714,7 @@ pub fn hmma_lds(
                 }
             }
             next_uses.sort_by_key(|&(_, nu)| nu);
-            let keep_positions: HashSet<usize> =
+            let keep_positions: FxHashSet<usize> =
                 next_uses.into_iter().take(keep).map(|(p, _)| p).collect();
             let mut new_cache = Vec::with_capacity(keep_positions.len());
             for (pos, entry) in cache.into_iter().enumerate() {
@@ -734,7 +732,7 @@ pub fn hmma_lds(
 
     // Remove the HMMA helper function and its names/decorations.
     let (a, e) = m.function_range(fid)?;
-    let mut gone = HashSet::new();
+    let mut gone = FxHashSet::default();
     for &sp in &m.ins[a..=e] {
         let x = m.span_words(sp);
         let op = x[0] & 0xffff;
