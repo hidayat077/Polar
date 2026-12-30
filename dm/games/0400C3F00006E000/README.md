@@ -94,7 +94,7 @@ Mac simulation of the job's steps with its arguments and environment (on the dum
 | Retry of the shaders step (the app removes the failed result first, `ShaderResults`) | 3 s | translates the one shader again, the same library |
 | pack (`--shader-cache … --keep-code --in-process`) | 0.1 s | `pack.tsv` equal to the Mac pack's but its `packer` commit |
 
-On the phone (estimates, not run): the rewrite at about 2× its Mac time and with a peak near 4 GB in `:pack`, the split 1.3-1.4× Donkey Kong Bananza's (4-8 min there), the shaders at about half of Donkey Kong Bananza's count. Prepare's dialog says about 16-30 minutes (`ShaderLibs.jobMinutesText` for 11,604 shaders).
+On the phone (estimates, not run): the rewrite at about 2× its Mac time and with a peak near 4 GB in `:pack`, the split 1.3-1.4× Donkey Kong Bananza's, the shaders at about half of Donkey Kong Bananza's count. Prepare's dialog says about 6-10 minutes (`ShaderLibs.jobMinutesText` for 11,604 shaders, calibrated on Hogwarts Legacy's SD870 pure-Rust `polar-xlate` run).
 
 Still to check on the phone: a whole job (the library's SHA-256 must be `53cf5efa…598ef8`), the rewrite's peak in `:pack`, the split's time on the phone's storage, and play on the phone-made pack.
 

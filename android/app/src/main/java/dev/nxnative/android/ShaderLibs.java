@@ -349,11 +349,12 @@ final class ShaderLibs {
     }
 
     /**
-     * The phone's time for a shaders step that translates n shaders, as "a-b" minutes: the split of the dump (4-8 min, android/ONDEVICE.md "Time and power"), each shader
-     * translated (45-80 ms: the step's 20-35 min for DKB's 22,852 less the split), and the library written and checked (about 1 min)
+     * The phone's time for a shaders step that translates n shaders, as "a-b" minutes: calibrated on Hogwarts Legacy (65,047 shaders) on Snapdragon 870
+     * (`experimental/rust@86505be`, pure-Rust `polar-xlate`, `DMSH_VK_VALIDATE=fast`, 4→3 workers): split 107.7 s (~2 min), translate + write + check 635.5 s
+     * (~9.8 ms/shader wall; 10-18 ms/shader leaves margin for thermal throttling, weaker SoCs, or `DMSH_VK_VALIDATE=full`), plus ~1 min write/pack overhead.
      */
     static int[] minutes(int n) {
-        int lo = 4 + 1 + (int) Math.round(n * 0.045 / 60), hi = 8 + 1 + (int) Math.ceil(n * 0.080 / 60);
+        int lo = 2 + 1 + (int) Math.round(n * 0.010 / 60), hi = 3 + 1 + (int) Math.ceil(n * 0.018 / 60);
         return new int[] {lo, Math.max(hi, lo + 1)};
     }
 
@@ -639,12 +640,13 @@ final class ShaderLibs {
     }
 
     /**
-     * A whole Prepare (the code rewritten, then every shader of the game's map, n: Profile.shaderTotal) as "a-b" minutes: the rewrite's 2-5 minutes on the phone
-     * (Donkey Kong Bananza 74 s, ONDEVICE.md "Phone test status") and the shaders step as {@link #minutes}. DKB (22,852 shaders) 24-45, Mario Kart World (11,604) 16-30
+     * A whole Prepare (the code rewritten, then every shader of the game's map, n: Profile.shaderTotal) as "a-b" minutes: the rewrite's 1-2 minutes on the phone
+     * (Hogwarts Legacy 32.7 s with DM_REWRITE_J=4 on SD870, total Prepare 14 min 03 s) and the shaders step as {@link #minutes}.
+     * Hogwarts Legacy (65,047 shaders) 15-26, DKB (22,852) 8-13, Mario Kart World (11,604) 6-10.
      */
     static String jobMinutesText(int n) {
         int[] m = minutes(n);
-        return String.format(Locale.ROOT, "about %d-%d minutes", m[0] + 2, m[1] + 5);
+        return String.format(Locale.ROOT, "about %d-%d minutes", m[0] + 1, m[1] + 2);
     }
 
     /** The profile's selected shader set: its file in dm/games/&lt;title ID&gt;/ (rows "key&lt;TAB&gt;stage"; android/SHADERS.md "Selected shaders") */
