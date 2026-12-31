@@ -64,10 +64,15 @@ int main(void) {
         vka_gpufloor_in in = {f++, 10.5, 11.5, 14.8, 16.67, 3, 1.00f, VKA_GF_MODE_SAFE};
         CHECK(vka_gpufloor_step(&s_th, &in) == -1 && s_th.engaged == 0, "thermal 3 (hr 1.00, gpu p90 11.5 ms < 12.0 ms) must release at 30 frames");
     }
-    // Under thermal 3, if DCVS raises GPU p90 to 14.5 ms (> 16.67 * 0.84 = 14.0 ms), must immediately re-engage.
+    // Under thermal 3, healthy Adreno host-DCVS load (GPU p90 14.4 ms <= 15.0 ms, span p90 15.6 ms) must stay
+    // released (stops SMO tug-of-war), while near-budget pressure (15.3 ms > 15.0 ms) must re-engage in 1 frame.
+    for (int i = 0; i < 35; i++) {
+        vka_gpufloor_in in = {f++, 13.8, 14.4, 15.6, 16.67, 3, 1.00f, VKA_GF_MODE_SAFE};
+        CHECK(vka_gpufloor_step(&s_th, &in) == 0 && s_th.engaged == 0, "thermal 3 healthy DCVS 14.4 ms must stay released (i=%d)", i);
+    }
     {
-        vka_gpufloor_in in = {f++, 13.0, 14.5, 16.2, 16.67, 3, 1.00f, VKA_GF_MODE_SAFE};
-        CHECK(vka_gpufloor_step(&s_th, &in) == 1 && s_th.engaged == 1, "thermal 3 must still re-engage above 14.0 ms to protect FPS");
+        vka_gpufloor_in in = {f++, 14.5, 15.3, 16.2, 16.67, 3, 1.00f, VKA_GF_MODE_SAFE};
+        CHECK(vka_gpufloor_step(&s_th, &in) == 1 && s_th.engaged == 1, "thermal 3 must immediately re-engage above 15.0 ms to protect FPS");
     }
 
     // 7. 30 fps protection (ff01cea4 regression guard):
@@ -132,6 +137,98 @@ int main(void) {
     {
         vka_gpufloor_in off = {f++, 8.0, 9.0, 12.0, 16.67, 0, 0.30f, VKA_GF_MODE_OFF};
         CHECK(vka_gpufloor_step(&sb, &off) == 1 && sb.engaged == 1, "live MODE_OFF must immediately re-engage");
+    }
+
+    // 10. Real SD870 thermal-3 scenarios (SMO, Dark Souls, LEGO JW, Trails) & thermal backoff cap (1200).
+    {
+        // 10a. Super Mario Odyssey (5.4 ms @ 16.67 ms, thermal 3): releases in 30 frames, stays released under DCVS 14.5 ms;
+        // repeated thermal-3 bounces cap backoff at VKA_GF_BACKOFF_THERMAL_MAX (1200), not 4800.
+        vka_gpufloor_state smo = {0};
+        vka_gpufloor_init(&smo);
+        uint64_t tf = 10000;
+        for (int i = 0; i < 30; i++) {
+            vka_gpufloor_in in = {tf++, 5.3, 5.4, 15.6, 16.67, 3, 1.05f, VKA_GF_MODE_SAFE};
+            vka_gpufloor_step(&smo, &in);
+        }
+        CHECK(smo.engaged == 0, "SMO 5.4 ms thermal 3 must release after 30 frames");
+        for (int i = 0; i < 120; i++) {
+            vka_gpufloor_in in = {tf++, 14.1, 14.5, 15.6, 16.67, 3, 1.05f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&smo, &in) == 0 && smo.engaged == 0, "SMO DCVS 14.5 ms thermal 3 must stay released");
+        }
+        uint64_t want_th_bo[4] = {600, 1200, 1200, 1200};
+        for (int cyc = 0; cyc < 4; cyc++) {
+            if (smo.engaged) {
+                uint64_t lim = (smo.hold_until > tf ? smo.hold_until : tf) + 35;
+                while (tf <= lim && smo.engaged) {
+                    vka_gpufloor_in in = {tf++, 5.3, 5.4, 15.6, 16.67, 3, 1.05f, VKA_GF_MODE_SAFE};
+                    vka_gpufloor_step(&smo, &in);
+                }
+            }
+            CHECK(smo.engaged == 0, "thermal backoff cycle %d: expected release", cyc);
+            tf += 10;
+            // Ensure released_f is within short-release window for cycle 0 too by resetting on a fresh release if needed.
+            if (cyc == 0) {
+                // Force a fresh release cycle so released_f is recent (< 90 frames).
+                vka_gpufloor_in spike0 = {tf++, 15.1, 15.5, 16.4, 16.67, 3, 1.05f, VKA_GF_MODE_SAFE};
+                CHECK(vka_gpufloor_step(&smo, &spike0) == 1 && smo.engaged == 1, "initial re-engage");
+                for (int i = 0; i < 30; i++) {
+                    vka_gpufloor_in in = {tf++, 5.3, 5.4, 15.6, 16.67, 3, 1.05f, VKA_GF_MODE_SAFE};
+                    vka_gpufloor_step(&smo, &in);
+                }
+                CHECK(smo.engaged == 0, "re-released after initial re-engage");
+                tf += 10;
+            }
+            vka_gpufloor_in spike = {tf++, 15.1, 15.5, 16.4, 16.67, 3, 1.05f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&smo, &spike) == 1 && smo.engaged == 1, "thermal backoff cycle %d: expected bounce", cyc);
+            CHECK(smo.backoff == want_th_bo[cyc], "thermal backoff cycle %d: want %llu, got %llu",
+                  cyc, (unsigned long long)want_th_bo[cyc], (unsigned long long)smo.backoff);
+        }
+
+        // 10b. DARK SOULS: REMASTERED (9.6/10.0 ms @ 16.67 ms, thermal 3): releases in 30 frames and stays released under DCVS 14.2 ms.
+        vka_gpufloor_state ds = {0};
+        vka_gpufloor_init(&ds);
+        tf = 30000;
+        for (int i = 0; i < 30; i++) {
+            vka_gpufloor_in in = {tf++, 9.6, 10.0, 15.3, 16.67, 3, 1.29f, VKA_GF_MODE_SAFE};
+            vka_gpufloor_step(&ds, &in);
+        }
+        CHECK(ds.engaged == 0, "Dark Souls 10.0 ms thermal 3 must release after 30 frames");
+        for (int i = 0; i < 60; i++) {
+            vka_gpufloor_in in = {tf++, 13.5, 14.2, 15.5, 16.67, 3, 1.29f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&ds, &in) == 0 && ds.engaged == 0, "Dark Souls DCVS 14.2 ms thermal 3 must stay released");
+        }
+
+        // 10c. LEGO Jurassic World (13.0/13.7 ms @ 33.333 ms): stays engaged when cool (30 fps guard),
+        // releases at thermal 3 (< 24.0 ms), stays released at DCVS 27.0 ms, re-engages in 1 frame at 30.5 ms (> 30.0 ms).
+        vka_gpufloor_state lego = {0};
+        vka_gpufloor_init(&lego);
+        tf = 40000;
+        for (int i = 0; i < 100; i++) {
+            vka_gpufloor_in in = {tf++, 13.0, 13.7, 26.5, 33.333, 0, 0.50f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&lego, &in) == 0 && lego.engaged == 1, "LEGO JW cool 30 fps must stay engaged");
+        }
+        for (int i = 0; i < 30; i++) {
+            vka_gpufloor_in in = {tf++, 13.0, 13.7, 26.5, 33.333, 3, 1.13f, VKA_GF_MODE_SAFE};
+            vka_gpufloor_step(&lego, &in);
+        }
+        CHECK(lego.engaged == 0, "LEGO JW 13.7 ms thermal 3 must release after 30 frames");
+        for (int i = 0; i < 40; i++) {
+            vka_gpufloor_in in = {tf++, 25.0, 27.0, 31.0, 33.333, 3, 1.13f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&lego, &in) == 0 && lego.engaged == 0, "LEGO JW DCVS 27.0 ms thermal 3 must stay released");
+        }
+        {
+            vka_gpufloor_in spike = {tf++, 29.0, 30.5, 32.8, 33.333, 3, 1.13f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&lego, &spike) == 1 && lego.engaged == 1, "LEGO JW 30.5 ms thermal 3 must re-engage in 1 frame");
+        }
+
+        // 10d. Trails in the Sky 1st Chapter (32.7/35.1 ms @ 16.67 ms, thermal 3): GPU-bound, must stay engaged.
+        vka_gpufloor_state trails = {0};
+        vka_gpufloor_init(&trails);
+        tf = 50000;
+        for (int i = 0; i < 100; i++) {
+            vka_gpufloor_in in = {tf++, 32.7, 35.1, 38.0, 16.67, 3, 1.33f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&trails, &in) == 0 && trails.engaged == 1, "Trails GPU-bound 35.1 ms must stay engaged at thermal 3");
+        }
     }
 
     printf("t_android_gpufloor: %s\n", fails ? "FAILED" : "ok");

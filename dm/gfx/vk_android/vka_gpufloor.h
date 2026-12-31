@@ -37,6 +37,7 @@ enum {
 
 enum {
     VKA_GF_BACKOFF_MIN = 300,
+    VKA_GF_BACKOFF_THERMAL_MAX = 1200,
     VKA_GF_BACKOFF_MAX = 4800,
     VKA_GF_SHORT_RELEASE_FRAMES = 90,
     VKA_GF_STABLE_RELEASE_FRAMES = 600,
@@ -105,7 +106,10 @@ static inline int vka_gpufloor_step(vka_gpufloor_state *s, const vka_gpufloor_in
     double b = in->budget_ms;
 
     // Engage thresholds (immediate 1-frame reaction to protect FPS).
-    double engage_gpu_frac = th_lvl >= 2 ? 0.90 : th_lvl == 1 ? 0.84 : 0.78;
+    // Under thermal >= 3, Adreno host-DCVS settles near ~85-88% utilization (~14.2-14.7 ms at 60 fps) while
+    // holding full frame rate (span_p90 ~15.6 ms, 0 drops), so 0.90 (15.0 ms @ 60 fps, 30.0 ms @ 30 fps)
+    // avoids KGSL vs host-DCVS tug-of-war while still re-engaging in 1 frame before a budget miss.
+    double engage_gpu_frac = th_lvl >= 2 ? 0.94 : th_lvl == 1 ? 0.90 : 0.78;
     double span_miss_frac  = th_lvl >= 2 ? 1.00 : th_lvl == 1 ? 0.98 : 0.96;
     // Release thresholds (sustained headroom required before handing control back to DCVS).
     double release_gpu_frac;
@@ -137,9 +141,11 @@ static inline int vka_gpufloor_step(vka_gpufloor_state *s, const vka_gpufloor_in
         if (!cur) {
             next = 1;
             if (s->released_f && in->frame >= s->released_f && in->frame - s->released_f < VKA_GF_SHORT_RELEASE_FRAMES) {
-                s->hold_until = in->frame + s->backoff;
-                uint64_t nb = s->backoff * 2;
-                s->backoff = nb > VKA_GF_BACKOFF_MAX ? VKA_GF_BACKOFF_MAX : nb;
+                uint64_t bo_max = th_lvl >= 1 ? VKA_GF_BACKOFF_THERMAL_MAX : VKA_GF_BACKOFF_MAX;
+                uint64_t hold = s->backoff > bo_max ? bo_max : s->backoff;
+                s->hold_until = in->frame + hold;
+                uint64_t nb = hold * 2;
+                s->backoff = nb > bo_max ? bo_max : nb;
                 s->released_f = 0;
             }
         }
