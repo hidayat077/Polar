@@ -935,7 +935,7 @@ void vka_fd_pass_begin(uint32_t w, uint32_t h, uint32_t layers, int classic, int
                        const uint32_t *s_nl, const VkFormat *cf, const VkFormat df, const VkFormat sf);
 void vka_fd_draw(uint64_t vs, uint64_t fs, uint64_t gs, uint64_t tcs, uint64_t tes, uint64_t ms,
                  uint8_t topo, uint8_t cull, uint8_t dt, uint8_t dw, uint8_t dop,
-                 uint8_t blend_mask, uint8_t write_mask);
+                 uint8_t blend_mask, uint8_t write_mask, int indirect);
 void vka_fd_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *clv, const uint32_t *cl0,
                      const uint8_t *cslot, int nci, uint8_t cwrote_mask, vka_img *dim, uint32_t dlv, uint32_t dl0, int dwrote);
 void vka_fd_dispatch(VkCommandBuffer cb, uint64_t cs_key, uint32_t gx, uint32_t gy, uint32_t gz,
@@ -945,6 +945,7 @@ static inline int vka_audit_on(void) { return VKA_ENV("DM_VK_AUDIT", 0) != 0; }
 // Conservative 1-switch render triage preset (DM_VK_SAFE_RENDER=1, live; UBWC=0 applies to new images / best after restart)
 static inline int vka_safe_render(void) { return VKA_ENV("DM_VK_SAFE_RENDER", 0) != 0; }
 void vka_audit_log(int cat, uint64_t key, uint32_t binding, uint32_t fmt_a, uint32_t fmt_b, const char *fmt, ...);
+void vka_audit_summary(char *out, size_t cap);
 void vka_audit_bump_barrier(void);
 void vka_audit_note_discard(uint64_t serial, uint8_t kind);
 void vka_audit_clear_discard(uint64_t serial);

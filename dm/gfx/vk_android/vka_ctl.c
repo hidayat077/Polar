@@ -26,11 +26,12 @@ __attribute__((visibility("default"))) void nxhost_env_changed(void) { atomic_fe
 
 // ---------- Switches ----------
 enum { NOVR = 64 };
-static struct { char key[64]; char val[256]; int set; } g_ovr[NOVR];   // the switches set live; set 0 = cleared (reads as unset)
+static struct { char key[64]; char val[256]; int set; char orig_val[256]; int orig_set; } g_ovr[NOVR];   // the switches set live; set 0 = cleared (reads as unset)
 static int g_novr;
 static pthread_mutex_t g_emu = PTHREAD_MUTEX_INITIALIZER;
 static struct { char key[64]; char val[256]; } g_pend[NOVR];   // queued by the control thread, applied at the frame boundary
 static int g_npend;
+static int g_pend_reset;
 static _Atomic int g_pending; static _Atomic uint64_t g_pend_frame;
 uint64_t vka_frame(void);
 
@@ -69,6 +70,9 @@ static const char *const g_restart[] = {"DM_VK_VALIDATE", "DM_VK_DRIVER", "DM_VK
 static const char *const g_live[] = {"DM_VK_TABLE_PREMAKE", "DM_VK_FB_SNAP", "DM_VK_FB_SNAP_MB", "DM_VK_DRAW", "DM_VK_TESS", "DM_VK_STATS", "DM_VK_HANG_S", "DM_VK_HANG_EXIT", "DM_VK_FRAME_RATE", "DM_VK_FRAME_RATE_HOLD", "DM_VK_PCACHE_SAVE_S", "DM_VK_GPL_GIVEUP", "DM_VK_GPL_PROBE", "DM_VK_PREWARM_KEEP", "DM_VK_PRETRANSFORM", "DM_VK_FSR", "DM_VK_FSR_SHARP", "DM_VK_TEX_TRACK", "DM_VK_TEXU_SWAP",
                                      "DM_VK_CHUNK", "DM_VK_CHUNK_FIRST", "DM_VK_CHUNK_PASS_MB", "DM_VK_PASS_CLEARS", "DM_VK_PASS_KEEP", "DM_VK_DYN_FILTER", "DM_VK_PROF", "DM_VK_ROWS", "DM_VK_SYNCLOG", "DM_VK_UBWC", "DM_VK_IMG_UPGRADE", "DM_VK_DONE_LAST", "DM_VK_AFF_REPLAY", "DM_VK_AFF_ALL", "DM_VK_AFF_ENC", "DM_VK_AFF_AUTO",
                                      "DM_VK_CLASS_LOG", "DM_VK_WALK_MEMO", "DM_VK_WRITE_MEMO", "DM_VK_UBO_SPLIT", "DM_VK_DISCARD_OPS", "DM_VK_DS_STORE_NONE", "DM_VK_FB_PIN", "DM_VK_LRZ_TOUCH",
+                                     "DM_VK_UB_DEFER", "DM_VK_DRV_STAMP", "DM_VK_TBDR_LOAD_DC", "DM_VK_TBDR_STORE_DC", "DM_VK_TBDR_CLEAR_PROMOTE", "DM_VK_BC_ALIAS",
+                                     "DM_VK_SB_PEEK_LINES", "DM_VK_SB_PEEK_FROM", "DM_VK_SB_PEEK_AT", "DM_VK_UB_PEEK_AT", "DM_VK_TEX_PEEK_LINES", "DM_VK_TEX_PEEK_FROM",
+                                     "DM_VK_TEX_UNCHANGED_SKIP", "DM_VK_GPUPROF", "DM_VK_GPUPROF_LIST",
                                      "DM_VK_NANSCAN_DUMP", "DM_VK_DEPTHOVR", "DM_VK_TEX_STATS", "DM_VK_TEX_STATS_LINES", "DM_VK_TEX_STATS_DRAWS", "DM_VK_TEX_STATS_TABLE", "DM_VK_RT_LOG", "DM_VK_RT_LOG_LINES", "DM_VK_VB_FILTER", "DM_VK_ENC_BATCH", "DM_VK_ENC_CSPIN", "DM_VK_ENC_SPIN", "DM_VK_BAR_KEEP", "DM_VK_BAR_SWRITE_KEEP", "DM_VK_RP_BAR_NARROW", "DM_VK_DRV_MEMO", "DM_VK_PUSH_DELTA", "DM_VK_PUSH_UBO_FAST", "DM_VK_UPLOAD_MT", "DM_VK_UPLOAD_MT_MIN", "DM_VK_COND_MULTI_PEEK", "DM_VK_AFF_ENC_ADAPT",
                                      "DM_FG", "DM_FG_MULT", "DM_FG_TARGET", "DM_FG_BACKEND", "DM_FG_MIN_FPS", "DM_FG_DUMP", "DM_VK_DISPATCH_ORDER",
                                      "DM_VK_NDSR", "DM_VK_NDSR_SHARP", "DM_VK_NDSR_INPUT", "DM_VK_PRESENT_NEAREST", "DM_VK_PRESENT_SCALE", "DM_VK_TBUF_HASH_MAX_KB", "DM_VK_TBUF_HASH_DIRTY", "DM_VK_TBUF_BATCH", "DM_VK_TBUF_BUDGET_MB", "DM_VK_TBUF_HASH_ADAPT", "DM_VK_TBUF_ALIGN64", "DM_VK_TBUF_LINEAR", "DM_VK_TBUF_POOL_SYNC", "DM_VK_TBUF_POOL_NARROW", "DM_VK_TBUF_RECYCLE_MB", "DM_VK_POOL_TBUF_FLOAT",                                      "DM_VK_GW_UNCHANGED_SKIP", "DM_VK_GW_PENDING_OPAQUE_SKIP", "DM_VK_GW_LAZY_IDLE", "DM_VK_BANDS_MIN_KB", "DM_VK_TEX_LAZY_IDLE", "DM_VK_CLEAR_BAR_COALESCE", "DM_VK_UNPLACE_ASYNC", "DM_VK_CLEAR_DEFER", "DM_VK_CLASSIC_RP_TBDR", "DM_VK_RP_AREA", "DM_VK_RP_AREA_MIN_PX", "DM_VK_FD_MAX_SNAPS", "DM_VK_FD_MAX_DIM", "DM_VK_BISECT", "DM_VK_SKIP_FS", "DM_VK_DRAW_SKIP_KEY", "DM_VK_DISPATCH_SKIP", "DM_VK_DISPATCH_SKIP_KEY", "DM_VK_TEX_PEEK", "DM_VK_UB_PEEK", "DM_VK_SB_PEEK", "DM_VK_SHADER_STATS", "DM_VK_AUDIT", "DM_VK_SPV_DUMP", "DM_VK_GWATCH", "DM_VK_GWATCH_SENS", "DM_VK_SAFE_RENDER", "DM_VK_SCRATCH_IDLE_MB", "DM_VK_POOL_FB_STEADY_STRIDE", NULL};   // (the Upscaler: the in-game panel sends the first, second and fourth; Screen scaling the last; Batch 1's, Batch 2's and Batch 3's live switches last)
@@ -97,11 +101,33 @@ static void apply(void) {
     int fg_on_set = 0, fg_mult_set = 0, fg_target_set = 0, fg_backend_set = 0, pre = 0; char done[1024]; size_t dn = 0; done[0] = 0;
     char spv_dump_keys[256] = "";
     pthread_mutex_lock(&g_emu);
+    int do_reset = g_pend_reset; g_pend_reset = 0;
+    if (do_reset) {
+        int restored = g_novr;
+        for (int i = 0; i < g_novr; i++) {
+            if (g_ovr[i].orig_set) setenv(g_ovr[i].key, g_ovr[i].orig_val, 1);
+            else unsetenv(g_ovr[i].key);
+            if (is_fg_key(g_ovr[i].key)) {
+                if (!strcmp(g_ovr[i].key, "DM_FG")) fg_on_set = 1;
+                else if (!strcmp(g_ovr[i].key, "DM_FG_MULT")) fg_mult_set = 1;
+                else if (!strcmp(g_ovr[i].key, "DM_FG_TARGET")) fg_target_set = 1;
+                else if (!strcmp(g_ovr[i].key, "DM_FG_BACKEND")) fg_backend_set = 1;
+            }
+        }
+        g_novr = 0;
+        VLOG("ctl: env_reset applied at frame %llu (%d live switches restored)", (unsigned long long)vka_frame(), restored);
+    }
     static typeof(g_pend[0]) p[NOVR];   // apply runs under the submit lock: one caller at a time
     int n = g_npend; memcpy(p, g_pend, (size_t)n * sizeof p[0]); g_npend = 0;
     for (int i = 0; i < n; i++) {
         int j = 0; while (j < g_novr && strcmp(g_ovr[j].key, p[i].key)) j++;
-        if (j == g_novr) { if (g_novr == NOVR) { VRED("ctl: more than %d live switches: %s dropped", NOVR, p[i].key); continue; } g_novr++; }
+        if (j == g_novr) {
+            if (g_novr == NOVR) { VRED("ctl: more than %d live switches: %s dropped", NOVR, p[i].key); continue; }
+            const char *orig = getenv(p[i].key);
+            g_ovr[j].orig_set = (orig && orig[0]) ? 1 : 0;
+            snprintf(g_ovr[j].orig_val, sizeof g_ovr[j].orig_val, "%s", g_ovr[j].orig_set ? orig : "");
+            g_novr++;
+        }
         snprintf(g_ovr[j].key, sizeof g_ovr[j].key, "%s", p[i].key); snprintf(g_ovr[j].val, sizeof g_ovr[j].val, "%s", p[i].val); g_ovr[j].set = p[i].val[0] != 0;
         if (p[i].val[0]) setenv(p[i].key, p[i].val, 1); else unsetenv(p[i].key);
         if (is_fg_key(p[i].key)) {
@@ -178,6 +204,7 @@ static void stats_line(uint64_t f) {
     { char ss[300]; vka_tex_soft_stats(ss, sizeof ss); VLOG("ctl: %s", ss); }
     { char hs[320]; vka_tex_hot_stats(hs, sizeof hs); if (hs[0]) VLOG("ctl: %s", hs); }
     { char tb[512]; vka_pso_telemetry_line(tb, sizeof tb); if (tb[0]) VLOG("ctl: shader telemetry: %s", tb); }
+    { char au[512]; vka_audit_summary(au, sizeof au); if (au[0]) VLOG("ctl: %s", au); }
     vka_tex_kind_log();
 }
 void vka_ctl_frame(uint64_t f) {   // mtl_set_frame: frame f begins
@@ -400,6 +427,15 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
             if (*p) max_dim = atoi(p);
         }
         vka_fd_request(2, dir[0] ? dir : NULL, max_dim);
+        return 1;
+    }
+    if (!strcmp(line, "env_reset")) {
+        pthread_mutex_lock(&g_emu);
+        g_npend = 0;
+        g_pend_reset = 1;
+        pthread_mutex_unlock(&g_emu);
+        atomic_store(&g_pend_frame, vka_frame()); atomic_store(&g_pending, 1);
+        VLOG("ctl: env_reset queued for the next frame (frame %llu now)", (unsigned long long)vka_frame());
         return 1;
     }
     if (!strncmp(line, "spv_dump", 8) && (!line[8] || line[8] == ' ')) {

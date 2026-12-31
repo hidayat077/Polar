@@ -2,6 +2,7 @@
 # Live control of a running game on the phone (android/TESTING.md "Live control"): appends one control line to the app's ctl.txt, which the host reads every 100 ms
 # (DM_CTL, hle_hid.c; the replay's commands in dm/gfx/vk_android/vka_ctl.c), then prints the log lines that answer it.
 #   nxctl.sh env DM_VK_DRAW=0       a switch, applied at the next frame boundary ("env KEY=" clears it)
+#   nxctl.sh env_reset              restore all live env overrides to their boot values at the next frame boundary
 #   nxctl.sh capture 30             one log line per frame for the next 30 frames
 #   nxctl.sh screenshot [file.png]  the next game frame as a PNG; pulled to file.png (default ./ctl-shot-<frame>.png)
 #   nxctl.sh framedump [dir] [dim]  1-frame passdump + texdump + final.png + anomalies.txt; pulled to dir
@@ -75,7 +76,7 @@ t=0; got=0
 while [ "$t" -lt $((WAIT * 4 + want / 6)) ]; do
     sleep 0.25; t=$((t + 1))
     out=$($A shell "tail -n +$((n0 + 1)) '$LOG'" | tr -d '\r' | grep -E '\[vk\] ctl:|DM_CTL|\[RED\]|new swapchain' || true)
-    got=$(printf '%s' "$out" | grep -c 'ctl: \(env .* applied\|capture done\|stats at\|screenshot of frame\|screenshot:\|framedump done\|passdump done\|texdump done\|spv_dump done\|spv_dump:\|glitch_watch armed\|glitch_watch stopped\|glitch_mark\)\|DM_CTL: press\|DM_CTL: env' || true)
+    got=$(printf '%s' "$out" | grep -c 'ctl: \(env .* applied\|env_reset applied\|capture done\|stats at\|screenshot of frame\|screenshot:\|framedump done\|passdump done\|texdump done\|spv_dump done\|spv_dump:\|glitch_watch armed\|glitch_watch stopped\|glitch_mark\)\|DM_CTL: press\|DM_CTL: env' || true)
     [ "$got" -ge 1 ] && { [ "$1" != capture ] || printf '%s' "$out" | grep -q 'capture done'; } && break
 done
 printf '%s\n' "${out:-(no answer in the log yet: nxctl.sh log)}"

@@ -2412,15 +2412,16 @@ static void gmem_reach(uint64_t key, const sb_peek *p) {
 }
 static void sb_peek_note(uint64_t key, int st, const vka_res *r) {
     static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk;
-    static uint64_t prev[64]; static int nprev = -1;
+    static uint64_t prev[64]; static int nprev = -1; static char prev_at[128];
     uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
     if (g != gen) {
-        gen = g; nk = 0; char b[1280];
+        gen = g; nk = 0; char b[1280], atb[128] = "";
         if (vka_env_str("DM_VK_SB_PEEK", b, sizeof b))
             for (const char *q = b; *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; }
-        int changed = nk != nprev;
+        vka_env_str("DM_VK_SB_PEEK_AT", atb, sizeof atb);
+        int changed = nk != nprev || strcmp(atb, prev_at) != 0;
         for (int i = 0; !changed && i < nk; i++) changed = prev[i] != keys[i];
-        if (changed) { memcpy(prev, keys, sizeof prev); nprev = nk; atomic_store(&g_peek_lines, 0); }
+        if (changed) { memcpy(prev, keys, sizeof prev); nprev = nk; snprintf(prev_at, sizeof prev_at, "%s", atb); atomic_store(&g_peek_lines, 0); }
     }
     int hit = 0; for (int i = 0; i < nk && !hit; i++) hit = keys[i] == key;
     if (hit) sb_watch_add(key, r);
@@ -2452,15 +2453,16 @@ static void sb_peek_note(uint64_t key, int st, const vka_res *r) {
 // recorded: 16 words from word DM_VK_UB_PEEK_AT (default 0) as hex and float, to check a pass's parameters (a tone map's curve, a colour matrix). Shares DM_VK_SB_PEEK_FROM / _LINES
 static void ub_peek_note(uint64_t key, int st, const vka_res *r) {
     static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk;
-    static uint64_t prev[64]; static int nprev = -1;
+    static uint64_t prev[64]; static int nprev = -1; static char prev_at[128];
     uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
     if (g != gen) {
-        gen = g; nk = 0; char b[1280];
+        gen = g; nk = 0; char b[1280], atb[128] = "";
         if (vka_env_str("DM_VK_UB_PEEK", b, sizeof b))
             for (const char *q = b; *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; }
-        int changed = nk != nprev;
+        vka_env_str("DM_VK_UB_PEEK_AT", atb, sizeof atb);
+        int changed = nk != nprev || strcmp(atb, prev_at) != 0;
         for (int i = 0; !changed && i < nk; i++) changed = prev[i] != keys[i];
-        if (changed) { memcpy(prev, keys, sizeof prev); nprev = nk; atomic_store(&g_peek_lines, 0); }
+        if (changed) { memcpy(prev, keys, sizeof prev); nprev = nk; snprintf(prev_at, sizeof prev_at, "%s", atb); atomic_store(&g_peek_lines, 0); }
     }
     int hit = 0; for (int i = 0; i < nk && !hit; i++) hit = keys[i] == key;
     uint64_t vka_frame(void);
@@ -5642,7 +5644,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         for (uint32_t ci = 0; ci < k.ncolor && ci < 8; ci++) { if (k.att[ci].en) bm |= (uint8_t)(1u << ci); if (k.att[ci].mask) wm |= (uint8_t)(1u << ci); }
         int has_d = (R.df != VK_FORMAT_UNDEFINED);
         vka_fd_draw(sh[0] ? sh[0]->key : 0, fs ? fs->key : 0, sh[2] ? sh[2]->key : 0, sh[3] ? sh[3]->key : 0, sh[4] ? sh[4]->key : 0,
-                    mesh && sh[7] ? sh[7]->key : 0, (uint8_t)k.topo, (uint8_t)d->poly.cull, (uint8_t)(has_d && d->ds.dt), (uint8_t)(has_d && d->ds.dt && d->ds.dw), (uint8_t)d->ds.df, bm, wm);
+                    mesh && sh[7] ? sh[7]->key : 0, (uint8_t)k.topo, (uint8_t)d->poly.cull, (uint8_t)(has_d && d->ds.dt), (uint8_t)(has_d && d->ds.dt && d->ds.dw), (uint8_t)d->ds.df, bm, wm, ind != 0);
     }
     PT(5);
     int istart = 0; uint32_t i_wv = 0, i_wp = 0; int64_t i_d = 0; vka_span i_ta = {0}, i_aa = {0};

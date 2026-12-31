@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 static _Atomic(_Atomic uint64_t *) g_slots;
+static _Atomic uint32_t g_cat_counts[VKA_AUDIT_CAT_COUNT];
 static pthread_mutex_t g_alloc_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_bar_gen = 1;
 
@@ -171,12 +172,24 @@ static _Atomic uint64_t *ensure_slots(void) {
     return p;
 }
 
+void vka_audit_summary(char *out, size_t cap) {
+    if (!out || !cap) return;
+    uint32_t counts[VKA_AUDIT_CAT_COUNT];
+    for (int i = 0; i < VKA_AUDIT_CAT_COUNT; i++)
+        counts[i] = atomic_load_explicit(&g_cat_counts[i], memory_order_relaxed);
+    (void)vka_audit_format_summary(counts, out, cap);
+}
+
 void vka_audit_log(int cat, uint64_t key, uint32_t binding, uint32_t fmt_a, uint32_t fmt_b, const char *fmt, ...) {
-    if (!VKA_ENV("DM_VK_AUDIT", 0)) return;
+    int mode = VKA_ENV("DM_VK_AUDIT", 0);
+    if (!mode) return;
     _Atomic uint64_t *slots = ensure_slots();
     if (!slots) return;
     uint64_t sig = vka_audit_sig(cat, key, binding, fmt_a, fmt_b);
     if (!vka_audit_insert(slots, VKA_AUDIT_SLOTS, sig)) return;
+
+    int cap_hit = 0;
+    if (!vka_audit_cat_should_log(g_cat_counts, cat, mode >= 2, &cap_hit)) return;
 
     char msg[512];
     va_list ap;
@@ -184,5 +197,8 @@ void vka_audit_log(int cat, uint64_t key, uint32_t binding, uint32_t fmt_a, uint
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
     VLOG("audit [%s]: %s", vka_audit_cat_name(cat), msg);
+    if (cap_hit)
+        VLOG("audit [%s]: log cap (%d) reached; further hits counted in stats (DM_VK_AUDIT=2 for all)",
+             vka_audit_cat_name(cat), VKA_AUDIT_CAT_LOG_CAP);
 }
 #endif
