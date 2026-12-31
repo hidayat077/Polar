@@ -121,8 +121,8 @@ FRAME_STEP = {'4cabd528adbc28e8f35ec047c0abc4cd': frame_step}
 BINDING = [
     {'what': '3D render scale override (DM_RENDER_SCALE) at main+0x87cc and main+0x8620', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
      'why': "scales Trails in the Sky 1st Chapter's internal 3D render target size on both init/mode-change and per-frame dynamic-res updates while keeping the window crop sharp",
-     'checked': 'disassembled main+0x8604..+0x8828 in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; on-device check pending'},
+     'checked': 'disassembled main+0x8604..+0x8828 in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; verified on device (RMX3371, exp@c404e42: 55-56 fps at 0.75x PostFX on, 60.0 fps at 0.50x NoPostFX)'},
     {'what': 'optional post-processing toggle (DM_TR1_NO_POSTFX) in frame renderer (main+0x2e55f8..+0x2e6988)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
      'why': 'skips SSAO, SSR, Volumetric Fog, DoF, Glow/Bloom, God Rays, Motion Blur, TAA, SMAA, and FXAA while keeping ToneMap/ColorCorrect/Deferred/Outline/UI',
-     'checked': 'disassembled all debug-marked post-processing guards and skip targets in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; on-device check pending'},
+     'checked': 'disassembled all debug-marked post-processing guards and skip targets in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; live toggle verified on device (RMX3371, exp@c404e42)'},
 ]

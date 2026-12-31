@@ -6,7 +6,7 @@ Status: **bring-up** — profile registered from the `.nup` read in place (`game
 
 ## Profile
 
-No `patches.py` and no title-specific rewriter cuts.
+Build-ID gated `patches.py` for `1.0.8` (`main=4cabd528adbc28e8f35ec047c0abc4cd`): `DM_RENDER_SCALE` (`main+0x87cc` init/mode-change and `main+0x8620` per-frame dynamic-res override) and live `DM_TR1_NO_POSTFX` (`main+0x2e55f8..+0x2e6988`, skipping SSAO/SSR/Volumetric Fog/DoF/Glow/God Rays/Motion Blur/TAA/SMAA/FXAA while keeping ToneMap/ColorCorrect/Deferred/Outline/Sky/UI).
 
 | Setting | Where | Why |
 |---|---|---|
@@ -36,15 +36,20 @@ No `patches.py` and no title-specific rewriter cuts.
 
 ## Verified Android run
 
-- **Device:** realme RMX3371 (Snapdragon 870 / Adreno 650, 7.3 GiB RAM, Android 14 / SDK 34), `dev.nxnative.android.exp@9472721`, Turnip `v27.0.0-R3_SD870-Opt_` (Mesa 27.0.0-devel, Vulkan 1.3.368). The stock SD870 system driver lacks Vulkan 1.3 (black screen), so testing requires Turnip.
+- **Device:** realme RMX3371 (Snapdragon 870 / Adreno 650, 7.3 GiB RAM, Android 14 / SDK 34), `dev.nxnative.android.exp`, Turnip. The stock SD870 system driver lacks Vulkan 1.3 (black screen), so testing requires Turnip.
+- **Driver note:** `Turnip_v27.0.0-R3_SD870-Opt_` (`Mesa 27.0.0-devel-lto`, `git-4edd97cf03`) shows a 1-frame `D16` shadow-map tile flicker in `e356305a9fe7e4de` (persists under `DM_VK_SAFE_RENDER=1` and `TU_DEBUG=nolrz/noubwc/sysmem`). Switching to `Turnip_v27.0.0-R4` (`Mesa 27.0.0-devel`, `git-da3f9ea9b1`, Vulkan 1.4.370) eliminates the flicker completely.
 - **Memory:** `heap 2.02 GB (heap region 2.12 GB)`, alias region expanded `2.38 GB -> 64.00 GB`, `address region 11.27 GB at alias +0.06 GB` (`main+0x56e17c`), mapped up to `+1.50 GB` (`0.34 GB` active).
-- **Pools & rendering:** three live texture pools (pool #1 base `0`, pool #2 base `10240`, pool #3 base `20480`). Commit `94727217` (removing duplicate `tex_base` addition in `vka_bind.c`) stopped the multi-pool atlas swap/flickering and cleared `NULL_BINDING` (`721 -> 0`), `3D binding` fallback (`1 -> 0`), and `feedback snapshot` (`74 -> 0`). Rendering reported normal on device.
-- **Performance & audio:** gameplay steady at `26.2–27.3 fps` (GPU busy p50 `32.3–33.9 ms`, ~`591–603` draws/frame), `344` graphics + `35` compute pipelines (`0 failed`), `165/165` variant manifest cached (`120.0 ms`); `audren` 48 kHz (SDK 21 command headers), `0` underruns in the sampled window.
+- **Pools & rendering:** three live texture pools (pool #1 base `0`, pool #2 base `10240`, pool #3 base `20480`). Commit `94727217` (removing duplicate `tex_base` addition in `vka_bind.c`) stopped the multi-pool atlas swap/flickering and cleared `NULL_BINDING` (`721 -> 0`), `3D binding` fallback (`1 -> 0`), and `feedback snapshot` (`74 -> 0`).
+- **Performance & audio:**
+  - Native `1.00x` + PostFX ON: `26.2–27.3 fps` (GPU busy p50 `32.3–33.9 ms`, ~`600–744` draws/frame).
+  - `DM_RENDER_SCALE=0.75` + PostFX ON (`Turnip_v27.0.0-R4`, `exp@c404e42`): **55.1–56.0 fps** (GPU busy p50/p90 `16.3–16.5 / 19.3–19.4 ms`, replay `11.0–11.6 ms`).
+  - `DM_RENDER_SCALE=0.50` + `DM_TR1_NO_POSTFX=1` (`exp@c404e42`): **60.0 fps** locked (GPU busy p50/p90 `11.0–11.1 / 14.2–14.4 ms`, `36` RP, replay `8.4–8.7 ms`; live PostFX toggle verified mid-session).
+  - `audren` 48 kHz (SDK 21 command headers), `0` underruns in the sampled window.
 
 ## Open
 
 - Longer gameplay testing across zones, movies, and battles (note: `subsdk0` movie warning `Try to use the audio data of the movie file but there is no audio data.` appeared during the run).
-- Remaining `DM_VK_AUDIT=1` entries in `9472721` (visuals reported normal): `16` `ALIAS_HAZARD`, `2` `SYNC_RAW_SUSPECT`, `1` `TBDR_DISCARD_HAZARD` (`f46313c22380f38f`, `tex#283`), and `1` `CLASS_MISMATCH` (`cd75a1890f7bada0`, `tid=10542` 1×1×1 float image slot).
+- Remaining `DM_VK_AUDIT=1` entries (visuals normal on `Turnip_v27.0.0-R4`): `SYNC_RAW_SUSPECT` (`f9791dd31edcfaa1`, `tex#263` 1×1), `TBDR_DISCARD_HAZARD` (`f46313c22380f38f`, `tex#288`), `CLASS_MISMATCH` (`cd75a1890f7bada0`, `tid=10542` 1×1×1 float image slot), and `UNWRITTEN_SAMPLE` (`tex#232`). The earlier `16 ALIAS_HAZARD` hits were false positives from comparing Vulkan padded `mr.size` instead of guest `L.size` (fixed in `dc4655c9`).
 - For phone-class alias regions without the 64 GiB Android floor (or iPhone), enroll `sora_allocator_reservation` from `dm/tools/engine_patches.py` via `patches.py` and `patches.toml` under `tools-rs/crates/polar-nso-rewrite/data/game_patches/`.
 - Only this package (`v458752` / 1.0.8) is registered; earlier versions and any DLC are not in this dump. No smoke route yet.
 - Run `dm/tools/library_caps.py` on the Android shader library and record feature/memory rows in [`readiness.tsv`](readiness.tsv).
