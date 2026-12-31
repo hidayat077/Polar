@@ -33,6 +33,17 @@ int main(void) {
     CHECK(vka_chunk_pass_split_ok(4096, 4096, 1, 1000, 16ull << 20, 1024) == 0, "4096x4096 blocked");
     CHECK(vka_chunk_pass_split_ok(6400, 6400, 1, 1000, 1, 1024) == 0, "6400x6400 blocked even with tiny bytes");
 
+    // Adaptive first-part draw limit (DM_VK_CHUNK_FIRST)
+    CHECK(vka_chunk_draw_limit(500, 150, 0) == 150, "part 0 uses smaller chunk_first");
+    CHECK(vka_chunk_draw_limit(500, 150, 1) == 500, "part 1 restores full chunk_draws");
+    CHECK(vka_chunk_draw_limit(500, 150, 4) == 500, "later parts use full chunk_draws");
+    CHECK(vka_chunk_draw_limit(500, 0, 0) == 500, "chunk_first=0 uses chunk_draws");
+    CHECK(vka_chunk_draw_limit(500, -1, 0) == 500, "chunk_first<0 uses chunk_draws");
+    CHECK(vka_chunk_draw_limit(100, 150, 0) == 100, "chunk_first never inflates smaller chunk_draws");
+    CHECK(vka_chunk_draw_limit(150, 150, 0) == 150, "equal chunk_first and chunk_draws");
+    CHECK(vka_chunk_draw_limit(0, 150, 0) == 0, "chunk_draws=0 disables chunking");
+    CHECK(vka_chunk_draw_limit(-1, 150, 0) == 0, "chunk_draws<0 disables chunking");
+
     if (!fails) printf("t_android_chunk: ok\n");
     return fails != 0;
 }

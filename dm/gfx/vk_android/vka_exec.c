@@ -59,7 +59,7 @@ static void tbdr_cache_reset(void) {
     g_tbdr_cache_gen++;
     if (!g_tbdr_cache_gen) { memset(g_tbdr_cache, 0, sizeof g_tbdr_cache); memset(g_tbdr_lru, 0, sizeof g_tbdr_lru); g_tbdr_cache_gen = 1; }
 }
-static int g_chunk_draws = -1, g_chunk_pass = 300, g_chunk_pass_mb, g_partlog, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, mid-pass split threshold, MRT byte cap (MiB), parts this submission, draws at its part's start
+static int g_chunk_draws = -1, g_chunk_first = 150, g_chunk_pass = 300, g_chunk_pass_mb, g_partlog, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, first-part draw limit, mid-pass split threshold, MRT byte cap (MiB), parts this submission, draws at its part's start
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
@@ -1042,6 +1042,7 @@ void vka_rp_sub_begin(void) {
     // Default 500 (150 was tested earlier on Breath of the Wild / AYN Thor Turnip, where smaller parts kept the GPU busy sooner;
     // 500 trades idle gap against fewer part splits and barriers; override with DM_VK_CHUNK=<n>).
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 500);   // live: from the next submission
+    g_chunk_first = VKA_ENV("DM_VK_CHUNK_FIRST", 150);   // live: smaller first part so GPU starts earlier on medium frames (0 = use DM_VK_CHUNK)
     g_chunk_pass = VKA_ENV("DM_VK_CHUNK_PASS", 600);   // live: from the next submission (600 reduces Adreno TBDR mid-pass GMEM store+load roundtrips)
     g_chunk_pass_mb = VKA_ENV("DM_VK_CHUNK_PASS_MB", 0);   // live: opt-in byte cap (MiB) allowing small MRT mid-pass splits; 0 = legacy guard
     if (g_oq == 1) OQ.precise = OQ.has_precise && VKA_ENV("DM_VK_OCCLUSION_PRECISE", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 0 : 1);   // live: from the next submission (0 on Turnip by default)
@@ -1147,7 +1148,8 @@ static inline void chunk_check(void) {
     }
     if (!g_cb || g_nx >= NCHUNK || CR.want) return;   // no part left, or conditional render active: avoid splitting mid-block into extra part submits
     uint64_t in = g_stat_draws - g_chunk_d0;
-    if (g_chunk_draws > 0 && in >= (uint64_t)g_chunk_draws && vka_rp_split_ok(&S.rt, S.has_rt)) { OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_CHUNK_PART); OPROF_END(1); chunk(); return; }
+    int cd = vka_chunk_draw_limit(g_chunk_draws, g_chunk_first, g_nx);
+    if (cd > 0 && in >= (uint64_t)cd && vka_rp_split_ok(&S.rt, S.has_rt)) { OPROF_BEGIN(); vka_rp_end_r(VKA_RPE_CHUNK_PART); OPROF_END(1); chunk(); return; }
     int cp = g_chunk_pass;
     if (cp > 0 && in >= (uint64_t)cp && vka_rp_open_for(&S.rt, S.has_rt)) {
         uint32_t w = 0, h = 0; int nc = 0, dep = 0;
