@@ -397,7 +397,14 @@ int main(void) {
       CHECK(vktl_bindless_img_slots(sd870, 1u << 20, 2u << 20) == (1u << 20), "DM_VK_BINDLESS_IMG_SLOTS=1048576 restores full 1M on 8 GB");
       CHECK(vktl_bindless_img_slots(sd870, 131072u, 1u << 20) == 131072u, "explicit env override respected");
       CHECK(vktl_bindless_img_slots(sd870, 100u, 1u << 20) == 4096u, "small env override clamps up to 4096");
-      CHECK(vktl_bindless_img_slots(sd870, 100u, 2048u) == 2048u && vktl_bindless_img_slots(sd870, 2u << 20, 1u << 20) == (1u << 20), "hw_cap always bounds env override"); }
+      CHECK(vktl_bindless_img_slots(sd870, 100u, 2048u) == 2048u && vktl_bindless_img_slots(sd870, 2u << 20, 1u << 20) == (1u << 20), "hw_cap always bounds env override");
+
+      // Idle scratch retention cap (vktl_scratch_idle_bytes): 32 MiB on <= 8.5 GiB, 16 MiB with RAM saver, 64 MiB above, DM_VK_SCRATCH_IDLE_MB clamped [8, 256] MiB
+      CHECK(vktl_scratch_idle_bytes(sd870, 0, 0) == 32 * MIB && vktl_scratch_idle_bytes(VKTL_8GB, 0, 0) == 32 * MIB, "8 GB default idle scratch cap: 32 MiB");
+      CHECK(vktl_scratch_idle_bytes(sd870, 1, 0) == 16 * MIB && vktl_scratch_idle_bytes(sd870, 2, 0) == 16 * MIB, "8 GB + RAM saver idle scratch cap: 16 MiB");
+      CHECK(vktl_scratch_idle_bytes(VKTL_8GB + MIB, 0, 0) == 64 * MIB && vktl_scratch_idle_bytes(12 * GIB, 1, 0) == 64 * MIB && vktl_scratch_idle_bytes(0, 0, 0) == 64 * MIB, ">8.5 GiB or unknown keeps 64 MiB idle scratch cap");
+      CHECK(vktl_scratch_idle_bytes(sd870, 0, 64) == 64 * MIB, "DM_VK_SCRATCH_IDLE_MB=64 restores 64 MiB on 8 GB");
+      CHECK(vktl_scratch_idle_bytes(sd870, 0, 2) == 8 * MIB && vktl_scratch_idle_bytes(sd870, 0, 512) == 256 * MIB && vktl_scratch_idle_bytes(sd870, 1, 48) == 48 * MIB, "DM_VK_SCRATCH_IDLE_MB clamped to [8, 256] MiB and overrides saver"); }
     if (!fails) printf("t_android_texlimit: ok\n");
     return fails != 0;
 }

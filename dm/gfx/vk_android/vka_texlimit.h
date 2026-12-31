@@ -30,6 +30,17 @@ static inline uint32_t vktl_bindless_img_slots(uint64_t mem_total, uint32_t env_
     return want < hw_cap ? want : hw_cap;
 }
 
+// Idle scratch block retention cap in bytes (vka_dev.c sblk_trim): 64 MiB above 8.5 GiB, 32 MiB on <= 8.5 GiB, 16 MiB with RAM saver on <= 8.5 GiB.
+// env_mb > 0 (DM_VK_SCRATCH_IDLE_MB, live) overrides, clamped to [8, 256] MiB.
+static inline uint64_t vktl_scratch_idle_bytes(uint64_t mem_total, int ram_saver, int env_mb) {
+    if (env_mb > 0) {
+        int mb = env_mb < 8 ? 8 : env_mb > 256 ? 256 : env_mb;
+        return (uint64_t)mb * VKTL_MIB;
+    }
+    if (vktl_is_8gb(mem_total)) return (ram_saver >= 1 ? 16ull : 32ull) * VKTL_MIB;
+    return 64ull * VKTL_MIB;
+}
+
 typedef struct {
     uint64_t mem_total, mem_avail;     // /proc/meminfo MemTotal and MemAvailable (0 = not known)
     uint64_t heap_size;                // the image memory type's heap (0 = not known)

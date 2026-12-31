@@ -15,6 +15,7 @@
 #include "vka_tlsig.h"
 #include "vka_auto.h"
 #include "vka_gpufloor.h"
+#include "vka_texlimit.h"
 _Static_assert(VKA_DRV_QCOM == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_DRV_TURNIP == VK_DRIVER_ID_MESA_TURNIP, "vka_auto.h driver IDs");
 
 // Probe-measured: the exported-alias CPU mapping reads much slower than anonymous RAM (WC/uncached on KGSL/Turnip); read by
@@ -1195,15 +1196,17 @@ void vka_mem_grew(uint64_t bytes) {
     VLOG("memory: placed pools %.0f MiB, images %.0f MiB (%d), tbuf %.0f MiB (%d), sparse tile blocks %.0f MiB, scratch %.0f MiB (%u blocks): %.0f MiB", pl / 1048576.0, img / 1048576.0, ni, tb / 1048576.0, ntb, sp / 1048576.0,
          scr / 1048576.0, ns, (pl + img + tb + sp + scr) / 1048576.0);
 }
-// Idle blocks (their value reached) larger than the standard 16 MiB, or beyond 64 MiB of idle blocks in all, are freed (under g_smu): at every miss and at every retire.
-// Kept, every block stayed for the process's life: Mario Kart World 1.8.0's boot uploads (levels of up to 144 MiB, each in a block of its size) left 1.4 GB of scratch
-// before its first frame, and the phone's low-memory killer stopped it
-static void sblk_trim(uint64_t done, uint64_t udone) {
+// Idle blocks (their value reached) larger than the standard 16 MiB, or beyond idle_cap of idle blocks in all (vktl_scratch_idle_bytes: 32 MiB on <= 8.5 GiB,
+// 16 MiB with RAM saver, 64 MiB above; DM_VK_SCRATCH_IDLE_MB overrides live), are freed under g_smu at misses, upload-batch retires, and periodic submission retires.
+static uint64_t scratch_idle_cap(void) {
+    return vktl_scratch_idle_bytes(vka_mem_total_bytes(), VKA_ENV("DM_VK_RAM_SAVER", 0), VKA_ENV("DM_VK_SCRATCH_IDLE_MB", 0));
+}
+static void sblk_trim(uint64_t done, uint64_t udone, uint64_t idle_cap) {
     VkDeviceSize idle = 0;
     for (sblk **pp = &g_busy; *pp;) {
         sblk *b = *pp;
         int id = sblk_idle(b, done, udone);
-        if (id && (b->size > (16u << 20) || idle + b->size > (64u << 20))) {
+        if (id && (b->size > (16u << 20) || idle + b->size > idle_cap)) {
             *pp = b->next; vk.vkUnmapMemory(V.dev, b->mem); vk.vkDestroyBuffer(V.dev, b->buf, NULL); vk.vkFreeMemory(V.dev, b->mem, NULL);
             atomic_fetch_sub(&g_scratch_bytes, b->size); atomic_fetch_sub(&g_scratch_n, 1); free(b);
         } else { if (id) idle += b->size; pp = &b->next; }
@@ -1220,7 +1223,7 @@ int vka_scratch(VkDeviceSize n, VkDeviceSize align, vka_span *out) {
         uint64_t done = vka_done(), udone = up_done(); sblk **best = NULL;
         for (sblk **pp = &g_busy; *pp; pp = &(*pp)->next) if ((*pp)->size >= n && sblk_idle(*pp, done, udone) && (!best || (*pp)->size < (*best)->size)) best = pp;
         b = NULL; if (best) { b = *best; *best = b->next; }
-        sblk_trim(done, udone);
+        sblk_trim(done, udone, scratch_idle_cap());
         if (!b) b = sblk_new(n > (16u << 20) ? (n + 0xFFFF) & ~(VkDeviceSize)0xFFFF : 16u << 20);
         if (!b) { pthread_mutex_unlock(&g_smu); return 0; }
         b->used = 0; b->up = c; b->next = g_open[c]; g_open[c] = b; o = 0;
@@ -1231,9 +1234,19 @@ int vka_scratch(VkDeviceSize n, VkDeviceSize align, vka_span *out) {
     return 1;
 }
 static void retire(int c, uint64_t value) {
+    static _Atomic uint32_t g_sub_retire_n;
+    int trim = c;
+    uint64_t idle_cap = 0;
+    if (c) {
+        idle_cap = scratch_idle_cap();
+    } else if ((atomic_fetch_add_explicit(&g_sub_retire_n, 1, memory_order_relaxed) + 1u) % 60u == 0u) {
+        idle_cap = scratch_idle_cap();
+        if (atomic_load_explicit(&g_scratch_bytes, memory_order_relaxed) > idle_cap + (16u << 20)) trim = 1;
+    }
     pthread_mutex_lock(&g_smu);
     while (g_open[c]) { sblk *b = g_open[c]; g_open[c] = b->next; b->fence = value; b->next = g_busy; g_busy = b; }
-    if (c) { g_ubytes = 0; sblk_trim(vka_done(), up_done()); }   // (the submission's blocks are trimmed at a miss only: a game that takes more than 16 MiB a frame would make and free them every frame)
+    if (c) g_ubytes = 0;
+    if (trim) sblk_trim(vka_done(), up_done(), idle_cap);
     pthread_mutex_unlock(&g_smu);
 }
 void vka_scratch_retire(uint64_t fence) { retire(0, fence); }

@@ -17,8 +17,21 @@
 #include <stdlib.h>
 
 #define UNIT 256ull
-#define BLOCK (64ull << 20)
-#define VKA_IMEM_MAX (4ull << 20)            // images of at least 4 MiB keep their own allocation
+#define VKA_IMEM_MAX (4ull << 20)            // images of at least 4 MiB keep their own allocation (capped at block / 4 when block < 16 MiB)
+static uint64_t g_block_bytes;
+static int g_imem_is_8gb;
+static void imem_block_init_once(void) {
+    uint64_t mt = vka_mem_total_bytes();
+    int saver = VKA_ENV("DM_VK_RAM_SAVER", 0);
+    int env_mb = VKA_ENV("DM_VK_IMGMEM_BLOCK_MB", 0);
+    g_imem_is_8gb = vke_is_8gb(mt);
+    g_block_bytes = vke_imem_block_bytes(mt, saver, env_mb, V.max_alloc);
+}
+static uint64_t imem_block_bytes(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, imem_block_init_once);
+    return g_block_bytes;
+}
 typedef struct iblock { struct iblock *next; VkDeviceMemory dm; uint32_t type; vke_list free; } iblock;
 static iblock *g_blocks[VK_MAX_MEMORY_TYPES];
 static pthread_mutex_t g_imu = PTHREAD_MUTEX_INITIALIZER;
@@ -27,7 +40,9 @@ static struct { uint64_t blocks, runs, run_bytes, req_bytes, ded, ded_bytes, fre
 
 // Shared memory for the image (it fits a block): 1, or 0 (a dedicated allocation)
 static int sharable(VkImage img, uint32_t type, const VkMemoryRequirements *mr) {
-    if (!VKA_ENV("DM_VK_IMGMEM", 1) || mr->size >= VKA_IMEM_MAX || mr->alignment > VKA_IMEM_MAX || type >= VK_MAX_MEMORY_TYPES || BLOCK > V.max_alloc
+    uint64_t blk = imem_block_bytes();
+    uint64_t max_img = blk / 4 < VKA_IMEM_MAX ? blk / 4 : VKA_IMEM_MAX;
+    if (!VKA_ENV("DM_VK_IMGMEM", 1) || !blk || mr->size >= max_img || mr->alignment > max_img || type >= VK_MAX_MEMORY_TYPES || blk > V.max_alloc
         || !vk.vkGetImageMemoryRequirements2) return 0;
     VkMemoryDedicatedRequirements dr = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
     VkMemoryRequirements2 r2 = {VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dr};
@@ -65,9 +80,10 @@ VkResult vka_imem_bind(VkImage img, uint32_t type, const VkMemoryRequirements *m
     for (iblock *b = g_blocks[type]; b && !got; b = b->next) got = take(b, n, al, mr, m);
     pthread_mutex_unlock(&g_imu);
     if (!got) {   // a new block, allocated without the lock; another thread may have added one meanwhile, which is tried first
+        uint64_t blk = imem_block_bytes();
         iblock *nb = calloc(1, sizeof *nb);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = BLOCK, .memoryTypeIndex = type};
-        int ok = nb && vke_init(&nb->free, (uint32_t)(BLOCK / UNIT)) && !vk.vkAllocateMemory(V.dev, &ai, NULL, &nb->dm);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = blk, .memoryTypeIndex = type};
+        int ok = nb && vke_init(&nb->free, (uint32_t)(blk / UNIT)) && !vk.vkAllocateMemory(V.dev, &ai, NULL, &nb->dm);
         if (nb && !ok) nb->dm = VK_NULL_HANDLE;
         pthread_mutex_lock(&g_imu);
         for (iblock *b = g_blocks[type]; b && !got; b = b->next) got = take(b, n, al, mr, m);
@@ -139,9 +155,13 @@ void vka_imem_free(vka_imem *m) {
     if (fr == -2) VRED_ONCE("image memory block: units %llu+%u given back twice or never given (left as they are)", (unsigned long long)(m->off / UNIT), m->units);
     else if (fr) { VRED_ONCE("image memory block: free extent list not grown, %u units lost to reuse until the block empties", m->units); b->free.used -= m->units; }   // still counted free: the block can be released
     if (fr != -2) { S.runs--; S.run_bytes -= m->units * UNIT; S.req_bytes -= m->size; }   // a bad free was never a run
-    if (vke_empty(&b->free)) {   // freed unless it is the memory type's only empty block
-        int empties = 0; for (iblock *x = g_blocks[b->type]; x; x = x->next) empties += vke_empty(&x->free);
-        if (empties > 1) {
+    if (vke_empty(&b->free)) {   // freed when another empty block exists, or on <= 8.5 GiB when another active block has >= 4 MiB free
+        int empties = 0, other_has_room = 0;
+        for (iblock *x = g_blocks[b->type]; x; x = x->next) {
+            if (vke_empty(&x->free)) empties++;
+            else if ((uint64_t)(x->free.units - x->free.used) * UNIT >= VKA_IMEM_MAX) other_has_room = 1;
+        }
+        if (vke_imem_should_free_empty(empties, other_has_room, g_imem_is_8gb)) {
             for (iblock **p = &g_blocks[b->type]; *p; p = &(*p)->next) if (*p == b) { *p = b->next; break; }
             gone = b; S.blocks--; S.freed++;
         }
@@ -153,10 +173,11 @@ void vka_imem_free(vka_imem *m) {
 
 // For the stats line: the blocks, the bytes the images in them take, what rounding to units and the blocks' free space leave unused, the dedicated allocations
 void vka_imem_stats(char *o, size_t n) {
+    uint64_t blk = imem_block_bytes();
     pthread_mutex_lock(&g_imu);
     snprintf(o, n, "image memory: %llu blocks (%.0f MiB, %llu freed), used %.1f MiB by %llu images (wasted %.2f MiB rounding to units, %.1f MiB free in blocks), %llu dedicated (%.0f MiB)",
-             (unsigned long long)S.blocks, S.blocks * (double)BLOCK / 1048576.0, (unsigned long long)S.freed, S.req_bytes / 1048576.0, (unsigned long long)S.runs,
-             (S.run_bytes - S.req_bytes) / 1048576.0, (S.blocks * (double)BLOCK - S.run_bytes) / 1048576.0, (unsigned long long)S.ded, S.ded_bytes / 1048576.0);
+             (unsigned long long)S.blocks, S.blocks * (double)blk / 1048576.0, (unsigned long long)S.freed, S.req_bytes / 1048576.0, (unsigned long long)S.runs,
+             (S.run_bytes - S.req_bytes) / 1048576.0, (S.blocks * (double)blk - S.run_bytes) / 1048576.0, (unsigned long long)S.ded, S.ded_bytes / 1048576.0);
     if (S.fail) { size_t l = strlen(o); snprintf(o + l, n - l, "; %llu block allocations failed (those images dedicated)", (unsigned long long)S.fail); }
     if (Z.made) { uint64_t zi, za, zb, zs; vkz_stats(&Z, &zi, &za, &zb, &zs); size_t l = strlen(o);
         snprintf(o + l, n - l, "; zero-shared: %llu images in %llu allocations (%.0f MiB, %.0f MiB saved), %llu made their own", (unsigned long long)zi, (unsigned long long)za, zb / 1048576.0, zs / 1048576.0, (unsigned long long)Z.owned); }
