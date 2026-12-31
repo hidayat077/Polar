@@ -94,11 +94,54 @@ static void test_rcm_value_and_bounds(void) {
     assert(vka_rcm_upsert(&m, 0x1000, 1, VKA_RCK_CONST, 0xdeadbeefull, 0, 0, 0, 64, 1));
     vka_rc_ent *e = vka_rcm_find(&m, 0x1000);
     assert(e && vka_rc_kind(e) == VKA_RCK_CONST && e->oq_q0 == 0xdeadbeefull && e->oq_delta == 0);
+    // RCK_VAL (OP_REPORT_VALUE) stays distinct from RCK_CONST and is not pinned by keep_const.
+    assert(vka_rcm_upsert(&m, 0x2000, 1, VKA_RCK_VAL, 0, 0, 0, 0, 64, 1));
+    vka_rc_ent *ev = vka_rcm_find(&m, 0x2000);
+    assert(ev && vka_rc_kind(ev) == VKA_RCK_VAL && ev->oq_q0 == 0 && ev->oq_delta == 0);
+    assert(vka_rcm_keep_entry(ev, 200, 64, 1) == 0);
+    assert(vka_rcm_keep_entry(e, 200, 64, 1) == 1);
     // Zero address is ignored cleanly.
     assert(vka_rcm_upsert(&m, 0, 1, VKA_RCK_TS, 0, 0, 0, 0, 64, 0));
     assert(vka_rcm_find(&m, 0) == NULL);
-    assert(m.n == 1);
+    assert(m.n == 2);
     vka_rcm_free(&m);
+}
+
+static void test_rc_oq_range(void) {
+    uint64_t q0 = 0, q1 = 0;
+    int zside = 99;
+    vka_rc_ent oq1 = {0x1000, 10, 100, 1, VKA_RCK_OQ | VKA_RCM_META_FRESH};
+    vka_rc_ent oq3 = {0x1000, 10, 200, 3, VKA_RCK_OQ | VKA_RCM_META_FRESH};
+    vka_rc_ent oq_next = {0x1010, 10, 203, 2, VKA_RCK_OQ};
+    vka_rc_ent oq_gap = {0x1010, 10, 204, 2, VKA_RCK_OQ};
+    vka_rc_ent oq_lost = {0x1000, 10, 300, 1, VKA_RCK_OQ | VKA_RCM_META_FRESH | VKA_RCM_META_LOST};
+    vka_rc_ent val0 = {0x1010, 10, 0, 0, VKA_RCK_VAL};
+    vka_rc_ent val5 = {0x1010, 10, 5, 0, VKA_RCK_VAL};
+    vka_rc_ent cnst0 = {0x1010, 10, 0, 0, VKA_RCK_CONST};
+    vka_rc_ent ts = {0x1010, 10, 0, 0, VKA_RCK_TS};
+
+    // Single-query fresh OQ paired with NULL asks caller to verify side 1 == 0.
+    assert(vka_rc_oq_range(&oq1, NULL, &q0, &q1, &zside) == 1);
+    assert(q0 == 100 && q1 == 101 && zside == 1);
+    // Symmetric single-query on side 1 asks caller to verify side 0 == 0.
+    assert(vka_rc_oq_range(NULL, &oq1, &q0, &q1, &zside) == 1);
+    assert(q0 == 100 && q1 == 101 && zside == 0);
+    // Multi-query fresh OQ (delta = 3) paired with RCK_VAL(0) needs no empty-slot read.
+    assert(vka_rc_oq_range(&oq3, &val0, &q0, &q1, &zside) == 1);
+    assert(q0 == 200 && q1 == 203 && zside == -1);
+    assert(vka_rc_oq_range(&val0, &oq3, &q0, &q1, &zside) == 1);
+    assert(q0 == 200 && q1 == 203 && zside == -1);
+    // Consecutive multi-query delta (e0 ends at 203, e1 is [203, 205), not fresh).
+    assert(vka_rc_oq_range(&oq3, &oq_next, &q0, &q1, &zside) == 1);
+    assert(q0 == 203 && q1 == 205 && zside == -1);
+    // Non-consecutive, lost, RCK_VAL(5), RCK_CONST(0), and RCK_TS must all be rejected.
+    assert(vka_rc_oq_range(&oq3, &oq_gap, &q0, &q1, &zside) == 0);
+    assert(vka_rc_oq_range(&oq_lost, NULL, &q0, &q1, &zside) == 0);
+    assert(vka_rc_oq_range(&oq3, &val5, &q0, &q1, &zside) == 0);
+    assert(vka_rc_oq_range(&val5, &oq3, &q0, &q1, &zside) == 0);
+    assert(vka_rc_oq_range(&oq3, &cnst0, &q0, &q1, &zside) == 0);
+    assert(vka_rc_oq_range(&cnst0, &oq3, &q0, &q1, &zside) == 0);
+    assert(vka_rc_oq_range(&oq3, &ts, &q0, &q1, &zside) == 0);
 }
 
 static void test_gw_all_may_overlap(void) {
@@ -124,6 +167,7 @@ int main(void) {
     test_rcm_collisions();
     test_rcm_prune_and_const();
     test_rcm_value_and_bounds();
+    test_rc_oq_range();
     test_gw_all_may_overlap();
     puts("t_android_tsquery: PASS");
     return 0;

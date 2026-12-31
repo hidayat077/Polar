@@ -80,7 +80,7 @@ static double ms_now(void) { return (now_ns() % 1000000000000ull) / 1e6; }
 // read 0 (an earlier submission's still on the GPU read old memory) and every address a non-timestamp report had ever written read unknown for good; before that a pair of
 // samples-passed reports both read the constant 1 and a RENDER_IF_NOT_EQUAL block on an occlusion query was skipped, and a table of 64 timestamp reports dropped the rest
 // (nvn_mtl.m: Splatoon Raiders' 285 ink queries came before its conditional clears, and the clears wiped the lit scene)
-enum { RCK_TS = VKA_RCK_TS, RCK_CONST = VKA_RCK_CONST, RCK_OQ = VKA_RCK_OQ };   // a timestamp report; a counter written as a constant; a counted samples-passed report
+enum { RCK_TS = VKA_RCK_TS, RCK_CONST = VKA_RCK_CONST, RCK_OQ = VKA_RCK_OQ, RCK_VAL = VKA_RCK_VAL };   // timestamp; uncounted constant counter; samples-passed; OP_REPORT_VALUE constant
 typedef vka_rc_ent rc_ent;
 enum { RCM_MAX = VKA_RCM_MAX };   // addresses kept at most (512 Ki slots * 32 B = 16 MiB)
 static vka_rcm_tab g_rcm;
@@ -427,17 +427,23 @@ static struct {
     uint64_t submitted_q_hi; // query indices < submitted_q_hi have been submitted to the queue (earlier submission or earlier part)
 } CR;
 static uint64_t g_cr_gpu, g_cr_gpu_same_cb, g_cr_gpu_busy, g_cr_cpu_skip, g_cr_cpu_draw, g_cr_fallback;
+static uint64_t g_cr_fb_no_oq, g_cr_fb_bad, g_cr_fb_delta, g_cr_fb_unavail, g_cr_fb_gw;
 static int g_cr_on = -1;
 static int cr_refresh(void) { g_cr_on = VKA_ENV("DM_VK_CONDITIONAL_RENDER", 1) != 0; return g_cr_on; }
 static inline int cr_enabled(void) { return g_cr_on >= 0 ? g_cr_on : cr_refresh(); }
 static int cr_cpu_skip_enabled(void) { return VKA_ENV("DM_VK_COND_CPU_SKIP", 1) != 0; }
+static int cr_multi_peek_enabled(void) { return VKA_ENV("DM_VK_COND_MULTI_PEEK", 1) != 0; }
 static void cr_stats(char *b, size_t n, double frames) {
     static uint64_t g0, gs0, gb0, cs0, cd0, fb0, rp0, ro0;
+    static uint64_t fbn0, fbb0, fbd0, fbu0, fbg0;
     uint64_t dg = g_cr_gpu - g0, dgs = g_cr_gpu_same_cb - gs0, dgb = g_cr_gpu_busy - gb0;
     uint64_t dcs = g_cr_cpu_skip - cs0, dcd = g_cr_cpu_draw - cd0, dfb = g_cr_fallback - fb0;
+    uint64_t dfbn = g_cr_fb_no_oq - fbn0, dfbb = g_cr_fb_bad - fbb0, dfbd = g_cr_fb_delta - fbd0;
+    uint64_t dfbu = g_cr_fb_unavail - fbu0, dfbg = g_cr_fb_gw - fbg0;
     uint64_t drp = g_rcm.probes - rp0, dro = g_rcm.ops - ro0;
     uint32_t rmax = g_rcm.max_probe; g_rcm.max_probe = 0;
     g0 = g_cr_gpu; gs0 = g_cr_gpu_same_cb; gb0 = g_cr_gpu_busy; cs0 = g_cr_cpu_skip; cd0 = g_cr_cpu_draw; fb0 = g_cr_fallback;
+    fbn0 = g_cr_fb_no_oq; fbb0 = g_cr_fb_bad; fbd0 = g_cr_fb_delta; fbu0 = g_cr_fb_unavail; fbg0 = g_cr_fb_gw;
     rp0 = g_rcm.probes; ro0 = g_rcm.ops;
     if (frames <= 0 || (!(dg + dcs + dcd + dfb) && !g_rcm.n)) { if (n) b[0] = 0; return; }
     size_t o = 0;
@@ -449,6 +455,10 @@ static void cr_stats(char *b, size_t n, double frames) {
         o = (size_t)snprintf(b, n, "conditional rendering per frame (%s): gpu_blocks %.1f, cpu_skipped %.1f, cpu_drawn %.1f, fallback %.1f",
                              CR.ok ? "VK_EXT_conditional_rendering" : (DM_GAME_RENDER_COND ? "CPU" : "draw-anyway"),
                              dg / frames, dcs / frames, dcd / frames, dfb / frames);
+    }
+    if (dfb > 0 && o < n) {
+        o += (size_t)snprintf(b + o, n - o, " [fb: no_oq %.1f bad %.1f delta %.1f unavail %.1f gw %.1f]",
+                              dfbn / frames, dfbb / frames, dfbd / frames, dfbu / frames, dfbg / frames);
     }
     if (g_rcm.n > 0 && o < n) {
         double avg = dro ? (double)drp / (double)dro : 0.0;
@@ -584,6 +594,18 @@ static inline int cr_peek_oq(uint64_t q, uint64_t *val) {
     uint32_t off = (uint32_t)(q - CR_PEEK.lo);
     if (!CR_PEEK.res[2 * off + 1]) return 0;
     *val = CR_PEEK.res[2 * off];
+    return 1;
+}
+static inline int cr_peek_oq_sum(uint64_t q0, uint64_t q1, uint64_t *sum) {
+    if (q1 <= q0 || q0 < CR_PEEK.lo || q1 > CR_PEEK.hi) return 0;
+    uint64_t acc = 0;
+    uint32_t off = (uint32_t)(q0 - CR_PEEK.lo);
+    uint32_t n = (uint32_t)(q1 - q0);
+    for (uint32_t i = 0; i < n; i++) {
+        if (!CR_PEEK.res[2 * (off + i) + 1]) return 0;
+        acc += CR_PEEK.res[2 * (off + i)];
+    }
+    *sum = acc;
     return 1;
 }
 static void cr_emit_begin(void) {
@@ -2090,7 +2112,7 @@ static void rcl_side(char *b, size_t n, uint64_t a) {
     if (i < 0 || !g_rcr[i].addr) { snprintf(b, n, "%#llx mem %llu%s, no report seen", (unsigned long long)a, (unsigned long long)v, mem ? "" : " (unmapped)"); return; }
     uint64_t d = atomic_load(&g_rc_done);
     snprintf(b, n, "%#llx mem %llu%s, last report type %u in sub %llu (%s)%s", (unsigned long long)a, (unsigned long long)v, mem ? "" : " (unmapped)", g_rcr[i].type, (unsigned long long)g_rcr[i].sub,
-             g_rcr[i].sub == g_n_sub ? "this submission" : d >= g_rcr[i].sub ? "written" : "PENDING", !e ? "" : vka_rc_kind(e) == RCK_CONST ? " [constant counter: unknown]" : !pend ? " [done: memory]" : vka_rc_kind(e) == RCK_TS ? " [timestamp in flight: reads 0]" : " [counted query in flight: unknown]");
+             g_rcr[i].sub == g_n_sub ? "this submission" : d >= g_rcr[i].sub ? "written" : "PENDING", !e ? "" : vka_rc_kind(e) == RCK_CONST ? " [constant counter: unknown]" : !pend ? " [done: memory]" : vka_rc_kind(e) == RCK_VAL ? " [report value in flight: unknown]" : vka_rc_kind(e) == RCK_TS ? " [timestamp in flight: reads 0]" : " [counted query in flight: unknown]");
 }
 static void rcl_key(const prog_t *pr, uint64_t *k) {
     vka_progsh ps; if (!pr || !vka_prog_shaders(pr, &ps)) return;
@@ -2795,7 +2817,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             if (q) g_slot_nq[g_sq_base / SEGQ] = g_sq_n;
             post((pop){2, 1, q, NVN_COUNTER_TYPE_TIMESTAMP, rv->addr, q ? atomic_load(&g_slot_use[g_sq_base / SEGQ]) : 0, (uint64_t)rv->value});
             if (DM_GAME_RENDER_COND || cr_enabled())
-                rc_note(rv->addr, RCK_CONST, (uint64_t)rv->value, 0, 0, 0);
+                rc_note(rv->addr, RCK_VAL, (uint64_t)rv->value, 0, 0, 0);
             OPROF_END(3); break; }
         case OP_FENCE_SYNC: { sync_t *s; memcpy(&s, a, 8); s->fence = g_cur_fence ? g_cur_fence : vka_fence_last() + 1; s->fenced = 1; break; }   // the fence this submission commits with
         case OP_RENDER_COND: { OPROF_BEGIN(); const p_render_cond *rc = a;
@@ -2805,9 +2827,11 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             if (rc->mode == 3) { S.rc_skip = (DM_GAME_RENDER_COND || cr_enabled()) ? 1 : 0; OPROF_END(3); break; }
             int gpu_on = cr_enabled() && V.cond_render;
             int cpu_skip_on = cr_cpu_skip_enabled();
-            if (!DM_GAME_RENDER_COND && !gpu_on) { S.rc_skip = 0; g_cr_fallback++; OPROF_END(3); break; }
+            int multi_on = cr_multi_peek_enabled();
+            if (!DM_GAME_RENDER_COND && !gpu_on) { S.rc_skip = 0; g_cr_fallback++; g_cr_fb_no_oq++; OPROF_END(3); break; }
             // CPU-known evaluation when completed/readable (for render_cond profiles, or settled OQ reports with no pending GPU writes)
             const rc_ent *e0 = NULL, *e1 = NULL; int e_loaded = 0;
+            int has_oq = 0, bad_kind = 0, gw_pend = -1;
             if (DM_GAME_RENDER_COND) {
                 uint64_t x, y; int known = rc_known(rc->addr, &x) && rc_known(rc->addr + 16, &y);
                 if (known) {
@@ -2817,60 +2841,93 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                 }
             } else if (cpu_skip_on) {
                 e0 = rcm_find(rc->addr); e1 = rcm_find(rc->addr + 16); e_loaded = 1;
-                int has_oq = (e0 && vka_rc_kind(e0) == RCK_OQ) || (e1 && vka_rc_kind(e1) == RCK_OQ);
-                int bad = (e0 && (vka_rc_kind(e0) == RCK_TS || vka_rc_kind(e0) == RCK_CONST)) || (e1 && (vka_rc_kind(e1) == RCK_TS || vka_rc_kind(e1) == RCK_CONST));
+                int k0 = e0 ? (int)vka_rc_kind(e0) : 0, k1 = e1 ? (int)vka_rc_kind(e1) : 0;
+                has_oq = (k0 == RCK_OQ) || (k1 == RCK_OQ);
+                int bad_val = !multi_on && (k0 == RCK_VAL || k1 == RCK_VAL);
+                bad_kind = (k0 == RCK_TS || k0 == RCK_CONST) || (k1 == RCK_TS || k1 == RCK_CONST) || bad_val;
                 uint64_t ready = atomic_load_explicit(&g_oq_ready, memory_order_acquire);
                 uint64_t min_live = ready > OQ_N ? ready - OQ_N : 0;
-                if (has_oq && !bad && rc_oq_settled(e0, min_live) && rc_oq_settled(e1, min_live) && !vka_tex_gw_pending(rc->addr, 24)) {
-                    uint64_t words[3];
-                    if (vka_cpu_read(rc->addr, words, sizeof words)) {
-                        uint64_t x = words[0], y = words[2];
-                        S.rc_skip = (rc->mode ? x == y : x != y);
-                        if (S.rc_skip) g_cr_cpu_skip++; else g_cr_cpu_draw++;
-                        OPROF_END(3); break;
+                if (has_oq && !bad_kind && rc_oq_settled(e0, min_live) && rc_oq_settled(e1, min_live)) {
+                    gw_pend = vka_tex_gw_pending(rc->addr, 24);
+                    if (!gw_pend) {
+                        uint64_t words[3];
+                        if (vka_cpu_read(rc->addr, words, sizeof words)) {
+                            uint64_t x = words[0], y = words[2];
+                            S.rc_skip = (rc->mode ? x == y : x != y);
+                            if (S.rc_skip) g_cr_cpu_skip++; else g_cr_cpu_draw++;
+                            OPROF_END(3); break;
+                        }
                     }
                 }
             }
-            // Extract single-query index and originating submission for non-blocking host peek or GPU conditional rendering
+            // Extract occlusion query range [q0, q1) for non-blocking host peek (oq_delta >= 1) or GPU conditional rendering (q1 - q0 == 1)
             if (g_oq == 1) {
-                if (!e_loaded) { e0 = rcm_find(rc->addr); e1 = rcm_find(rc->addr + 16); }
-                uint64_t q = UINT64_MAX;
-                int gw_pend = -1;
-                if (e0 && vka_rc_kind(e0) == RCK_OQ && vka_rc_fresh(e0) && !vka_rc_lost(e0) && e0->oq_delta == 1 && !e1) {
-                    uint64_t y = 1;
-                    gw_pend = vka_tex_gw_pending(rc->addr, 24);
-                    if (!gw_pend && vka_cpu_read(rc->addr + 16, &y, 8) && y == 0) q = e0->oq_q0;
-                } else if (e0 && e1 && vka_rc_kind(e0) == RCK_OQ && vka_rc_kind(e1) == RCK_OQ && !vka_rc_fresh(e1) && !vka_rc_lost(e1) &&
-                           e1->oq_q0 == vka_rc_q1(e0) && e1->oq_delta == 1) {
-                    q = e1->oq_q0;
-                } else if (e1 && vka_rc_kind(e1) == RCK_OQ && vka_rc_fresh(e1) && !vka_rc_lost(e1) && e1->oq_delta == 1 && !e0) {
-                    uint64_t x = 1;
-                    gw_pend = vka_tex_gw_pending(rc->addr, 24);
-                    if (!gw_pend && vka_cpu_read(rc->addr, &x, 8) && x == 0) q = e1->oq_q0;
+                if (!e_loaded) {
+                    e0 = rcm_find(rc->addr); e1 = rcm_find(rc->addr + 16); e_loaded = 1;
+                    int k0 = e0 ? (int)vka_rc_kind(e0) : 0, k1 = e1 ? (int)vka_rc_kind(e1) : 0;
+                    has_oq = (k0 == RCK_OQ) || (k1 == RCK_OQ);
+                    int bad_val = !multi_on && (k0 == RCK_VAL || k1 == RCK_VAL);
+                    bad_kind = (k0 == RCK_TS || k0 == RCK_CONST) || (k1 == RCK_TS || k1 == RCK_CONST) || bad_val;
                 }
+                uint64_t q0 = UINT64_MAX, q1 = UINT64_MAX;
+                int need_zero_side = -1;
+                int range_ok = vka_rc_oq_range(e0, e1, &q0, &q1, &need_zero_side);
+                if (range_ok && !multi_on) {
+                    int has_val = (e0 && vka_rc_kind(e0) == RCK_VAL) || (e1 && vka_rc_kind(e1) == RCK_VAL);
+                    if (q1 - q0 != 1 || has_val) { range_ok = 0; q0 = q1 = UINT64_MAX; }
+                }
+                if (range_ok && need_zero_side >= 0) {
+                    uint64_t z = 1;
+                    uint64_t zaddr = need_zero_side == 0 ? rc->addr : rc->addr + 16;
+                    if (gw_pend < 0) gw_pend = vka_tex_gw_pending(rc->addr, 24);
+                    if (gw_pend || !vka_cpu_read(zaddr, &z, 8) || z != 0) { range_ok = 0; q0 = q1 = UINT64_MAX; }
+                } else if (range_ok && ((e0 && vka_rc_kind(e0) == RCK_VAL) || (e1 && vka_rc_kind(e1) == RCK_VAL))) {
+                    if (gw_pend < 0) gw_pend = vka_tex_gw_pending(rc->addr, 24);
+                    if (gw_pend) { range_ok = 0; q0 = q1 = UINT64_MAX; }
+                    else {
+                        int zside = (e0 && vka_rc_kind(e0) == RCK_VAL) ? 0 : 1;
+                        const rc_ent *ev = zside == 0 ? e0 : e1;
+                        if (rc_sub_done(ev->sub)) {
+                            uint64_t z = 1;
+                            if (!vka_cpu_read(zside == 0 ? rc->addr : rc->addr + 16, &z, 8) || z != 0) {
+                                range_ok = 0; q0 = q1 = UINT64_MAX;
+                            }
+                        }
+                    }
+                }
+                uint64_t qn = range_ok ? (q1 - q0) : 0;
                 uint64_t qv = 0;
-                if (cpu_skip_on && cr_peek_enabled() && !DM_GAME_RENDER_COND && q != UINT64_MAX && q < CR.submitted_q_hi &&
-                    cr_peek_oq(q, &qv) && (gw_pend < 0 ? !(gw_pend = vka_tex_gw_pending(rc->addr, 24)) : !gw_pend)) {
+                if (cpu_skip_on && cr_peek_enabled() && !DM_GAME_RENDER_COND && range_ok &&
+                    (multi_on || qn == 1) && q1 <= CR.submitted_q_hi &&
+                    (qn == 1 ? cr_peek_oq(q0, &qv) : cr_peek_oq_sum(q0, q1, &qv)) &&
+                    (gw_pend < 0 ? !(gw_pend = vka_tex_gw_pending(rc->addr, 24)) : !gw_pend)) {
                     S.rc_skip = (rc->mode ? qv == 0 : qv != 0);
                     if (S.rc_skip) g_cr_cpu_skip++; else g_cr_cpu_draw++;
                     OPROF_END(3); break;
                 }
                 // GPU-side conditional rendering for in-flight single-query occlusion deltas
-                if (gpu_on && g_cb && cr_init() && q != UINT64_MAX && q >= CR.buf_lo && q + OQ_N > g_oq_head) {
+                if (gpu_on && g_cb && cr_init() && range_ok && qn == 1 && q0 >= CR.buf_lo && q0 + OQ_N > g_oq_head) {
                     S.rc_skip = 0;
                     CR.want = 1;
-                    CR.want_q = q;
+                    CR.want_q = q0;
                     CR.want_flags = (rc->mode == 0) ? VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT : 0;
                     g_cr_gpu++;
-                    if (q >= CR.submitted_q_hi) g_cr_gpu_same_cb++; else g_cr_gpu_busy++;
-                    if (q >= CR.copied_hi) {
+                    if (q0 >= CR.submitted_q_hi) g_cr_gpu_same_cb++; else g_cr_gpu_busy++;
+                    if (q0 >= CR.copied_hi) {
                         CR.need_copy = 1;
                         if (vka_rp_is_open()) vka_rp_end();
                         vka_cr_after_pass();
                     }
-                    if (vka_rp_is_open() && q < CR.copied_hi) cr_emit_begin();
+                    if (vka_rp_is_open() && q0 < CR.copied_hi) cr_emit_begin();
                     OPROF_END(3); break;
                 }
+                if (!has_oq) g_cr_fb_no_oq++;
+                else if (bad_kind) g_cr_fb_bad++;
+                else if (gw_pend > 0) g_cr_fb_gw++;
+                else if (!range_ok) g_cr_fb_delta++;
+                else g_cr_fb_unavail++;
+            } else {
+                g_cr_fb_no_oq++;
             }
             S.rc_skip = 0; g_cr_fallback++;
             OPROF_END(3); break; }

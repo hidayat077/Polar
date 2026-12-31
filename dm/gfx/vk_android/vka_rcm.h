@@ -11,14 +11,14 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-enum { VKA_RCK_TS = 1, VKA_RCK_CONST = 2, VKA_RCK_OQ = 3 };
+enum { VKA_RCK_TS = 1, VKA_RCK_CONST = 2, VKA_RCK_OQ = 3, VKA_RCK_VAL = 4 };
 enum { VKA_RCM_META_FRESH = 1u << 4, VKA_RCM_META_LOST = 1u << 5 };
 enum { VKA_RCM_INIT_CAP = 4096u, VKA_RCM_MAX = 1u << 18 };   // max 262,144 entries (512 Ki slots * 32 B = 16 MiB)
 
 typedef struct {
     uint64_t addr;      // 0 = empty slot
     uint64_t sub;       // submission number that recorded this entry
-    uint64_t oq_q0;     // first query sequence number (or value for RCK_CONST)
+    uint64_t oq_q0;     // first query sequence number (or value for RCK_CONST / RCK_VAL)
     uint32_t oq_delta;  // oq_q1 - oq_q0 for RCK_OQ (<= OQ_N; 0 for non-OQ)
     uint32_t meta;      // low 4 bits: kind (VKA_RCK_*); bit 4: fresh; bit 5: lost
 } vka_rc_ent;
@@ -150,6 +150,46 @@ static inline int vka_rcm_upsert(vka_rcm_tab *m, uint64_t a, uint64_t sub, uint3
     e->oq_delta = delta;
     e->meta = meta;
     return 1;
+}
+
+// Extract a contiguous occlusion query range [out_q0, out_q1) for non-blocking CPU peek (or GPU conditional
+// rendering when out_q1 - out_q0 == 1). Supports oq_delta >= 1 and explicit VKA_RCK_VAL(0) pairings (from
+// OP_REPORT_VALUE), while keeping VKA_RCK_CONST (uncounted counters) and VKA_RCK_TS rejected.
+// Sets *need_zero_side to 0 (addr) or 1 (addr+16) when the paired slot has no table entry and the caller
+// must confirm guest memory holds 0 with no pending GPU write, or -1 when no empty-slot read is needed.
+static inline int vka_rc_oq_range(const vka_rc_ent *e0, const vka_rc_ent *e1,
+                                  uint64_t *out_q0, uint64_t *out_q1, int *need_zero_side) {
+    *out_q0 = UINT64_MAX;
+    *out_q1 = UINT64_MAX;
+    *need_zero_side = -1;
+    int k0 = e0 ? (int)vka_rc_kind(e0) : 0;
+    int k1 = e1 ? (int)vka_rc_kind(e1) : 0;
+    if (k0 == VKA_RCK_OQ && vka_rc_fresh(e0) && !vka_rc_lost(e0) && e0->oq_delta >= 1u) {
+        if (!e1) {
+            *out_q0 = e0->oq_q0; *out_q1 = vka_rc_q1(e0); *need_zero_side = 1;
+            return 1;
+        }
+        if (k1 == VKA_RCK_VAL && e1->oq_q0 == 0) {
+            *out_q0 = e0->oq_q0; *out_q1 = vka_rc_q1(e0);
+            return 1;
+        }
+    }
+    if (k0 == VKA_RCK_OQ && k1 == VKA_RCK_OQ && !vka_rc_fresh(e1) && !vka_rc_lost(e1) &&
+        e1->oq_q0 == vka_rc_q1(e0) && e1->oq_delta >= 1u) {
+        *out_q0 = e1->oq_q0; *out_q1 = vka_rc_q1(e1);
+        return 1;
+    }
+    if (k1 == VKA_RCK_OQ && vka_rc_fresh(e1) && !vka_rc_lost(e1) && e1->oq_delta >= 1u) {
+        if (!e0) {
+            *out_q0 = e1->oq_q0; *out_q1 = vka_rc_q1(e1); *need_zero_side = 0;
+            return 1;
+        }
+        if (k0 == VKA_RCK_VAL && e0->oq_q0 == 0) {
+            *out_q0 = e1->oq_q0; *out_q1 = vka_rc_q1(e1);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static inline void vka_rcm_free(vka_rcm_tab *m) {
