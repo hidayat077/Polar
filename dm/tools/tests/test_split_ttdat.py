@@ -18,6 +18,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'gfx' / 'tools'))
 import ttdat
 
 
+def archive_v7(payload, raw=None, compact=False):
+    names = b'shaders\0sample.nnx_shaders\0unrelated.bin\0'
+    rows = struct.pack('<hhII', 0, 0, 0, 0xffff)
+    rows += struct.pack('<hhII', 1, 0, 0, 0)
+    rows += struct.pack('<hhII', -1, 0, 8, 1)
+    rows += struct.pack('<hhII', 0, 0, 27, 0)
+    at = 0x105
+    recs = struct.pack('<IIII', 0, 4, 4, 8 << 24)
+    recs += struct.pack('<IIII', at >> 8, len(payload), len(payload) if raw is None else raw, ((at & 0xff) << 24) | 4)
+    table = struct.pack('<iI', -7, 2) + recs + struct.pack('<I', 4) + rows + struct.pack('<I', len(names)) + names + bytes(16)
+    off = (at + len(payload) + 255) & ~255
+    pointer = (0xffffffff ^ ((off >> 8) - 1)) if compact else off
+    return struct.pack('<II', pointer, len(table)) + bytes(at - 8) + payload + bytes(off - at - len(payload)) + table
+
+
 def archive(payload, raw=None, compact=False):
     names = b'shaders\0sample.nnx_shaders\0unrelated.bin\0'
     rows = struct.pack('>I4H', 0xffffffff, 0, 0, 0, 0)
@@ -97,6 +112,44 @@ class Ttdat(unittest.TestCase):
             rel, keys, pairs, extra = ss.scan_file(jobs[0])
             self.assertEqual(list(keys), [ss.skey(ctl, code)])
             self.assertEqual((rel, pairs, extra), ('DLC.DAT', set(), {}))
+
+    def test_rfpk_overlapping_matches_and_bounds(self):
+        packed = b'\xe0ABCD\x04\x00E\x80\x00\x03\xc0\x00\x00\x00\xfexy'
+        expected = b'ABCD' + b'E' * 13 + b'xy'
+        self.assertEqual(ttdat._inflate_rfpk(packed, len(expected), 'test'), expected)
+        for bad, size, error in (
+            (b'\xc0\x00', 5, 'truncated RFPK command'),
+            (packed[:-1], len(expected), 'truncated RFPK literals'),
+            (b'\x00\x00', 3, 'invalid RFPK backreference'),
+            (packed, len(expected) - 1, 'exceeds chunk length'),
+            (packed, len(expected) + 1, 'disagrees with chunk length'),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                ttdat._inflate_rfpk(bad, size, 'test')
+
+    def test_v7_rfpk_shader_reaches_the_splitter(self):
+        ctl, code = fz.VS
+        raw = ctl + code
+        end = len(raw) & ~3
+        packed = bytearray()
+        for start in range(0, end, 112):
+            literal = raw[start:min(start + 112, end)]
+            packed.append(0xdf + len(literal) // 4)
+            packed.extend(literal)
+        packed.append(0xfc + len(raw) - end)
+        packed.extend(raw[end:])
+        payload = struct.pack('<4sII', b'RFPK', len(packed), len(raw)) + packed
+        for compact in (False, True):
+            with self.subTest(compact=compact), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'GAME.DAT'
+                path.write_bytes(archive_v7(payload, raw=len(raw), compact=compact))
+                self.assertFalse(ttdat.needs_oodle(path))
+                jobs, taken = ss.ttdat_jobs([(str(path), path.name)])
+                self.assertEqual(taken, {str(path)})
+                self.assertEqual(len(jobs), 1)
+                rel, keys, pairs, extra = ss.scan_file(jobs[0])
+                self.assertEqual(list(keys), [ss.skey(ctl, code)])
+                self.assertEqual((rel, pairs, extra), ('GAME.DAT', set(), {}))
 
     def test_dflt_dynamic_block_and_invalid_streams(self):
         raw = bytes(range(64)) * 512

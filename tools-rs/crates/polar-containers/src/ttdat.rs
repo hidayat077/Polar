@@ -1,6 +1,6 @@
-//! TT Games CC4 v2 `.dat` index & `.nnx_shaders` member reader (port of `dm/gfx/tools/ttdat.py`).
+//! TT Games CC4 v2 and legacy v-7 `.dat` index & `.nnx_shaders` member reader (port of `dm/gfx/tools/ttdat.py`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 
 use flate2::read::DeflateDecoder;
@@ -65,14 +65,26 @@ pub fn name_hash(name: &str) -> u64 {
     value
 }
 
+fn le_u32(d: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
+}
+
+fn le_i16(d: &[u8], o: usize) -> i16 {
+    i16::from_le_bytes([d[o], d[o + 1]])
+}
+
+fn le_i32(d: &[u8], o: usize) -> i32 {
+    le_u32(d, o) as i32
+}
+
 fn index_header<R: ReadAt + ?Sized>(reader: &R) -> Result<Option<(u64, usize, Vec<u8>)>> {
     let size = reader.len();
     if size < 8 {
         return Ok(None);
     }
     let h = reader.read_range(0, 8)?;
-    let mut offset = u64::from(u32::from_le_bytes([h[0], h[1], h[2], h[3]]));
-    let length = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as usize;
+    let mut offset = u64::from(le_u32(&h, 0));
+    let length = le_u32(&h, 4) as usize;
     if (offset & 0x8000_0000) != 0 {
         offset = ((offset ^ 0xffff_ffff) + 1) << 8;
     }
@@ -80,28 +92,206 @@ fn index_header<R: ReadAt + ?Sized>(reader: &R) -> Result<Option<(u64, usize, Ve
         return Ok(None);
     }
     let header = reader.read_prefix_at(offset, 32)?;
-    if header.get(4..12) != Some(MAGIC.as_slice()) {
+    let is_cc4 = header.get(4..12) == Some(MAGIC.as_slice());
+    let is_v7 = header.len() >= 8 && le_i32(&header, 0) == -7;
+    if !is_cc4 && !is_v7 {
         return Ok(None);
     }
+    let what = if is_cc4 { "CC4 index" } else { "DAT v-7 index" };
     if header.len() < 32 {
-        return Err(PolarError::InvalidInput(
-            "CC4 index: truncated header".to_owned(),
-        ));
+        return Err(PolarError::InvalidInput(format!(
+            "{what}: truncated header"
+        )));
     }
-    check_range(offset, length as u64, size, "CC4 index")?;
+    check_range(offset, length as u64, size, what)?;
     if !(32..=MAX_TABLE).contains(&length) {
         return Err(PolarError::InvalidInput(format!(
-            "CC4 index: invalid length {length}"
+            "{what}: invalid length {length}"
         )));
     }
     Ok(Some((offset, length, header)))
 }
 
-/// Parse `.nnx_shaders` entries from a CC4 v2 `.dat`, or `Ok(None)` if not a CC4 DAT.
+fn entries_v7<R: ReadAt + ?Sized>(
+    reader: &R,
+    offset: u64,
+    length: usize,
+    h: &[u8],
+) -> Result<Vec<TtDatEntry>> {
+    let label = reader.label();
+    let ver = le_i32(h, 0);
+    let count = le_u32(h, 4) as usize;
+    if ver != -7 {
+        return Err(PolarError::InvalidInput(format!(
+            "{label}: unsupported TT Games DAT version {ver}"
+        )));
+    }
+    let names_at = count
+        .checked_mul(16)
+        .and_then(|n| 8usize.checked_add(n))
+        .ok_or_else(|| PolarError::InvalidInput(format!("{label}: DAT v-7 overflow")))?;
+    let files_table_len = count
+        .checked_mul(16)
+        .and_then(|n| n.checked_add(4))
+        .ok_or_else(|| PolarError::InvalidInput(format!("{label}: DAT v-7 overflow")))?;
+    check_range(
+        8,
+        files_table_len as u64,
+        length as u64,
+        "DAT v-7 file records",
+    )?;
+    let data = reader.read_range(offset, length)?;
+    let names = le_u32(&data, names_at) as usize;
+    let rows_at = names_at
+        .checked_add(4)
+        .ok_or_else(|| PolarError::InvalidInput(format!("{label}: DAT v-7 overflow")))?;
+    let rows_bytes = names
+        .checked_mul(12)
+        .ok_or_else(|| PolarError::InvalidInput(format!("{label}: DAT v-7 overflow")))?;
+    let strings_at = rows_at
+        .checked_add(rows_bytes)
+        .ok_or_else(|| PolarError::InvalidInput(format!("{label}: DAT v-7 overflow")))?;
+    let rows_table_len = rows_bytes
+        .checked_add(4)
+        .ok_or_else(|| PolarError::InvalidInput(format!("{label}: DAT v-7 overflow")))?;
+    check_range(
+        rows_at as u64,
+        rows_table_len as u64,
+        length as u64,
+        "DAT v-7 name records",
+    )?;
+    let strings = le_u32(&data, strings_at) as usize;
+    let str_base = strings_at
+        .checked_add(4)
+        .ok_or_else(|| PolarError::InvalidInput(format!("{label}: DAT v-7 overflow")))?;
+    check_range(
+        str_base as u64,
+        strings as u64,
+        length as u64,
+        "DAT v-7 name strings",
+    )?;
+
+    let mut rows = Vec::with_capacity(names);
+    for i in 0..names {
+        let r = rows_at + 12 * i;
+        let nxt = le_i16(&data, r);
+        let str_off = le_u32(&data, r + 4) as usize;
+        let parent = le_u32(&data, r + 8) as usize;
+        rows.push((nxt, str_off, parent));
+    }
+    let mut parents = HashSet::new();
+    for &(_, _, par) in rows.iter().skip(1) {
+        if par >= names {
+            return Err(PolarError::InvalidInput(format!(
+                "{label}: DAT v-7 parent {par} out of bounds"
+            )));
+        }
+        parents.insert(par);
+    }
+
+    let mut path_cache: BTreeMap<usize, String> = BTreeMap::new();
+    path_cache.insert(0, String::new());
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for i in 1..names {
+        if parents.contains(&i) {
+            continue;
+        }
+        let nxt = rows[i].0;
+        if nxt > 0 {
+            return Err(PolarError::InvalidInput(format!(
+                "{label}: DAT v-7 leaf {i} has positive file link {nxt}"
+            )));
+        }
+        let fid = -(i32::from(nxt)) as usize;
+        if fid >= count {
+            return Err(PolarError::InvalidInput(format!(
+                "{label}: DAT v-7 file index {fid} out of bounds"
+            )));
+        }
+        if !seen.insert(fid) {
+            return Err(PolarError::InvalidInput(format!(
+                "{label}: duplicate DAT v-7 file index {fid}"
+            )));
+        }
+        let full = if let Some(cached) = path_cache.get(&i) {
+            cached.clone()
+        } else {
+            let mut parts: Vec<&str> = Vec::new();
+            let mut cur = i;
+            let mut steps = 0usize;
+            while cur > 0 {
+                if steps >= names || cur >= names {
+                    return Err(PolarError::InvalidInput(format!(
+                        "{label}: invalid DAT v-7 parent chain at {i}"
+                    )));
+                }
+                let (_, soff, par) = rows[cur];
+                check_range(soff as u64, 1, strings as u64, "DAT v-7 name")?;
+                let str_slice = &data[str_base + soff..str_base + strings];
+                let rel_end = memchr::memchr(0, str_slice).ok_or_else(|| {
+                    PolarError::InvalidInput(format!("{label}: unterminated DAT v-7 name"))
+                })?;
+                let seg = std::str::from_utf8(&str_slice[..rel_end]).map_err(|_| {
+                    PolarError::InvalidInput(format!("{label}: DAT v-7 name invalid UTF-8"))
+                })?;
+                parts.push(seg);
+                if par == cur {
+                    return Err(PolarError::InvalidInput(format!(
+                        "{label}: cyclic DAT v-7 parent at {cur}"
+                    )));
+                }
+                cur = par;
+                steps += 1;
+            }
+            parts.reverse();
+            let joined = parts.join("/");
+            if joined.len() > 4096 {
+                return Err(PolarError::InvalidInput(format!(
+                    "{label}: DAT v-7 path exceeds 4096 characters"
+                )));
+            }
+            path_cache.insert(i, joined.clone());
+            joined
+        };
+        if !full.to_ascii_lowercase().ends_with(".nnx_shaders") {
+            continue;
+        }
+        let foff = 8 + 16 * fid;
+        let packed_off = u64::from(le_u32(&data, foff));
+        let stored = le_u32(&data, foff + 4) as usize;
+        let raw = le_u32(&data, foff + 8) as usize;
+        let flags = u64::from(le_u32(&data, foff + 12));
+        let at = (packed_off << 8) | (flags >> 24);
+        check_range(at, stored as u64, offset, &format!("{label}/{full}"))?;
+        if raw == 0 || raw > MAX_MEMBER {
+            return Err(PolarError::InvalidInput(format!(
+                "{label}/{full}: invalid shader member length {raw}"
+            )));
+        }
+        if stored == 0 || stored > MAX_MEMBER * 2 {
+            return Err(PolarError::InvalidInput(format!(
+                "{label}/{full}: invalid stored shader length {stored}"
+            )));
+        }
+        out.push(TtDatEntry {
+            name: full,
+            offset: at,
+            stored_size: stored,
+            raw_size: raw,
+        });
+    }
+    Ok(out)
+}
+
+/// Parse `.nnx_shaders` entries from a CC4 v2 or legacy v-7 `.dat`, or `Ok(None)` if unrecognized.
 pub fn entries<R: ReadAt + ?Sized>(reader: &R) -> Result<Option<Vec<TtDatEntry>>> {
     let Some((offset, length, h)) = index_header(reader)? else {
         return Ok(None);
     };
+    if h.get(4..12) != Some(MAGIC.as_slice()) {
+        return Ok(Some(entries_v7(reader, offset, length, &h)?));
+    }
     let label = reader.label();
     let hlen = be_u32(&h, 0) as usize;
     let kind = be_i32(&h, 12);
@@ -280,7 +470,94 @@ fn inflate_dflt(data: &[u8], size: usize, name: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Read and decode one TT Games `.nnx_shaders` member (`stored`, `DFLT`, or `OODL`).
+/// Decode TT Games' headerless RFPK bytecode within the enclosing chunk lengths.
+pub fn inflate_rfpk(data: &[u8], size: usize, name: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(size);
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let op = data[pos];
+        pos += 1;
+        let (literal, match_len, distance) = if op < 0x80 {
+            if pos >= data.len() {
+                return Err(PolarError::InvalidInput(format!(
+                    "{name}: truncated RFPK command"
+                )));
+            }
+            let b1 = usize::from(data[pos]);
+            pos += 1;
+            (
+                usize::from((op >> 2) & 3),
+                usize::from((op >> 4) + 3),
+                (usize::from(op & 3) << 8) + b1 + 1,
+            )
+        } else if op < 0xc0 {
+            if pos + 2 > data.len() {
+                return Err(PolarError::InvalidInput(format!(
+                    "{name}: truncated RFPK command"
+                )));
+            }
+            let hi = usize::from(data[pos]);
+            let lo = usize::from(data[pos + 1]);
+            pos += 2;
+            (
+                hi >> 6,
+                usize::from((op & 63) + 4),
+                ((hi & 63) << 8) + lo + 1,
+            )
+        } else if op < 0xe0 {
+            if pos + 3 > data.len() {
+                return Err(PolarError::InvalidInput(format!(
+                    "{name}: truncated RFPK command"
+                )));
+            }
+            let hi = usize::from(data[pos]);
+            let lo = usize::from(data[pos + 1]);
+            let extra = usize::from(data[pos + 2]);
+            pos += 3;
+            (
+                usize::from((op >> 3) & 3),
+                (usize::from(op & 7) << 7) + extra + 5,
+                (hi << 8) + lo + 1,
+            )
+        } else if op < 0xfc {
+            (4 * usize::from(op - 0xdf), 0, 0)
+        } else {
+            (usize::from(op & 3), 0, 0)
+        };
+
+        if pos + literal > data.len() {
+            return Err(PolarError::InvalidInput(format!(
+                "{name}: truncated RFPK literals"
+            )));
+        }
+        if out.len().saturating_add(literal).saturating_add(match_len) > size {
+            return Err(PolarError::InvalidInput(format!(
+                "{name}: RFPK output exceeds chunk length"
+            )));
+        }
+        out.extend_from_slice(&data[pos..pos + literal]);
+        pos += literal;
+        if match_len > 0 {
+            let Some(start) = out.len().checked_sub(distance) else {
+                return Err(PolarError::InvalidInput(format!(
+                    "{name}: invalid RFPK backreference"
+                )));
+            };
+            for i in 0..match_len {
+                let b = out[start + i];
+                out.push(b);
+            }
+        }
+    }
+    if out.len() != size {
+        return Err(PolarError::InvalidInput(format!(
+            "{name}: RFPK output disagrees with chunk length"
+        )));
+    }
+    Ok(out)
+}
+
+/// Read and decode one TT Games `.nnx_shaders` member (`stored`, `DFLT`, `RFPK`, or `OODL`).
 pub fn read_entry<R, F>(reader: &R, entry: &TtDatEntry, mut decode: F) -> Result<Vec<u8>>
 where
     R: ReadAt + ?Sized,
@@ -288,7 +565,7 @@ where
 {
     let raw_all = reader.read_range(entry.offset, entry.stored_size)?;
     let tag = raw_all.get(..4).unwrap_or(&[]);
-    if tag != b"OODL" && tag != b"DFLT" {
+    if tag != b"OODL" && tag != b"DFLT" && tag != b"RFPK" {
         if entry.stored_size != entry.raw_size {
             return Err(PolarError::InvalidInput(format!(
                 "{}: unsupported TT Games compression {tag:?}",
@@ -338,6 +615,8 @@ where
             payload.to_vec()
         } else if tag == b"DFLT" {
             inflate_dflt(payload, raw, &entry.name)?
+        } else if tag == b"RFPK" {
+            inflate_rfpk(payload, raw, &entry.name)?
         } else {
             decode(payload, raw)?
         };
@@ -356,4 +635,127 @@ where
         )));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MemReader {
+        data: Vec<u8>,
+    }
+
+    impl ReadAt for MemReader {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+
+        fn label(&self) -> &str {
+            "mem.dat"
+        }
+
+        fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> Result<()> {
+            let start = offset as usize;
+            let end = start + dst.len();
+            if end > self.data.len() {
+                return Err(PolarError::InvalidInput("oob".to_owned()));
+            }
+            dst.copy_from_slice(&self.data[start..end]);
+            Ok(())
+        }
+    }
+
+    fn build_v7(payload: &[u8], raw_len: usize, compact: bool) -> Vec<u8> {
+        let mut names = Vec::new();
+        names.extend_from_slice(b"shaders\0sample.nnx_shaders\0unrelated.bin\0");
+        let mut rows = Vec::new();
+        rows.extend_from_slice(&0i16.to_le_bytes()); // row 0 dummy
+        rows.extend_from_slice(&0i16.to_le_bytes());
+        rows.extend_from_slice(&0u32.to_le_bytes());
+        rows.extend_from_slice(&0xffffu32.to_le_bytes());
+        rows.extend_from_slice(&1i16.to_le_bytes()); // row 1 folder "shaders"
+        rows.extend_from_slice(&0i16.to_le_bytes());
+        rows.extend_from_slice(&0u32.to_le_bytes());
+        rows.extend_from_slice(&0u32.to_le_bytes());
+        rows.extend_from_slice(&(-1i16).to_le_bytes()); // row 2 leaf file_id 1
+        rows.extend_from_slice(&0i16.to_le_bytes());
+        rows.extend_from_slice(&8u32.to_le_bytes());
+        rows.extend_from_slice(&1u32.to_le_bytes());
+        rows.extend_from_slice(&0i16.to_le_bytes()); // row 3 leaf file_id 0
+        rows.extend_from_slice(&0i16.to_le_bytes());
+        rows.extend_from_slice(&27u32.to_le_bytes());
+        rows.extend_from_slice(&0u32.to_le_bytes());
+
+        let at = 0x105u32;
+        let mut recs = Vec::new();
+        // file 0: unrelated.bin at 0x08
+        recs.extend_from_slice(&0u32.to_le_bytes());
+        recs.extend_from_slice(&4u32.to_le_bytes());
+        recs.extend_from_slice(&4u32.to_le_bytes());
+        recs.extend_from_slice(&(8u32 << 24).to_le_bytes());
+        // file 1: shaders/sample.nnx_shaders at 0x105 (low byte in flags >> 24)
+        recs.extend_from_slice(&(at >> 8).to_le_bytes());
+        recs.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        recs.extend_from_slice(&(raw_len as u32).to_le_bytes());
+        recs.extend_from_slice((((at & 0xff) << 24) | 4).to_le_bytes().as_slice());
+
+        let mut table = Vec::new();
+        table.extend_from_slice(&(-7i32).to_le_bytes());
+        table.extend_from_slice(&2u32.to_le_bytes());
+        table.extend_from_slice(&recs);
+        table.extend_from_slice(&4u32.to_le_bytes());
+        table.extend_from_slice(&rows);
+        table.extend_from_slice(&(names.len() as u32).to_le_bytes());
+        table.extend_from_slice(&names);
+        table.extend_from_slice(&[0u8; 16]);
+
+        let off = ((at as usize) + payload.len() + 255) & !255;
+        let ptr = if compact {
+            0xffff_ffffu32 ^ ((off as u32 >> 8) - 1)
+        } else {
+            off as u32
+        };
+        let mut buf = vec![0u8; off];
+        buf[0..4].copy_from_slice(&ptr.to_le_bytes());
+        buf[4..8].copy_from_slice(&(table.len() as u32).to_le_bytes());
+        buf[at as usize..at as usize + payload.len()].copy_from_slice(payload);
+        buf.extend_from_slice(&table);
+        buf
+    }
+
+    #[test]
+    fn rfpk_overlapping_matches_and_bounds() {
+        let packed = b"\xe0ABCD\x04\x00E\x80\x00\x03\xc0\x00\x00\x00\xfexy";
+        let mut expected = b"ABCD".to_vec();
+        expected.extend_from_slice(&[b'E'; 13]);
+        expected.extend_from_slice(b"xy");
+        assert_eq!(inflate_rfpk(packed, expected.len(), "t").unwrap(), expected);
+        assert!(inflate_rfpk(b"\xc0\x00", 5, "t").is_err());
+        assert!(inflate_rfpk(&packed[..packed.len() - 1], expected.len(), "t").is_err());
+        assert!(inflate_rfpk(b"\x00\x00", 3, "t").is_err());
+        assert!(inflate_rfpk(packed, expected.len() - 1, "t").is_err());
+        assert!(inflate_rfpk(packed, expected.len() + 1, "t").is_err());
+    }
+
+    #[test]
+    fn v7_entries_and_rfpk_member_decode() {
+        let raw = b"ABCDeeeeeeeeeeeeexy";
+        let packed = b"\xe0ABCD\x04\x00e\x80\x00\x03\xc0\x00\x00\x00\xfexy";
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"RFPK");
+        payload.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        payload.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        payload.extend_from_slice(packed);
+        for compact in [false, true] {
+            let reader = MemReader {
+                data: build_v7(&payload, raw.len(), compact),
+            };
+            let es = entries(&reader).unwrap().unwrap();
+            assert_eq!(es.len(), 1);
+            assert_eq!(es[0].name, "shaders/sample.nnx_shaders");
+            assert_eq!(es[0].offset, 0x105);
+            let out = read_entry(&reader, &es[0], |_, _| panic!("unexpected oodle")).unwrap();
+            assert_eq!(out, raw);
+        }
+    }
 }
