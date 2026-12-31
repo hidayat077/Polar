@@ -37,6 +37,12 @@ typedef struct {
     int dst_bridge;     // blit/resolve fallback needs a temporary destination image in df_vk
     int mirror_ok;      // CPU raw mirroring is format-safe (caller also checks flags/size)
 } t2t_fmt_plan;
+// Whether an uncompressed colour copy disagrees on sRGB encoding. Backing VkImages store sRGB formats as their UNORM twins, so
+// comparing raw .vk formats alone would raw-copy or blit without the sRGB transfer curve (darkening linear -> sRGB window copies).
+static inline int t2t_srgb_diff(int skind, int sbw, int sbh, int ssrgb,
+                                int dkind, int dbw, int dbh, int dsrgb) {
+    return !skind && !dkind && sbw == 1 && sbh == 1 && dbw == 1 && dbh == 1 && ssrgb != dsrgb;
+}
 static inline t2t_fmt_plan t2t_fmt_decide(const t2t_fmt_in *in) {
     t2t_fmt_plan p = {0};
     int same_eff = in->sf_vk == in->df_vk && in->sf_bpb == in->df_bpb && in->sf_bw == in->df_bw && in->sf_bh == in->df_bh;
