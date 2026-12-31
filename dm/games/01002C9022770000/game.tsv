@@ -1,7 +1,7 @@
 # Game profile of Trails in the Sky 1st Chapter (Switch, packed v458752 = display 1.0.8): registered from the .nup read in place, no run yet (bring-up is open). See README.md.
 # Format: see dm/games/README.md
 # Nihon Falcom's engine (the Trails in the Sky 2nd Chapter's, SDK 21.4.4 — the sdk and subsdk0 build IDs are that profile's too: NintendoSDK_movie in subsdk0).
-# The .nup holds one package (base, v458752; .nup meta version 1.0.8) with exefs main/main.npdm/rtld/sdk/subsdk0 and a 90,246-file RomFS.
+# The .nup holds one package (base, v458752; .nup meta version 1.0.8) with exefs main/main.npdm/rtld/sdk/subsdk0 and a 90,231-file RomFS (90,246 files in the package).
 # Code module build IDs are from offset 0x40 of each NSO.
 
 # ---- Identity ----
