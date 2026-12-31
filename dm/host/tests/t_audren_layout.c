@@ -221,6 +221,28 @@ static void test_renderer_blocks(void) {
     memset(g_ar, 0, sizeof g_ar);
 }
 
+static void test_sink_id_collision(void) {
+    // SDK 7.3.2 (LEGO Jurassic World): I3dl2ReverbEffect is ID 0x13 (0xa0 bytes), while DeviceSink is ID 0x10 (0x148 bytes).
+    // Presence of ID 0x13 must not block the fallback scan or cause an out-of-bounds read past the reverb command.
+    g_sink_id = 0x13;
+    memset(list, 0, sizeof list);
+    *(uint32_t *)(list + 4) = 5; *(const int32_t **)(list + 8) = mix; *(uint32_t *)(list + 0x10) = NMIX;
+    *(uint32_t *)(list + 0x14) = SAMPLES; *(uint32_t *)(list + 0x18) = 48000;
+    for (int s = 0; s < SAMPLES; s++) { mix[s] = 1200; mix[SAMPLES + s] = -1200; }
+    uint8_t *q = list + 0x20;
+    q = put(q, 16, 4, 0x28);
+    q = put(q, 16, 7, 0x28);
+    q = put(q, 16, 11, 0x38);
+    uint8_t *sink = q; q = put(q, 16, 0x10, 0x148);
+    *(uint32_t *)(sink + 0x130) = 2;
+    *(int16_t *)(sink + 0x134) = 0; *(int16_t *)(sink + 0x136) = 1;
+    q = put(q, 16, 0x13, 0xa0);
+    int16_t out[FRAME_MAX * 2];
+    assert(capture(&g_ar[0], list, (size_t)(q - list), out) == SAMPLES);
+    assert(g_sink_id == 0x10 && !g_sink4 && !g_sink5);
+    for (int s = 0; s < SAMPLES; s++) assert(out[2 * s] == 1200 && out[2 * s + 1] == -1200);
+}
+
 int main(int argc, char **argv) {
     test_two_renderers();
     test_renderer_blocks();
@@ -239,7 +261,11 @@ int main(int argc, char **argv) {
         int status; assert(waitpid(pid, &status, 0) == pid);
         assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
+    pid_t pid = fork(); assert(pid >= 0);
+    if (!pid) { test_sink_id_collision(); _exit(0); }
+    int status; assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     test_histogram();
-    puts("audren layout: two renderers, renderers' own blocks, bounded histograms, malformed-list rejection, unaligned and truncated headers, SDK 4/5/6/16/21 stereo PCM and empty/incomplete startup recovery passed");
+    puts("audren layout: two renderers, renderers' own blocks, bounded histograms, malformed-list rejection, unaligned and truncated headers, SDK 4/5/6/16/21 stereo PCM, SDK 7 sink ID collision and empty/incomplete startup recovery passed");
     return 0;
 }
