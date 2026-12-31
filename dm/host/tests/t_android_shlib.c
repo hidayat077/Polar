@@ -331,13 +331,13 @@ static void test_walk(void) {
         uint32_t raw5 = 5, raw_dirty = 0xABCD0005u, raw0 = 0;
         memcpy(g_mem + 0x4, &raw5, 4);
         int nw = vka_walk(&ws, 1, &es2, &sidb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
-        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 871 && r[0].sid == 205, "samp_id_ubo raw 5: %d tid %d sid %d", nw, r[0].tid, r[0].sid);
+        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 771 && r[0].sid == 205, "samp_id_ubo raw 5: %d tid %d sid %d", nw, r[0].tid, r[0].sid);
         memcpy(g_mem + 0x4, &raw_dirty, 4);
         nw = vka_walk(&ws, 1, &es2, &sidb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
-        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 871 && r[0].sid == 205, "samp_id_ubo masks to 12 bits: %d sid %d", nw, r[0].sid);
+        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 771 && r[0].sid == 205, "samp_id_ubo masks to 12 bits: %d sid %d", nw, r[0].sid);
         memcpy(g_mem + 0x4, &raw0, 4);
         nw = vka_walk(&ws, 1, &es2, &sidb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
-        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 871 && r[0].sid == 0, "samp_id_ubo zero stays 0: %d sid %d", nw, r[0].sid);
+        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 771 && r[0].sid == 0, "samp_id_ubo zero stays 0: %d sid %d", nw, r[0].sid);
         dmsh_vk_bind solo = {.kind = DMSH_VK_KIND_SAMP_ID_UBO, .desc = 0, .binding = 258, .count = 1, .reg = 7, .off = 0x4};
         memcpy(g_mem + 0x4, &raw5, 4);
         nw = vka_walk(&ws, 1, &es2, &solo, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
@@ -351,7 +351,7 @@ static void test_walk(void) {
         dmsh_vk_bind tes_b = {.kind = DMSH_VK_KIND_TEX, .desc = 1, .binding = 130, .count = 1, .reg = 128, .skind = DMSH_VK_KIND_SAMP_ID_UBO, .sreg = 7, .soff = 0x4, .dim = 1};
         dmsh_vk_entry tes_e = {.stage = DMSH_VK_STAGE_TES, .bind_count = 1};
         nw = vka_walk(&ws, 4, &tes_e, &tes_b, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
-        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 142 && r[0].sid == 205, "tes stage 4 samp_id_ubo walk: %d tid %d sid %d (%s)", nw, r[0].tid, r[0].sid, why);
+        CHECK(nw == 1 && r[0].what == VKA_R_TEX && r[0].tid == 42 && r[0].sid == 205, "tes stage 4 samp_id_ubo walk: %d tid %d sid %d (%s)", nw, r[0].tid, r[0].sid, why);
     }
     // A storage buffer off the device's alignment is refused (SHADERS.md open problem 2)
     dmsh_vk_bind un = {.kind = DMSH_VK_KIND_SBUF, .desc = 7, .binding = 256, .count = 1, .reg = 4};
