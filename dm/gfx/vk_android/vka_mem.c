@@ -358,8 +358,9 @@ static int snap_read(void) {   // the guest block's runs from the text; caller h
     }
     atomic_fetch_add(&g_snap_reads, 1);
     uint64_t g0 = atomic_load_explicit(&g_pgen, memory_order_acquire);
+    static char g_snap_scan_buf[VKA_MAPS_BUF_SZ];   // caller holds g_snapmu: keep 64 KiB off small guest thread stacks
     vka_maps_scan sc;
-    if (!vka_maps_open(&sc, "/proc/self/maps")) { atomic_fetch_add(&g_snap_reads, 1); return 0; }
+    if (!vka_maps_open(&sc, "/proc/self/maps", g_snap_scan_buf, sizeof g_snap_scan_buf)) { atomic_fetch_add(&g_snap_reads, 1); return 0; }
     int ok = 1; g_snap.n = 0;
     unsigned long a = 0, b = 0; int p = 0, parsed = 0;
     while (vka_maps_next(&sc, &a, &b, &p, &parsed)) {
@@ -457,10 +458,29 @@ static int prot_runs(uintptr_t lo, uintptr_t hi, prun *out, int max) {
 #undef PROT_SNAP_TEXT_LOG
 #undef PROT_SNAP_VLOG
 static int prot_runs_text(uintptr_t lo, uintptr_t hi, prun *out, int max) {
+    // Keep the 64 KiB read buffer off the stack (guest threads can have 64 KiB stacks, e.g. LEGO Jurassic World).
+    static char g_text_scan_buf[VKA_MAPS_BUF_SZ];
+    static _Atomic int g_text_scan_busy;
+    char fallback_sb[1024];
+    int owns_static = !atomic_exchange_explicit(&g_text_scan_busy, 1, memory_order_acquire);
+    char *heap_buf = NULL;
+    char *buf;
+    size_t cap;
+    if (owns_static) {
+        buf = g_text_scan_buf; cap = sizeof g_text_scan_buf;
+    } else if ((heap_buf = malloc(VKA_MAPS_BUF_SZ)) != NULL) {
+        buf = heap_buf; cap = VKA_MAPS_BUF_SZ;
+    } else {
+        buf = fallback_sb; cap = sizeof fallback_sb;
+    }
     vka_maps_scan sc;
-    if (!vka_maps_open(&sc, "/proc/self/maps")) return 0;
-    int n = vka_maps_prot_runs_scan(&sc, lo, hi, out, max, &g_maps_lines);
-    vka_maps_close(&sc);
+    int n = 0;
+    if (vka_maps_open(&sc, "/proc/self/maps", buf, cap)) {
+        n = vka_maps_prot_runs_scan(&sc, lo, hi, out, max, &g_maps_lines);
+        vka_maps_close(&sc);
+    }
+    if (heap_buf) free(heap_buf);
+    if (owns_static) atomic_store_explicit(&g_text_scan_busy, 0, memory_order_release);
     return n;
 }
 

@@ -59,6 +59,8 @@ static ssize_t maps_mem_read(void *vctx, void *dst, size_t cap) {
 }
 
 static void test_maps_scan(void) {
+    _Static_assert(sizeof(vka_maps_scan) <= 128, "vka_maps_scan must stay small for guest thread stacks");
+    static char scan_buf[VKA_MAPS_BUF_SZ];
     // Long line (> 512 bytes) + contiguous merge + unmapped gap + no trailing newline at EOF.
     static char text[2048];
     static char longpath[600];
@@ -76,7 +78,7 @@ static void test_maps_scan(void) {
     for (int si = 0; si < 2; si++) {
         maps_mem_ctx ctx = {text, (size_t)tlen, 0, steps[si]};
         vka_maps_scan sc;
-        vka_maps_init_cb(&sc, maps_mem_read, &ctx);
+        vka_maps_init_cb(&sc, scan_buf, sizeof scan_buf, maps_mem_read, &ctx);
         vka_maps_run runs[8];
         uint64_t lines = 0;
         int n = vka_maps_prot_runs_scan(&sc, 0x40000000ul, 0x40009000ul, runs, 8, &lines);
@@ -86,6 +88,20 @@ static void test_maps_scan(void) {
         CHECK(runs[2].lo == 0x40005000ul && runs[2].hi == 0x40006000ul && runs[2].prot == PROT_READ, "step %zu: r-- run", steps[si]);
         CHECK(runs[3].lo == 0x40006000ul && runs[3].hi == 0x40008000ul && runs[3].prot == 0, "step %zu: --- run", steps[si]);
         CHECK(runs[4].lo == 0x40008000ul && runs[4].hi == 0x40009000ul && runs[4].prot == -1, "step %zu: trailing gap -1 run", steps[si]);
+    }
+
+    // Test small 256-byte fallback buffer with a > 512-byte line.
+    {
+        char small_buf[256];
+        maps_mem_ctx ctx = {text, (size_t)tlen, 0, 0};
+        vka_maps_scan sc;
+        vka_maps_init_cb(&sc, small_buf, sizeof small_buf, maps_mem_read, &ctx);
+        vka_maps_run runs[8];
+        uint64_t lines = 0;
+        int n = vka_maps_prot_runs_scan(&sc, 0x40000000ul, 0x40009000ul, runs, 8, &lines);
+        CHECK(n == 5 && lines == 4, "small 256B buf: got %d runs, %llu lines", n, (unsigned long long)lines);
+        CHECK(runs[0].lo == 0x40000000ul && runs[0].hi == 0x40003000ul && runs[0].prot == (PROT_READ | PROT_WRITE), "small 256B buf: run 0");
+        CHECK(runs[2].lo == 0x40005000ul && runs[2].hi == 0x40006000ul && runs[2].prot == PROT_READ, "small 256B buf: run 2");
     }
 
     // Test line crossing the exact 64 KiB buffer boundary (VKA_MAPS_BUF_SZ) mid-address.
@@ -99,7 +115,7 @@ static void test_maps_scan(void) {
     {
         maps_mem_ctx ctx = {btext, blen, 0, VKA_MAPS_BUF_SZ};
         vka_maps_scan sc;
-        vka_maps_init_cb(&sc, maps_mem_read, &ctx);
+        vka_maps_init_cb(&sc, scan_buf, sizeof scan_buf, maps_mem_read, &ctx);
         vka_maps_run runs[4];
         uint64_t lines = 0;
         int n = vka_maps_prot_runs_scan(&sc, 0x1000ul, 0x4000ul, runs, 4, &lines);
@@ -117,7 +133,7 @@ static void test_maps_scan(void) {
     {
         maps_mem_ctx ctx = {huge, hlen, 0, 0};
         vka_maps_scan sc;
-        vka_maps_init_cb(&sc, maps_mem_read, &ctx);
+        vka_maps_init_cb(&sc, scan_buf, sizeof scan_buf, maps_mem_read, &ctx);
         vka_maps_run runs[4];
         uint64_t lines = 0;
         int n = vka_maps_prot_runs_scan(&sc, 0x5000ul, 0x7000ul, runs, 4, &lines);

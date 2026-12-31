@@ -1,6 +1,7 @@
-// Streaming 64 KiB raw-fd /proc/self/maps scanner (vka_mem.c prot_runs_text and snap_read).
+// Streaming raw-fd /proc/self/maps scanner (vka_mem.c prot_runs_text and snap_read).
 // Plain C, no Vulkan or pthread dependencies: unit-tested directly in dm/host/tests/t_android_place.c.
-// Avoids stdio FILE* allocation, locking, and 4 KiB fgets() syscall overhead on large maps files.
+// Caller supplies the read buffer so vka_maps_scan stays tiny on small (16-64 KiB) guest thread stacks
+// while still avoiding stdio FILE* allocation, locking, and 4 KiB fgets() syscall overhead.
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -24,29 +25,37 @@ typedef struct {
     int eof;
     size_t pos;
     size_t len;
+    size_t cap;
+    char *buf;
     vka_maps_read_fn read_fn;
     void *ctx;
-    char buf[VKA_MAPS_BUF_SZ];
 } vka_maps_scan;
 
-static inline void vka_maps_init_cb(vka_maps_scan *s, vka_maps_read_fn read_fn, void *ctx) {
+static inline void vka_maps_init_cb(vka_maps_scan *s, char *buf, size_t cap,
+                                    vka_maps_read_fn read_fn, void *ctx) {
+    s->fd = -1;
+    s->err = (!buf || !cap) ? 1 : 0;
+    s->eof = 0;
+    s->pos = 0;
+    s->len = 0;
+    s->cap = cap;
+    s->buf = buf;
+    s->read_fn = read_fn;
+    s->ctx = ctx;
+}
+
+static inline int vka_maps_open(vka_maps_scan *s, const char *path, char *buf, size_t cap) {
     s->fd = -1;
     s->err = 0;
     s->eof = 0;
     s->pos = 0;
     s->len = 0;
-    s->read_fn = read_fn;
-    s->ctx = ctx;
-}
-
-static inline int vka_maps_open(vka_maps_scan *s, const char *path) {
-    s->fd = open(path, O_RDONLY | O_CLOEXEC);
-    s->err = 0;
-    s->eof = 0;
-    s->pos = 0;
-    s->len = 0;
+    s->cap = cap;
+    s->buf = buf;
     s->read_fn = NULL;
     s->ctx = NULL;
+    if (!buf || !cap) { s->err = 1; return 0; }
+    s->fd = open(path, O_RDONLY | O_CLOEXEC);
     return s->fd >= 0;
 }
 
@@ -63,10 +72,10 @@ static inline int vka_maps_refill(vka_maps_scan *s) {
     s->pos = 0;
     s->len = rem;
     if (s->eof || s->err) return rem > 0;
-    while (s->len < VKA_MAPS_BUF_SZ) {
+    while (s->len < s->cap) {
         ssize_t r;
-        if (s->read_fn) r = s->read_fn(s->ctx, s->buf + s->len, VKA_MAPS_BUF_SZ - s->len);
-        else r = read(s->fd, s->buf + s->len, VKA_MAPS_BUF_SZ - s->len);
+        if (s->read_fn) r = s->read_fn(s->ctx, s->buf + s->len, s->cap - s->len);
+        else r = read(s->fd, s->buf + s->len, s->cap - s->len);
         if (r < 0) {
             if (errno == EINTR) continue;
             s->err = 1;
@@ -121,7 +130,7 @@ static inline int vka_maps_parse_line(const char *p, size_t n, unsigned long *lo
 }
 
 // Read the next line from the stream. Returns 1 if a line was consumed (*parsed = 1 on valid range/perms),
-// or 0 on EOF or read error (check s->err). Handles lines longer than VKA_MAPS_BUF_SZ and mid-line chunk splits.
+// or 0 on EOF or read error (check s->err). Handles lines longer than s->cap and mid-line chunk splits.
 static inline int vka_maps_next(vka_maps_scan *s, unsigned long *lo, unsigned long *hi, int *prot, int *parsed) {
     *parsed = 0;
     for (;;) {
@@ -136,18 +145,18 @@ static inline int vka_maps_next(vka_maps_scan *s, unsigned long *lo, unsigned lo
             }
         }
         if (!s->eof && !s->err) {
-            if (s->pos > 0 || s->len < VKA_MAPS_BUF_SZ) {
+            if (s->pos > 0 || s->len < s->cap) {
                 if (!vka_maps_refill(s)) return 0;
                 continue;
             }
-            // Single line exceeds VKA_MAPS_BUF_SZ: parse the leading bytes (addresses + perms) and discard the rest.
+            // Single line exceeds s->cap: parse the leading bytes (addresses + perms) and discard the rest.
             *parsed = vka_maps_parse_line(s->buf, s->len, lo, hi, prot);
             s->pos = 0;
             s->len = 0;
             for (;;) {
                 ssize_t r;
-                if (s->read_fn) r = s->read_fn(s->ctx, s->buf, VKA_MAPS_BUF_SZ);
-                else r = read(s->fd, s->buf, VKA_MAPS_BUF_SZ);
+                if (s->read_fn) r = s->read_fn(s->ctx, s->buf, s->cap);
+                else r = read(s->fd, s->buf, s->cap);
                 if (r < 0) {
                     if (errno == EINTR) continue;
                     s->err = 1;
