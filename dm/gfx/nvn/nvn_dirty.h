@@ -28,6 +28,12 @@ int nvn_dirty_since_span(const void *span, const void *addr, size_t len, uint64_
 int nvn_dirty_span_all_protected(const void *span, const void *addr, size_t len);   // 1 only if every page of [addr, addr+len) is strictly PG_PROT through the kept handle (lockless: no mutex, no scan, no CAS; any invalid/missing handle or non-PROT page -> 0, caller falls back to nvn_dirty_protect)
 int nvn_dirty_bounds_since(const void *span, const void *addr, size_t len, uint64_t stamp, size_t *lo, size_t *hi);   // the written byte range [lo, hi) since stamp, by pages; 0 = none
 void nvn_dirty_stats(uint64_t *faults, uint64_t *preps);           // Cumulative: number of page faults triggered by game writes, number of pages unprotected before host writes
+void nvn_dirty_mark_placed(uintptr_t lo, uintptr_t hi, int placed); // Track whether [lo, hi) overlaps placed KGSL memory (uses full DM_DIRTY_FAULT_RUN_KB radius)
+void nvn_dirty_set_high_maps(int high);                             // Safety guard: force full DM_DIRTY_FAULT_RUN_KB radius when process maps approach vm.max_map_count
+static inline uintptr_t nvn_dirty_fault_run_pages(int placed, int high_maps, uintptr_t frun_placed, uintptr_t frun_anon) {
+    if (placed > 0 || high_maps || !frun_anon) return frun_placed;
+    return frun_anon < frun_placed ? frun_anon : frun_placed;
+}
 void nvn_dirty_mp_stats(uint64_t *calls, uint64_t *pages, uint64_t *ns);   // Cumulative: this module's mprotect call count, pages covered, time spent
 void nvn_dirty_mp_fail(uint64_t *fails, int *err);                 // Cumulative: failed mprotect calls of this module, and the last one's errno
 void nvn_dirty_slot_stats(int *live, int *used_slots, uint64_t *adds_total); // Currently live slots, slot table high-water mark, total number of registrations

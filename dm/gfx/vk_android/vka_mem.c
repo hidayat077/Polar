@@ -669,6 +669,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
     sg_insert(&s);
     g_placed_bytes += n; if (g_placed_bytes > g_placed_peak) g_placed_peak = g_placed_bytes; t_place_bytes += n;
     if (!lock_whole()) pthread_rwlock_unlock(&g_rw);
+    nvn_dirty_mark_placed(lo, hi, 1);
     vka_mem_grew(n);   // (its log line outside the table's lock: no log line under a lock another logging thread may wait for)
     return 1;
 }
@@ -794,6 +795,7 @@ static void unplace(const seg_t *sp, int waited, uint64_t fence) {
     for (int k = 0; k < npr; k++) if (pr[k].prot >= 0 && pr[k].prot != (PROT_READ | PROT_WRITE)) sw_mprotect(pr[k].lo, pr[k].hi - pr[k].lo, pr[k].prot);
     swap_end_ok(!t_fail && exact);   // (marked as well when a call failed, e.g. the mremap and its fallback map)
     swap_end();
+    nvn_dirty_mark_placed(s.lo, s.hi, 0);
     uint64_t left = vka_mem_placed_bytes(NULL);
     static int nlog; if (nlog++ < 4) VLOG("pool memory %#lx+%#zx given back as anonymous memory (%.2f GiB placed)", (unsigned long)s.lo, n, left / 1073741824.0);
 }
@@ -2111,6 +2113,7 @@ static void maps_tick(int *line_due) {
     if (!maps_scan(&m, nseg, (uintptr_t)gb, (uintptr_t)gb + gs, hist_pct > 0 ? &g_ms_hist : NULL, hist_pct > 0 ? &g_ms_ghist : NULL) || !m.total) { if (!nred_read++) VRED("memory maps: /proc/self/maps could not be read: the maps budget is off"); return; }
     double scan_ms = (mono_ns() - t0) / 1e6;
     atomic_store(&g_maps_n, (int)m.total); atomic_store(&g_maps_max, mx);
+    nvn_dirty_set_high_maps(mx > 0 && m.total > mx / 2);
     int pct = (int)(m.total * 100 / mx), step = pct / 10, act = 0;
     size_t want = vkmb_block(m.total, mx, 64 << 10), had = nvn_dirty_block_bytes();
     if (want > had) { nvn_dirty_block_at_least(want); act = 1; }
