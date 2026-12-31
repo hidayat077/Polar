@@ -45,6 +45,7 @@ enum {
     VKA_GF_SHORT_RELEASE_FRAMES = 90,
     VKA_GF_STABLE_RELEASE_FRAMES = 600,
     VKA_GF_DCVS_SETTLE_FRAMES = 24,
+    VKA_GF_LIGHT_THERMAL_FRAMES = 120,
 };
 
 typedef struct {
@@ -53,6 +54,7 @@ typedef struct {
     uint64_t last_f;
     uint64_t below_cnt;
     uint64_t th_below_cnt;
+    uint64_t th_light_cnt;
     uint64_t released_f;
     uint64_t hold_until;
     uint64_t backoff;
@@ -75,6 +77,7 @@ static inline void vka_gpufloor_init(vka_gpufloor_state *s) {
     s->last_f = 0;
     s->below_cnt = 0;
     s->th_below_cnt = 0;
+    s->th_light_cnt = 0;
     s->released_f = 0;
     s->hold_until = 0;
     s->backoff = VKA_GF_BACKOFF_MIN;
@@ -99,6 +102,7 @@ static inline int vka_gpufloor_step(vka_gpufloor_state *s, const vka_gpufloor_in
         s->engaged = 1;
         s->below_cnt = 0;
         s->th_below_cnt = 0;
+        s->th_light_cnt = 0;
         return !was ? 1 : 0;
     }
     if (in->frame == s->last_f) return 0;
@@ -154,6 +158,7 @@ static inline int vka_gpufloor_step(vka_gpufloor_state *s, const vka_gpufloor_in
     if (want_on) {
         s->below_cnt = 0;
         s->th_below_cnt = 0;
+        s->th_light_cnt = 0;
         if (!cur) {
             next = 1;
             if (s->released_f && in->frame >= s->released_f && in->frame - s->released_f < VKA_GF_SHORT_RELEASE_FRAMES) {
@@ -166,14 +171,24 @@ static inline int vka_gpufloor_step(vka_gpufloor_state *s, const vka_gpufloor_in
             }
         }
     } else if (cur) {
+        int light_th_60 = th_lvl >= 1 && !is_30fps &&
+                          in->gpu_p90_ms < b * 0.62 &&
+                          (in->span_p90_ms <= 0.0 || in->span_p90_ms < b * 1.10);
+        if (light_th_60) s->th_light_cnt++;
+        else s->th_light_cnt = 0;
         if (can_release) {
             uint64_t *cnt = th_lvl >= 1 ? &s->th_below_cnt : &s->below_cnt;
             if (th_lvl >= 1) s->below_cnt = 0;
             else s->th_below_cnt = 0;
-            if (++(*cnt) >= release_frames && in->frame >= s->hold_until) {
+            // On thermal >= 3 at 60 fps, holding KGSL 100% through a 1200-frame backoff while GPU busy is very light
+            // (< 62% budget, e.g. Echoes of Wisdom at 9.2-9.3 ms) bakes thermal headroom upward and starves the CPU.
+            // Break out of hold_until after VKA_GF_LIGHT_THERMAL_FRAMES consecutive light frames.
+            if (++(*cnt) >= release_frames &&
+                (in->frame >= s->hold_until || s->th_light_cnt >= VKA_GF_LIGHT_THERMAL_FRAMES)) {
                 next = 0;
                 s->below_cnt = 0;
                 s->th_below_cnt = 0;
+                s->th_light_cnt = 0;
                 s->released_f = in->frame;
             }
         } else {
@@ -183,6 +198,7 @@ static inline int vka_gpufloor_step(vka_gpufloor_state *s, const vka_gpufloor_in
     } else {
         s->below_cnt = 0;
         s->th_below_cnt = 0;
+        s->th_light_cnt = 0;
         if (s->released_f && in->frame >= s->released_f && in->frame - s->released_f > VKA_GF_STABLE_RELEASE_FRAMES) {
             s->backoff = VKA_GF_BACKOFF_MIN;
             s->released_f = 0;

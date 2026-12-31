@@ -310,6 +310,51 @@ int main(void) {
         }
     }
 
+    // 12. Echoes of Wisdom thermal-3 light 60 fps early break out of long hold_until backoff.
+    // While thermal >= 3 at 60 fps, GPU 9.3 ms (< 62% of 16.67 ms = 10.33 ms) and span 15.8 ms (< 1.10 * b)
+    // must break out of a 1200-frame hold_until after VKA_GF_LIGHT_THERMAL_FRAMES (120) consecutive frames,
+    // without affecting slightly heavier 60 fps (LA 10.6 ms) or 30 fps games.
+    {
+        vka_gpufloor_state eow = {0};
+        vka_gpufloor_init(&eow);
+        uint64_t ef = 100000;
+        eow.engaged = 1;
+        eow.backoff = VKA_GF_BACKOFF_THERMAL_MAX;
+        eow.hold_until = ef + VKA_GF_BACKOFF_THERMAL_MAX;
+        for (int i = 0; i < VKA_GF_LIGHT_THERMAL_FRAMES - 1; i++) {
+            vka_gpufloor_in in = {ef++, 9.2, 9.3, 15.8, 16.67, 3, 1.18f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&eow, &in) == 0 && eow.engaged == 1,
+                  "EoW light thermal-3 hold break must wait 120 frames (i=%d)", i);
+        }
+        {
+            vka_gpufloor_in in = {ef++, 9.2, 9.3, 15.8, 16.67, 3, 1.18f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&eow, &in) == -1 && eow.engaged == 0,
+                  "EoW light thermal-3 (9.3 ms) must break out of 1200-frame hold_until at frame 120");
+        }
+        // Heavier 60 fps (LA 10.6 ms >= 10.33 ms) must NOT break hold_until early.
+        vka_gpufloor_state la = {0};
+        vka_gpufloor_init(&la);
+        ef = 110000;
+        la.engaged = 1;
+        la.hold_until = ef + VKA_GF_BACKOFF_THERMAL_MAX;
+        for (int i = 0; i < 200; i++) {
+            vka_gpufloor_in in = {ef++, 10.5, 10.6, 16.2, 16.67, 3, 1.14f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&la, &in) == 0 && la.engaged == 1,
+                  "LA 10.6 ms must respect hold_until (i=%d)", i);
+        }
+        // 30 fps light load under hold_until must NOT break hold_until early.
+        vka_gpufloor_state g30 = {0};
+        vka_gpufloor_init(&g30);
+        ef = 120000;
+        g30.engaged = 1;
+        g30.hold_until = ef + VKA_GF_BACKOFF_THERMAL_MAX;
+        for (int i = 0; i < 200; i++) {
+            vka_gpufloor_in in = {ef++, 13.0, 14.0, 22.0, 33.333, 3, 1.18f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&g30, &in) == 0 && g30.engaged == 1,
+                  "30 fps must respect hold_until (i=%d)", i);
+        }
+    }
+
     printf("t_android_gpufloor: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
 }
