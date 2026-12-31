@@ -1,0 +1,37 @@
+# Game profile of LEGO Jurassic World (Switch, packed v65536 = display 1.0.1): registered from the .nup read in place, no run yet (bring-up is open). See README.md.
+# Format: see dm/games/README.md
+# Traveller's Tales' engine (TT Games), Nintendo SDK 7.3.2 (NVN 7.3.2, libz 7.3.2). The .nup holds one base package with six legacy DAT v-7 archives (GAME.DAT, GAME0.DAT, GAME1.DAT, DLC1.DAT–DLC3.DAT); shaders are RFPK-compressed .nnx_shaders members inside GAME*.DAT (no Oodle).
+
+# ---- Identity ----
+title_id	01001C100E772000
+program_id	01001C100E772000
+
+# ---- App ----
+# Game name: only a label for profile listings and the Mac window title; the iOS app name is the game name in the base NSP, and the bundle ID comes from the base game title ID (build_ipa.sh / NSP script)
+name	LEGO® Jurassic World™
+ipa	LegoJurassicWorld.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v65536	1.0.1	main=1b80403be8882745ab63be46a9e16817	subsdk0=a36dac0e0a5ed3b41482b6bb85625c73	subsdk1=95501e203c3f39918fcc7c25fee7cc84	sdk=fcf93a41b08c5193a1410d262602dc62
+package	v65536
+shader_versions	v65536
+
+# ---- Files ----
+# every module main imports from (polar-tool profile-guess); subsdk0 is GLSLC, subsdk1 is NintendoSDK_movie
+modules	main subsdk0 subsdk1 sdk
+romfs_marker	GAME0.DAT
+zip_store	.dat:.png:.metallib
+
+# ---- Memory ----
+# The NPDM declares 0 MB of system resource (IsVirtualAddressMemoryEnabled is false) and main sets a heap of at most the pool - 64 MB (3328 MB heap region in a 4 GB block).
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares zero system resource
+sys_resource	0x0
+
+# ---- Shader split ----
+shader_groups	/=romfs
+shader_note	LEGO® Jurassic World™ shaders
