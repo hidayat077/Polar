@@ -183,20 +183,26 @@ static void cap_line(uint64_t f) {   // frame f, once its GPU time is in (8 fram
          (unsigned long long)(b->rp - a->rp), (unsigned long long)(b->bar - a->bar), (unsigned long long)(b->bar_rp - a->bar_rp), (unsigned long long)(b->ops - a->ops), (unsigned long long)(b->subs - a->subs),
          (b->rec_ns - a->rec_ns) / 1e6, mtl_gpu_ms(f));
 }
+void vka_ctl_switches_str(char *out, size_t n) {
+    if (!out || !n) return;
+    size_t sn = 0; out[0] = 0;
+    pthread_mutex_lock(&g_emu);
+    for (int i = 0; i < g_novr && sn + 2 < n; i++)
+        sn += (size_t)snprintf(out + sn, n - sn, "%s%s=%s", sn ? " " : "", g_ovr[i].key, g_ovr[i].set ? g_ovr[i].val : "(unset)");
+    pthread_mutex_unlock(&g_emu);
+    if (!sn) snprintf(out, n, "none");
+}
 static void stats_line(uint64_t f) {
     int n = 60; while (n > 1 && g_rec[(f - (uint64_t)n) % NREC].frame != f - (uint64_t)n) n--;
     const frec *a = &g_rec[(f - (uint64_t)n) % NREC], *b = &g_rec[f % NREC];
     double k = n, gpu = 0; int ng = 0;
     for (uint64_t i = f - (uint64_t)n; i < f; i++) { double g = mtl_gpu_ms(i); if (g >= 0) { gpu += g; ng++; } }
     float fps[5] = {0}; nxhost_fps(fps, 5); uint64_t peak, placed = vka_mem_placed_bytes(&peak), img_gw; int img_n; uint64_t img = vka_tex_mem(&img_n, &img_gw);
-    char sw[600] = ""; size_t sn = 0;
-    pthread_mutex_lock(&g_emu);
-    for (int i = 0; i < g_novr && sn < sizeof sw; i++) sn += (size_t)snprintf(sw + sn, sizeof sw - sn, " %s=%s", g_ovr[i].key, g_ovr[i].set ? g_ovr[i].val : "(unset)");
-    pthread_mutex_unlock(&g_emu);
+    char sw[600]; vka_ctl_switches_str(sw, sizeof sw);
     VLOG("ctl: stats at frame %llu, last %d frames: %.1f fps (%.1f presented), %.2f ms a frame; per frame %.0f draws (%.0f skipped), %.0f dispatches, %.0f render passes, %.0f full barriers (%.0f narrow RP), "
-         "%.0f clears / copies, %.1f submissions, recording %.2f ms, GPU %.2f ms (%d frames); placed memory %.0f MB (peak %.0f); images %.0f MB (%d; GPU-written %.0f MB, from storage %.0f MB); switches set live:%s",
+         "%.0f clears / copies, %.1f submissions, recording %.2f ms, GPU %.2f ms (%d frames); placed memory %.0f MB (peak %.0f); images %.0f MB (%d; GPU-written %.0f MB, from storage %.0f MB); switches set live: %s",
          (unsigned long long)f, n, fps[0], fps[1], (b->t - a->t) / 1e6 / k, (b->draws - a->draws) / k, (b->skipped - a->skipped) / k, (b->disp - a->disp) / k, (b->rp - a->rp) / k,
-         (b->bar - a->bar) / k, (b->bar_rp - a->bar_rp) / k, (b->ops - a->ops) / k, (b->subs - a->subs) / k, (b->rec_ns - a->rec_ns) / 1e6 / k, ng ? gpu / ng : -1.0, ng, placed / 1e6, peak / 1e6, img / 1e6, img_n, img_gw / 1e6, (img - img_gw) / 1e6, sn ? sw : " none");
+         (b->bar - a->bar) / k, (b->bar_rp - a->bar_rp) / k, (b->ops - a->ops) / k, (b->subs - a->subs) / k, (b->rec_ns - a->rec_ns) / 1e6 / k, ng ? gpu / ng : -1.0, ng, placed / 1e6, peak / 1e6, img / 1e6, img_n, img_gw / 1e6, (img - img_gw) / 1e6, sw);
     { char ab[400]; vka_tex_alias_stats(ab, sizeof ab); VLOG("ctl: %s", ab); }
     { char cb[700]; vka_tex_cache_stats(cb, sizeof cb); VLOG("ctl: %s", cb); }
     { char im[600]; vka_imem_stats(im, sizeof im); VLOG("ctl: %s", im); }
@@ -389,7 +395,11 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
             if (!strcmp(dir, "-")) dir[0] = 0;
             p += n; while (*p == ' ') p++;
             if (*p) { max_ev = atoi(p); while (*p && *p != ' ') p++; while (*p == ' ') p++; }
-            if (*p) sens = atoi(p);
+            if (*p) {
+                char *end = NULL; long sv = strtol(p, &end, 10);
+                if (end != p && (*end == 0 || *end == ' ') && sv >= 1 && sv <= 3) sens = (int)sv;
+                else VLOG("ctl: glitch_watch: invalid sens '%s' (expected 1=default, 2=sensitive, 3=very sensitive); using default", p);
+            }
         }
         vka_gwatch_start(dir[0] ? dir : NULL, max_ev, sens);
         return 1;

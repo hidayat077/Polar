@@ -280,9 +280,10 @@ android/tools/nxctl.sh passdump dump_dir         # 1 frame: passes.tsv, passes_d
 android/tools/nxctl.sh texdump dump_dir 512      # 1 frame: intermediate color/depth RT PNGs (max side 512, 0 = native; bounded 16 MiB staging) → ./dump_dir
 android/tools/nxctl.sh spv_dump <key>[,…] [dir]  # dump raw SPIR-V for 16-hex shader keys directly from mapped dmsh_vk.lib → ./spv_dump
 android/tools/nxctl.sh framedump_on_nan dump_dir # watches written float RTs & compute images across all submissions (12 KiB buffer) and auto-triggers framedump on first NaN/Inf frame (cancel with framedump_cancel)
-android/tools/nxctl.sh glitch_watch [dir] [max] [sens] # A->X->A 320x180 temporal glitch watch + 64-frame blackbox ring (stays on vka_enc; <2 MiB)
+android/tools/nxctl.sh glitch_watch [dir] [max] [sens] # A->X->A 320x180 temporal glitch watch + 64-frame blackbox ring (sens: 1=default, 2=sensitive, 3=very sensitive; <2 MiB)
 android/tools/nxctl.sh glitch_mark [note]        # force-saves last 3 frames + blackbox ring while glitch_watch is active
-android/tools/nxctl.sh glitch_pull dump_dir      # pulls the latest glitchwatch-* folder from the phone
+android/tools/nxctl.sh glitch_pull [dir] [remote] # pulls newest glitchwatch-*/gwatch* folder (or named remote dir) from the phone
+android/tools/nxctl.sh glitch_crop <event_dir> [out.png] # creates 2x prev|glitch|next zoom crop around report.txt bbox
 android/tools/nxctl.sh glitch_stop               # stops glitch_watch and releases its ring buffers
 android/tools/nxctl.sh stats                     # the last 60 frames' averages, fps, placed memory, the switches set live
 android/tools/nxctl.sh fps 30                    # the frame rate cap, as the in-game panel sets it (0 = the game's own)
@@ -290,7 +291,7 @@ android/tools/nxctl.sh A~0.2                     # any other DM_CTL line: a pres
 android/tools/nxctl.sh log 40                    # the run's last log lines (nothing sent)
 ```
 
-`NX_SERIAL` picks the phone (default: adb's, `ANDROID_SERIAL` or the only phone), `NX_PKG` the app (default the test app `dev.nxnative.android`). Without the script: `adb shell 'f=/sdcard/Android/data/dev.nxnative.android/files/ctl.txt; echo "env DM_VK_STATS=0" >> $f; chmod 666 $f'` (the `chmod` as for `env.txt`). `DM_CTL=` in `env.txt` turns the reader off.
+`NX_SERIAL` picks the phone (default: adb's, `ANDROID_SERIAL` or the only phone), `NX_PKG` the app (default: auto-detects running `dev.nxnative.android` or `dev.nxnative.android.exp`, else `dev.nxnative.android`). Without the script: `adb shell 'f=/sdcard/Android/data/dev.nxnative.android/files/ctl.txt; echo "env DM_VK_STATS=0" >> $f; chmod 666 $f'` (the `chmod` as for `env.txt`). `DM_CTL=` in `env.txt` turns the reader off.
 
 An `env KEY=VALUE` line is queued and applied at the next frame boundary: the first submission after the next present, under the host's submit lock, so no submission is half recorded with the old value. It sets the value for the replay's switches and in the process environment (host switches read at use see it too), then bumps a generation counter: each switch read through `VKA_ENV` (`dm/gfx/vk_android/vka.h`) is read again at its next use. The log line says which kind the switch is:
 

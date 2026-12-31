@@ -469,6 +469,13 @@ static int init_once(void) {
     VLOG("driver: %s (%s), driver ID %d, conformance %u.%u.%u.%u, driver version %#x; %s", pdr.driverName, pdr.driverInfo, pdr.driverID, pdr.conformanceVersion.major,
          pdr.conformanceVersion.minor, pdr.conformanceVersion.subminor, pdr.conformanceVersion.patch, V.props.driverVersion, vka_driver_tag() ? "custom (DM_VK_DRIVER)" : "the system's");
     V.driver_id = (int)pdr.driverID;
+    { const char *tag = vka_driver_tag();
+      if (pdr.driverName[0] && pdr.driverInfo[0]) {
+          if (tag) snprintf(V.driver_desc, sizeof V.driver_desc, "%s (%s) [%s]", pdr.driverName, pdr.driverInfo, tag);
+          else snprintf(V.driver_desc, sizeof V.driver_desc, "%s (%s)", pdr.driverName, pdr.driverInfo);
+      } else {
+          snprintf(V.driver_desc, sizeof V.driver_desc, "%s", pdr.driverName[0] ? pdr.driverName : V.props.deviceName);
+      } }
     if (vka_driver_tag()) {   // adrenotools hands back the system's driver when the custom one does not load (vka_driverpath.h): say so where the player's log shows it
         void vka_driver_lib(const char **dir, const char **name); int vka_driver_mapped(void); const char *dir, *name; vka_driver_lib(&dir, &name);
         int m = vka_driver_mapped();

@@ -115,6 +115,8 @@ typedef struct {
     vka_gw_result res;
     char dir[1024];
     char note[128];
+    char driver[256];
+    char switches[512];
     char bb_report[2048];
     uint8_t *rgb_prev, *rgb_cur, *rgb_next;
 } gw_job;
@@ -151,7 +153,9 @@ static void *gw_writer_main(void *arg) {
         fprintf(fp, "hot_tiles: %d/%d\n", j->res.hot_tiles, VKA_GW_NTILES);
         fprintf(fp, "d_prev=%.2f d_next=%.2f d_bridge=%.2f\n", j->res.d_prev, j->res.d_next, j->res.d_bridge);
         fprintf(fp, "bbox: (%d,%d)-(%d,%d)\n", j->res.x0, j->res.y0, j->res.x1, j->res.y1);
-        fprintf(fp, "dom_rgb: (%u,%u,%u)\n\n", j->res.dom_r, j->res.dom_g, j->res.dom_b);
+        fprintf(fp, "dom_rgb: (%u,%u,%u)\n", j->res.dom_r, j->res.dom_g, j->res.dom_b);
+        fprintf(fp, "driver: %s\n", j->driver[0] ? j->driver : "unknown");
+        fprintf(fp, "switches: %s\n\n", j->switches[0] ? j->switches : "none");
         fprintf(fp, "blackbox:\n%s", j->bb_report);
         fclose(fp);
         chmod(path, 0644);
@@ -182,6 +186,8 @@ static void gw_spawn_dump_locked(uint64_t f_prev, uint64_t f_cur, uint64_t f_nex
     if (!g_gw_dir[0]) snprintf(g_gw_dir, sizeof g_gw_dir, "%s/glitchwatch-%llu", vka_ctl_dir(), (unsigned long long)f_cur);
     snprintf(j->dir, sizeof j->dir, "%s", g_gw_dir);
     if (note && note[0]) snprintf(j->note, sizeof j->note, "%s", note);
+    snprintf(j->driver, sizeof j->driver, "%s", V.driver_desc[0] ? V.driver_desc : V.props.deviceName);
+    vka_ctl_switches_str(j->switches, sizeof j->switches);
     vka_bb_snapshot_report(f_cur, j->bb_report, sizeof j->bb_report);
 
     VLOG("glitch_watch #%d: frame %llu [%s] hot_tiles=%d/%d d_prev=%.1f d_next=%.1f d_bridge=%.1f "
