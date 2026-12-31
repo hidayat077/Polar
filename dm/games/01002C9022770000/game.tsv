@@ -1,4 +1,4 @@
-# Game profile of Trails in the Sky 1st Chapter (Switch, packed v458752 = display 1.0.8): registered from the .nup read in place, no run yet (bring-up is open). See README.md.
+# Game profile of Trails in the Sky 1st Chapter (Switch, packed v458752 = display 1.0.8): registered from the .nup read in place, bring-up is open (mem_alias lowered after RMX3371 boot abort; CI APK rebuild pending). See README.md.
 # Format: see dm/games/README.md
 # Nihon Falcom's engine (the Trails in the Sky 2nd Chapter's, SDK 21.4.4 — the sdk and subsdk0 build IDs are that profile's too: NintendoSDK_movie in subsdk0).
 # The .nup holds one package (base, v458752; .nup meta version 1.0.8) with exefs main/main.npdm/rtld/sdk/subsdk0 and a 90,231-file RomFS (90,246 files in the package).
@@ -26,10 +26,11 @@ romfs_marker	movie_en/mp4/sora_1st_ed.mp4
 zip_store	.bmp:.mp4:.otf:.png:.metallib
 
 # ---- Memory ----
-# profile_guess.py: the NPDM declares 16 MB of system resource (16 MB = virtual address memory) and main sets a heap: a 5 GB block with a large alias region; the heap check sizes the heap region from the heap the game asks for.
-# The sibling profile Trails in the Sky 2nd Chapter measured a 2.02 GB heap request on the Mac (alias 0x98000000); confirm this split on the first boot here too.
+# main+0x56a440 queries memory info, aligns (total - used) down to 2 MiB, and subtracts 0x48200000 (1.127 GiB) before calling SetMemoryHeapSize (main+0x56a470).
+# For app_pool 0xCD500000 that asks for <= 0x85200000 (2.08 GiB); with the earlier guessed mem_alias 0x118000000, base_heap was only 0x08000000 (128 MiB) and SetHeapSize failed with 0xD001 (abort at main+0x56a4c8).
+# Match Trails in the Sky 2nd Chapter's mem_alias 0x98000000 so base_heap is 0x88000000 (2.125 GiB). On Android without DM_ALIAS_SIZE, hle_svc.c raises the alias region to a 64 GiB VA floor (which fits main+0x56e154's 10.0x = 11.27 GiB reservation).
 mem_reserve	0x140000000
-mem_alias	0x118000000
+mem_alias	0x98000000
 mem_stack	0x10000000
 app_pool	0xCD500000
 # the NPDM declares 16 MB of system resource
