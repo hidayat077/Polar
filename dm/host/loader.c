@@ -299,6 +299,7 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "FPS_STATE_OFF")) m->fps_state_off = v;
         else if (!strcmp(key, "OOT_PATCHES")) m->oot_patches = v == 1;
         else if (!strcmp(key, "LA_PATCHES")) m->la_patches = v == 1;
+        else if (!strcmp(key, "EOW_PATCHES")) m->eow_patches = v == 1;
         else if (!strcmp(key, "UE_MALLOC_VT")) m->ue_malloc_vt = v;
         else if (!strcmp(key, "UE_MALLOC_SLOT")) m->ue_malloc_slot = (unsigned)v;
         else if (!strcmp(key, "FPS_TARGET_PTR")) m->fps_target_ptr = v;
@@ -368,13 +369,25 @@ static void read_layout(module_t *m, const char *dir) {
 uint8_t *dm_fps_state;
 int dm_fps_step_max;   // the largest step the stubs give the game (STEP_MAX in its fixups table; 0 = FSTEP_MAX): the frame step holds frames and pays back within it (hle_nvn.c)
 static const char *g_fps_mod;   // the module holding the state page (for the log)
-static unsigned g_oot_patches, g_la_patches;
+static unsigned g_oot_patches, g_la_patches, g_eow_patches;
 static void install_fps_state(module_t *m) {
     size_t used = m->oot_patches ? 0x48 : 0x40;
     if (m->fps_state_off + used > m->size || m->fps_state_off < m->key_page_off + m->key_page_size) die("%s: frame step state page out of range", m->name);
     dm_fps_state = m->base + m->fps_state_off; g_fps_mod = m->name; dm_fps_step_max = (int)m->step_max;
     g_oot_patches = m->oot_patches;
     g_la_patches = m->la_patches;
+    g_eow_patches = m->eow_patches;
+}
+
+static void eow_patches_apply(void) {
+    const char *np = getenv("DM_EOW_NO_POSTFX");
+    uint32_t no_pfx = (np && !strcmp(np, "1")) ? 1u : 0u;
+    if (!g_eow_patches) {
+        if (no_pfx) LOG("[RED] Echoes of Wisdom post-processing toggle requires a rewritten main with EOW_PATCHES support");
+        return;
+    }
+    memcpy(dm_fps_state + 0x3c, &no_pfx, sizeof no_pfx);
+    LOG("%s: Echoes of Wisdom add-ons: disable post-processing %s (DM_EOW_NO_POSTFX)", g_fps_mod, no_pfx ? "on" : "off");
 }
 
 static void la_patches_apply(void) {
@@ -427,6 +440,7 @@ int dm_fps_cut_set(int fps) {
 void dm_fps_state_apply(void) {
     oot_patches_apply();
     la_patches_apply();
+    eow_patches_apply();
     // A 32-bit module's timing page (arm32_xlate's FPS_CUT_MODE, found at the Level-5 frame-interval load): its byte selects the engine's 60 fps interval (1) or its own 30 fps one (0).
     // These modules have no frame step state page, so this runs before the dm_fps_state check; the game keeps its own present interval either way (hle_nvn.c fps_present_cap)
     g_fps_cut_active = 0;

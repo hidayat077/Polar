@@ -77,7 +77,7 @@ pub struct MatchStubEntry {
     pub emit: fn(&mut StubCtx<'_, '_>, &LocatedPayload) -> Result<()>,
 }
 
-/// Sorted list of all 17 titles that have procedural hooks.
+/// Sorted list of all titles that have procedural hooks.
 pub const PROCEDURAL_TITLE_IDS: &[&str] = &[
     "01002B00111A2000",
     "0100453019AA8000",
@@ -85,6 +85,7 @@ pub const PROCEDURAL_TITLE_IDS: &[&str] = &[
     "01007300020FA000",
     "01007EF00011E000",
     "01008C8012920000",
+    "01008CF01BAAC000",
     "01008DD013200000",
     "010093801237C000",
     "010099801C4FA001",
@@ -124,6 +125,12 @@ pub const FRAME_STEPS: &[FrameStepEntry] = &[
         build_id: "cd57b23fa4bbad65803d9788c01821ee",
         name: "60 fps frame step and render scale (ksys::VFR)",
         emit: frame_steps_simple::emit_botw,
+    },
+    FrameStepEntry {
+        title_id: "01008CF01BAAC000",
+        build_id: "9f221e1afa65ba5443e955158ab97da8",
+        name: "3D render scale (DM_RENDER_SCALE) and optional post-processing toggle (DM_EOW_NO_POSTFX)",
+        emit: frame_steps_simple::emit_echoes_of_wisdom,
     },
     FrameStepEntry {
         title_id: "010093801237C000",

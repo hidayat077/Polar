@@ -47,3 +47,5 @@ shader_note	The Legend of Zelda: Echoes of Wisdom shaders
 # ---- After the rewrite ----
 # The four rewritten modules need 100 MB; the default 64 MB undercounts them.
 mem_used	0x6400000
+# Per-game post-processing toggle (requires rewritten main with EOW_PATCHES marker; dm/host/loader.c eow_patches_apply)
+option	DM_EOW_NO_POSTFX	Disable post-processing	Skips Bloom, SSAO, FastSSAO, DoF/tilt-shift blur, FXAA, and SSR: faster GPU and CPU, sharper picture	restart	needs=EOW_PATCHES

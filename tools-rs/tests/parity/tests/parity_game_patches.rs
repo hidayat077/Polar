@@ -167,7 +167,7 @@ fn parity_all_55_game_patches_and_docs_summaries_match_python() {
         serde_json::from_value(py_all["declarative"].clone()).expect("decl map");
     let py_sum: BTreeMap<String, Value> =
         serde_json::from_value(py_all["summaries"].clone()).expect("sum map");
-    assert_eq!(py_sum.len(), 55, "expected 55 Python patches.py files");
+    assert_eq!(py_sum.len(), 56, "expected 56 Python patches.py files");
 
     // 1. Declarative tables (45 TOML files covering 38 declarative + 7 hybrid titles).
     let rs_decl_out = Command::new(polar_tool_bin())
@@ -205,7 +205,7 @@ fn parity_all_55_game_patches_and_docs_summaries_match_python() {
     );
     let rs_rows: Vec<Value> =
         serde_json::from_slice(&rs_docs_out.stdout).expect("parse rust docs json");
-    assert_eq!(rs_rows.len(), 55, "expected 55/55 docs summaries");
+    assert_eq!(rs_rows.len(), 56, "expected 56/56 docs summaries");
     let mut rs_sum: BTreeMap<String, Value> = BTreeMap::new();
     for row in rs_rows {
         let tid = row["title_id"].as_str().expect("title_id").to_owned();
@@ -214,7 +214,7 @@ fn parity_all_55_game_patches_and_docs_summaries_match_python() {
     assert_eq!(
         rs_sum.keys().collect::<Vec<_>>(),
         py_sum.keys().collect::<Vec<_>>(),
-        "55/55 title ID set mismatch"
+        "56/56 title ID set mismatch"
     );
     for (tid, py_val) in &py_sum {
         assert_eq!(&rs_sum[tid], py_val, "docs summary mismatch for {tid}");
@@ -323,6 +323,7 @@ fn procedural_hooks_gate_by_build_id_and_emit_valid_branches() {
         build_id: format!("{dread_bid}00000000000000000000000000000000"),
         oot_patches: 0,
         la_patches: 0,
+        eow_patches: 0,
         fps_ready: false,
     };
     (fs_entry.emit)(&mut ctx).expect("emit Metroid Dread stub");
@@ -391,6 +392,7 @@ fn hal_basil_timing_page_scratch_emits_cleanly() {
         build_id: "00".repeat(16),
         oot_patches: 0,
         la_patches: 0,
+        eow_patches: 0,
         fps_ready: false,
     };
     let info = HalBasilInit {

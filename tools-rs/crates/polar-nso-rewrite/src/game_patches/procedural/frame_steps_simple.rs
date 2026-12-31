@@ -453,3 +453,88 @@ pub fn emit_links_awakening(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     ctx.la_patches = 1;
     Ok(())
 }
+
+/// The Legend of Zelda: Echoes of Wisdom 1.1.0 (`9f221e1afa65ba5443e955158ab97da8`).
+pub fn emit_echoes_of_wisdom(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    let res_site = 0x277_4870usize;
+    ctx.site(res_site, "ff8301d1", "frame step")?;
+    let start = ctx.here();
+    ctx.emit(asm::adrp(10, ctx.here(), state)?);
+    for w in [
+        0xbd40_1141, // ldr s1, [x10, #0x10]   DM_RENDER_SCALE
+        0x1e20_2028, // fcmp s1, #0.0
+        0x5400_032d, // b.le orig (+25 insns)
+        0x1e2e_1000, // fmov s0, #1.0
+        0x1e20_2020, // fcmp s1, s0
+        0x5400_02c0, // b.eq orig (+22 insns)
+        0x528a_d50b, // mov w11, #0x56a8       opmode offset
+        0xb86b_680b, // ldr w11, [x0, x11]     1 = docked, 0 = handheld
+        0x7100_057f, // cmp w11, #1
+        0x5280_f00a, // mov w10, #1920
+        0x5280_a00b, // mov w11, #1280
+        0x1a8b_0141, // csel w1, w10, w11, eq
+        0x1e22_0020, // scvtf s0, w1
+        0x1e21_0800, // fmul s0, s0, s1
+        0x1e38_0001, // fcvtzs w1, s0
+        0x121e_7421, // and w1, w1, #~3
+        0x5280_280b, // mov w11, #320
+        0x6b0b_003f, // cmp w1, w11
+        0x1a81_b161, // csel w1, w11, w1, lt
+        0x1e22_0020, // scvtf s0, w1
+        0x1e2c_5001, // fmov s1, #0.5625       9.0/16.0
+        0x1e21_0800, // fmul s0, s0, s1
+        0x1e38_0002, // fcvtzs w2, s0
+        0x121e_7442, // and w2, w2, #~3
+        0x5280_168b, // mov w11, #180
+        0x6b0b_005f, // cmp w2, w11
+        0x1a82_b162, // csel w2, w11, w2, lt
+        0xd101_83ff, // orig: sub sp, sp, #0x60
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x277_4874)?);
+    let br = asm::b(res_site as i64, start)?;
+    ctx.put(
+        res_site,
+        &[br],
+        "3D render scale = host DM_RENDER_SCALE (1.0 = original dynamic resolution)",
+        "frame_step",
+    )?;
+    ctx.render_scale = 1;
+
+    let pfx_site = 0x27d_bac0usize;
+    ctx.site(pfx_site, "1fd50071", "frame step")?;
+    let start2 = ctx.here();
+    ctx.emit(asm::adrp(9, ctx.here(), state)?);
+    for w in [
+        0xb940_3d29, // ldr w9, [x9, #0x3c]    DM_EOW_NO_POSTFX
+        0x3400_01a9, // cbz w9, orig (+13 insns)
+        0x7100_bd1f, // cmp w8, #0x2f          PostProcessBloom
+        0x5400_01a0, // b.eq skip (+13 insns)
+        0x7100_c11f, // cmp w8, #0x30          PostProcessSsao
+        0x5400_0160, // b.eq skip (+11 insns)
+        0x7100_c51f, // cmp w8, #0x31          PostProcessFastSsao
+        0x5400_0120, // b.eq skip (+9 insns)
+        0x7100_c91f, // cmp w8, #0x32          PostProcessDepthOfField
+        0x5400_00e0, // b.eq skip (+7 insns)
+        0x7100_d91f, // cmp w8, #0x36          PostProcessFxaa
+        0x5400_00a0, // b.eq skip (+5 insns)
+        0x7100_e11f, // cmp w8, #0x38          PostProcessSsr
+        0x5400_0060, // b.eq skip (+3 insns)
+        0x7100_d51f, // orig: cmp w8, #0x35    PostProcessFade
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x27d_bac4)?);
+    ctx.emit(asm::b(ctx.here(), 0x27d_ba90)?);
+    let br2 = asm::b(pfx_site as i64, start2)?;
+    ctx.put(
+        pfx_site,
+        &[br2],
+        "skip Bloom/SSAO/FastSSAO/DoF/FXAA/SSR when DM_EOW_NO_POSTFX=1",
+        "frame_step",
+    )?;
+    ctx.eow_patches = 1;
+    Ok(())
+}

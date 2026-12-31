@@ -1302,6 +1302,7 @@ pub struct StubCtx<'a, 'e> {
     pub build_id: String,
     pub oot_patches: u32,
     pub la_patches: u32,
+    pub eow_patches: u32,
     pub fps_ready: bool,
 }
 
