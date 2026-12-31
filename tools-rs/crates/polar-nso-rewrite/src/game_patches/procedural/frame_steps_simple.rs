@@ -535,6 +535,41 @@ pub fn emit_echoes_of_wisdom(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
         "skip Bloom/SSAO/FastSSAO/DoF/FXAA/SSR when DM_EOW_NO_POSTFX=1",
         "frame_step",
     )?;
+
+    // Render-graph pass executor at main+0x27e1ad4 (1 word: ldrb w8, [x19, #9])
+    let rg_site = 0x27e_1ad4usize;
+    ctx.site(rg_site, "68264039", "frame step")?;
+    let start3 = ctx.here();
+    ctx.emit(asm::adrp(9, ctx.here(), state)?);
+    for w in [
+        0xb940_3d29, // ldr w9, [x9, #0x3c]     DM_EOW_NO_POSTFX
+        0x3400_01c9, // cbz w9, orig (+14 insns)
+        0x3940_2268, // ldrb w8, [x19, #8]      pass->type
+        0x7100_bd1f, // cmp w8, #0x2f           PostProcessBloom
+        0x5400_01a0, // b.eq skip (+13 insns)
+        0x7100_c11f, // cmp w8, #0x30           PostProcessSsao
+        0x5400_0160, // b.eq skip (+11 insns)
+        0x7100_c51f, // cmp w8, #0x31           PostProcessFastSsao
+        0x5400_0120, // b.eq skip (+9 insns)
+        0x7100_c91f, // cmp w8, #0x32           PostProcessDepthOfField
+        0x5400_00e0, // b.eq skip (+7 insns)
+        0x7100_d91f, // cmp w8, #0x36           PostProcessFxaa
+        0x5400_00a0, // b.eq skip (+5 insns)
+        0x7100_e11f, // cmp w8, #0x38           PostProcessSsr
+        0x5400_0060, // b.eq skip (+3 insns)
+        0x3940_2668, // orig: ldrb w8, [x19, #9]
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x27e_1ad8)?);
+    ctx.emit(asm::b(ctx.here(), 0x27e_1b9c)?);
+    let br3 = asm::b(rg_site as i64, start3)?;
+    ctx.put(
+        rg_site,
+        &[br3],
+        "skip Bloom/SSAO/FastSSAO/DoF/FXAA/SSR in render-graph node when DM_EOW_NO_POSTFX=1",
+        "frame_step",
+    )?;
     ctx.eow_patches = 1;
     Ok(())
 }

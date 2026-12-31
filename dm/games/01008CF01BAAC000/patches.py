@@ -9,8 +9,9 @@ def frame_step(ctx):
       (height = floor(w * 9/16) & ~3, min 320x180) at apply_resolution (main+0x2774870) while keeping the window/UI crop
       (SetLayerCrop in main+0x27743d0) sharp. 1.0 = bit-exact original dynamic resolution.
     - DM_EOW_NO_POSTFX (state +0x3c, 0/1): skips PostProcessBloom (0x2f), PostProcessSsao (0x30), PostProcessFastSsao (0x31),
-      PostProcessDepthOfField/tilt-shift (0x32), PostProcessFxaa (0x36), and PostProcessSsr (0x38) in PostProcessPass::render
-      (main+0x27dbac0); keeps GrayScale (0x2d), ColorFilter (0x33), Fade (0x35), and Silhouette (0x37)."""
+      PostProcessDepthOfField/tilt-shift (0x32), PostProcessFxaa (0x36), and PostProcessSsr (0x38) at both
+      PostProcessPass::render (main+0x27dbac0) and the render-graph pass executor (main+0x27e1ad4);
+      keeps GrayScale (0x2d), ColorFilter (0x33), Fade (0x35), and Silhouette (0x37)."""
     here, emit, fs_site, fs_put, state = ctx.here, ctx.emit, ctx.site, ctx.put, ctx.state
 
     # 1. Render scale stub at apply_resolution entry (main+0x2774870, 1 word: sub sp, sp, #0x60)
@@ -79,6 +80,35 @@ def frame_step(ctx):
     emit(B(here(), 0x27dbac4))
     emit(B(here(), 0x27dba90))  # skip
     fs_put(pfx_site, [B(pfx_site, start2)], 'skip Bloom/SSAO/FastSSAO/DoF/FXAA/SSR when DM_EOW_NO_POSTFX=1')
+
+    # 3. Render-graph pass executor skip stub at main+0x27e1ad4 (1 word: ldrb w8, [x19, #9])
+    # EoW dispatches PostProcess* passes (including DoF/tilt-shift) through this wrapper, bypassing main+0x27dbac0.
+    rg_site = 0x27e1ad4
+    fs_site(rg_site, '68264039')
+    start3 = here()
+    emit(ADRP(9, here(), state))
+    for w in (
+        0xb9403d29,  # ldr w9, [x9, #0x3c]       DM_EOW_NO_POSTFX
+        0x340001c9,  # cbz w9, orig (+14 insns)
+        0x39402268,  # ldrb w8, [x19, #8]        pass->type
+        0x7100bd1f,  # cmp w8, #0x2f             PostProcessBloom
+        0x540001a0,  # b.eq skip (+13 insns)
+        0x7100c11f,  # cmp w8, #0x30             PostProcessSsao
+        0x54000160,  # b.eq skip (+11 insns)
+        0x7100c51f,  # cmp w8, #0x31             PostProcessFastSsao
+        0x54000120,  # b.eq skip (+9 insns)
+        0x7100c91f,  # cmp w8, #0x32             PostProcessDepthOfField (incl. tilt-shift blur)
+        0x540000e0,  # b.eq skip (+7 insns)
+        0x7100d91f,  # cmp w8, #0x36             PostProcessFxaa
+        0x540000a0,  # b.eq skip (+5 insns)
+        0x7100e11f,  # cmp w8, #0x38             PostProcessSsr
+        0x54000060,  # b.eq skip (+3 insns)
+        0x39402668,  # orig: ldrb w8, [x19, #9]  pass->enabled
+    ):
+        emit(w)
+    emit(B(here(), 0x27e1ad8))
+    emit(B(here(), 0x27e1b9c))  # skip (same epilogue as !pass->enabled)
+    fs_put(rg_site, [B(rg_site, start3)], 'skip Bloom/SSAO/FastSSAO/DoF/FXAA/SSR in render-graph node when DM_EOW_NO_POSTFX=1')
     ctx.eow_patches = 1
 
 
@@ -89,7 +119,7 @@ BINDING = [
     {'what': '3D render scale override (DM_RENDER_SCALE) in apply_resolution (main+0x2774870)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
      'why': "scales Echoes of Wisdom's internal 3D render target size while keeping the window crop sharp",
      'checked': 'disassembled main+0x27743d0, +0x2774870, +0x27ef490, and +0x2752e84 in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending'},
-    {'what': 'optional post-processing toggle (DM_EOW_NO_POSTFX) in PostProcessPass::render (main+0x27dbac0)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
+    {'what': 'optional post-processing toggle (DM_EOW_NO_POSTFX) in PostProcessPass::render (main+0x27dbac0) and render-graph node (main+0x27e1ad4)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
      'why': 'skips Bloom (0x2f), SSAO (0x30), FastSSAO (0x31), DoF/tilt-shift (0x32), FXAA (0x36), and SSR (0x38) while keeping GrayScale/ColorFilter/Fade/Silhouette',
-     'checked': 'disassembled all PostProcess* ctors, vtables, and PostProcessPass::render (+0x27dba60..+0x27dc080) in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending'},
+     'checked': 'disassembled all PostProcess* ctors, vtables, PostProcessPass::render (+0x27dba60..+0x27dc080), and render-graph executor (+0x27e1ab8..+0x27e1bac) in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending'},
 ]
