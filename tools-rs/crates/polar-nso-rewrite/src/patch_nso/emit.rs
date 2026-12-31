@@ -1301,6 +1301,7 @@ pub struct StubCtx<'a, 'e> {
     pub capabilities: BTreeSet<String>,
     pub build_id: String,
     pub oot_patches: u32,
+    pub la_patches: u32,
     pub fps_ready: bool,
 }
 

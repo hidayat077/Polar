@@ -322,6 +322,7 @@ fn procedural_hooks_gate_by_build_id_and_emit_valid_branches() {
         capabilities: BTreeSet::new(),
         build_id: format!("{dread_bid}00000000000000000000000000000000"),
         oot_patches: 0,
+        la_patches: 0,
         fps_ready: false,
     };
     (fs_entry.emit)(&mut ctx).expect("emit Metroid Dread stub");
@@ -389,6 +390,7 @@ fn hal_basil_timing_page_scratch_emits_cleanly() {
         capabilities: BTreeSet::new(),
         build_id: "00".repeat(16),
         oot_patches: 0,
+        la_patches: 0,
         fps_ready: false,
     };
     let info = HalBasilInit {

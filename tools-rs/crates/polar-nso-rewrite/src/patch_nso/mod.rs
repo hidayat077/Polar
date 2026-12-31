@@ -1187,7 +1187,7 @@ fn rewrite_file_with_front(
     } else {
         0
     };
-    let (render_scale, step_max, fs_capabilities, oot_patches) = {
+    let (render_scale, step_max, fs_capabilities, oot_patches, la_patches) = {
         let mut sctx = StubCtx {
             emitter: &mut emitter,
             img: &mut img,
@@ -1204,6 +1204,7 @@ fn rewrite_file_with_front(
             capabilities: BTreeSet::new(),
             build_id: build_id_full.clone(),
             oot_patches: 0,
+            la_patches: 0,
             fps_ready: false,
         };
         hooks.emit_stubs(&mut sctx)?;
@@ -1212,6 +1213,7 @@ fn rewrite_file_with_front(
             sctx.step_max,
             sctx.capabilities,
             sctx.oot_patches,
+            sctx.la_patches,
         )
     };
 
@@ -1394,6 +1396,9 @@ fn rewrite_file_with_front(
         }
         if oot_patches != 0 {
             s.push_str("# OOT_PATCHES\t1\n");
+        }
+        if la_patches != 0 {
+            s.push_str("# LA_PATCHES\t1\n");
         }
         for (k, v) in hooks.extra_fixup_lines() {
             s.push_str(&format!("# {k}\t{v}\n"));

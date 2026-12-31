@@ -354,3 +354,102 @@ pub fn emit_oot_switch2(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     }
     Ok(())
 }
+
+/// The Legend of Zelda: Link's Awakening 1.1.0 (`909e904af78ac1b8deefe97ab2ccdb51`).
+pub fn emit_links_awakening(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    let res_site = 0x102_3d38usize;
+    ctx.site(
+        res_site,
+        "6a3400900001221e41a54bbd0008211e0a00381e",
+        "frame step",
+    )?;
+    let start = ctx.here();
+    ctx.emit(asm::adrp(10, ctx.here(), state)?);
+    for w in [
+        0xbd40_1141, // ldr s1, [x10, #0x10]   DM_RENDER_SCALE
+        0x1e20_2028, // fcmp s1, #0.0
+        0x5400_030d, // b.le orig (+24 insns)
+        0x1e2e_1000, // fmov s0, #1.0
+        0x1e20_2020, // fcmp s1, s0
+        0x5400_02a0, // b.eq orig (+21 insns)
+        0x528a_d50b, // mov w11, #0x56a8       opmode offset
+        0xb86b_6aab, // ldr w11, [x21, x11]    1 = docked, 0 = handheld
+        0x7100_057f, // cmp w11, #1
+        0x5280_870a, // mov w10, #1080
+        0x5280_5a0b, // mov w11, #720
+        0x1a8b_0148, // csel w8, w10, w11, eq
+        0x1e22_0100, // scvtf s0, w8
+        0x1e21_0800, // fmul s0, s0, s1
+        0x1e38_0008, // fcvtzs w8, s0
+        0x121e_7508, // and w8, w8, #~3
+        0x5280_168b, // mov w11, #180
+        0x6b0b_011f, // cmp w8, w11
+        0x1a88_b168, // csel w8, w11, w8, lt
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::adrp(10, ctx.here(), 0x16a_f000)?);
+    for w in [
+        0x1e22_0100, // scvtf s0, w8
+        0xbd4b_a541, // ldr s1, [x10, #0xba4]  16.0/9.0
+        0x1e21_0800, // fmul s0, s0, s1
+        0x1e38_000a, // fcvtzs w10, s0
+        0x121e_754a, // and w10, w10, #~3
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x102_3d4c)?);
+    // orig:
+    ctx.emit(asm::adrp(10, ctx.here(), 0x16a_f000)?);
+    for w in [
+        0x1e22_0100, // scvtf s0, w8
+        0xbd4b_a541, // ldr s1, [x10, #0xba4]
+        0x1e21_0800, // fmul s0, s0, s1
+        0x1e38_000a, // fcvtzs w10, s0
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x102_3d4c)?);
+    let br = asm::b(res_site as i64, start)?;
+    ctx.put(
+        res_site,
+        &[br, asm::NOP, asm::NOP, asm::NOP, asm::NOP],
+        "3D render scale = host DM_RENDER_SCALE (1.0 = original dynamic resolution)",
+        "frame_step",
+    )?;
+    ctx.render_scale = 1;
+
+    let pfx_site = 0x100_6724usize;
+    ctx.site(pfx_site, "1f9d0071", "frame step")?;
+    let start2 = ctx.here();
+    ctx.emit(asm::adrp(9, ctx.here(), state)?);
+    for w in [
+        0xb940_3d2a, // ldr w10, [x9, #0x3c]   DM_LA_NO_POSTFX
+        0x3400_016a, // cbz w10, orig (+11 insns)
+        0x7100_891f, // cmp w8, #0x22          PostProcessBloom
+        0x5400_0160, // b.eq skip (+11 insns)
+        0x7100_8d1f, // cmp w8, #0x23          PostProcessSsao
+        0x5400_0120, // b.eq skip (+9 insns)
+        0x7100_911f, // cmp w8, #0x24          PostProcessFastSsao
+        0x5400_00e0, // b.eq skip (+7 insns)
+        0x7100_951f, // cmp w8, #0x25          PostProcessDepthOfField
+        0x5400_00a0, // b.eq skip (+5 insns)
+        0x7100_a11f, // cmp w8, #0x28          PostProcessFxaa
+        0x5400_0060, // b.eq skip (+3 insns)
+        0x7100_9d1f, // orig: cmp w8, #0x27    PostProcessFade
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x100_6728)?);
+    ctx.emit(asm::b(ctx.here(), 0x100_6754)?);
+    let br2 = asm::b(pfx_site as i64, start2)?;
+    ctx.put(
+        pfx_site,
+        &[br2],
+        "skip Bloom/SSAO/FastSSAO/DoF/FXAA when DM_LA_NO_POSTFX=1",
+        "frame_step",
+    )?;
+    ctx.la_patches = 1;
+    Ok(())
+}
