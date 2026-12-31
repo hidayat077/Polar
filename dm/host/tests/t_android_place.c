@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../gfx/vk_android/vka_place.h"
+#include "../../gfx/vk_android/vka_maps_scan.h"
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -39,6 +40,91 @@ static int ask(uint64_t mem, uint64_t size, uint64_t a, uint64_t e, uint64_t G, 
     int c = vkp_join(g_s, sizeof *g_s, g_n, sa, se, &k0, &k1);
     if (c > 1 && join_on) joinrun(k0, k1);
     return c;
+}
+
+typedef struct {
+    const char *data;
+    size_t len, pos, step;
+} maps_mem_ctx;
+
+static ssize_t maps_mem_read(void *vctx, void *dst, size_t cap) {
+    maps_mem_ctx *c = (maps_mem_ctx *)vctx;
+    if (c->pos >= c->len) return 0;
+    size_t n = c->len - c->pos;
+    if (c->step && n > c->step) n = c->step;
+    if (n > cap) n = cap;
+    memcpy(dst, c->data + c->pos, n);
+    c->pos += n;
+    return (ssize_t)n;
+}
+
+static void test_maps_scan(void) {
+    // Long line (> 512 bytes) + contiguous merge + unmapped gap + no trailing newline at EOF.
+    static char text[2048];
+    static char longpath[600];
+    memset(longpath, 'a', sizeof longpath - 1);
+    longpath[sizeof longpath - 1] = 0;
+    int tlen = snprintf(text, sizeof text,
+        "40000000-40001000 rw-p 00000000 00:00 0 [anon:%s]\n"
+        "40001000-40003000 rw-p 00000000 00:00 0\n"
+        "40005000-40006000 r--p 00000000 00:00 0\n"
+        "40006000-40008000 ---p 00000000 00:00 0", longpath);
+    CHECK(tlen > 600 && (size_t)tlen < sizeof text, "maps test fixture length");
+
+    // Test both full read and tiny 7-byte reads splitting mid-line across every field.
+    size_t steps[2] = {0, 7};
+    for (int si = 0; si < 2; si++) {
+        maps_mem_ctx ctx = {text, (size_t)tlen, 0, steps[si]};
+        vka_maps_scan sc;
+        vka_maps_init_cb(&sc, maps_mem_read, &ctx);
+        vka_maps_run runs[8];
+        uint64_t lines = 0;
+        int n = vka_maps_prot_runs_scan(&sc, 0x40000000ul, 0x40009000ul, runs, 8, &lines);
+        CHECK(n == 5 && lines == 4, "step %zu: got %d runs, %llu lines", steps[si], n, (unsigned long long)lines);
+        CHECK(runs[0].lo == 0x40000000ul && runs[0].hi == 0x40003000ul && runs[0].prot == (PROT_READ | PROT_WRITE), "step %zu: merged rw run", steps[si]);
+        CHECK(runs[1].lo == 0x40003000ul && runs[1].hi == 0x40005000ul && runs[1].prot == -1, "step %zu: gap -1 run", steps[si]);
+        CHECK(runs[2].lo == 0x40005000ul && runs[2].hi == 0x40006000ul && runs[2].prot == PROT_READ, "step %zu: r-- run", steps[si]);
+        CHECK(runs[3].lo == 0x40006000ul && runs[3].hi == 0x40008000ul && runs[3].prot == 0, "step %zu: --- run", steps[si]);
+        CHECK(runs[4].lo == 0x40008000ul && runs[4].hi == 0x40009000ul && runs[4].prot == -1, "step %zu: trailing gap -1 run", steps[si]);
+    }
+
+    // Test line crossing the exact 64 KiB buffer boundary (VKA_MAPS_BUF_SZ) mid-address.
+    static char btext[VKA_MAPS_BUF_SZ + 256];
+    size_t blen = 0;
+    size_t pad_len = VKA_MAPS_BUF_SZ - 6;
+    blen += (size_t)snprintf(btext + blen, sizeof btext - blen, "1000-2000 rw-p 00000000 00:00 0 ");
+    while (blen + 1 < pad_len) btext[blen++] = 'x';
+    btext[blen++] = '\n';
+    blen += (size_t)snprintf(btext + blen, sizeof btext - blen, "2000-4000 r-xp 00000000 00:00 0 split\n");
+    {
+        maps_mem_ctx ctx = {btext, blen, 0, VKA_MAPS_BUF_SZ};
+        vka_maps_scan sc;
+        vka_maps_init_cb(&sc, maps_mem_read, &ctx);
+        vka_maps_run runs[4];
+        uint64_t lines = 0;
+        int n = vka_maps_prot_runs_scan(&sc, 0x1000ul, 0x4000ul, runs, 4, &lines);
+        CHECK(n == 2 && lines == 2, "64K boundary: got %d runs, %llu lines", n, (unsigned long long)lines);
+        CHECK(runs[0].lo == 0x1000ul && runs[0].hi == 0x2000ul && runs[0].prot == (PROT_READ | PROT_WRITE), "64K boundary: run 0");
+        CHECK(runs[1].lo == 0x2000ul && runs[1].hi == 0x4000ul && runs[1].prot == (PROT_READ | PROT_EXEC), "64K boundary: run 1");
+    }
+
+    // Test single line exceeding VKA_MAPS_BUF_SZ followed by another valid line.
+    static char huge[VKA_MAPS_BUF_SZ + 2048];
+    size_t hlen = (size_t)snprintf(huge, sizeof huge, "5000-6000 rw-p 00000000 00:00 0 ");
+    while (hlen < VKA_MAPS_BUF_SZ + 1024) huge[hlen++] = 'z';
+    huge[hlen++] = '\n';
+    hlen += (size_t)snprintf(huge + hlen, sizeof huge - hlen, "6000-7000 r--p 00000000 00:00 0 after\n");
+    {
+        maps_mem_ctx ctx = {huge, hlen, 0, 0};
+        vka_maps_scan sc;
+        vka_maps_init_cb(&sc, maps_mem_read, &ctx);
+        vka_maps_run runs[4];
+        uint64_t lines = 0;
+        int n = vka_maps_prot_runs_scan(&sc, 0x5000ul, 0x7000ul, runs, 4, &lines);
+        CHECK(n == 2 && lines == 2, "huge >64K line: got %d runs, %llu lines", n, (unsigned long long)lines);
+        CHECK(runs[0].lo == 0x5000ul && runs[0].hi == 0x6000ul && runs[0].prot == (PROT_READ | PROT_WRITE), "huge >64K line: run 0");
+        CHECK(runs[1].lo == 0x6000ul && runs[1].hi == 0x7000ul && runs[1].prot == PROT_READ, "huge >64K line: run 1");
+    }
 }
 
 int main(void) {
@@ -140,6 +226,7 @@ int main(void) {
     CHECK(vkp_join_expand_limit(32 * MIB, 64 * MIB, 128 * MIB, 256 * MIB) == 64 * MIB, "smaller expand_cap wins over max_cap");
     CHECK(vkp_join_expand_limit(32 * MIB, 256 * MIB, 128 * MIB, 96 * MIB) == 96 * MIB, "hard_cap caps expansion when smaller than max_cap");
 
+    test_maps_scan();
     if (fails) { printf("t_android_place: %d FAILED\n", fails); return 1; }
     printf("t_android_place: ok\n");
     return 0;
