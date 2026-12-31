@@ -538,3 +538,164 @@ pub fn emit_echoes_of_wisdom(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     ctx.eow_patches = 1;
     Ok(())
 }
+
+#[allow(clippy::too_many_arguments)]
+fn emit_tr1_postfx_cond(
+    ctx: &mut StubCtx<'_, '_>,
+    site: usize,
+    orig_hex: &str,
+    rebased_orig_word: u32,
+    taken_tgt: i64,
+    fall_tgt: i64,
+    skip_tgt: i64,
+    why: &str,
+    scratch: u32,
+) -> Result<()> {
+    ctx.site(site, orig_hex, "frame step")?;
+    let start = ctx.here();
+    let state = ctx.state_off as i64;
+    ctx.emit(asm::adrp(scratch, ctx.here(), state)?);
+    ctx.emit(0xb940_3c00 | (scratch << 5) | scratch); // ldr wS, [xS, #0x3c]  DM_TR1_NO_POSTFX
+    ctx.emit(0x3500_0060 | scratch); // cbnz wS, skip (+3 insns)
+    ctx.emit(rebased_orig_word); // taken -> +3 insns
+    ctx.emit(asm::b(ctx.here(), fall_tgt)?);
+    ctx.emit(asm::b(ctx.here(), skip_tgt)?);
+    ctx.emit(asm::b(ctx.here(), taken_tgt)?);
+    let br = asm::b(site as i64, start)?;
+    ctx.put(site, &[br], why, "frame_step")?;
+    Ok(())
+}
+
+/// Trails in the Sky 1st Chapter 1.0.8 (`4cabd528adbc28e8f35ec047c0abc4cd`).
+pub fn emit_trails_1st_chapter(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    let res_site = 0x87ccusize;
+    ctx.site(res_site, "2a254029", "frame step")?;
+    let start = ctx.here();
+    ctx.emit(0x2940_252a); // orig: ldp w10, w9, [x9]
+    ctx.emit(asm::adrp(11, ctx.here(), state)?);
+    for w in [
+        0xbd40_1162, // ldr s2, [x11, #0x10]   DM_RENDER_SCALE
+        0x1e20_2048, // fcmp s2, #0.0
+        0x5400_024d, // b.le done (+18 insns)
+        0x1e2e_1003, // fmov s3, #1.0
+        0x1e23_2040, // fcmp s2, s3
+        0x5400_01e0, // b.eq done (+15 insns)
+        0x1e23_0143, // ucvtf s3, w10
+        0x1e22_0863, // fmul s3, s3, s2
+        0x1e39_006a, // fcvtzu w10, s3
+        0x121e_754a, // and w10, w10, #~3
+        0x5280_280c, // mov w12, #320
+        0x6b0c_015f, // cmp w10, w12
+        0x1a8a_b18a, // csel w10, w12, w10, lt
+        0x1e23_0123, // ucvtf s3, w9
+        0x1e22_0863, // fmul s3, s3, s2
+        0x1e39_0069, // fcvtzu w9, s3
+        0x121e_7529, // and w9, w9, #~3
+        0x5280_168c, // mov w12, #180
+        0x6b0c_013f, // cmp w9, w12
+        0x1a89_b189, // csel w9, w12, w9, lt
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x87d0)?);
+    let br = asm::b(res_site as i64, start)?;
+    ctx.put(
+        res_site,
+        &[br],
+        "3D render scale = host DM_RENDER_SCALE (1.0 = original resolution)",
+        "frame_step",
+    )?;
+    ctx.render_scale = 1;
+
+    emit_tr1_postfx_cond(
+        ctx,
+        0x2e55f8,
+        "a8011037",
+        0x3710_0068,
+        0x2e562c,
+        0x2e55fc,
+        0x2e55fc,
+        "skip SSAO when DM_TR1_NO_POSTFX=1 (engine white clear)",
+        9,
+    )?;
+    emit_tr1_postfx_cond(
+        ctx,
+        0x2e58e0,
+        "a81700b4",
+        0xb400_0068,
+        0x2e5bd4,
+        0x2e58e4,
+        0x2e5bd4,
+        "skip SSR when DM_TR1_NO_POSTFX=1",
+        9,
+    )?;
+    emit_tr1_postfx_cond(
+        ctx,
+        0x2e5be8,
+        "e803a836",
+        0x36a8_0068,
+        0x2e5c64,
+        0x2e5bec,
+        0x2e5c64,
+        "skip Volumetric Fog when DM_TR1_NO_POSTFX=1",
+        9,
+    )?;
+    emit_tr1_postfx_cond(
+        ctx,
+        0x2e63c0,
+        "a1010054",
+        0x5400_0061,
+        0x2e63f4,
+        0x2e63c4,
+        0x2e63f4,
+        "skip DoF when DM_TR1_NO_POSTFX=1",
+        9,
+    )?;
+    emit_tr1_postfx_cond(
+        ctx,
+        0x2e6558,
+        "68035836",
+        0x3658_0068,
+        0x2e65c4,
+        0x2e655c,
+        0x2e663c,
+        "skip Glow/Bloom and God Rays when DM_TR1_NO_POSTFX=1",
+        9,
+    )?;
+    emit_tr1_postfx_cond(
+        ctx,
+        0x2e6644,
+        "c9020034",
+        0x3400_0069,
+        0x2e669c,
+        0x2e6648,
+        0x2e669c,
+        "skip Motion Blur when DM_TR1_NO_POSTFX=1",
+        10,
+    )?;
+    emit_tr1_postfx_cond(
+        ctx,
+        0x2e6798,
+        "a801c036",
+        0x36c0_0068,
+        0x2e67cc,
+        0x2e679c,
+        0x2e67cc,
+        "skip TAA when DM_TR1_NO_POSTFX=1",
+        9,
+    )?;
+    emit_tr1_postfx_cond(
+        ctx,
+        0x2e6988,
+        "200100b4",
+        0xb400_0060,
+        0x2e69ac,
+        0x2e698c,
+        0x2e69e4,
+        "skip SMAA and FXAA when DM_TR1_NO_POSTFX=1",
+        9,
+    )?;
+    ctx.tr1_patches = 1;
+    Ok(())
+}

@@ -80,6 +80,7 @@ pub struct MatchStubEntry {
 /// Sorted list of all titles that have procedural hooks.
 pub const PROCEDURAL_TITLE_IDS: &[&str] = &[
     "01002B00111A2000",
+    "01002C9022770000",
     "0100453019AA8000",
     "01006BB00C6F0000",
     "01007300020FA000",
@@ -107,6 +108,12 @@ pub const FRAME_STEPS: &[FrameStepEntry] = &[
         build_id: "c3cf52bf2b05d7310884971b50bcccb8",
         name: "60 fps frame step on 1.3.0 (KIDS frame task, frame-rate block and event cutscene counters)",
         emit: frame_steps_matched::emit_aoc_130,
+    },
+    FrameStepEntry {
+        title_id: "01002C9022770000",
+        build_id: "4cabd528adbc28e8f35ec047c0abc4cd",
+        name: "3D render scale (DM_RENDER_SCALE) and optional post-processing toggle (DM_TR1_NO_POSTFX)",
+        emit: frame_steps_simple::emit_trails_1st_chapter,
     },
     FrameStepEntry {
         title_id: "01006BB00C6F0000",

@@ -28,6 +28,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `engine` | Unity's Application.targetFrameRate at a fixed address | frame rate | gap | judgement | 2 | [Pokémon Brilliant Diamond](../../dm/games/0100000011D90000/README.md); [Pokémon Shining Pearl](../../dm/games/010018E011D92000/README.md) | an IL2CPP player registers the setter by its icall name, so the field can be found in any Unity game; whether to raise it stays the profile's |
 | `build` → `game` | UE3's GMalloc setup cut and the host allocator in (hle_uemalloc.c) | address space | gap | judgement | 2 | [Outlast 2](../../dm/games/0100DE70085E8000/README.md); [Outlast: Bundle of Terror](../../dm/games/01008D4007A1E000/README.md) | Outlast 2 inlines the allocator setup into GCreateMalloc and its UE3 vtable has no Binned3 name for the engine-wide discovery (ue_malloc.py) |
 | `build` → `engine` | Unity QualitySettings.vSyncCount held at 1 | frame rate | gap | judgement | 1 | [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md) | an IL2CPP player registers the setter by its icall name, so the place can be found in any Unity game; holding it at 1 stays this profile's choice (its logic steps by the count) |
+| `build` → `game` | 3D render scale override (DM_RENDER_SCALE) at main+0x87cc | rendering | gap | checked: disassembled main+0x8714..+0x8828 in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; on-device check pending | 1 | [Trails in the Sky 1st Chapter](../../dm/games/01002C9022770000/README.md) | scales Trails in the Sky 1st Chapter's internal 3D render target size while keeping the window crop sharp |
 | `build` → `game` | 3D render scale override (DM_RENDER_SCALE) in apply_resolution (main+0x2774870) | rendering | gap | checked: disassembled main+0x27743d0, +0x2774870, +0x27ef490, and +0x2752e84 in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending | 1 | [The Legend of Zelda: Echoes of Wisdom](../../dm/games/01008CF01BAAC000/README.md) | scales Echoes of Wisdom's internal 3D render target size while keeping the window crop sharp |
 | `build` → `game` | 3D render scale override (DM_RENDER_SCALE) in set_res_level (main+0x1023d38) | rendering | gap | checked: disassembled main+0x1023730, +0x10238c0, +0x1023ce0 in 1.1.0 main 909e904af78ac1b8deefe97ab2ccdb51; on-device check pending | 1 | [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md) | scales Link's Awakening's internal 3D render target size while keeping the window crop sharp |
 | `build` → `game` | 60 fps: UGameEngine::GetMaxTickRate returns 60 when the frame limit is on, and the present interval computed in PresentBackBuffer and EndDrawingViewport is 1 | frame rate | gap | checked: disassembled UGameEngine::GetMaxTickRate (main+0x6203fc), appUpdateTimeAndHandleMaxTickRate (+0xf683b4, the GetMaxTickRate virtual at vtable +0x278 and its sleep path), FEngineLoop::Tick (+0xf6aa50: the delta comes from real time and the 0.75/0.25 block only maintains GAverageMS/GAverageFPS), FSwitchNVNViewport::PresentBackBuffer (+0xf465a8) and FSwitchNVNRHI::EndDrawingViewport (+0xf46844), and the NVN CPP slot uses (nvn_slots_got.py on nvnLoadCPPProcs: the builder present-interval setter has no use sites, get/set are used only in those two present blocks) in 1.0.0 main f18acda7a11cb2875beda73d69d915a1. On-device check pending | 1 | [Outlast 2](../../dm/games/0100DE70085E8000/README.md) | UE3's own limiter and the Switch RHI's present paths in this build: appUpdateTimeAndHandleMaxTickRate sleeps out 1/GetMaxTickRate, UGameEngine::GetMaxTickRate returns the MaxTickRate config float at +0x814 while GSystemSettings+0x468 enables limiting (else 0), and both present paths ask nvnWindowSetPresentInterval for 2 on the normal path (1 only on the fullscreen-movie branch); the tick delta is real elapsed time, so 60 keeps the game speed, with no fixed 1/30 step to halve. 60 fps is also the profile's present_interval display + fps_limit 60 in game.tsv |
@@ -43,6 +44,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | malloc region 60 GB → 4 GB and its first arena | address space | gap | judgement | 1 | [Xenoblade Chronicles 3](../../dm/games/010074F013262000/README.md) | Monolith's own allocator; its constants span two functions (a multi-function rule). The cause, an iPhone's address space, is a platform limit |
 | `build` → `game` | optional post-processing toggle (DM_EOW_NO_POSTFX) in PostProcessPass::render (main+0x27dbac0) | rendering | gap | checked: disassembled all PostProcess* ctors, vtables, and PostProcessPass::render (+0x27dba60..+0x27dc080) in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending | 1 | [The Legend of Zelda: Echoes of Wisdom](../../dm/games/01008CF01BAAC000/README.md) | skips Bloom (0x2f), SSAO (0x30), FastSSAO (0x31), DoF/tilt-shift (0x32), FXAA (0x36), and SSR (0x38) while keeping GrayScale/ColorFilter/Fade/Silhouette |
 | `build` → `game` | optional post-processing toggle (DM_LA_NO_POSTFX) in PostProcessPass::render (main+0x1006724) | rendering | gap | checked: disassembled all PostProcess* ctors, vtables, and PostProcessPass::render (+0x10066a0..+0x1006760) in 1.1.0 main 909e904af78ac1b8deefe97ab2ccdb51; on-device check pending | 1 | [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md) | skips Bloom (0x22), SSAO (0x23), FastSSAO (0x24), DoF/tilt-shift (0x25), and FXAA (0x28) while keeping GrayScale/ColorFilter/Fade |
+| `build` → `game` | optional post-processing toggle (DM_TR1_NO_POSTFX) in frame renderer (main+0x2e55f8..+0x2e6988) | rendering | gap | checked: disassembled all debug-marked post-processing guards and skip targets in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; on-device check pending | 1 | [Trails in the Sky 1st Chapter](../../dm/games/01002C9022770000/README.md) | skips SSAO, SSR, Volumetric Fog, DoF, Glow/Bloom, God Rays, Motion Blur, TAA, SMAA, and FXAA while keeping ToneMap/ColorCorrect/Deferred/Outline/UI |
 | `build` → `game` | Outlast's UE3 GMalloc vtable store cut and the host allocator in (hle_uemalloc.c) | address space | gap | judgement | 1 | [Outlast: Bundle of Terror](../../dm/games/01008D4007A1E000/README.md) | UE3's 25-slot vtable has no Binned3 name for the engine-wide discovery (ue_malloc.py), and the 8-byte GMalloc object is allocated at run time, so the host installs its vtable at the observation gate on the GMalloc store |
 | `build` → `game` | PhysX completion task release | race | gap | judgement | 1 | [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md) | a lifetime race in the game's own completion task (its release slot serves this one vtable) |
 | `build` → `game` | present interval 2 → 1 at window creation (+0x71ed08, +0x71f100) and in the operation-mode handler (+0x6edf4) | frame rate | gap | checked: disassembled the NVN fetch loader (main+0x178060, nvn_slots_got.py: builder and setter slots with 2 use sites each), window creation at +0x71e160, the operation-mode handler at +0x6ed30 and the recreate path at +0x720ba0 in 1.0.1 (v65536); FPSLocker Warehouse marks build f04d4fe8bf580369 as needing no patch (no internal-lock or speed flag). On device 2026-12-11 (Adreno 650): runs smoothly at 60 and at a 30 cap, no graphical bugs observed | 1 | [Unravel Two](../../dm/games/0100E5D00CC0C000/README.md) | PhyreEngine's hardcoded present interval: PRendering's window creation asks for 2 through the builder and the setter (main+0x71e160) and its operation-mode handler (main+0x6ed30) repeats 2 for handheld and a cinc value for docked through the setter wrapper (main+0x720b80, sole caller +0x6edf8); the recreate path (main+0x720ba0) preserves the current interval, so these three sites are every place the ask is set. 60 fps is the profile's present_interval display + fps_limit 60 in game.tsv |
@@ -175,6 +177,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [The Legend of Zelda: Link's Awakening](#the-legend-of-zelda-links-awakening) | 1 | 0 | 2 | 0 | 1 | `build` → `game` ×4 |
 | [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 1 | 18 | 4 | 0 | 4 | `build` → `game` ×12 |
 | [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 9 | 0 | 0 | `game` |
+| [Trails in the Sky 1st Chapter](#trails-in-the-sky-1st-chapter) | 0 | 0 | 9 | 0 | 0 | `build` → `game` ×2 |
 | [TRUXTON EXTREME](#truxton-extreme) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [Unravel Two](#unravel-two) | 3 | 5 | 3 | 0 | 1 | `build` → `game` ×4 |
 | [Xenoblade Chronicles 3](#xenoblade-chronicles-3) | 6 | 0 | 0 | 0 | 0 | `build` → `game` |
@@ -650,7 +653,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 34861 at `+0x7b2e4c`: constructor logical width store (str x8,[x19,#0xbd0], 1280.0 double beside the 720.0 height at +0xbd8); width widened to the picture shape
   - gate 43053 at `+0xa422c4`: render-scale store (str x8,[x19,#0xc18]); the 0.75 perf default restored to 1.0 so the viewport fills the widened window
   - host [mew_wide.c:40](../../dm/host/android/mew_wide.c#L40): build check
-  - host [loader.c:1153](../../dm/host/loader.c#L1153): build check
+  - host [loader.c:1167](../../dm/host/loader.c#L1167): build check
 
 ### Minecraft Dungeons II
 
@@ -959,7 +962,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy Android audio watchdog NOP in main 1.3.1. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x37570/+0x37574 are validated before patching b.mi to nop
 
 - **1.3.1 `main`** `9d08cadc…`
-  - host [loader.c:1188](../../dm/host/loader.c#L1188): build check
+  - host [loader.c:1202](../../dm/host/loader.c#L1202): build check
 
 ### Super Mario Galaxy 2
 
@@ -968,7 +971,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy 2 Android audio watchdog skip in main 1.4.0. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x53d730/+0x53d734 are validated before patching b.pl to unconditional b (inverted polarity vs SMG1)
 
 - **1.4.0 `main`** `4c4513d9…`
-  - host [loader.c:1193](../../dm/host/loader.c#L1193): build check
+  - host [loader.c:1207](../../dm/host/loader.c#L1207): build check
 
 ### Super Smash Bros. Ultimate
 
@@ -1122,6 +1125,25 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`game`**, frame rate, at goal, checked: 1.4.3 main: one function of each fingerprint; the rule rewrites it byte-identical to its former build entry (2026-11-09): 60 fps frame step and render scale. The game's own timing object, found by its six functions' fingerprints on any build that keeps them; no engine sibling shares the code (BotW, SMO, MK8D, ACNH, Splatoon 2 / 3, Kirby, Mario Party, Ocarina, Smash, Metroid Dread, Origami King: no exact match, 2026-11-09)
 
 - **function-matched frame step** (`main` of builds without FRAME_STEP): 60 fps frame step and render scale: a function of 0x298 bytes, `+0x18` in it; game step reader 1, a function of 0x358 bytes, `+0x34`, `+0x4c` in it; game step reader 2, a function of 0x81c bytes, `+0x4c`, `+0x58` in it; menu fade, a function of 0x3bc bytes, `+0x130` in it; swapchain argument, a function of 0x8bc bytes, `+0x1a4` in it; view render size, a function of 0x1f8 bytes, `+0x9c`, `+0x15c` in it
+
+### Trails in the Sky 1st Chapter
+
+[Trails in the Sky 1st Chapter](../../dm/games/01002C9022770000/README.md), `01002C9022770000`, [patches.py](../../dm/games/01002C9022770000/patches.py).
+
+- **`build` → `game`**, rendering, gap, checked: disassembled main+0x8714..+0x8828 in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; on-device check pending: 3D render scale override (DM_RENDER_SCALE) at main+0x87cc. Scales Trails in the Sky 1st Chapter's internal 3D render target size while keeping the window crop sharp
+- **`build` → `game`**, rendering, gap, checked: disassembled all debug-marked post-processing guards and skip targets in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; on-device check pending: optional post-processing toggle (DM_TR1_NO_POSTFX) in frame renderer (main+0x2e55f8..+0x2e6988). Skips SSAO, SSR, Volumetric Fog, DoF, Glow/Bloom, God Rays, Motion Blur, TAA, SMAA, and FXAA while keeping ToneMap/ColorCorrect/Deferred/Outline/UI
+
+- **1.0.8 `main`** `4cabd528…` ([patches.py:85](../../dm/games/01002C9022770000/patches.py#L85))
+  - frame step `+0x87cc`: 3D render scale = host DM_RENDER_SCALE (1.0 = original resolution)
+  - frame step `+0x2e55f8`: skip SSAO when DM_TR1_NO_POSTFX=1 (engine white clear)
+  - frame step `+0x2e58e0`: skip SSR when DM_TR1_NO_POSTFX=1
+  - frame step `+0x2e5be8`: skip Volumetric Fog when DM_TR1_NO_POSTFX=1
+  - frame step `+0x2e63c0`: skip DoF when DM_TR1_NO_POSTFX=1
+  - frame step `+0x2e6558`: skip Glow/Bloom and God Rays when DM_TR1_NO_POSTFX=1
+  - frame step `+0x2e6644`: skip Motion Blur when DM_TR1_NO_POSTFX=1
+  - frame step `+0x2e6798`: skip TAA when DM_TR1_NO_POSTFX=1
+  - frame step `+0x2e6988`: skip SMAA and FXAA when DM_TR1_NO_POSTFX=1
+  - render scale stub (the launcher offers DM_RENDER_SCALE)
 
 ### TRUXTON EXTREME
 

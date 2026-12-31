@@ -467,6 +467,7 @@ DM_TIME	developer	Game			text			both
 DM_TIME_OFFSET	developer	Game			text			both							
 DM_TOUCH_HAPTICS	developer	Input			text			both							
 DM_TOUCH_LOG	developer	Diagnostics			text			both							
+DM_TR1_NO_POSTFX	developer	Graphics			text			both							
 DM_TZ	developer	Game			text			both							
 DM_UDC_SELFTEST	developer	Diagnostics			text			both							
 DM_UE_CVARS	developer	Graphics			text			both							

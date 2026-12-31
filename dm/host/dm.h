@@ -93,6 +93,7 @@ typedef struct {
     unsigned oot_patches;      // this rewrite of Ocarina's main has the optional resolution, pool and timing stubs
     unsigned la_patches;       // this rewrite of Link's Awakening's main has the optional post-processing toggle stub
     unsigned eow_patches;      // this rewrite of Echoes of Wisdom's main has the optional post-processing toggle stub
+    unsigned tr1_patches;      // this rewrite of Trails in the Sky 1st Chapter's main has the optional post-processing toggle stubs
     int64_t patch_off;         // patch area relative to the base; negative = before the base (image too large, see patch_nso.py FAR), and size does not include it
     uint64_t image_size, file_image_len, patch_len;   // only with the patch area before the base: whole image (with bss and key page), length of the image part of the file, patch area length
     uint64_t back_off, back_len;   // a second patch area after the image (patch_nso.py TWO: a text longer than a B reaches), inside size; 0 = none

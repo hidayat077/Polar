@@ -1187,7 +1187,15 @@ fn rewrite_file_with_front(
     } else {
         0
     };
-    let (render_scale, step_max, fs_capabilities, oot_patches, la_patches, eow_patches) = {
+    let (
+        render_scale,
+        step_max,
+        fs_capabilities,
+        oot_patches,
+        la_patches,
+        eow_patches,
+        tr1_patches,
+    ) = {
         let mut sctx = StubCtx {
             emitter: &mut emitter,
             img: &mut img,
@@ -1206,6 +1214,7 @@ fn rewrite_file_with_front(
             oot_patches: 0,
             la_patches: 0,
             eow_patches: 0,
+            tr1_patches: 0,
             fps_ready: false,
         };
         hooks.emit_stubs(&mut sctx)?;
@@ -1216,6 +1225,7 @@ fn rewrite_file_with_front(
             sctx.oot_patches,
             sctx.la_patches,
             sctx.eow_patches,
+            sctx.tr1_patches,
         )
     };
 
@@ -1404,6 +1414,9 @@ fn rewrite_file_with_front(
         }
         if eow_patches != 0 {
             s.push_str("# EOW_PATCHES\t1\n");
+        }
+        if tr1_patches != 0 {
+            s.push_str("# TR1_PATCHES\t1\n");
         }
         for (k, v) in hooks.extra_fixup_lines() {
             s.push_str(&format!("# {k}\t{v}\n"));
