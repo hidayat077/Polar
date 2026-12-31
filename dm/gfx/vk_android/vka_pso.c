@@ -896,6 +896,7 @@ static size_t mono_cache_save_locked(void) {
     free(d);
     return saved;
 }
+static int pw_active(void);
 // The cache and the prewarm list to their files. vkGetPipelineCacheData runs without g_mu (the cache is internally synchronized): holding it there kept the replay thread's
 // pipeline lookups waiting for a 17 MB copy once a minute
 static void save_now(void) {
@@ -916,6 +917,7 @@ static void save_now(void) {
                                      mono_n, g_mono_cache_path[0] ? g_mono_cache_path : "(none)",
                                      (unsigned long long)atomic_load_explicit(&g_mono_made, memory_order_relaxed), pw_total,
                                      keys > 0 ? "" : " (unchanged)", dt / 1e6);
+        if ((ret_n || mono_n || keys > 0) && !pw_active()) vka_shader_advise_cold();
         return;
     } else if (g_pc && g_pc_path[0] && made != g_saved_at) {
         // The cache grows between the size query and the copy while prewarm and optimizer threads add pipelines: the copy then answers VK_INCOMPLETE with a partial
@@ -951,7 +953,9 @@ static void save_now(void) {
     if (d || keys > 0 || (g_gpl_cache_on && n)) VLOG("pipeline cache: %zu bytes written to %s (%llu pipelines made this run), prewarm list %d keys%s, %.0f ms (on the saver thread)", n,
                                                     g_gpl_cache_on ? (g_mono_cache_path[0] ? g_mono_cache_path : g_retype_cache_path) : g_pc_path[0] ? g_pc_path : "(none)",
                                                     (unsigned long long)made, pw_total, keys > 0 ? "" : " (unchanged)", dt / 1e6);
+    int saved_any = d != NULL || ret_n > 0 || keys > 0;
     free(d);
+    if (saved_any && !pw_active()) vka_shader_advise_cold();
 }
 static void svar_record(const vka_svar_rec *rec) {
     if (!rec || !rec->shader_hash) return;
@@ -2929,6 +2933,7 @@ typedef struct opt_job { struct opt_job *next; gval *g; vka_shader *sh[VKA_NSTAG
 static opt_job *g_opt_head, **g_opt_tail = &g_opt_head; static pthread_mutex_t g_opt_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_opt_cv = PTHREAD_COND_INITIALIZER;
 static uint64_t g_opt_waiting;
 static _Atomic uint32_t g_pw_done; static int g_pw_threads;   // prewarm threads started / finished (defined here for opt_main; used by pw_main below)
+static int pw_active(void) { return g_pw_threads > 0 && atomic_load_explicit(&g_pw_done, memory_order_acquire) < (uint32_t)g_pw_threads; }
 static void *opt_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-psopt"); vka_fp_host("vk-psopt");
     // Pin to little cores only so background GPL->monolithic compiles never steal mid cores from vk-replay/vk-enc during scene transitions.

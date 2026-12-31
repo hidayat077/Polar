@@ -76,6 +76,20 @@ static inline uint32_t vktl_pfb_next_stride(uint32_t stride, uint32_t *empty_str
     return stride;
 }
 
+// Whether a sampled-texture pool registration (treg) should reset PFB readback backoff:
+// - has_img: the serial already has a live image, so write_tex() binds the real view (not PFB_NULL) -> no reset needed.
+// - stride > smax (deep empty-readback backoff up to 60 submissions) or steady backoff disabled (smax <= 1): always reset
+//   so a newly registered PFB_NULL slot is not delayed for seconds.
+// - Within steady-state backoff (stride <= smax <= 4 submissions): reset only when PFB has actually discovered/wanted
+//   pool-only slots in this run (pfb_wants > 0). Games that stream textures via direct bindings (pfb_wants == 0, e.g.
+//   Witcher 3) keep their steady-state stride instead of resetting on every streamed registration.
+static inline int vktl_pfb_treg_should_reset(uint32_t stride, int has_img, uint64_t pfb_wants, uint32_t steady_max) {
+    if (has_img) return 0;
+    uint32_t smax = steady_max > (uint32_t)(VKTL_WS_FRAMES / 2) ? (uint32_t)(VKTL_WS_FRAMES / 2) : steady_max;
+    if (smax <= 1u || stride > smax) return 1;
+    return pfb_wants > 0;
+}
+
 typedef struct {
     uint64_t mem_total, mem_avail;     // /proc/meminfo MemTotal and MemAvailable (0 = not known)
     uint64_t heap_size;                // the image memory type's heap (0 = not known)

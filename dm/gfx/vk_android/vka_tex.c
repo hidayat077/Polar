@@ -4443,7 +4443,13 @@ static void treg(int id, const tex_t *t, const view_t *v, int img) {
     treg_ent *e = treg_ptr(id);   // not NULL now: the chunk exists
     e->t = *t; e->has_v = v != NULL; if (v) e->v = *v; e->img = (uint8_t)img; e->pgen = nvn_pool_live(t->pool, NULL, NULL);
     if (g_pfb_st && !img && id < (1 << 20)) g_pfb_st[id] &= (uint8_t)~(PFB_WANT | PFB_MADE | PFB_TBUF_REF);   // (a new incarnation of this ID: no pool reader asked for it yet; PFB_NULL stays, it describes the slot the GPU still holds until write_tex rewrites it)
-    if (!img) pfb_backoff_reset_locked();
+    if (!img) {
+        smap_ent *se = t->serial ? map_get(t->serial) : NULL;
+        int sm = VKA_ENV("DM_VK_POOL_FB_STEADY_STRIDE", 3);
+        uint32_t smax = sm > 0 ? (uint32_t)sm : 0u;
+        if (vktl_pfb_treg_should_reset(g_pfb_stride, se && se->im != NULL, g_pfb_wants, smax))
+            pfb_backoff_reset_locked();
+    }
     dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, TREG_ID_LIMIT, id);
     if (id + 1 > g_tver_cap) { int n = g_tver_cap ? g_tver_cap : 1024; while (n <= id) n *= 2; if (n > (int)TREG_ID_LIMIT) n = (int)TREG_ID_LIMIT; g_tver = realloc(g_tver, (size_t)n * sizeof *g_tver); memset(g_tver + g_tver_cap, 0, (size_t)(n - g_tver_cap) * sizeof *g_tver); g_tver_cap = n; }
     if (g_tver) atomic_fetch_add_explicit(&g_tver[id], 1, memory_order_release);

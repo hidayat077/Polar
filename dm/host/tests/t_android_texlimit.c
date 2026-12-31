@@ -434,6 +434,20 @@ int main(void) {
           // steady_max=0 restores legacy always-1 while hits occur
           st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 0);
           CHECK(st == 1 && stdy == 0, "steady_max=0 keeps stride 1 on hits (got %u)", st);
+
+          // Pool registration reset policy (vktl_pfb_treg_should_reset)
+          CHECK(!vktl_pfb_treg_should_reset(60, 1, 10, 3) && !vktl_pfb_treg_should_reset(3, 1, 0, 3),
+                "treg with live image never resets PFB backoff");
+          CHECK(vktl_pfb_treg_should_reset(60, 0, 0, 3) && vktl_pfb_treg_should_reset(4, 0, 0, 3),
+                "treg without image wakes deep empty backoff (stride > steady_max)");
+          CHECK(!vktl_pfb_treg_should_reset(1, 0, 0, 3) && !vktl_pfb_treg_should_reset(3, 0, 0, 3),
+                "treg without image keeps steady-state stride when pfb_wants == 0 (Witcher 3 streaming)");
+          CHECK(vktl_pfb_treg_should_reset(3, 0, 1, 3) && vktl_pfb_treg_should_reset(2, 0, 50, 3),
+                "treg without image resets immediately when game uses PFB wants (pfb_wants > 0)");
+          CHECK(vktl_pfb_treg_should_reset(1, 0, 0, 0) && vktl_pfb_treg_should_reset(1, 0, 0, 1),
+                "steady_max <= 1 restores legacy reset on unmade treg");
+          CHECK(!vktl_pfb_treg_should_reset(4, 0, 0, 10) && vktl_pfb_treg_should_reset(5, 0, 0, 10),
+                "treg steady_max hard-clamped to VKTL_WS_FRAMES/2");
       } }
     if (!fails) printf("t_android_texlimit: ok\n");
     return fails != 0;

@@ -1252,9 +1252,9 @@ static void retire(int c, uint64_t value) {
     uint64_t idle_cap = 0;
     if (c) {
         idle_cap = scratch_idle_cap();
-    } else if ((atomic_fetch_add_explicit(&g_sub_retire_n, 1, memory_order_relaxed) + 1u) % 60u == 0u) {
+    } else if ((atomic_fetch_add_explicit(&g_sub_retire_n, 1, memory_order_relaxed) + 1u) % 120u == 0u) {
         idle_cap = scratch_idle_cap();
-        if (atomic_load_explicit(&g_scratch_bytes, memory_order_relaxed) > idle_cap + (16u << 20)) trim = 1;
+        if (atomic_load_explicit(&g_scratch_bytes, memory_order_relaxed) > idle_cap) trim = 1;
     }
     pthread_mutex_lock(&g_smu);
     while (g_open[c]) { sblk *b = g_open[c]; g_open[c] = b->next; b->fence = value; b->next = g_busy; g_busy = b; }
