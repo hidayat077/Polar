@@ -4306,8 +4306,34 @@ static void vin_bind(const vka_dstate *d) {
 // come or gone (vka_mem_gen: the address lookups), into a command buffer that holds what the last vin_bind bound (VB.valid, no pipeline bind since: vin_stale), sets and
 // binds nothing (every slot equal to the bound one, DM_VK_VB_FILTER), so it is not run (VBC). Any other vin_bind (an instanced run's) forgets VBC
 static uint64_t g_vin_kept, g_vin_built, g_vb_kept, g_vb_bound;
-static struct { int valid; const vka_shader *vs; uint64_t s_vfmt; uint32_t vin_u, vin_s; } VC;
+static struct {
+    int valid;
+    const vka_shader *vs;
+    uint64_t s_vfmt;
+    uint32_t vin_u, vin_s;
+    uint32_t mask, attr_present, used;
+    va_st attr[32];
+    uint32_t stride[16], divisor[16];
+} VC;
 static struct { int valid; uint32_t ser, used; uint64_t mg, vba[16], vbs[16]; } VBC;   // Batch 3 P5: active streams' (addr, size) snapshot instead of the s_vbuf record stamp
+static inline uint32_t vin_present_mask(uint32_t mask, int nattr) {
+    if (nattr <= 0) return 0;
+    if (nattr >= 32) return mask;
+    return mask & ((1u << nattr) - 1u);
+}
+static int vc_values_same(const vka_dstate *d) {
+    uint32_t cur_present = vin_present_mask(VC.mask, d->nattr);
+    if (cur_present != VC.attr_present) return 0;
+    for (uint32_t m = cur_present; m; ) {
+        int loc = __builtin_ctz(m); m &= m - 1;
+        if (d->attr[loc].fmt != VC.attr[loc].fmt || d->attr[loc].stream != VC.attr[loc].stream || d->attr[loc].offset != VC.attr[loc].offset) return 0;
+    }
+    for (uint32_t m = VC.used; m; ) {
+        int st = __builtin_ctz(m); m &= m - 1;
+        if (d->stream[st].stride != VC.stride[st] || d->stream[st].divisor != VC.divisor[st]) return 0;
+    }
+    return 1;
+}
 static int vbc_same(const vka_dstate *d, uint64_t mg) {
     if (!VBC.valid || VBC.ser != g_vi_ser || VBC.used != VI.used || VBC.mg != mg) return 0;
     for (uint32_t st = 0; st < 16; st++) if (VI.used >> st & 1)
@@ -4315,9 +4341,22 @@ static int vbc_same(const vka_dstate *d, uint64_t mg) {
     return 1;
 }
 static void vin_build_kept(const vka_dstate *d, const vka_shader *vs, vka_gkey *k) {
-    if (g_vin_skip && V.vin_dyn && VC.valid && VC.vs == vs && VC.s_vfmt == d->s_vfmt) { k->vin_u = VC.vin_u; k->vin_s = VC.vin_s; g_vin_kept++; return; }
+    if (g_vin_skip && V.vin_dyn && VC.valid && VC.vs == vs) {
+        if (VC.s_vfmt == d->s_vfmt || vc_values_same(d)) {
+            VC.s_vfmt = d->s_vfmt;
+            k->vin_u = VC.vin_u; k->vin_s = VC.vin_s;
+            g_vin_kept++;
+            return;
+        }
+    }
     vin_build(d, vs, k); g_vin_built++;
+    uint32_t maxloc = V.props.limits.maxVertexInputAttributes; if (maxloc > 32) maxloc = 32;
+    uint32_t mask = vs->e->vin_mask & (maxloc >= 32 ? ~0u : ((1u << maxloc) - 1u));
+    uint32_t pres = vin_present_mask(mask, d->nattr);
     VC.valid = 1; VC.vs = vs; VC.s_vfmt = d->s_vfmt; VC.vin_u = k->vin_u; VC.vin_s = k->vin_s;
+    VC.mask = mask; VC.attr_present = pres; VC.used = VI.used;
+    for (uint32_t m = pres; m; ) { int loc = __builtin_ctz(m); m &= m - 1; VC.attr[loc] = d->attr[loc]; }
+    for (uint32_t m = VI.used; m; ) { int st = __builtin_ctz(m); m &= m - 1; VC.stride[st] = d->stream[st].stride; VC.divisor[st] = d->stream[st].divisor; }
 }
 static void vin_bind_kept(const vka_dstate *d) {
     uint64_t mg = vka_mem_gen();

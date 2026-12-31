@@ -41,6 +41,41 @@ static inline uint64_t vktl_scratch_idle_bytes(uint64_t mem_total, int ram_saver
     return 64ull * VKTL_MIB;
 }
 
+// Pool-read feedback readback stride controller (vka_tex.c pfb_consume_locked):
+// - had_wants: new texture(s) needed -> immediately reset stride to 1.
+// - !had_hits: empty readbacks -> double stride up to 60 after 8 consecutive empty readbacks.
+// - had_hits && !had_wants: steady-state bindless pool -> after 16 consecutive steady readbacks, ramp stride up to
+//   steady_max (hard-clamped <= VKTL_WS_FRAMES / 2 = 4 so LRU working-set stamps stay fresh; 0 or 1 disables steady backoff).
+static inline uint32_t vktl_pfb_next_stride(uint32_t stride, uint32_t *empty_streak, uint32_t *steady_streak,
+                                            int had_hits, int had_wants, uint32_t steady_max) {
+    if (stride < 1u) stride = 1u;
+    uint32_t smax = steady_max > (uint32_t)(VKTL_WS_FRAMES / 2) ? (uint32_t)(VKTL_WS_FRAMES / 2) : steady_max;
+    if (had_wants) {
+        if (empty_streak) *empty_streak = 0;
+        if (steady_streak) *steady_streak = 0;
+        return 1u;
+    }
+    if (!had_hits) {
+        if (steady_streak) *steady_streak = 0;
+        if (empty_streak && ++(*empty_streak) >= 8u && stride < 60u) {
+            uint32_t ns = stride * 2u;
+            stride = ns > 60u ? 60u : ns;
+        }
+        return stride;
+    }
+    if (empty_streak) *empty_streak = 0;
+    if (smax <= 1u) {
+        if (steady_streak) *steady_streak = 0;
+        return 1u;
+    }
+    if (stride > smax) stride = smax;
+    if (steady_streak && ++(*steady_streak) >= 16u && stride < smax) {
+        uint32_t ns = stride * 2u;
+        stride = ns > smax ? smax : ns;
+    }
+    return stride;
+}
+
 typedef struct {
     uint64_t mem_total, mem_avail;     // /proc/meminfo MemTotal and MemAvailable (0 = not known)
     uint64_t heap_size;                // the image memory type's heap (0 = not known)

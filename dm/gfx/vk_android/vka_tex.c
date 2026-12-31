@@ -2127,9 +2127,9 @@ static inline int tisbuf_get(int id) {   // 0 = not a buffer texture
 // The image made again from texture level base (caller holds g_tmu): the old image, its memory and views go when the GPU is done with them, and the texture IDs that name it
 // are written again at this submission (vka_tex_prepare); then everything is uploaded
 static uint64_t g_rebase;
-static uint32_t g_pfb_empty_streak, g_pfb_stride = 1;
+static uint32_t g_pfb_empty_streak, g_pfb_steady_streak, g_pfb_stride = 1;
 static uint64_t g_pfb_sub_cnt, g_pfb_backoff_skip, g_pfb_backoff_logged;
-static void pfb_backoff_reset_locked(void) { g_pfb_empty_streak = 0; g_pfb_stride = 1; }
+static void pfb_backoff_reset_locked(void) { g_pfb_empty_streak = 0; g_pfb_steady_streak = 0; g_pfb_stride = 1; }
 static unsigned redirty_ids(vka_img *im) {   // the texture IDs registered with im's texture, written again at this submission (caller holds g_tmu)
     unsigned nid = 0;
     for (int id = 1; id < g_ntreg; id++) { treg_ent *e = treg_ptr(id); if (!e || !e->t.serial) continue; smap_ent *se = map_get(e->t.serial); if (se && se->im == im) { dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, TREG_ID_LIMIT, id); nid++; } }
@@ -4299,12 +4299,15 @@ static void pfb_consume_locked(void) {
     for (int k = 0; k < PFB_RING; k++) {
         if (!g_pfb_r[k].busy || g_pfb_r[k].fence > done) continue;
         const uint32_t *wd = (const uint32_t *)(g_pfb_ring.ptr + (size_t)k * PFB_BYTES);
-        uint64_t h0 = g_pfb_hits;
+        uint64_t h0 = g_pfb_hits, w0 = g_pfb_wants;
         for (uint32_t i = 0, nw = g_pfb_r[k].n / 4; i < nw; i++) { uint32_t w = wd[i]; while (w) { pfb_hit((int)(i * 32u + (uint32_t)__builtin_ctz(w)), frame, fence); w &= w - 1; } }   // the bit-per-ID bitmap the shaders wrote (word i, bit b: ID i*32+b)
-        if (g_pfb_hits > h0) pfb_backoff_reset_locked();
-        else if (++g_pfb_empty_streak >= 8 && g_pfb_stride < 60) {
-            uint32_t ns = g_pfb_stride * 2;
-            g_pfb_stride = ns > 60 ? 60 : ns;
+        if (VKA_ENV("DM_VK_POOL_FB_BACKOFF", 1) == 0) {
+            pfb_backoff_reset_locked();
+        } else {
+            int sm = VKA_ENV("DM_VK_POOL_FB_STEADY_STRIDE", 3);
+            uint32_t smax = sm > 0 ? (uint32_t)sm : 0u;
+            g_pfb_stride = vktl_pfb_next_stride(g_pfb_stride, &g_pfb_empty_streak, &g_pfb_steady_streak,
+                                                g_pfb_hits > h0, g_pfb_wants > w0, smax);
         }
         g_pfb_r[k].busy = 0; g_pfb_nrb++;
     }

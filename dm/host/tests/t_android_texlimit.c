@@ -404,7 +404,37 @@ int main(void) {
       CHECK(vktl_scratch_idle_bytes(sd870, 1, 0) == 16 * MIB && vktl_scratch_idle_bytes(sd870, 2, 0) == 16 * MIB, "8 GB + RAM saver idle scratch cap: 16 MiB");
       CHECK(vktl_scratch_idle_bytes(VKTL_8GB + MIB, 0, 0) == 64 * MIB && vktl_scratch_idle_bytes(12 * GIB, 1, 0) == 64 * MIB && vktl_scratch_idle_bytes(0, 0, 0) == 64 * MIB, ">8.5 GiB or unknown keeps 64 MiB idle scratch cap");
       CHECK(vktl_scratch_idle_bytes(sd870, 0, 64) == 64 * MIB, "DM_VK_SCRATCH_IDLE_MB=64 restores 64 MiB on 8 GB");
-      CHECK(vktl_scratch_idle_bytes(sd870, 0, 2) == 8 * MIB && vktl_scratch_idle_bytes(sd870, 0, 512) == 256 * MIB && vktl_scratch_idle_bytes(sd870, 1, 48) == 48 * MIB, "DM_VK_SCRATCH_IDLE_MB clamped to [8, 256] MiB and overrides saver"); }
+      CHECK(vktl_scratch_idle_bytes(sd870, 0, 2) == 8 * MIB && vktl_scratch_idle_bytes(sd870, 0, 512) == 256 * MIB && vktl_scratch_idle_bytes(sd870, 1, 48) == 48 * MIB, "DM_VK_SCRATCH_IDLE_MB clamped to [8, 256] MiB and overrides saver");
+
+      // Pool-read feedback steady-state backoff (vktl_pfb_next_stride)
+      {
+          uint32_t st = 1, emp = 0, stdy = 0;
+          // Empty readbacks: stay at 1 for 7 readbacks, then double on 8th+ up to 60
+          for (int i = 0; i < 7; i++) st = vktl_pfb_next_stride(st, &emp, &stdy, 0, 0, 3);
+          CHECK(st == 1 && emp == 7, "empty backoff waits 8 readbacks (st=%u emp=%u)", st, emp);
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 0, 0, 3); CHECK(st == 2, "empty 8th -> 2 (got %u)", st);
+          for (int i = 0; i < 10; i++) st = vktl_pfb_next_stride(st, &emp, &stdy, 0, 0, 3);
+          CHECK(st == 60, "empty backoff caps at 60 (got %u)", st);
+          // Resuming steady hits caps stride down from 60 to steady_max (3) immediately
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 3);
+          CHECK(st == 3 && emp == 0 && stdy == 1, "steady hits clamp 60 down to steady_max=3 (got %u)", st);
+          // Any want immediately resets to 1 and clears both streaks
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 1, 3);
+          CHECK(st == 1 && emp == 0 && stdy == 0, "had_wants resets stride to 1");
+          // Steady hits (Witcher 3): stays 1 for 15 readbacks, ramps 2 -> 3 on 16th/17th
+          for (int i = 0; i < 15; i++) st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 3);
+          CHECK(st == 1 && stdy == 15, "steady backoff waits 16 readbacks (st=%u stdy=%u)", st, stdy);
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 3); CHECK(st == 2, "steady 16th -> 2 (got %u)", st);
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 3); CHECK(st == 3, "steady 17th -> 3 (got %u)", st);
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 3); CHECK(st == 3, "steady stays capped at 3 (got %u)", st);
+          // Hard clamp <= VKTL_WS_FRAMES / 2 (4) even if steady_max=10
+          st = 1; emp = 0; stdy = 0;
+          for (int i = 0; i < 20; i++) st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 10);
+          CHECK(st == (uint32_t)(VKTL_WS_FRAMES / 2), "steady_max hard-clamped to VKTL_WS_FRAMES/2=%d (got %u)", VKTL_WS_FRAMES / 2, st);
+          // steady_max=0 restores legacy always-1 while hits occur
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 0);
+          CHECK(st == 1 && stdy == 0, "steady_max=0 keeps stride 1 on hits (got %u)", st);
+      } }
     if (!fails) printf("t_android_texlimit: ok\n");
     return fails != 0;
 }
