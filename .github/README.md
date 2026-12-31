@@ -82,6 +82,7 @@ Currently supported games:
 | [The Adventures of Elliot: The Millennium Tales](../dm/games/0400B6302227E000/README.md) | v196608 (Switch 2) | `0400B6302227E000` |
 | [The Invincible](../dm/games/01001C70249B8000/README.md) | 1.0.0 | `01001C70249B8000` |
 | [The Legend of Zelda: Breath of the Wild](../dm/games/01007EF00011E000/README.md) | 1.9.0 | `01007EF00011E000` |
+| [The Legend of Zelda: Echoes of Wisdom](../dm/games/01008CF01BAAC000/README.md) | 1.1.0 | `01008CF01BAAC000` |
 | [The Legend of Zelda: Tears of the Kingdom](../dm/games/0100F2C0115B6000/README.md) | 1.4.3 | `0100F2C0115B6000` |
 | [The Plucky Squire](../dm/games/01006BD018B54000/README.md) | 1.0.8 | `01006BD018B54000` |
 | [Trails in the Sky 1st Chapter](../dm/games/01002C9022770000/README.md) | 1.0.8 | `01002C9022770000` |
