@@ -697,6 +697,7 @@ static int steps_row(void) { pthread_once(&g_found, lock_find); for (int r = 0; 
 static int target_ok(int t) { return t == 0 || t == 15 || t == 20 || t == 30 || t == 40 || t == 45 || t == 60; }
 static _Atomic int g_target = -1, g_target_gen; static const char *g_target_src;
 __attribute__((weak)) uint8_t *dm_fps_state;   // loader.c: the frame step state page (NULL without a frame step); the unit tests have no loader
+__attribute__((weak)) int dm_fps_state_no_fstep(void) { return 0; }   // loader.c: 1 when the state page only holds render-scale/postfx controls (LA, EoW, Trails 1st)
 void dm_fps_step_fold(void);   // below: the frame limit folded into the frame step's cap
 int dm_fps_target(void) {
     int t = atomic_load(&g_target);
@@ -714,7 +715,7 @@ void dm_fps_target_set(int t, const char *src) {
     dm_fps_target(); g_target_src = src; atomic_store(&g_target, t); atomic_fetch_add(&g_target_gen, 1);
     LOG("frame rate cap %d%s (%s)", t, t ? " fps" : " (the game's own)", src);
     // A frame step (loader.c dm_fps_state_apply) reads its cap from the state page at every frame: 0, 30 and 60 go there too (with the frame limit folded in, dm_fps_step_fold)
-    if (dm_fps_state) {
+    if (dm_fps_state && !dm_fps_state_no_fstep()) {
         if (t == 0 || t == 30 || t == 60) dm_fps_step_fold();
         else LOG("[RED] frame rate cap %d: this game's frame step holds 30 or 60 only; its cap stays until the next start", t);
     }
@@ -955,11 +956,11 @@ static int limit_raw(void) { int l = atomic_load(&g_fps_limit); if (l < 0) l = f
 // before (a step of 4 vsyncs is not one the games' own logic uses). 0 = no limit, or no frame step. A framework's step count (a profile's fps_steps row, steps_tick) holds the limit the
 // same way: its steps a frame and its present interval are the limit's vsyncs
 static int limit_step(int l) { return l >= 60 ? 60 : l >= 30 ? 30 : l >= 20 ? 20 : 0; }
-int dm_fps_limit_step(void) { return dm_fps_state || steps_row() ? limit_step(limit_raw()) : 0; }
+int dm_fps_limit_step(void) { return (dm_fps_state && !dm_fps_state_no_fstep()) || steps_row() ? limit_step(limit_raw()) : 0; }
 // The frame step's cap in the state page (+0, float; 0 = the stubs run the game's own logic): the frame rate cap (fps_target, the in-game panel's cap) and the frame limit's
 // step, whichever is lower. The stubs know 30 and 60 (several compare with 30.0): a 20 fps limit writes 30 there, and hle_nvn.c fps_step_cap takes the 20 from dm_fps_limit_step
 void dm_fps_step_fold(void) {
-    if (!dm_fps_state) return;
+    if (!dm_fps_state || dm_fps_state_no_fstep()) return;
     uint32_t b = __atomic_load_n((uint32_t *)dm_fps_state, __ATOMIC_RELAXED); float was; memcpy(&was, &b, sizeof was);
     int t = dm_fps_target(), l = dm_fps_limit_step(), c = t == 30 || t == 60 ? t : 0;
     if (l && (!c || l < c)) c = l;
