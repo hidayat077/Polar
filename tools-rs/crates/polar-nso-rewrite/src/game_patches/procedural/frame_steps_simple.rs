@@ -606,6 +606,45 @@ pub fn emit_trails_1st_chapter(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
         "3D render scale = host DM_RENDER_SCALE (1.0 = original resolution)",
         "frame_step",
     )?;
+
+    // Per-frame dynamic-res override at main+0x8620 (1 word: fdiv s0, s0, s1)
+    let drs_site = 0x8620usize;
+    ctx.site(drs_site, "0018211e", "frame step")?;
+    let start_drs = ctx.here();
+    ctx.emit(asm::adrp(10, ctx.here(), state)?);
+    for w in [
+        0xbd40_1142, // ldr s2, [x10, #0x10]   DM_RENDER_SCALE
+        0x1e20_2048, // fcmp s2, #0.0
+        0x5400_01cd, // b.le orig (+14 insns)
+        0x1e2e_1003, // fmov s3, #1.0
+        0x1e23_2040, // fcmp s2, s3
+        0x5400_0160, // b.eq orig (+11 insns)
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::adrp(10, ctx.here(), 0x72_7000)?);
+    for w in [
+        0xb948_214a, // ldr w10, [x10, #0x820] opmode (1 = docked, 0 = handheld)
+        0x7100_055f, // cmp w10, #1
+        0x5280_b40a, // mov w10, #1440         docked base_w
+        0x5280_780b, // mov w11, #960          handheld base_w
+        0x1a8b_014a, // csel w10, w10, w11, eq
+        0x1e23_0143, // ucvtf s3, w10
+        0x1e22_0863, // fmul s3, s3, s2        base_w * scale
+        0x1e21_1860, // fdiv s0, s3, s1        (base_w * scale) / s1 (1600.0)
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x8624)?);
+    ctx.emit(0x1e21_1800); // orig: fdiv s0, s0, s1
+    ctx.emit(asm::b(ctx.here(), 0x8624)?);
+    let br_drs = asm::b(drs_site as i64, start_drs)?;
+    ctx.put(
+        drs_site,
+        &[br_drs],
+        "3D dynamic-res scale = host DM_RENDER_SCALE (1.0 = original dynamic resolution)",
+        "frame_step",
+    )?;
     ctx.render_scale = 1;
 
     emit_tr1_postfx_cond(
