@@ -1372,6 +1372,19 @@ const vka_shlib *vka_shader_lib(void) {
     return (!g_lib_empty && g_lib.h && g_lib.h->entry_count) ? &g_lib : NULL;
 }
 
+void vka_shader_advise_cold(void) {
+    if (!VKA_ENV("DM_VK_SHLIB_COLD", 1)) return;
+    pthread_mutex_lock(&g_mu);
+    int ok = g_lib_state > 0 && !g_lib_empty && g_lib.mapped == 1 && g_lib.h && g_lib.h->blob_size;
+    vka_shlib snap = g_lib;
+    pthread_mutex_unlock(&g_mu);
+    if (!ok) return;
+    vka_shlib_advise_cold(&snap);
+    static _Atomic int logged;
+    if (!atomic_exchange(&logged, 1))
+        VLOG("shader library: advised %.1f MB of SPIR-V payload cold (DM_VK_SHLIB_COLD=0 off)", snap.h->blob_size / 1e6);
+}
+
 int vka_shader_precomp_open(const vka_shlib *L, uint32_t idx, vka_precomp_sh *out) {
     if (!out) return 0;
     memset(out, 0, sizeof *out);

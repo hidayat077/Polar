@@ -591,10 +591,89 @@ static void test_tbuf_align(void) {
     CHECK(!vka_tbuf_b2i_align(0, 0x1e0, 64), "empty buffer is not staged");
 }
 
+static void test_advise_cold(void) {
+    // No-op on NULL, unmapped, and extracted (malloc'd) libraries
+    vka_shlib_advise_cold(NULL);
+    img_t I = make_lib(); vka_shlib L, E; char err[256];
+    CHECK(vka_shlib_check(&L, I.p, I.n, NULL, NULL, NULL, NULL, err, sizeof err), "advise_cold check: %s", err);
+    vka_shlib_advise_cold(&L);   // mapped == 0: no-op
+    CHECK(vka_shlib_extract(&E, &L, &L.ent[0], err, sizeof err), "advise_cold extract: %s", err);
+    vka_shlib_advise_cold(&E);   // mapped == 2: no-op
+    vka_shlib_close(&E);
+    free(I.p);
+
+    // File-mapped library spanning multiple OS pages in its blob: MADV_DONTNEED drops payload pages cleanly while header/tables stay intact and SPIR-V reads back byte-identical
+    long pgl = sysconf(_SC_PAGESIZE);
+    size_t pg = pgl > 0 ? (size_t)pgl : 4096u;
+    enum { NE = 2, NB = 3, NM = 2 };
+    size_t eo = 128, bo = eo + NE * 64, mo = bo + NB * 24, blo = (mo + NM * 16 + 15) & ~(size_t)15;
+    size_t raw_off = pg, zo = 2 * pg, c1o = 3 * pg, blob = 4 * pg;
+    uint8_t *buf = calloc(1, blo + blob);
+    CHECK(buf != NULL, "advise_cold alloc");
+    if (!buf) return;
+    dmsh_vk_header *h = (dmsh_vk_header *)buf;
+    h->magic = DMSH_VK_LIB_MAGIC; h->version = DMSH_VK_LIB_VERSION;
+    put_str(h->chain, DMSH_CHAIN); put_str(h->vk_chain, DMSH_VK_CHAIN); put_str(h->game, "0100000000001000"); put_str(h->inputs, "cold");
+    h->entry_count = NE; h->entry_off = (uint32_t)eo; h->bind_count = NB; h->bind_off = (uint32_t)bo; h->mod_count = NM; h->mod_off = (uint32_t)mo;
+    h->blob_off = blo; h->blob_size = blob;
+    dmsh_vk_entry *e = (dmsh_vk_entry *)(buf + eo);
+    e[0] = (dmsh_vk_entry){.key = 0x0011223344556677ull, .stage = DMSH_VK_STAGE_VS, .mod_count = 1, .mod = 0, .bind = 0, .bind_count = 1, .vin_mask = 3};
+    e[1] = (dmsh_vk_entry){.key = 0xa011223344556677ull, .stage = DMSH_VK_STAGE_FS, .mod_count = 1, .mod = 1, .bind = 1, .bind_count = 2, .c1_off = (uint32_t)c1o, .c1_len = 16, .fout_mask = 1};
+    dmsh_vk_bind *b = (dmsh_vk_bind *)(buf + bo);
+    b[0] = (dmsh_vk_bind){.kind = DMSH_VK_KIND_CBUF, .desc = 6, .binding = 0, .count = 1, .reg = 0, .soff = 0xFFFF};
+    b[1] = (dmsh_vk_bind){.kind = DMSH_VK_KIND_TEX, .desc = 1, .binding = 4 * 64, .count = 1, .reg = 1, .skind = DMSH_VK_KIND_SAMP_TEX, .sreg = 1, .dim = 1, .soff = 0};
+    b[2] = (dmsh_vk_bind){.kind = DMSH_VK_KIND_C1, .desc = 6, .binding = 4 * 64 + 1, .count = 1, .reg = -1, .soff = 0xFFFF};
+    dmsh_vk_module *m = (dmsh_vk_module *)(buf + mo);
+    m[0] = (dmsh_vk_module){.off = (uint32_t)raw_off, .size = 20, .stored = 20, .codec = DMSH_VK_CODEC_RAW};
+    m[1] = (dmsh_vk_module){.off = (uint32_t)zo, .size = 256, .stored = sizeof ZMOD, .codec = DMSH_VK_CODEC_ZSTD};
+    uint32_t hdr[5] = {0x07230203u, 0x00010300u, 0, 1, 0};
+    memcpy(buf + blo + raw_off, hdr, sizeof hdr);
+    memcpy(buf + blo + zo, ZMOD, sizeof ZMOD);
+    for (int i = 0; i < 16; i++) buf[blo + c1o + i] = (uint8_t)(0x40 + i);
+
+    char path[256];
+    const char *tmp = getenv("TMPDIR");
+    snprintf(path, sizeof path, "%s/t_shlib_cold_XXXXXX", (tmp && *tmp) ? tmp : "/tmp");
+    int fd = mkstemp(path);
+    CHECK(fd >= 0, "mkstemp %s", path);
+    if (fd >= 0) {
+        ssize_t wn = write(fd, buf, blo + blob);
+        close(fd);
+        CHECK(wn == (ssize_t)(blo + blob), "write %zd of %zu", wn, blo + blob);
+        if (vka_shlib_open(&L, path, DMSH_CHAIN, DMSH_VK_CHAIN, "0100000000001000", NULL, err, sizeof err)) {
+            const dmsh_vk_entry *vs = vka_shlib_find(&L, 0x0011223344556677ull);
+            const dmsh_vk_entry *fs = vka_shlib_find(&L, 0xa011223344556677ull);
+            uint64_t h_vs0 = vs ? vka_shlib_entry_hash(&L, vs) : 0;
+            uint64_t h_fs0 = fs ? vka_shlib_entry_hash(&L, fs) : 0;
+            size_t nb0 = 0, nb1 = 0;
+            uint32_t *w0 = fs ? vka_shlib_spirv(&L, vka_shlib_module(&L, fs, DMSH_VK_MOD_BASE), &nb0, err, sizeof err) : NULL;
+            vka_shlib_advise_cold(&L);
+            CHECK(L.h->magic == DMSH_VK_LIB_MAGIC && L.h->entry_count == NE && vka_shlib_find(&L, 0x0011223344556677ull) == vs && vka_shlib_find(&L, 0xa011223344556677ull) == fs,
+                  "header and entry table intact after advise_cold");
+            CHECK(vs && fs && vka_shlib_entry_hash(&L, vs) == h_vs0 && vka_shlib_entry_hash(&L, fs) == h_fs0,
+                  "entry hashes unchanged after advise_cold");
+            uint32_t *w1 = fs ? vka_shlib_spirv(&L, vka_shlib_module(&L, fs, DMSH_VK_MOD_BASE), &nb1, err, sizeof err) : NULL;
+            CHECK(w0 && w1 && nb0 == 256 && nb1 == nb0 && !memcmp(w0, w1, nb0), "zstd SPIR-V byte-identical after advise_cold");
+            size_t nraw = 0;
+            uint32_t *wr = vs ? vka_shlib_spirv(&L, vka_shlib_module(&L, vs, DMSH_VK_MOD_BASE), &nraw, err, sizeof err) : NULL;
+            CHECK(wr && nraw == 20 && !memcmp(wr, hdr, sizeof hdr), "raw SPIR-V byte-identical after advise_cold");
+            const uint8_t *c1 = fs ? vka_shlib_c1(&L, fs) : NULL;
+            CHECK(c1 && c1[0] == 0x40 && c1[15] == 0x4f, "c1 bytes intact after advise_cold");
+            free(w0); free(w1); free(wr);
+            vka_shlib_close(&L);
+        } else {
+            CHECK(0, "vka_shlib_open failed: %s", err);
+        }
+        unlink(path);
+    }
+    free(buf);
+}
+
 int main(void) {
     test_tbuf_align();
     test_made();
     test_entry_hash(); test_extract();
+    test_advise_cold();
     test_compat();
     test_gml();
     test_walk();

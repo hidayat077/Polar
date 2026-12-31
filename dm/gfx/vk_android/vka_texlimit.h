@@ -20,6 +20,16 @@ enum { VKTL_KEEP_FRAMES = 2,      // an image used in the current or the previou
 #define VKTL_12GB (12 * 1024 * VKTL_MIB)   // the 12 GB class: the reserve rules below treat MemTotal at or under this differently
 static inline int vktl_is_8gb(uint64_t mem_total) { return mem_total && mem_total <= VKTL_8GB; }
 
+// Bindless storage-image and storage-texel-buffer table length (vka_tex.c bindless_init_once): 1M slots per table allocates ~64 MiB of descriptor BO each on Turnip (~192 MiB
+// across sampled + storage + texel), whereas games only need a fraction of storage/texel slots. On <= 8.5 GiB devices default to 65536 (leaving sampled images at 1M);
+// DM_VK_BINDLESS_IMG_SLOTS (> 0, clamped >= 4096) overrides; always bounded by hw_cap.
+static inline uint32_t vktl_bindless_img_slots(uint64_t mem_total, uint32_t env_ovr, uint32_t hw_cap) {
+    uint32_t want;
+    if (env_ovr > 0) want = env_ovr < 4096u ? 4096u : env_ovr;
+    else want = vktl_is_8gb(mem_total) ? (1u << 16) : (1u << 20);
+    return want < hw_cap ? want : hw_cap;
+}
+
 typedef struct {
     uint64_t mem_total, mem_avail;     // /proc/meminfo MemTotal and MemAvailable (0 = not known)
     uint64_t heap_size;                // the image memory type's heap (0 = not known)

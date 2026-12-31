@@ -252,6 +252,7 @@ void vka_up_stats(uint64_t *batches, uint64_t *waits, double *wait_ms);
 VkCommandBuffer vka_rp_cb(void);                    // the replay's command buffer being recorded (vka_exec.c; NULL: none)
 // One "memory" line each time the replay's own memory (placed pools, images, scratch) has taken DM_VK_MEMLOG MiB more (allocations counted, frees not) (default 512, 0: none) since the last one: where the memory
 // went in a game that the system stops before its first frame (Mario Kart World 1.8.0 on a 16 GB phone). Values read without the owners' locks (a log line, called under them)
+uint64_t vka_mem_total_bytes(void);                 // total system RAM from /proc/meminfo MemTotal (cached once; sysconf fallback; 0 if unknown)
 void vka_mem_grew(uint64_t bytes);
 uint64_t vka_scratch_bytes(uint32_t *blocks);
 uint64_t vka_mem_placed_nolock(void);
@@ -698,6 +699,7 @@ int vka_shlib_check_all(const vka_shlib *L);   // every module and compute pipel
 void vka_shlib_check_hold(int hold);           // defer DM_VK_SHLIB_CHECK while pc_open_once() holds pthread_once
 void vka_shlib_check_pending(void);            // run deferred DM_VK_SHLIB_CHECK once pthread_once has returned
 const vka_shlib *vka_shader_lib(void);         // loads the game's library if needed and returns it (NULL if empty/missing)
+void vka_shader_advise_cold(void);             // advise the mapped shader library's SPIR-V payload cold (MADV_DONTNEED) after prewarm (DM_VK_SHLIB_COLD)
 typedef struct {
     const dmsh_vk_entry *e;
     const dmsh_vk_bind *b;

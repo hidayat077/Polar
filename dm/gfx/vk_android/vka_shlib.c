@@ -119,6 +119,20 @@ void vka_shlib_close(vka_shlib *L) {
     else if (L->mapped && L->base) munmap((void *)L->base, L->size);
     memset(L, 0, sizeof *L);
 }
+void vka_shlib_advise_cold(const vka_shlib *L) {
+    if (!L || L->mapped != 1 || !L->base || !L->h || !L->h->blob_size) return;
+    long pgl = sysconf(_SC_PAGESIZE);
+    size_t pg = pgl > 0 ? (size_t)pgl : 4096u;
+    if (pg & (pg - 1)) return;
+    if (L->h->blob_off > L->size || L->h->blob_size > L->size - L->h->blob_off) return;
+    uintptr_t base = (uintptr_t)L->base;
+    uintptr_t blob_lo = base + (uintptr_t)L->h->blob_off;
+    uintptr_t blob_hi = blob_lo + (uintptr_t)L->h->blob_size;
+    if (blob_lo > UINTPTR_MAX - (pg - 1)) return;
+    uintptr_t lo = (blob_lo + (pg - 1)) & ~(uintptr_t)(pg - 1);
+    uintptr_t hi = blob_hi & ~(uintptr_t)(pg - 1);
+    if (hi > lo) (void)madvise((void *)lo, (size_t)(hi - lo), MADV_DONTNEED);
+}
 
 uint64_t vka_shlib_key(const uint8_t md[8]) { uint64_t k = 0; for (int i = 0; i < 8; i++) k = k << 8 | md[i]; return k; }
 

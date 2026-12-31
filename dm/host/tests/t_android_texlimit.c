@@ -386,7 +386,18 @@ int main(void) {
       vktl_in ws8 = big8; ws8.ws_bytes = 3 * GIB; ws8.img_bytes = 3 * GIB;
       CHECK(vktl_limit(&ws8, &fix, 0) == 3 * GIB, "8 GB tier soft cap never under working set (%llu MiB)", (unsigned long long)(vktl_limit(&ws8, &fix, 0) >> 20));
       vktl_cfg sv1 = fix; sv1.saver = 1; vktl_cfg sv2 = fix; sv2.saver = 2;
-      CHECK(vktl_limit(&big8, &sv1, 0) == sd870 / 4 && vktl_limit(&big8, &sv2, 0) == sd870 / 6, "RAM saver 1/2 still tighten to /4 and /6 on 8 GB tier"); }
+      CHECK(vktl_limit(&big8, &sv1, 0) == sd870 / 4 && vktl_limit(&big8, &sv2, 0) == sd870 / 6, "RAM saver 1/2 still tighten to /4 and /6 on 8 GB tier");
+
+      // Bindless storage-image / storage-texel-buffer slot cap: 65536 default on <= 8.5 GiB, 1M above, env override (clamped >= 4096), bounded by hw_cap
+      CHECK(vktl_bindless_img_slots(sd870, 0, 1u << 20) == 65536u, "8 GB default bindless storage slots: 65536");
+      CHECK(vktl_bindless_img_slots(VKTL_8GB, 0, 1u << 20) == 65536u, "8.5 GiB edge default bindless storage slots: 65536");
+      CHECK(vktl_bindless_img_slots(sd870, 0, 16384u) == 16384u && vktl_bindless_img_slots(sd870, 0, 0) == 0, "hw_cap bounds 8 GB default");
+      CHECK(vktl_bindless_img_slots(VKTL_8GB + MIB, 0, 1u << 20) == (1u << 20), "above 8.5 GiB keeps 1M bindless storage slots");
+      CHECK(vktl_bindless_img_slots(12 * GIB, 0, 500000u) == 500000u && vktl_bindless_img_slots(0, 0, 1u << 20) == (1u << 20), "unknown MemTotal or smaller hw_cap above 8.5 GiB");
+      CHECK(vktl_bindless_img_slots(sd870, 1u << 20, 2u << 20) == (1u << 20), "DM_VK_BINDLESS_IMG_SLOTS=1048576 restores full 1M on 8 GB");
+      CHECK(vktl_bindless_img_slots(sd870, 131072u, 1u << 20) == 131072u, "explicit env override respected");
+      CHECK(vktl_bindless_img_slots(sd870, 100u, 1u << 20) == 4096u, "small env override clamps up to 4096");
+      CHECK(vktl_bindless_img_slots(sd870, 100u, 2048u) == 2048u && vktl_bindless_img_slots(sd870, 2u << 20, 1u << 20) == (1u << 20), "hw_cap always bounds env override"); }
     if (!fails) printf("t_android_texlimit: ok\n");
     return fails != 0;
 }

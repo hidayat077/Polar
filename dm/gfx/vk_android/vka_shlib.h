@@ -22,6 +22,9 @@ int vka_shlib_check(vka_shlib *L, const void *base, size_t size, const char *cha
 // Maps path read-only and checks it as above
 int vka_shlib_open(vka_shlib *L, const char *path, const char *chain, const char *vk_chain, const char *game, const char *abi, char *err, size_t errn);
 void vka_shlib_close(vka_shlib *L);
+// Advises the mapped library's SPIR-V / c1 payload pages ([blob_off, blob_off + blob_size), rounded inward to the OS page size) cold via MADV_DONTNEED so clean file-backed
+// pages drop from process RSS after prewarm while the header and entry/binding/module tables stay resident. No-op when L is not file-mapped (mapped != 1) or has no full page
+void vka_shlib_advise_cold(const vka_shlib *L);
 // Entry e of L as a library of its own: one malloc'd image of L's header (translator answers, ABI) with e (rebased), its bindings, its module records and its blob bytes (c1
 // and every module), checked like a file. The run-time shader layer's shaders keep such a copy (vka_shader.c), so no shader points into a layer file that a newer one
 // replaces and its mapping can go. Its entry hash (vka_shlib_entry_hash) is e's in L. 1 = *out usable (vka_shlib_close frees it); 0 = out of memory or a bad entry (err)

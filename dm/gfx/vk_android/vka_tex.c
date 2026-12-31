@@ -2378,7 +2378,6 @@ void vka_tex_soft_stats(char *b, size_t n) { pthread_mutex_lock(&g_tmu); soft_li
 // 3.9 GB on a 12 GB device) this says which lever helps - smaller texture assets (soft textures, compressed or resized), render targets (resolution), or images kept by a rule
 static int g_psi_shrink;    // the pressure policy is pressed past its shrink mark at the last update: GPU-written images may go too (vktl_evictable)
 static int g_img_pinned;    // DM_VK_IMG_LIMIT_MB is set: the pinned limit replaces the policy's rule, its working set and its guard (vktl_ws_active)
-static uint64_t g_img_mem_total;   // cached MemTotal for <= 8.5 GiB defaults (DM_VK_PRUNE_MS)
 // The texture cache's switches (vka_texlimit.h): DM_VK_IMG_RESERVE_MB picks the RAM reserve's rule, DM_VK_IMG_PSI the pressure policy, and the three marks its thresholds
 static vktl_cfg img_cfg(void) {
     vktl_cfg c = vktl_cfg_default();
@@ -2591,11 +2590,7 @@ int vka_low_ram(void) {
     int r = atomic_load(&on);
     if (r >= 0) return r;
     int has = (DM_GAME_LOW_RAM_PLACE_PART_MB | DM_GAME_LOW_RAM_PLACE_GRANULE_MB | DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB | DM_GAME_LOW_RAM_APP_POOL_MB) != 0, force = VKA_ENV("DM_VK_LOW_RAM", -1);
-    uint64_t total = 0;
-    if (has) {
-        int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
-        if (fd >= 0) { char buf[2048]; ssize_t n = read(fd, buf, sizeof buf - 1); close(fd); if (n > 0) { buf[n] = 0; total = meminfo_kb(buf, "MemTotal:") << 10; } }
-    }
+    uint64_t total = has ? vka_mem_total_bytes() : 0;
     r = vklr_applies(has, total, force);
     int exp = -1;
     if (atomic_compare_exchange_strong(&on, &exp, r) && has)
@@ -2652,7 +2647,6 @@ static void img_limit_update(uint64_t cur_frame) {   // caller holds g_tmu
         int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
         if (fd >= 0) { char buf[2048]; ssize_t n = read(fd, buf, sizeof buf - 1); close(fd);
                        if (n > 0) { buf[n] = 0; in.mem_total = meminfo_kb(buf, "MemTotal:") << 10; in.mem_avail = meminfo_kb(buf, "MemAvailable:") << 10; } }
-        if (in.mem_total) g_img_mem_total = in.mem_total;
         // Memory pressure (vktl_pressure_limit): /proc/pressure/memory, read before the limit so the reserve rule and the pressure term decide on the same state
         if (cfg.psi) psi_read(&in.psi_some10, NULL);
         uint32_t heap = V.local_type < V.memp.memoryTypeCount ? V.memp.memoryTypes[V.local_type].heapIndex : 0;
@@ -2716,7 +2710,7 @@ static uint64_t vka_tex_prune_locked(uint64_t min_free, int urgent) {
     // about 900 images in Mario Kart World at a 2300 MiB limit, and that took 0.8-1.2 s in one frame on Turnip (Adreno 740; each race lap met one). With a budget the
     // evictions go on in the next frames (g_prune_more) until the target is reached; the cache is over its limit by what was made meanwhile
     static uint64_t prune_frame, prune_ns; static int g_prune_more;
-    uint64_t budget_ns = urgent ? 0 : (uint64_t)VKA_ENV("DM_VK_PRUNE_MS", vktl_is_8gb(g_img_mem_total) ? 3 : 0) * 1000000ull, t_prune = 0;
+    uint64_t budget_ns = urgent ? 0 : (uint64_t)VKA_ENV("DM_VK_PRUNE_MS", vktl_is_8gb(vka_mem_total_bytes()) ? 3 : 0) * 1000000ull, t_prune = 0;
     if (!budget_ns) g_prune_more = 0;
     if (!urgent && !vktl_prune_due(total_bytes, limit_bytes, vktl_target(limit_bytes, g_img_ws, &cfg, pressed), g_prune_more)) { g_prune_more = 0; return 0; }
     if (!urgent && g_prune_dry == cur_frame) return 0;   // (dry: this frame had nothing to evict; a miss after it finds nothing new)
@@ -4323,6 +4317,18 @@ static void pfb_consume_locked(void) {
     }
 }
 
+static void bindless_img_cap_note(int is_texel, int id) {
+    if (is_texel) {
+        static _Atomic int logged;
+        if (!atomic_exchange(&logged, 1))
+            VLOG("bindless storage texel buffer ID %d >= table length %u (set-1 skipped; direct set-0 still binds; DM_VK_BINDLESS_IMG_SLOTS overrides)", id, g_ntexel_slots);
+    } else {
+        static _Atomic int logged;
+        if (!atomic_exchange(&logged, 1))
+            VLOG("bindless storage image ID %d >= table length %u (set-1 skipped; direct set-0 still binds; DM_VK_BINDLESS_IMG_SLOTS overrides)", id, g_nimg_slots);
+    }
+}
+
 static void bindless_init_once(void) {
     if (!V.uab) { VRED("no update-after-bind descriptor indexing: the texture and sampler pools have no tables"); return; }
     VkPhysicalDeviceVulkan12Properties p12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
@@ -4332,10 +4338,15 @@ static void bindless_init_once(void) {
     // (a stage's set-0 range is DMSH_VK_STAGE_BINDINGS bindings; 5 graphics stages)
     enum { RESERVE = 5 * DMSH_VK_STAGE_BINDINGS };
 #define HEAD(lim) ((lim) > 2 * RESERVE ? (lim) - RESERVE : (lim) / 2)
+    int img_ovr_raw = VKA_ENV("DM_VK_BINDLESS_IMG_SLOTS", 0);
+    uint32_t img_ovr = img_ovr_raw > 0 ? (uint32_t)img_ovr_raw : 0u;
+    uint64_t mem_total = vka_mem_total_bytes();
     g_ntex_slots = MIN(1u << 20, HEAD(MIN(p12.maxDescriptorSetUpdateAfterBindSampledImages, p12.maxPerStageDescriptorUpdateAfterBindSampledImages)));
     g_nsamp_slots = MIN(16384u, HEAD(MIN(p12.maxDescriptorSetUpdateAfterBindSamplers, p12.maxPerStageDescriptorUpdateAfterBindSamplers)));
-    g_nimg_slots = MIN(1u << 20, HEAD(MIN(p12.maxDescriptorSetUpdateAfterBindStorageImages, p12.maxPerStageDescriptorUpdateAfterBindStorageImages)));
-    g_ntexel_slots = g_nimg_slots ? MIN(1u << 20, HEAD(MIN(p12.maxDescriptorSetUpdateAfterBindStorageBuffers, p12.maxPerStageDescriptorUpdateAfterBindStorageBuffers))) : 0;   // the pool set's texel binding (3): pooled buffer-image atomics (KIND_IMG_POOL)
+    uint32_t img_hw = HEAD(MIN(p12.maxDescriptorSetUpdateAfterBindStorageImages, p12.maxPerStageDescriptorUpdateAfterBindStorageImages));
+    uint32_t texel_hw = HEAD(MIN(p12.maxDescriptorSetUpdateAfterBindStorageBuffers, p12.maxPerStageDescriptorUpdateAfterBindStorageBuffers));
+    g_nimg_slots = vktl_bindless_img_slots(mem_total, img_ovr, img_hw);
+    g_ntexel_slots = g_nimg_slots ? vktl_bindless_img_slots(mem_total, img_ovr, texel_hw) : 0;   // the pool set's texel binding (3): pooled buffer-image atomics (KIND_IMG_POOL)
 #undef HEAD
 #undef MIN
     int pfb = pfb_avail();   // (the pool reads' bitmap has a set of its own, made with it: "Texture pool reads")
@@ -5238,11 +5249,16 @@ static VkImageView id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage,
     t_idv_l0 = t_view_orig_l0; t_idv_nl = t_view_orig_nl; t_idv_asp = t_view_asp;   // before sv / sv2 overwrite the shared view_of key
     // The pool table's slot: the texture's own view ("What each slot of the pool tables holds"), written only when it changes
     VkImageView sv = VK_NULL_HANDLE; int bind_view = VKA_ENV("DM_VK_POOL_SLOT_BIND", 0) != 0;
-    if (g_set && vw && !force && !aliased && id > 0 && id < (int)(e0.img ? g_nimg_slots : g_ntex_slots)) sv = bind_view ? vw : treg_dead(id, &e0) ? VK_NULL_HANDLE : view_of(&e0, im, -1, 0, VK_FORMAT_UNDEFINED);
+    if (g_set && vw && !force && !aliased && id > 0) {
+        if (id < (int)(e0.img ? g_nimg_slots : g_ntex_slots)) sv = bind_view ? vw : treg_dead(id, &e0) ? VK_NULL_HANDLE : view_of(&e0, im, -1, 0, VK_FORMAT_UNDEFINED);
+        else if (e0.img) bindless_img_cap_note(0, id);
+    }
     VkImageView sv2 = VK_NULL_HANDLE;
     if (g_set && id > 0 && !e0.img && isimg0 && vw && !force && !aliased && !im->m.z && (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) && im->f.kind <= 2 && (feats(im->f.vk) & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) &&
-        (e0.has_v && e0.v.set_target ? e0.v.target : e0.t.d.target) != NVN_TEXTURE_TARGET_BUFFER && id < (int)g_nimg_slots)
-        sv2 = view_of(&e0, im, -1, 1, VK_FORMAT_UNDEFINED);   // the storage slot's view alongside the sampled one: identity swizzle, the image's own format (only an image prepare already owned/upgraded outside any pass: !m.z and storage use, as above)
+        (e0.has_v && e0.v.set_target ? e0.v.target : e0.t.d.target) != NVN_TEXTURE_TARGET_BUFFER) {
+        if (id < (int)g_nimg_slots) sv2 = view_of(&e0, im, -1, 1, VK_FORMAT_UNDEFINED);   // the storage slot's view alongside the sampled one: identity swizzle, the image's own format (only an image prepare already owned/upgraded outside any pass: !m.z and storage use, as above)
+        else bindless_img_cap_note(0, id);
+    }
     pthread_mutex_lock(&g_tmu);
     int put = sv && slot_put_locked(e0.img ? 2 : 0, id, sv, im->serial, 1);
     int put2 = sv2 && slot_put_locked(DMSH_VK_POOL_IMG_BINDING, id, sv2, im->serial, 1);
@@ -6699,7 +6715,10 @@ void vka_tex_prepare(VkCommandBuffer cb) {
         int id = g_tdirty[k]; g_tdflag[id] = 0;
         treg_ent *te = treg_ptr(id);
         int tbuf_img = te && te->img && (te->has_v && te->v.set_target ? te->v.target : te->t.d.target) == NVN_TEXTURE_TARGET_BUFFER;
-        if (!te || id >= (int)(tbuf_img ? g_ntexel_slots : te->img ? g_nimg_slots : g_ntex_slots)) continue;   // pool #2/#3 IDs (>= 1M) have no slot in the single 1M-entry bindless set: they're bound by direct draws (id_view), which makes them lazily, never through g_set
+        if (!te || id >= (int)(tbuf_img ? g_ntexel_slots : te->img ? g_nimg_slots : g_ntex_slots)) {   // pool #2/#3 IDs (>= table length) have no slot in the bindless set: they're bound by direct draws (id_view), which makes them lazily, never through g_set
+            if (te && (tbuf_img || te->img)) bindless_img_cap_note(tbuf_img, id);
+            continue;
+        }
         VkImageView sv2 = VK_NULL_HANDLE; VkBufferView tb2 = VK_NULL_HANDLE; int has2 = 0;
         uint64_t ser = 0, tbser2 = 0; write_tex(id, cb, &w[nw], &ii[nw], &bv[nw], &ser, &sv2, &tb2, &has2, &tbser2);
         int dstb0 = (int)w[nw].dstBinding;
@@ -6710,16 +6729,20 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             if (put0) nw++;
         }
         if (nw >= BATCH) { vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL); nw = 0; }
-        if (has2 && sv2 && id < (int)g_nimg_slots) {   // the storage slot of an IMAGE-flag texture registered as a texture, alongside its sampled slot above (the null view when evicted or not storage-capable: clears the slot)
-            ii[nw] = (VkDescriptorImageInfo){VK_NULL_HANDLE, sv2, VK_IMAGE_LAYOUT_GENERAL};
-            w[nw] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_set, .dstBinding = DMSH_VK_POOL_IMG_BINDING, .dstArrayElement = (uint32_t)id, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii[nw]};
-            if (slot_put_locked(DMSH_VK_POOL_IMG_BINDING, id, sv2, ser, 2)) nw++;
-            if (nw >= BATCH) { vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL); nw = 0; }
-        } else if (has2 && tb2 && id < (int)g_ntexel_slots) {   // its texel-buffer slot (binding 3) alongside the sampled copy slot
-            bv[nw] = tb2;
-            w[nw] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_set, .dstBinding = DMSH_VK_POOL_TEXEL_BINDING, .dstArrayElement = (uint32_t)id, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, .pTexelBufferView = &bv[nw]};
-            if (slot_put_locked(DMSH_VK_POOL_TEXEL_BINDING, id, (VkImageView)(uintptr_t)tb2, tbser2, 2)) nw++;
-            if (nw >= BATCH) { vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL); nw = 0; }
+        if (has2 && sv2) {   // the storage slot of an IMAGE-flag texture registered as a texture, alongside its sampled slot above (the null view when evicted or not storage-capable: clears the slot)
+            if (id < (int)g_nimg_slots) {
+                ii[nw] = (VkDescriptorImageInfo){VK_NULL_HANDLE, sv2, VK_IMAGE_LAYOUT_GENERAL};
+                w[nw] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_set, .dstBinding = DMSH_VK_POOL_IMG_BINDING, .dstArrayElement = (uint32_t)id, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii[nw]};
+                if (slot_put_locked(DMSH_VK_POOL_IMG_BINDING, id, sv2, ser, 2)) nw++;
+                if (nw >= BATCH) { vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL); nw = 0; }
+            } else bindless_img_cap_note(0, id);
+        } else if (has2 && tb2) {   // its texel-buffer slot (binding 3) alongside the sampled copy slot
+            if (id < (int)g_ntexel_slots) {
+                bv[nw] = tb2;
+                w[nw] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_set, .dstBinding = DMSH_VK_POOL_TEXEL_BINDING, .dstArrayElement = (uint32_t)id, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, .pTexelBufferView = &bv[nw]};
+                if (slot_put_locked(DMSH_VK_POOL_TEXEL_BINDING, id, (VkImageView)(uintptr_t)tb2, tbser2, 2)) nw++;
+                if (nw >= BATCH) { vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL); nw = 0; }
+            } else bindless_img_cap_note(1, id);
         }
         if (!has2 && dstb0 != DMSH_VK_POOL_IMG_BINDING && id < (int)g_nimg_slots) {   // the ID lost its storage use (re-registered sampled-only): clear a binding 2 it no longer owns (zero cost when it never held one)
             const void *held = slot_held_locked(DMSH_VK_POOL_IMG_BINDING, id);

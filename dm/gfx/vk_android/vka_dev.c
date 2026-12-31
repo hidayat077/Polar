@@ -3,11 +3,13 @@
 #if defined(__ANDROID__)
 #include "vka.h"
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include "vka_fd_alias.h"
 #include "vka_remap_probe.h"
 #include "vka_tlsig.h"
@@ -19,6 +21,32 @@ _Static_assert(VKA_DRV_QCOM == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_DRV_TURN
 // hle_nvn.c (weak hook) to keep NVN command records in cached host RAM instead of placed memory
 static _Atomic int g_fd_alias_slow;
 int vka_cmdmem_cache_want(void) { return atomic_load_explicit(&g_fd_alias_slow, memory_order_acquire); }
+
+// Total system RAM read once from /proc/meminfo MemTotal (fallback: sysconf), shared across vka_tex.c, vka_imgmem.c, and vka_dev.c.
+static uint64_t g_mem_total_bytes;
+static void mem_total_init_once(void) {
+    uint64_t total = 0;
+    int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char buf[2048]; ssize_t n = read(fd, buf, sizeof buf - 1); close(fd);
+        if (n > 0) {
+            buf[n] = 0;
+            for (const char *p = buf; (p = strstr(p, "MemTotal:")); p += 9) {
+                if (p == buf || p[-1] == '\n') { total = strtoull(p + 9, NULL, 10) << 10; break; }
+            }
+        }
+    }
+    if (!total) {
+        long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGE_SIZE);
+        if (pages > 0 && ps > 0) total = (uint64_t)pages * (uint64_t)ps;
+    }
+    g_mem_total_bytes = total;
+}
+uint64_t vka_mem_total_bytes(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, mem_total_init_once);
+    return g_mem_total_bytes;
+}
 
 // One "[auto] KEY=value because driver_id=N (name)" line for each automatic default by driver this device takes (vka_auto.h), once per run at device creation; a switch
 // that is set (env.txt, the launcher, live control before this point) prints nothing: its value is the player's
