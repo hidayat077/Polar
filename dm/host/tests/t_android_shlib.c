@@ -205,6 +205,16 @@ static void test_walk(void) {
         CHECK(r[12].what == VKA_R_SUPPORT, "support");
         CHECK(pool, "a pool record marks the draw as using set 1");
     }
+    // Sampler IDs past 16383 (DARK SOULS: REMASTERED keeps 12 pools x 2304 = 27648 entries): SID_OF must not wrap them into earlier pools
+    {
+        vka_bstate ds; memset(&ds, 0, sizeof ds);
+        ds.tex[1][0] = 7ull | (25605ull << 20);
+        dmsh_vk_bind sb = {.kind = DMSH_VK_KIND_TEX, .desc = 1, .binding = 1, .count = 1, .reg = 0, .skind = DMSH_VK_KIND_SAMP_TEX, .sreg = 0, .dim = 1};
+        dmsh_vk_entry es = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};
+        vka_res rs[2]; char wy[128] = "";
+        int ns = vka_walk(&ds, 1, &es, &sb, 0, 64, rd, NULL, rs, 2, NULL, wy, sizeof wy);
+        CHECK(ns == 1 && rs[0].what == VKA_R_TEX && rs[0].tid == 7 && rs[0].sid == 25605, "pool #12 sampler ID > 16383 preserved: %d tid %d sid %d", ns, rs[0].tid, rs[0].sid);
+    }
     // Ryujinx's fallback arrays of dynamic handles (tex_dyn_slots, Final Fantasy Resonance's particle vertex shaders): element k is slot k (combined, else separate), the sampler
     // the separate sampler k or the combined handle's; c2 then holds slot indices (VKA_POOL_DYN) and the pool bases are not added (nvn_mtl.m's TEXD / SAMPD)
     {

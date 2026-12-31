@@ -38,7 +38,8 @@ static int ubo_samp_id_raw(const vka_bstate *s, uint32_t h) { int x = (int)(h & 
 // Handle words stored in s->tex[] / s->img[] already carry the bound pool's host base (hle_nvn.c bind_handles_ adds CB(c)->tex_base
 // into bits 0..19, matching nvn_mtl.m and vka_bind.h). Only raw handles read from guest uniform buffers (ubo_tex_id) add s->tex_base here.
 
-#define SID_OF(h) ((int)((h) >> 20 & 0x3fff))
+// Host sampler IDs live in bits 20..35 of uint64_t handles (hle_nvn.c bind_handles_ adds samp_base); 16 bits cover up to SREG_ID_LIMIT (65536).
+#define SID_OF(h) ((int)((h) >> 20 & 0xffff))
 // The sampler half of a combined image sampler (skind, sreg, soff); element k of an array
 static int samp_of(const vka_bstate *s, int st, const dmsh_vk_bind *b, unsigned k, vka_read_fn rd, void *ctx, const vka_ubo_fast *uf) {
     switch (b->skind) {

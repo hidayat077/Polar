@@ -4143,8 +4143,9 @@ void mtl_tex_write_region(const tex_t *t, unsigned level, unsigned layer0, const
 }
 
 // ---------- Descriptor tables ----------
-// One update-after-bind set: binding 0 the texture pool (sampled images, up to 2^20), 1 the sampler pool (up to 4096), 2 images (storage). A registration writes its slot at the next
-// submission. Nothing draws yet, so no command buffer holds the set while it is written
+// One update-after-bind set: binding 0 the texture pool (sampled images, up to 2^20), 1 the sampler pool (bindless slots up to g_nsamp_slots), 2 images (storage). A registration writes its slot at the next
+// submission. Keep CPU-side sampler registration past 16384 so games with many sampler pools (DARK SOULS: REMASTERED keeps 12 x 2304 = 27648 entries) still resolve set-0 combined samplers.
+enum { SREG_ID_LIMIT = 1 << 16 };
 static samp_par *g_sreg; static int g_nsreg;
 static int *g_sdirty; static int g_nsd, g_sdcap;
 static uint8_t *g_sdflag;
@@ -4409,12 +4410,12 @@ int vka_tex_id_is_buffer(int id) {   // (no lock: the draw path asks it for ever
 void mtl_reg_tex(int id, const tex_t *t, const view_t *v) { treg(id, t, v, 0); }
 void mtl_reg_image(int id, const tex_t *t, const view_t *v) { treg(id, t, v, 1); }
 void mtl_reg_samp(int id, const samp_par *p) {
-    if (id < 0 || id >= 4096 * 4) return;
+    if (id < 0 || id >= SREG_ID_LIMIT) return;
     pthread_mutex_lock(&g_tmu);
     if (id >= g_nsreg) { int n = g_nsreg ? g_nsreg : 256; while (n <= id) n *= 2; g_sreg = realloc(g_sreg, (size_t)n * sizeof *g_sreg); memset(g_sreg + g_nsreg, 0, (size_t)(n - g_nsreg) * sizeof *g_sreg); g_nsreg = n; }
     if (id < g_nsres) g_sres[id] = VK_NULL_HANDLE;
-    g_sreg[id] = *p; dirty(&g_sdirty, &g_nsd, &g_sdcap, &g_sdflag, 4096 * 4, id);
-    if (!g_sver) g_sver = calloc(4096 * 4, sizeof *g_sver);
+    g_sreg[id] = *p; dirty(&g_sdirty, &g_nsd, &g_sdcap, &g_sdflag, SREG_ID_LIMIT, id);
+    if (!g_sver) g_sver = calloc(SREG_ID_LIMIT, sizeof *g_sver);
     if (g_sver) atomic_fetch_add_explicit(&g_sver[id], 1, memory_order_release);
     atomic_fetch_add_explicit(&g_sreg_gen, 1, memory_order_release);
     pthread_mutex_unlock(&g_tmu);
@@ -5091,7 +5092,7 @@ int vka_tex_id_pending_rec(int id, uint8_t dim) {   // 0 at once when the memo h
     return vka_tex_id_pending(id);
 }
 VkSampler vka_samp_id_rec(int id) {
-    if (id <= 0 || id >= 4096 * 4 || !g_sver || !g_tex_memo) return vka_samp_id(id);
+    if (id <= 0 || id >= SREG_ID_LIMIT || !g_sver || !g_tex_memo) return vka_samp_id(id);
     uint32_t ver = atomic_load_explicit(&g_sver[id], memory_order_acquire);
     typeof(g_sm[0]) *m = &g_sm[id & 511];
     if (m->id == id && m->ver == ver && m->s) return m->s;
@@ -5618,8 +5619,8 @@ VkSampler vka_samp_id(int id) {
 void vka_samp_id_desc(int id, char *b, size_t n) {
     pthread_mutex_lock(&g_tmu);
     int ns = g_nsreg, nreg = 0;
-    if (g_sver) for (int k = 0; k < ns && k < 4096 * 4; k++) if (atomic_load_explicit(&g_sver[k], memory_order_relaxed)) nreg++;
-    if (id < 0 || id >= ns || id >= 4096 * 4) {
+    if (g_sver) for (int k = 0; k < ns && k < SREG_ID_LIMIT; k++) if (atomic_load_explicit(&g_sver[k], memory_order_relaxed)) nreg++;
+    if (id < 0 || id >= ns || id >= SREG_ID_LIMIT) {
         snprintf(b, n, "id=%d out_of_range nsreg=%d nreg=%d", id, ns, nreg);
         pthread_mutex_unlock(&g_tmu);
         return;
@@ -6645,7 +6646,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
         }
     }
     nvn_pool_use(0);   // (write_tex takes it again for each ID, after letting g_tmu go: never twice on one thread)
-    if (!g_set) { g_ntd = g_nsd = 0; if (g_tdflag) memset(g_tdflag, 0, (size_t)TREG_ID_LIMIT); if (g_sdflag) memset(g_sdflag, 0, 4096 * 4); pthread_mutex_unlock(&g_tmu); if (ntret) vka_tbuf_finish_retired(tret, ntret); return; }   // (no bindless set: no slot names a retired view; the +1 fence still protects recorded work)
+    if (!g_set) { g_ntd = g_nsd = 0; if (g_tdflag) memset(g_tdflag, 0, (size_t)TREG_ID_LIMIT); if (g_sdflag) memset(g_sdflag, 0, SREG_ID_LIMIT); pthread_mutex_unlock(&g_tmu); if (ntret) vka_tbuf_finish_retired(tret, ntret); return; }   // (no bindless set: no slot names a retired view; the +1 fence still protects recorded work)
     // DM_VK_TBUF_BATCH: pre-refresh all pending TEX_POOL buffer textures in g_tdirty under batched
     // vka_tbuf_refresh_many() calls (one pre/post barrier per 64 copies instead of two full barriers per copy in write_tex).
     if (cb && g_ntd > 1 && VKA_ENV("DM_VK_TBUF_BATCH", 1)) {
@@ -6747,7 +6748,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     g_ntd = 0;
     for (int k = 0; k < g_nsd; k++) {
         int id = g_sdirty[k]; g_sdflag[id] = 0;
-        if (id >= (int)g_nsamp_slots) { VRED_ONCE("sampler ID %d beyond the table (%u)", id, g_nsamp_slots); continue; }
+        if (id >= (int)g_nsamp_slots) { static int once; if (!once++) VLOG("sampler ID %d beyond bindless table (%u); set-0 lookups still resolve it up to %d", id, g_nsamp_slots, SREG_ID_LIMIT); continue; }
         VkSampler s = sampler_of(&g_sreg[id]); if (!s) continue;
         ii[nw] = (VkDescriptorImageInfo){s, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
         w[nw] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_set, .dstBinding = 1, .dstArrayElement = (uint32_t)id, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER, .pImageInfo = &ii[nw]};
