@@ -91,6 +91,17 @@ int main(void) {
         if (vka_aff_mid_step(&ms3, 10.0, 0.0, 0, 33.3, &ac, &aw, &hv) == -1) { shr3 = 1; break; }
     CHECK(shr3 && !ms3.prime_on, "low CPU alone must shrink when wait unreadable");
 
+    // Encoder adaptive policy (TotK: 11.1 ms CPU + 8.3 ms runnable wait on 33.3 ms budget -> expand to fast;
+    // light load 3.5 ms CPU + 0.1 ms wait -> return to mid)
+    vka_aff_mid_state enc_ms = {0};
+    int enc_exp = 0, enc_shr = 0;
+    for (int i = 0; i < VKA_AFF_MID_MIN; i++)
+        if (vka_aff_mid_step(&enc_ms, 11.1, 8.3, 1, 33.3, &ac, &aw, &hv) == 1) enc_exp = 1;
+    CHECK(enc_exp && enc_ms.prime_on && hv, "TotK encoder 11.1 ms + 8.3 ms wait must expand to fast");
+    for (int i = 0; i < VKA_AFF_MID_SHRINK_FRAMES + VKA_AFF_MID_WIN; i++)
+        if (vka_aff_mid_step(&enc_ms, 3.5, 0.1, 1, 33.3, &ac, &aw, &hv) == -1) { enc_shr = 1; break; }
+    CHECK(enc_shr && !enc_ms.prime_on, "light encoder load (< 4 ms) must return to mid");
+
     printf("t_android_aff: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
 }

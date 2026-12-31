@@ -67,6 +67,21 @@ int main(void) {
     assert(!vka_swm_sub_ok(7, 8, 1));
     assert(!vka_swm_sub_ok(0, 1, 1));
 
+    // vka_push_sig_set_ex() and vka_push_sig_ubo_elig(): delta-UBO fast path checks
+    uint16_t base2[2] = {0, 12}, nw2[2] = {12, 8};
+    uint8_t patch_none[2] = {0, 0}, patch_vs[2] = {1, 0};
+    vka_push_sig_set_ex(&s, 0x100, 7, 2, st2, base2, nw2, sp2);
+    assert(s.valid && s.st_base[0] == 0 && s.st_base[1] == 12 && s.st_nw[0] == 12 && s.st_nw[1] == 8);
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2, base2, nw2, sp2, patch_none));
+    assert(vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2, base2, nw2, sp2, patch_vs));
+    uint16_t base2_bad[2] = {0, 11}, nw2_bad[2] = {12, 9};
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2, base2_bad, nw2, sp2, patch_vs));
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2, base2, nw2_bad, sp2, patch_vs));
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2, base2, nw2, sp2_diff, patch_vs));
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 8, 2, st2, base2, nw2, sp2, patch_vs));
+    assert(!vka_push_sig_ubo_elig(&s, 0x200, 7, 2, st2, base2, nw2, sp2, patch_vs));
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2_diff, base2, nw2, sp2, patch_vs));
+
     puts("t_android_desc_stamp: PASS");
     return 0;
 }

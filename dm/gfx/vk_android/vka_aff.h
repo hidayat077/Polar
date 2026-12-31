@@ -140,11 +140,23 @@ static inline int vka_aff_mid_step(vka_aff_mid_state *s, double cpu_ms, double w
 
 #if defined(__ANDROID__)
 #include <sched.h>
+#include <sys/syscall.h>
 static inline void vka_aff_pin_self(uint32_t mask) {
     if (!mask) return;
     cpu_set_t cs; CPU_ZERO(&cs);
     for (int c = 0; c < 32; c++) if (mask >> c & 1u) CPU_SET(c, &cs);
     sched_setaffinity(0, sizeof cs, &cs);
+}
+static inline int vka_aff_self_wait_ns(uint64_t *wait_ns) {
+    int tid = (int)syscall(SYS_gettid);
+    char p[64], b[256];
+    snprintf(p, sizeof p, "/proc/self/task/%d/schedstat", tid);
+    FILE *f = fopen(p, "re");
+    if (!f) return 0;
+    size_t k = fread(b, 1, sizeof b - 1, f);
+    b[k] = 0;
+    fclose(f);
+    return vka_aff_parse_schedstat_wait(b, wait_ns);
 }
 #endif
 #endif

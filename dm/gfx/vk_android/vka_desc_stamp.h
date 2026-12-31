@@ -13,6 +13,8 @@ typedef struct {
     uint32_t pc;         // push constant layout fingerprint
     int nst;
     uint8_t st[VKA_DS_MAX_ST];
+    uint16_t st_base[VKA_DS_MAX_ST];   // starting write index of each stage in g_pd[c].w
+    uint16_t st_nw[VKA_DS_MAX_ST];     // descriptor write count of each stage in g_pd[c].w
     uint64_t stamp[VKA_DS_MAX_ST];
 } vka_push_sig;
 
@@ -30,8 +32,25 @@ static inline int vka_push_sig_match(const vka_push_sig *s, uintptr_t set0, uint
     return 1;
 }
 
-static inline void vka_push_sig_set(vka_push_sig *s, uintptr_t set0, uint32_t pc,
-                                    int nst, const uint8_t *st, const uint64_t *stamp) {
+static inline int vka_push_sig_ubo_elig(const vka_push_sig *s, uintptr_t set0, uint32_t pc,
+                                        int nst, const uint8_t *st, const uint16_t *st_base,
+                                        const uint16_t *st_nw, const uint64_t *stamp,
+                                        const uint8_t *is_ubo_patch) {
+    if (!s || !s->valid || s->set0 != set0 || s->pc != pc || s->nst != nst || nst <= 0 || nst > VKA_DS_MAX_ST)
+        return 0;
+    int any_patch = 0;
+    for (int i = 0; i < nst; i++) {
+        if (s->st[i] != st[i] || s->st_base[i] != st_base[i] || s->st_nw[i] != st_nw[i] ||
+            !stamp[i] || s->stamp[i] != stamp[i])
+            return 0;
+        if (is_ubo_patch && is_ubo_patch[i]) any_patch = 1;
+    }
+    return any_patch;
+}
+
+static inline void vka_push_sig_set_ex(vka_push_sig *s, uintptr_t set0, uint32_t pc,
+                                       int nst, const uint8_t *st, const uint16_t *st_base,
+                                       const uint16_t *st_nw, const uint64_t *stamp) {
     if (!s || nst <= 0 || nst > VKA_DS_MAX_ST) {
         if (s) s->valid = 0;
         return;
@@ -41,10 +60,17 @@ static inline void vka_push_sig_set(vka_push_sig *s, uintptr_t set0, uint32_t pc
     s->nst = nst;
     for (int i = 0; i < nst; i++) {
         s->st[i] = st[i];
+        s->st_base[i] = st_base ? st_base[i] : 0;
+        s->st_nw[i] = st_nw ? st_nw[i] : 0;
         s->stamp[i] = stamp[i];
         if (!stamp[i]) { s->valid = 0; return; }
     }
     s->valid = 1;
+}
+
+static inline void vka_push_sig_set(vka_push_sig *s, uintptr_t set0, uint32_t pc,
+                                    int nst, const uint8_t *st, const uint64_t *stamp) {
+    vka_push_sig_set_ex(s, set0, pc, nst, st, NULL, NULL, stamp);
 }
 
 // Pure render-pass generation check for g_swm descriptor-write memoization:

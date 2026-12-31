@@ -68,18 +68,6 @@ static int aff_set(pid_t tid, unsigned mask) {
     if (sched_setaffinity(tid, sizeof cs, &cs)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("sched_setaffinity(%d, %#x): errno %d", (int)tid, mask, errno); return -1; }
     return 0;
 }
-static int aff_self_wait_ns(uint64_t *wait_ns) {
-    static int tid;
-    if (!tid) tid = (int)syscall(SYS_gettid);
-    char p[64], b[256];
-    snprintf(p, sizeof p, "/proc/self/task/%d/schedstat", tid);
-    FILE *f = fopen(p, "re");
-    if (!f) return 0;
-    size_t k = fread(b, 1, sizeof b - 1, f);
-    b[k] = 0;
-    fclose(f);
-    return vka_aff_parse_schedstat_wait(b, wait_ns);
-}
 static void aff_check(void) {
     static unsigned r_was, a_was, auto_cur;
     static int auto_done, topo_read, prev_wait_ok;
@@ -114,7 +102,7 @@ static void aff_check(void) {
             if (f != last_f) {
                 uint64_t cur_cpu = atomic_load_explicit(&g_sub_cpu_all, memory_order_relaxed);
                 uint64_t cur_wait = 0;
-                int cur_wait_ok = aff_self_wait_ns(&cur_wait);
+                int cur_wait_ok = vka_aff_self_wait_ns(&cur_wait);
                 if (last_f && f > last_f) {
                     double df = (double)(f - last_f);
                     double per_f_ms = (double)(cur_cpu - prev_cpu) / 1e6 / df;
