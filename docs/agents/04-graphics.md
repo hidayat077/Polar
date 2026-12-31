@@ -8,7 +8,23 @@ This page describes nxnative's Metal path. Polar replays the same recorded comma
 
 Do not stop at the obvious archive. In Mario the main `bfsha` held 4,888 of the 12,811 shaders the game actually uses.
 
-On Linux, prefer the fast Rust CLI `polar-tool shader-split <RomFS> <ExeFS main> <pkg dir> <map out> <facts out> [<pairs out> [<pso_pairs out> [<dlc>]]]` (accepts the same `DM_GAME`, `J`, `DM_SPLIT_FILES`, `DM_SPLIT_RESUME`, and `.nup:<selector>/...` paths as the Python script `dm/gfx/tools/shader_split.py`, which remains for macOS/parity workflows). It scans **every** RomFS file (zstd-decompressed, SARC expanded recursively) and `main`, and recognizes the containers listed by engine in [reference/shaders.md](../reference/shaders.md#containers-by-engine). The pairs table lists the (vertex key, pixel key) of every BNSH variation or Unity program. Unity shaders need a second pass: files whose type trees are missing are scanned again once the bundles have supplied the `Shader` tree (or with the one `unityfs.py` has written out for that hash, when no bundle has it). For a base game plus an update, give RomFS and `main` as comma-separated lists, base first: keys are content hashes, so the output is the union of both versions and one shader build serves both (Mario 1.2.1 recompiled 3,451 of its pixel shaders; v0 rows keep their package indices).
+On Linux, prefer the fast Rust CLI `polar-tool shader-split <RomFS> <ExeFS main> <pkg dir> <map out> <facts out> [<pairs out> [<pso_pairs out> [<dlc>]]]` (accepts the same `DM_GAME`, `J`, `DM_SPLIT_FILES`, `DM_SPLIT_RESUME`, and `.nup:<selector>/...` paths as the Python script `dm/gfx/tools/shader_split.py`, which remains for macOS/parity workflows). It scans **every** RomFS file (zstd-decompressed, SARC expanded recursively) and `main`, and recognizes the containers listed by engine in [reference/shaders.md](../reference/shaders.md#containers-by-engine). Always pass `DM_SPLIT_FILES=dm/games/<TITLE_ID>/shader_files.tsv` on a new profile's first full split (no extra scan cost) and verify `DM_SPLIT_TARGETED=1` matches byte for byte so on-device Prepare does not fall back to scanning every RomFS file twice:
+
+```bash
+J=2 DM_GAME=<TITLE_ID> DM_SPLIT_FILES=dm/games/<TITLE_ID>/shader_files.tsv \
+  tools-rs/target/dev-bench/polar-tool shader-split \
+  "<file>.nup:base/romfs" "<file>.nup:base/exefs/main" "$WORK/<name>_pkg" \
+  dm/games/<TITLE_ID>/shader_map.tsv dm/games/<TITLE_ID>/shader_facts.tsv \
+  dm/games/<TITLE_ID>/shader_pairs.tsv dm/games/<TITLE_ID>/pso_pairs.tsv
+
+J=2 DM_GAME=<TITLE_ID> DM_SPLIT_TARGETED=1 \
+  tools-rs/target/dev-bench/polar-tool shader-split \
+  "<file>.nup:base/romfs" "<file>.nup:base/exefs/main" "$WORK/<name>_tgt" \
+  "$WORK/<name>_tgt/shader_map.tsv" "$WORK/<name>_tgt/shader_facts.tsv" \
+  "$WORK/<name>_tgt/shader_pairs.tsv" "$WORK/<name>_tgt/pso_pairs.tsv"
+```
+
+Confirm the second run prints `targeted split: its tables are the profile's, byte for byte` (put `$WORK` on disk outside the repo, not RAM-backed `/tmp`). The pairs table lists the (vertex key, pixel key) of every BNSH variation or Unity program. Unity shaders need a second pass: files whose type trees are missing are scanned again once the bundles have supplied the `Shader` tree (or with the one `unityfs.py` has written out for that hash, when no bundle has it). For a base game plus an update, give RomFS and `main` as comma-separated lists, base first: keys are content hashes, so the output is the union of both versions and one shader build serves both (Mario 1.2.1 recompiled 3,451 of its pixel shaders; v0 rows keep their package indices).
 
 Validate a new title's coverage at run time: `DM_NVN_SHDUMP=<dir>` makes the host dump the control section and code of every program it can't find in the map; the host makes the directory if it is missing; search those bytes in the game files to find the container that was missed.
 
