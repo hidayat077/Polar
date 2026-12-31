@@ -930,6 +930,7 @@ static int mem_any(const uint8_t *p, uint64_t n) { uint64_t i = 0, v; for (; i +
 static uint64_t g_st_up[4], g_reup, g_reup_unchanged_skip, g_reg_coalesced;
 static uint64_t g_reup_diag_n, g_reup_small, g_reup_comp_flag, g_reup_wbf_cnt, g_reup_bytes_cnt;
 static uint64_t g_hot_promoted, g_hot_demoted, g_hot_polls_skip, g_hot_polls_up, g_wbf_wait_avoided;
+static uint64_t g_hot_rej_elig, g_hot_rej_size, g_hot_rej_span, g_hot_rej_budget, g_hot_rej_minpages;
 static void img_hot_drop_locked(vka_img *im) {
     if (!im) return;
     if (im->hot.dyn) {
@@ -1659,6 +1660,44 @@ static int hot_elig(vka_img *im, int wbf_hot) {   // wbf_hot: settled WB-follow 
     return im && im->track && (!im->gpu_owned || wbf_hot) && !im->is_video && !im->vpool && !im->par && !im->nkids &&
            !im->m.z && !im->rs && im->mem && im->L.size > 0 && im->L.size <= HOT_MAX_IMG_BYTES && !img_pool_dead(im) &&
            !dm_guest_unmapped((uintptr_t)im->mem, im->L.size);
+}
+static int hot_try_promote_locked(vka_img *im, int wbf_hot, uint64_t cur_fr, size_t lo, size_t hi, size_t size,
+                                  int hot_prom, int hot_min_pages, uint64_t hot_max_span, uint64_t hot_max_poll) {
+    if (hot_prom <= 0) return 0;
+    if (!hot_elig(im, wbf_hot)) {
+        if (im && im->L.size > HOT_MAX_IMG_BYTES) g_hot_rej_size++;
+        else g_hot_rej_elig++;
+        return 0;
+    }
+    uint32_t mp = (uint32_t)(hot_min_pages > 0 ? hot_min_pages : 1);
+    int was_dyn = im->hot.dyn;
+    if (vka_hot_record_fault(&im->hot, cur_fr, lo, hi, size, hot_prom, mp, hot_max_span, g_hot_poll_bytes, hot_max_poll)) {
+        uint64_t hspan = vka_hot_span(&im->hot);
+        g_hot_poll_bytes += hspan;
+        hot_list_add_locked(im); g_hot_promoted++;
+        im->hot.hash = vktb_hash_oneshot4(im->mem + im->hot.lo, hspan);
+        return 1;
+    }
+    if (!was_dyn) {
+        int pop = __builtin_popcount((unsigned)im->hot.win);
+        uint64_t span = vka_hot_span(&im->hot);
+        if (hot_max_span && span > hot_max_span) g_hot_rej_span++;
+        else if (pop >= hot_prom && span < (uint64_t)mp * VKA_HOT_PAGE && pop < 8) g_hot_rej_minpages++;
+        else if (pop >= hot_prom && hot_max_poll && g_hot_poll_bytes + span > hot_max_poll) g_hot_rej_budget++;
+    }
+    return 0;
+}
+void vka_tex_hot_stats(char *b, size_t n) {
+    if (!b || !n) return;
+    b[0] = 0;
+    uint64_t fa = 0, pr = 0; nvn_dirty_stats(&fa, &pr);
+    if (fa < 1000) return;
+    pthread_mutex_lock(&g_tmu);
+    snprintf(b, n, "hot texture rejections (wp-faults %llu): active %d (%llu KiB), promoted %llu, rej_elig %llu, rej_size %llu, rej_span %llu, rej_budget %llu, rej_minpages %llu, demoted %llu",
+             (unsigned long long)fa, g_hot_n, (unsigned long long)(g_hot_poll_bytes >> 10), (unsigned long long)g_hot_promoted,
+             (unsigned long long)g_hot_rej_elig, (unsigned long long)g_hot_rej_size, (unsigned long long)g_hot_rej_span,
+             (unsigned long long)g_hot_rej_budget, (unsigned long long)g_hot_rej_minpages, (unsigned long long)g_hot_demoted);
+    pthread_mutex_unlock(&g_tmu);
 }
 // DM_VK_GW_UNCHANGED_SKIP Tier 2 (vka_gw_opt.h): a hash the prepare scan just computed over im->mem
 // (seq = g_gwseq then; gw_add bumps it under g_tmu, which the scan holds across the upload, so an equal
@@ -6526,27 +6565,12 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                     im->stamp = st;
                     img_edges_take(im);
                     g_reup_unchanged_skip++;
-                    if (hot_prom > 0 && hot_elig(im, wbf_hot) &&
-                        vka_hot_record_fault(&im->hot, cur_fr, lo, hi, size, hot_prom, (uint32_t)(hot_min_pages > 0 ? hot_min_pages : 1),
-                                             hot_max_span, g_hot_poll_bytes, hot_max_poll)) {
-                        uint64_t hspan = vka_hot_span(&im->hot);
-                        g_hot_poll_bytes += hspan;
-                        hot_list_add_locked(im); g_hot_promoted++;
-                        im->hot.hash = vktb_hash_oneshot4(im->mem + im->hot.lo, hspan);
+                    if (hot_try_promote_locked(im, wbf_hot, cur_fr, lo, hi, size, hot_prom, hot_min_pages, hot_max_span, hot_max_poll))
                         im->hot_poll_fr = cur_frame;
-                    }
                     continue;
                 }
             }
-            if (hot_prom > 0 && hot_elig(im, wbf_hot)) {
-                if (vka_hot_record_fault(&im->hot, cur_fr, lo, hi, size, hot_prom, (uint32_t)(hot_min_pages > 0 ? hot_min_pages : 1),
-                                         hot_max_span, g_hot_poll_bytes, hot_max_poll)) {
-                    uint64_t hspan = vka_hot_span(&im->hot);
-                    g_hot_poll_bytes += hspan;
-                    hot_list_add_locked(im); g_hot_promoted++;
-                    im->hot.hash = vktb_hash_oneshot4(im->mem + im->hot.lo, hspan);
-                }
-            }
+            (void)hot_try_promote_locked(im, wbf_hot, cur_fr, lo, hi, size, hot_prom, hot_min_pages, hot_max_span, hot_max_poll);
             g_reup_diag_n++;
             g_reup_bytes_cnt += size;
             if (size <= unchanged_skip_max_bytes()) g_reup_small++;
@@ -6613,6 +6637,12 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                 VLOG("hot texture tracking (f%llu): active %d (%llu KiB), promoted %llu, demoted %llu, polls skipped %llu, polls uploaded %llu, clean wb waits avoided %llu",
                      (unsigned long long)fr, g_hot_n, (unsigned long long)(g_hot_poll_bytes >> 10), (unsigned long long)dhp, (unsigned long long)dhd,
                      (unsigned long long)dhps, (unsigned long long)dhpu, (unsigned long long)dwb);
+            { uint64_t fa = 0, pr = 0; nvn_dirty_stats(&fa, &pr);
+              if (fa >= 1000 && (g_hot_rej_elig || g_hot_rej_size || g_hot_rej_span || g_hot_rej_budget || g_hot_rej_minpages || g_hot_demoted))
+                  VLOG("hot texture rejections (f%llu, wp-faults %llu): rej_elig %llu, rej_size %llu, rej_span %llu, rej_budget %llu, rej_minpages %llu, demoted %llu",
+                       (unsigned long long)fr, (unsigned long long)fa,
+                       (unsigned long long)g_hot_rej_elig, (unsigned long long)g_hot_rej_size, (unsigned long long)g_hot_rej_span,
+                       (unsigned long long)g_hot_rej_budget, (unsigned long long)g_hot_rej_minpages, (unsigned long long)g_hot_demoted); }
             VLOG("tex prepare phases (f%llu): pfb_tbuf %.2f, prune %.2f, dirty_reg %.2f, gw %.2f, track %.2f ms/frame (full scans %.1f/frame)", (unsigned long long)fr,
                  (g_prep_ns[0] - pp_prev[0]) / (1e6 * df), (g_prep_ns[1] - pp_prev[1]) / (1e6 * df), (g_prep_ns[2] - pp_prev[2]) / (1e6 * df),
                  (g_prep_ns[3] - pp_prev[3]) / (1e6 * df), (g_prep_ns[4] - pp_prev[4]) / (1e6 * df), (double)(g_prep_fullscans - pp_fs_prev) / df);
