@@ -45,4 +45,4 @@ shader_note	Trails in the Sky 1st Chapter shaders
 # as in Trails in the Sky 2nd Chapter: the game calls nvnDeviceSetDepthMode with near = 0 at boot (the NSP script's address region check): the pipeline bases made before it runs are made for that mode. Not yet confirmed on this build.
 depth_mode	zero
 # Per-game post-processing toggle (requires rewritten main with TR1_PATCHES marker; dm/host/loader.c tr1_patches_apply)
-option	DM_TR1_NO_POSTFX	Disable post-processing	Skips SSAO, SSR, Volumetric Fog, DoF, Glow/Bloom, God Rays, Motion Blur, TAA, SMAA, and FXAA: major GPU speedup, sharper picture	restart	needs=TR1_PATCHES
+option	DM_TR1_NO_POSTFX	Disable post-processing	Skips SSAO, SSR, Volumetric Fog, DoF, Glow/Bloom, God Rays, Motion Blur, TAA, SMAA, and FXAA: major GPU speedup, sharper picture	live	needs=TR1_PATCHES

@@ -381,37 +381,39 @@ static void install_fps_state(module_t *m) {
     g_tr1_patches = m->tr1_patches;
 }
 
-static void tr1_patches_apply(void) {
-    const char *np = getenv("DM_TR1_NO_POSTFX");
-    uint32_t no_pfx = (np && !strcmp(np, "1")) ? 1u : 0u;
-    if (!g_tr1_patches) {
-        if (no_pfx) LOG("[RED] Trails in the Sky 1st Chapter post-processing toggle requires a rewritten main with TR1_PATCHES support");
+static void postfx_patch_write(const char *key, const char *title, unsigned active, uint32_t no_pfx, int live) {
+    if (!dm_fps_state || !active) {
+        if (no_pfx) LOG("[RED] %s post-processing toggle requires a rewritten main with %s support", title,
+                        !strcmp(key, "DM_LA_NO_POSTFX") ? "LA_PATCHES" : !strcmp(key, "DM_EOW_NO_POSTFX") ? "EOW_PATCHES" : "TR1_PATCHES");
         return;
     }
-    memcpy(dm_fps_state + 0x3c, &no_pfx, sizeof no_pfx);
-    LOG("%s: Trails in the Sky 1st Chapter add-ons: disable post-processing %s (DM_TR1_NO_POSTFX)", g_fps_mod, no_pfx ? "on" : "off");
+    uint8_t *p = dm_fps_state + 0x3c;
+    if (live) dm_guest_write_prepare(p, sizeof no_pfx);
+    memcpy(p, &no_pfx, sizeof no_pfx);
+    LOG("%s: %s add-ons: disable post-processing %s (%s%s)", g_fps_mod, title, no_pfx ? "on" : "off", key, live ? ", live" : "");
+}
+
+int dm_postfx_ctl_env(const char *key, const char *val) {
+    uint32_t no_pfx = (val && !strcmp(val, "1")) ? 1u : 0u;
+    if (!strcmp(key, "DM_LA_NO_POSTFX")) { postfx_patch_write(key, "Link's Awakening", g_la_patches, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_POSTFX")) { postfx_patch_write(key, "Echoes of Wisdom", g_eow_patches, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR1_NO_POSTFX")) { postfx_patch_write(key, "Trails in the Sky 1st Chapter", g_tr1_patches, no_pfx, 1); return 1; }
+    return 0;
+}
+
+static void tr1_patches_apply(void) {
+    const char *np = getenv("DM_TR1_NO_POSTFX");
+    postfx_patch_write("DM_TR1_NO_POSTFX", "Trails in the Sky 1st Chapter", g_tr1_patches, (np && !strcmp(np, "1")) ? 1u : 0u, 0);
 }
 
 static void eow_patches_apply(void) {
     const char *np = getenv("DM_EOW_NO_POSTFX");
-    uint32_t no_pfx = (np && !strcmp(np, "1")) ? 1u : 0u;
-    if (!g_eow_patches) {
-        if (no_pfx) LOG("[RED] Echoes of Wisdom post-processing toggle requires a rewritten main with EOW_PATCHES support");
-        return;
-    }
-    memcpy(dm_fps_state + 0x3c, &no_pfx, sizeof no_pfx);
-    LOG("%s: Echoes of Wisdom add-ons: disable post-processing %s (DM_EOW_NO_POSTFX)", g_fps_mod, no_pfx ? "on" : "off");
+    postfx_patch_write("DM_EOW_NO_POSTFX", "Echoes of Wisdom", g_eow_patches, (np && !strcmp(np, "1")) ? 1u : 0u, 0);
 }
 
 static void la_patches_apply(void) {
     const char *np = getenv("DM_LA_NO_POSTFX");
-    uint32_t no_pfx = (np && !strcmp(np, "1")) ? 1u : 0u;
-    if (!g_la_patches) {
-        if (no_pfx) LOG("[RED] Link's Awakening post-processing toggle requires a rewritten main with LA_PATCHES support");
-        return;
-    }
-    memcpy(dm_fps_state + 0x3c, &no_pfx, sizeof no_pfx);
-    LOG("%s: Link's Awakening add-ons: disable post-processing %s (DM_LA_NO_POSTFX)", g_fps_mod, no_pfx ? "on" : "off");
+    postfx_patch_write("DM_LA_NO_POSTFX", "Link's Awakening", g_la_patches, (np && !strcmp(np, "1")) ? 1u : 0u, 0);
 }
 
 static void oot_patches_apply(void) {

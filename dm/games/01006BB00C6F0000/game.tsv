@@ -40,6 +40,6 @@ depth_mode	zero
 # hold the frame controller at 60 (hle_fpslock.c EXTRA_VSYNCS_U8 row)
 fps_target	60
 # Per-game post-processing toggle (requires rewritten main with LA_PATCHES marker; dm/host/loader.c la_patches_apply)
-option	DM_LA_NO_POSTFX	Disable post-processing	Skips Bloom, SSAO, DoF/tilt-shift blur, and FXAA: faster GPU and CPU, sharper picture	restart	needs=LA_PATCHES
+option	DM_LA_NO_POSTFX	Disable post-processing	Skips Bloom, SSAO, DoF/tilt-shift blur, and FXAA: faster GPU and CPU, sharper picture	live	needs=LA_PATCHES
 # Keep KGSL floor engaged so adaptive release does not downclock GPU during 7.6 ms frames (verified 59.6-60.0 fps on SD870 at 0.75x + NoPostFX; user env overrides win)
 game_env	DM_VK_GPU_FLOOR_AUTO=0
