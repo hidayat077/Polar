@@ -42,6 +42,42 @@ class TestSpvInspect(unittest.TestCase):
             self.assertEqual(len(filtered), 1)
             self.assertIsNotNone(filtered[0][1])
             self.assertIsNotNone(filtered[0][2])
+            multi = spv_inspect.find_pairs(d, "abcd,ffff")
+            self.assertEqual(len(multi), 2)
+
+    def test_extract_from_shlib_raw(self):
+        with tempfile.TemporaryDirectory() as td:
+            shlib = Path(td) / "dmsh_vk.lib"
+            out_dir = Path(td) / "out"
+            spv1 = struct.pack("<IIIII", 0x07230203, 0x00010300, 0, 12, 0) + b"\x00" * 16
+            spv2 = struct.pack("<IIIII", 0x07230203, 0x00010300, 0, 20, 0) + b"\x00" * 32
+            entry_off = spv_inspect.MSVK_HEADER_SIZE
+            bind_off = entry_off + 2 * spv_inspect.MSVK_ENTRY_SIZE
+            mod_off = bind_off
+            blob_off = mod_off + 2 * spv_inspect.MSVK_MOD_SIZE
+            blob = spv1 + spv2
+            hdr = bytearray(spv_inspect.MSVK_HEADER_SIZE)
+            struct.pack_into("<II", hdr, 0, spv_inspect.MSVK_MAGIC, spv_inspect.MSVK_VERSION)
+            struct.pack_into("<IIIIII", hdr, 72, 2, entry_off, 0, bind_off, 2, mod_off)
+            struct.pack_into("<QQ", hdr, 96, blob_off, len(blob))
+
+            e1 = bytearray(spv_inspect.MSVK_ENTRY_SIZE)
+            struct.pack_into("<QQBBHII", e1, 0, 0x1111222233334444, 0, 0, 1, 0x500, 0, 0)
+            e2 = bytearray(spv_inspect.MSVK_ENTRY_SIZE)
+            struct.pack_into("<QQBBHII", e2, 0, 0xE356305A9FE7E4DE, 0, 4, 1, 0x100, 1, 0)
+
+            m1 = struct.pack("<IIIBBH", 0, len(spv1), len(spv1), 0, 0, 0)
+            m2 = struct.pack("<IIIBBH", len(spv1), len(spv2), len(spv2), 0, 0, 0)
+            shlib.write_bytes(bytes(hdr) + bytes(e1) + bytes(e2) + m1 + m2 + blob)
+
+            meta = spv_inspect.extract_from_shlib(shlib, out_dir, "e356305a")
+            self.assertEqual(len(meta), 1)
+            self.assertEqual(meta[0]["key"], "e356305a9fe7e4de")
+            self.assertEqual(meta[0]["stage"], 4)
+            extracted_file = out_dir / "e356305a9fe7e4de_s4_v0_raw.spv"
+            self.assertTrue(extracted_file.exists())
+            self.assertEqual(extracted_file.read_bytes(), spv2)
+            self.assertFalse((out_dir / "1111222233334444_s0_v0_raw.spv").exists())
 
 
 if __name__ == "__main__":

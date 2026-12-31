@@ -1944,4 +1944,62 @@ uint32_t *vka_shader_memu_words(vka_shader *s, size_t *nb, char *err, size_t err
     if (w && (s->e->flags & DMSH_VK_F_SUBGROUP)) single_lane(s->key, DMSH_VK_STAGE_CS, &w, nb);
     return w;
 }
+
+// Live on-demand SPIR-V dump (vka_ctl.c spv_dump / live DM_VK_SPV_DUMP): reads already-mapped g_lib / runtime layer
+// without mutating Vulkan state, so already-loaded shaders can be extracted without restarting the game.
+int vka_shader_dump_spv(const char *keys_csv, const char *dir_override) {
+    if (!keys_csv || !*keys_csv) { VLOG("ctl: spv_dump: no shader key given"); return 0; }
+    uint64_t keys[32]; int nkeys = 0;
+    for (const char *p = keys_csv; *p && nkeys < 32;) {
+        while (*p == ' ' || *p == ',' || *p == '\t') p++;
+        if (!*p) break;
+        char *end = NULL;
+        unsigned long long k = strtoull(p, &end, 16);
+        if (end == p) { while (*p && *p != ',') p++; continue; }
+        if (k) keys[nkeys++] = (uint64_t)k;
+        p = end;
+    }
+    if (!nkeys) { VLOG("ctl: spv_dump: no valid hex key in '%s'", keys_csv); return 0; }
+    if (!lib_ready()) { VLOG("ctl: spv_dump: shader library not loaded"); return 0; }
+    pthread_mutex_lock(&g_mu);
+    int has_main = g_lib_state > 0 && !g_lib_empty && g_lib.h && g_lib.h->entry_count;
+    vka_shlib main_snap = g_lib;
+    pthread_mutex_unlock(&g_mu);
+    vka_lyh *LH = vka_ly_get(&g_ly);
+    const vka_shlib *LY = LH ? LH->obj : NULL;
+
+    char def_dir[512] = "";
+    const char *dir = (dir_override && *dir_override) ? dir_override : NULL;
+    if (!dir) {
+        const char *tmp = getenv("DM_TEMP");
+        if (tmp && *tmp) snprintf(def_dir, sizeof def_dir, "%s/spv_dump", tmp);
+        else {
+            const char *cd = vka_ctl_dir();
+            snprintf(def_dir, sizeof def_dir, "%s/spv_dump", (cd && *cd) ? cd : "/data/local/tmp");
+        }
+        dir = def_dir;
+    }
+
+    char out_dir[512];
+    snprintf(out_dir, sizeof out_dir, "%s", dir);
+    int nmods = 0, nmiss = 0;
+    for (int i = 0; i < nkeys; i++) {
+        const vka_shlib *L = has_main ? &main_snap : NULL;
+        const dmsh_vk_entry *e = L ? vka_shlib_find(L, keys[i]) : NULL;
+        if (!e && LY) { e = vka_shlib_find(LY, keys[i]); L = LY; }
+        if (!e) { nmiss++; continue; }
+        for (uint32_t j = 0; j < e->mod_count; j++) {
+            const dmsh_vk_module *m = &L->mod[e->mod + j];
+            size_t nb = 0; char err[128] = "";
+            uint32_t *w = vka_shlib_spirv(L, m, &nb, err, sizeof err);
+            if (!w) { VLOG("ctl: spv_dump: %016llx v%u failed (%s)", (unsigned long long)keys[i], (unsigned)m->variant, err); continue; }
+            if (vka_spv_dump_bytes_dir(dir, keys[i], (int)e->stage, (int)m->variant, "raw", w, nb, out_dir, sizeof out_dir))
+                nmods++;
+            free(w);
+        }
+    }
+    vka_ly_put(&g_ly, LH);
+    VLOG("ctl: spv_dump done → %s (%d modules from %d keys, %d missing)", out_dir, nmods, nkeys, nmiss);
+    return nmods;
+}
 #endif

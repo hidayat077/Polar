@@ -68,7 +68,7 @@ static const char *const g_restart[] = {"DM_VK_VALIDATE", "DM_VK_DRIVER", "DM_VK
 // Switches the replay reads again after a change (VKA_ENV, or at use); a table, so the log line can say which kind a key is
 static const char *const g_live[] = {"DM_VK_TABLE_PREMAKE", "DM_VK_FB_SNAP", "DM_VK_FB_SNAP_MB", "DM_VK_DRAW", "DM_VK_TESS", "DM_VK_STATS", "DM_VK_HANG_S", "DM_VK_HANG_EXIT", "DM_VK_FRAME_RATE", "DM_VK_FRAME_RATE_HOLD", "DM_VK_PCACHE_SAVE_S", "DM_VK_GPL_GIVEUP", "DM_VK_GPL_PROBE", "DM_VK_PREWARM_KEEP", "DM_VK_PRETRANSFORM", "DM_VK_FSR", "DM_VK_FSR_SHARP", "DM_VK_TEX_TRACK", "DM_VK_TEXU_SWAP",
                                      "DM_VK_CHUNK", "DM_VK_CHUNK_FIRST", "DM_VK_CHUNK_PASS_MB", "DM_VK_PASS_CLEARS", "DM_VK_PASS_KEEP", "DM_VK_DYN_FILTER", "DM_VK_PROF", "DM_VK_ROWS", "DM_VK_SYNCLOG", "DM_VK_UBWC", "DM_VK_IMG_UPGRADE", "DM_VK_DONE_LAST", "DM_VK_AFF_REPLAY", "DM_VK_AFF_ALL", "DM_VK_AFF_ENC", "DM_VK_AFF_AUTO",
-                                     "DM_VK_CLASS_LOG", "DM_VK_WALK_MEMO", "DM_VK_WRITE_MEMO", "DM_VK_UBO_SPLIT", "DM_VK_DISCARD_OPS", "DM_VK_DS_STORE_NONE", "DM_VK_FB_PIN",
+                                     "DM_VK_CLASS_LOG", "DM_VK_WALK_MEMO", "DM_VK_WRITE_MEMO", "DM_VK_UBO_SPLIT", "DM_VK_DISCARD_OPS", "DM_VK_DS_STORE_NONE", "DM_VK_FB_PIN", "DM_VK_LRZ_TOUCH",
                                      "DM_VK_NANSCAN_DUMP", "DM_VK_DEPTHOVR", "DM_VK_TEX_STATS", "DM_VK_TEX_STATS_LINES", "DM_VK_TEX_STATS_DRAWS", "DM_VK_TEX_STATS_TABLE", "DM_VK_RT_LOG", "DM_VK_RT_LOG_LINES", "DM_VK_VB_FILTER", "DM_VK_ENC_BATCH", "DM_VK_ENC_CSPIN", "DM_VK_ENC_SPIN", "DM_VK_BAR_KEEP", "DM_VK_BAR_SWRITE_KEEP", "DM_VK_RP_BAR_NARROW", "DM_VK_DRV_MEMO", "DM_VK_PUSH_DELTA", "DM_VK_PUSH_UBO_FAST", "DM_VK_UPLOAD_MT", "DM_VK_UPLOAD_MT_MIN", "DM_VK_COND_MULTI_PEEK", "DM_VK_AFF_ENC_ADAPT",
                                      "DM_FG", "DM_FG_MULT", "DM_FG_TARGET", "DM_FG_BACKEND", "DM_FG_MIN_FPS", "DM_FG_DUMP", "DM_VK_DISPATCH_ORDER",
                                      "DM_VK_NDSR", "DM_VK_NDSR_SHARP", "DM_VK_NDSR_INPUT", "DM_VK_PRESENT_NEAREST", "DM_VK_PRESENT_SCALE", "DM_VK_TBUF_HASH_MAX_KB", "DM_VK_TBUF_HASH_DIRTY", "DM_VK_TBUF_BATCH", "DM_VK_TBUF_BUDGET_MB", "DM_VK_TBUF_HASH_ADAPT", "DM_VK_TBUF_ALIGN64", "DM_VK_TBUF_LINEAR", "DM_VK_TBUF_POOL_SYNC", "DM_VK_TBUF_POOL_NARROW", "DM_VK_TBUF_RECYCLE_MB", "DM_VK_POOL_TBUF_FLOAT",                                      "DM_VK_GW_UNCHANGED_SKIP", "DM_VK_GW_PENDING_OPAQUE_SKIP", "DM_VK_GW_LAZY_IDLE", "DM_VK_BANDS_MIN_KB", "DM_VK_TEX_LAZY_IDLE", "DM_VK_CLEAR_BAR_COALESCE", "DM_VK_UNPLACE_ASYNC", "DM_VK_CLEAR_DEFER", "DM_VK_CLASSIC_RP_TBDR", "DM_VK_RP_AREA", "DM_VK_RP_AREA_MIN_PX", "DM_VK_FD_MAX_SNAPS", "DM_VK_FD_MAX_DIM", "DM_VK_BISECT", "DM_VK_SKIP_FS", "DM_VK_DRAW_SKIP_KEY", "DM_VK_DISPATCH_SKIP", "DM_VK_DISPATCH_SKIP_KEY", "DM_VK_TEX_PEEK", "DM_VK_UB_PEEK", "DM_VK_SB_PEEK", "DM_VK_SHADER_STATS", "DM_VK_AUDIT", "DM_VK_SPV_DUMP", "DM_VK_GWATCH", "DM_VK_GWATCH_SENS", "DM_VK_SAFE_RENDER", "DM_VK_SCRATCH_IDLE_MB", "DM_VK_POOL_FB_STEADY_STRIDE", NULL};   // (the Upscaler: the in-game panel sends the first, second and fourth; Screen scaling the last; Batch 1's, Batch 2's and Batch 3's live switches last)
@@ -95,6 +95,7 @@ static int is_fg_key(const char *k) {
 }
 static void apply(void) {
     int fg_on_set = 0, fg_mult_set = 0, fg_target_set = 0, fg_backend_set = 0, pre = 0; char done[1024]; size_t dn = 0; done[0] = 0;
+    char spv_dump_keys[256] = "";
     pthread_mutex_lock(&g_emu);
     static typeof(g_pend[0]) p[NOVR];   // apply runs under the submit lock: one caller at a time
     int n = g_npend; memcpy(p, g_pend, (size_t)n * sizeof p[0]); g_npend = 0;
@@ -110,6 +111,7 @@ static void apply(void) {
             else if (!strcmp(p[i].key, "DM_FG_BACKEND")) fg_backend_set = 1;
         }
         pre |= !strcmp(p[i].key, "DM_VK_PRETRANSFORM");
+        if (!strcmp(p[i].key, "DM_VK_SPV_DUMP") && p[i].val[0]) snprintf(spv_dump_keys, sizeof spv_dump_keys, "%s", p[i].val);
         const char *kind = in(g_restart, p[i].key) ? "restart only: takes effect at the next start" : in(g_live, p[i].key) ? "live"
                          : !strncmp(p[i].key, "DM_VK_", 6) ? "not in the live table: live where its reader uses VKA_ENV" : "set in the environment (live where the host reads it at use)";
         VLOG("ctl: env %s=%s applied at frame %llu (%s)", p[i].key, p[i].val, (unsigned long long)vka_frame(), kind);
@@ -118,6 +120,7 @@ static void apply(void) {
     pthread_mutex_unlock(&g_emu);
     atomic_fetch_add(&vka_env_gen, 1);
     (void)pre;   // the present reads DM_VK_PRETRANSFORM through VKA_ENV and makes a new swapchain when it changed (vka_present.c)
+    if (spv_dump_keys[0]) vka_shader_dump_spv(spv_dump_keys, NULL);
     if (fg_on_set || fg_mult_set || fg_target_set || fg_backend_set) {
         int cur_on = 0, cur_mult = 2, cur_target = 0, cur_backend = 0;
         vka_fg_get(&cur_on, &cur_mult, &cur_target, &cur_backend);
@@ -397,6 +400,20 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
             if (*p) max_dim = atoi(p);
         }
         vka_fd_request(2, dir[0] ? dir : NULL, max_dim);
+        return 1;
+    }
+    if (!strncmp(line, "spv_dump", 8) && (!line[8] || line[8] == ' ')) {
+        char keys[256] = "", dir[512] = "";
+        const char *p = line + 8; while (*p == ' ') p++;
+        if (*p) {
+            int n = 0; while (p[n] && p[n] != ' ' && n < (int)sizeof keys - 1) { keys[n] = p[n]; n++; } keys[n] = 0;
+            p += n; while (*p == ' ') p++;
+            if (*p) {
+                int m = 0; while (p[m] && p[m] != ' ' && m < (int)sizeof dir - 1) { dir[m] = p[m]; m++; } dir[m] = 0;
+                if (!strcmp(dir, "-")) dir[0] = 0;
+            }
+        }
+        vka_shader_dump_spv(keys, dir[0] ? dir : NULL);
         return 1;
     }
     return 0;

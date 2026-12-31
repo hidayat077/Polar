@@ -262,20 +262,30 @@ int vka_spv_key_dumped(uint64_t key) {
     }
     return 0;
 }
-void vka_spv_dump_bytes(uint64_t key, int stage, int variant, const char *tag, const uint32_t *words, size_t nbytes) {
-    if (!key || !words || nbytes < 20) return;
-    const char *tmp = getenv("DM_TEMP");
-    if (!tmp || !*tmp) tmp = "/data/local/tmp";
+int vka_spv_dump_bytes_dir(const char *dir_override, uint64_t key, int stage, int variant, const char *tag,
+                           const uint32_t *words, size_t nbytes, char *out_dir, size_t out_dir_n) {
+    if (!key || !words || nbytes < 20) return 0;
     char dir[512], path[768];
-    snprintf(dir, sizeof dir, "%s/spv_dump", tmp);
+    if (dir_override && *dir_override) {
+        snprintf(dir, sizeof dir, "%s", dir_override);
+    } else {
+        const char *tmp = getenv("DM_TEMP");
+        if (!tmp || !*tmp) tmp = "/data/local/tmp";
+        snprintf(dir, sizeof dir, "%s/spv_dump", tmp);
+    }
     mkdir(dir, 0755);
+    if (out_dir && out_dir_n) snprintf(out_dir, out_dir_n, "%s", dir);
     snprintf(path, sizeof path, "%s/%016llx_s%d_v%d_%s.spv", dir, (unsigned long long)key, stage, variant, tag ? tag : "raw");
     FILE *f = fopen(path, "wb");
-    if (!f) return;
+    if (!f) return 0;
     fwrite(words, 1, nbytes, f);
     fclose(f);
     chmod(path, 0644);
     fprintf(stderr, "[dm] spv dump: %016llx (%zu bytes) -> %s\n", (unsigned long long)key, nbytes, path);
+    return 1;
+}
+void vka_spv_dump_bytes(uint64_t key, int stage, int variant, const char *tag, const uint32_t *words, size_t nbytes) {
+    (void)vka_spv_dump_bytes_dir(NULL, key, stage, variant, tag, words, nbytes, NULL, 0);
 }
 
 uint32_t *vka_shlib_spirv_ex(const vka_shlib *L, const dmsh_vk_module *m, uint64_t key, int stage, int variant, size_t *nbytes, char *err, size_t errn) {

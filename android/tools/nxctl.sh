@@ -13,6 +13,7 @@
 #   nxctl.sh glitch_pull <dir>      pull all glitchwatch-* event folders from the phone
 #   nxctl.sh passdump [dir]         1-frame passes.tsv + passes_detail.json + stats (no PNGs); pulled to dir
 #   nxctl.sh texdump [dir] [dim]    1-frame intermediate RT PNGs (default max dim 512); pulled to dir
+#   nxctl.sh spv_dump <keys> [dir]  dump raw SPIR-V for comma-separated 16-hex shader keys; pulled to dir
 #   nxctl.sh stats                  averages of the last 60 frames, the switches set live
 #   nxctl.sh dump                   any other DM_CTL line as it is (key presses "A~0.2", "dump", ...)
 #   nxctl.sh log [n]                the last n (40) lines of the run's log, nothing sent
@@ -54,6 +55,14 @@ case "$1" in
         if [ $# -ge 2 ]; then fd_local=$2; shift 2; set -- "$fd_cmd" "-" "$@"; fi
         WAIT=${NX_WAIT:-60}
         ;;
+    spv_dump)
+        fd_cmd=$1
+        [ $# -ge 2 ] || { echo "usage: nxctl.sh spv_dump <key>[,...] [local_dir]" >&2; exit 2; }
+        keys=$2
+        if [ $# -ge 3 ]; then fd_local=$3; fi
+        set -- spv_dump "$keys"
+        WAIT=${NX_WAIT:-10}
+        ;;
 esac
 line=$*
 case "$line" in *"'"*) echo "a control line cannot hold a single quote" >&2; exit 2;; esac
@@ -66,7 +75,7 @@ t=0; got=0
 while [ "$t" -lt $((WAIT * 4 + want / 6)) ]; do
     sleep 0.25; t=$((t + 1))
     out=$($A shell "tail -n +$((n0 + 1)) '$LOG'" | tr -d '\r' | grep -E '\[vk\] ctl:|DM_CTL|\[RED\]|new swapchain' || true)
-    got=$(printf '%s' "$out" | grep -c 'ctl: \(env .* applied\|capture done\|stats at\|screenshot of frame\|screenshot:\|framedump done\|passdump done\|texdump done\|glitch_watch armed\|glitch_watch stopped\|glitch_mark\)\|DM_CTL: press\|DM_CTL: env' || true)
+    got=$(printf '%s' "$out" | grep -c 'ctl: \(env .* applied\|capture done\|stats at\|screenshot of frame\|screenshot:\|framedump done\|passdump done\|texdump done\|spv_dump done\|spv_dump:\|glitch_watch armed\|glitch_watch stopped\|glitch_mark\)\|DM_CTL: press\|DM_CTL: env' || true)
     [ "$got" -ge 1 ] && { [ "$1" != capture ] || printf '%s' "$out" | grep -q 'capture done'; } && break
 done
 printf '%s\n' "${out:-(no answer in the log yet: nxctl.sh log)}"

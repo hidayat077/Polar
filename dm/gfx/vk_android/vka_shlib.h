@@ -51,3 +51,6 @@ uint32_t *vka_shlib_spirv_ex(const vka_shlib *L, const dmsh_vk_module *m, uint64
 uint64_t vka_shlib_entry_hash(const vka_shlib *L, const dmsh_vk_entry *e);
 // A header string (chain, vk_chain, game, inputs: 16 bytes NUL padded) as a C string
 void vka_shlib_str(const char field[16], char out[17]);
+// Write a SPIR-V module to dir_override (or $DM_TEMP/spv_dump when NULL/empty); returns 1 on success
+int vka_spv_dump_bytes_dir(const char *dir_override, uint64_t key, int stage, int variant, const char *tag,
+                           const uint32_t *words, size_t nbytes, char *out_dir, size_t out_dir_n);

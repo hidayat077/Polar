@@ -149,9 +149,11 @@ void vka_audit_check_alias(uint64_t frame, uint64_t lo, uint64_t hi, uint64_t se
     if (hit) {
         vka_audit_log(VKA_AUDIT_ALIAS_HAZARD, serial ^ other.serial, ((uint32_t)ubwc << 1) | other.ubwc,
                       (uint32_t)vk_fmt, (uint32_t)other.vk_fmt,
-                      "tex#%llu (%ux%u vk=%d ubwc=%u) overlaps live RT tex#%llu (%ux%u vk=%d ubwc=%u) at frame %llu",
+                      "tex#%llu (%ux%u vk=%d ubwc=%u [%#llx..%#llx)) overlaps live RT tex#%llu (%ux%u vk=%d ubwc=%u [%#llx..%#llx)) at frame %llu",
                       (unsigned long long)serial, w, h, vk_fmt, (unsigned)ubwc,
+                      (unsigned long long)lo, (unsigned long long)hi,
                       (unsigned long long)other.serial, other.w, other.h, other.vk_fmt, (unsigned)other.ubwc,
+                      (unsigned long long)other.lo, (unsigned long long)other.hi,
                       (unsigned long long)frame);
     }
 }

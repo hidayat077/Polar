@@ -460,7 +460,7 @@ int vka_fbsnap_reopen_preserve(void);
 // Call it before taking a view of im for the write. Any thread that records (takes the table lock); no render pass may be open in cb unless upload batches are on
 void vka_tex_own(vka_img *im, VkCommandBuffer cb);
 int vka_tex_ensure_fmt(vka_img *im, VkCommandBuffer cb, VkFormat need);   // recreate UBWC image as mutable if need is outside its format list (no pass open)
-void vka_lrz_touch(VkCommandBuffer cb, vka_img *cur, int loads);   // Adreno LRZ across depth buffers, before a pass with depth image cur (vka_tex.c, DM_VK_LRZ_TOUCH; no pass open in cb)
+void vka_lrz_touch(VkCommandBuffer cb, vka_img *cur, uint32_t layer, uint32_t nlayers, int loads);   // Adreno LRZ across depth buffers/layers, before a pass with depth image cur (vka_tex.c, DM_VK_LRZ_TOUCH; no pass open in cb)
 // Before a copy out of im, or into its texture level dst_level (-1: a copy out of it): a soft texture (vka_soft.h) the game copies from, or into at its finest level, is made
 // whole again from its storage and stays whole (vka_tex.c soft_harden). Any thread that records; no render pass may be open in cb unless upload batches are on
 void vka_tex_soft_copy(vka_img *im, int dst_level, VkCommandBuffer cb);
@@ -1002,9 +1002,12 @@ static inline void vka_dbg_label_insert(VkCommandBuffer cb, const char *name) {
     VkDebugUtilsLabelEXT lb = {VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT, .pLabelName = name, .color = {1.0f, 0.7f, 0.2f, 1.0f}};
     vk.vkCmdInsertDebugUtilsLabelEXT(cb, &lb);
 }
-// Key-based SPIR-V dump & post-patch override helpers (vka_shlib.c)
+// Key-based SPIR-V dump & post-patch override helpers (vka_shlib.c, vka_shader.c)
 int vka_spv_key_dumped(uint64_t key);
+int vka_spv_dump_bytes_dir(const char *dir_override, uint64_t key, int stage, int variant, const char *tag,
+                           const uint32_t *words, size_t nbytes, char *out_dir, size_t out_dir_n);
 void vka_spv_dump_bytes(uint64_t key, int stage, int variant, const char *tag, const uint32_t *words, size_t nbytes);
+int vka_shader_dump_spv(const char *keys_csv, const char *dir_override);
 uint32_t *vka_spv_override_post(uint64_t key, const uint32_t *words, size_t *nbytes);
 void vka_draw_stats(uint64_t *draws, uint64_t *skipped, uint64_t *dispatches, uint64_t *pipelines);
 void vka_draw_run_break(void);   // an instanced run (DM_VK_INSTANCE) is not extended past this point (an occlusion query boundary)

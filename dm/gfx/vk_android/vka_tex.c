@@ -382,6 +382,7 @@ static inline void im_unhold_locked(vka_img *im) {
 // again (g_tver / g_sver, per ID) and no texture mapping was dropped or image let go since (g_tgen). It saves the table lock and the lookups 3-4 times a texture binding
 static vka_img *g_big[64]; static int g_nbig;   // large images (DM_VK_BIGIMG_MB), for the storage overlap check (big_note)
 static vka_img *g_lrz_prev;   // the depth image of the last pass that had one (vka_lrz_touch), under g_tmu
+static uint32_t g_lrz_prev_l0, g_lrz_prev_nl;   // active layer slice of g_lrz_prev, under g_tmu
 static vka_img *g_linger[32]; static int g_nlinger;   // GPU-drawn images kept past their last texture object (linger_keep below), under g_tmu
 static void linger_prune_locked(void); static void linger_take(vka_img *im);
 static uint64_t vka_tex_prune_locked(uint64_t min_free, int urgent);   // (below; min_free > 0 / urgent: an allocation just failed for lack of device memory, free at least that much now)
@@ -416,7 +417,7 @@ static void gw_def_forget(vka_img *im) {   // caller holds g_tmu
 static void unref_locked(vka_img *im) {
     if (--im->refs) return;
     atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
-    if (g_lrz_prev == im) g_lrz_prev = NULL;   // (vka_lrz_touch)
+    if (g_lrz_prev == im) { g_lrz_prev = NULL; g_lrz_prev_l0 = g_lrz_prev_nl = 0; }   // (vka_lrz_touch)
     gw_def_forget(im);   // (a queued Tier 2 deferral dies with the image: its storage is not re-read again)
     if (im->hot.dyn) {
         uint64_t sp = vka_hot_span(&im->hot);
@@ -2365,21 +2366,32 @@ void vka_tex_own(vka_img *im, VkCommandBuffer cb) {
 // the image a pass switches away from drops it; a one-texel read before a pass that loads its depth drops a stale one of its own. vka_draw.c rp_begin calls this before a
 // pass with a depth image when DM_VK_LRZ_TOUCH=1 (experimental, live, default 0: no game here is shown to need it yet). The image switched away from is kept to this
 // submission (its last fence), so the copy never meets a freed image
-static void lrz_copy(VkCommandBuffer cb, vka_img *im, int write) {
+static void lrz_copy(VkCommandBuffer cb, vka_img *im, uint32_t l0, uint32_t nl, int write) {
     if (!im || !im->img || !(im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || im->samples > 1) return;   // (a multisampled image cannot be copied to a buffer)
+    if (l0 >= im->layers) l0 = 0;
+    if (!nl || l0 + nl > im->layers) nl = im->layers > l0 ? im->layers - l0 : 1;
     vka_span s; if (!vka_scratch(16, 16, &s)) return;
-    VkBufferImageCopy c = {s.off, 0, 0, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, {0, 0, 0}, {1, 1, 1}};
-    vka_barrier(cb); vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, s.buf, 1, &c); vka_barrier(cb);
-    if (write) { vk.vkCmdCopyBufferToImage(cb, s.buf, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c); vka_barrier(cb); }   // the same texel back: unchanged
+    vka_barrier(cb);
+    for (uint32_t a = 0; a < nl; a++) {
+        VkBufferImageCopy c = {s.off, 0, 0, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, l0 + a, 1}, {0, 0, 0}, {1, 1, 1}};
+        vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, s.buf, 1, &c);
+        vka_barrier(cb);
+        if (write) { vk.vkCmdCopyBufferToImage(cb, s.buf, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c); vka_barrier(cb); }   // the same texel back: unchanged
+    }
 }
-void vka_lrz_touch(VkCommandBuffer cb, vka_img *cur, int loads) {
+void vka_lrz_touch(VkCommandBuffer cb, vka_img *cur, uint32_t layer, uint32_t nlayers, int loads) {
     vka_img *prev = NULL;
+    uint32_t prev_l0 = 0, prev_nl = 0;
+    if (!nlayers) nlayers = 1;
     pthread_mutex_lock(&g_tmu);
-    if (g_lrz_prev && g_lrz_prev != cur) { prev = g_lrz_prev; uint64_t f = vka_fence_last() + 1; if (prev->last_fence < f) prev->last_fence = f; }
-    g_lrz_prev = cur;
+    if (g_lrz_prev && (g_lrz_prev != cur || g_lrz_prev_l0 != layer || g_lrz_prev_nl != nlayers)) {
+        prev = g_lrz_prev; prev_l0 = g_lrz_prev_l0; prev_nl = g_lrz_prev_nl;
+        uint64_t f = vka_fence_last() + 1; if (prev->last_fence < f) prev->last_fence = f;
+    }
+    g_lrz_prev = cur; g_lrz_prev_l0 = layer; g_lrz_prev_nl = nlayers;
     pthread_mutex_unlock(&g_tmu);
-    if (prev) lrz_copy(cb, prev, 1);
-    if (loads) lrz_copy(cb, cur, 0);
+    if (prev) lrz_copy(cb, prev, prev_l0, prev_nl, 1);
+    if (loads) lrz_copy(cb, cur, layer, nlayers, 0);
 }
 
 // ---------- Soft textures (vka_soft.h; profile tex_soft) ----------
@@ -3602,8 +3614,8 @@ void vka_img_written_at(vka_img *im, const char *file, int line) {
     int new_write_frame = im->write_frame != cur_frame;
     im->gpu_owned = 1;
     im->cpu_lazy = 0;
-    if (vka_audit_on() && im->mem && im->bytes && !im->par)
-        vka_audit_check_alias(cur_frame, (uint64_t)(uintptr_t)im->mem, (uint64_t)(uintptr_t)im->mem + im->bytes,
+    if (vka_audit_on() && im->mem && im->L.size && !im->par)
+        vka_audit_check_alias(cur_frame, (uint64_t)(uintptr_t)im->mem, (uint64_t)(uintptr_t)im->mem + im->L.size,
                               im->serial, im->w, im->h, (im->cflags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ? 0 : 1, (int32_t)im->f.vk);
     img_hot_drop_protect_locked(im);   // a hot span was left writable: re-protect before dropping, or CPU writes after the next copy-back are missed
     img_unchanged_invalidate(im);

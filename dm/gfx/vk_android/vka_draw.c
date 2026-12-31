@@ -1658,7 +1658,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
             if (rt->depth) vka_rp_discard_clear(rt->depth->serial);
         }
     }
-    if ((dp || sp) && g_lrz_touch) vka_lrz_touch(g_cb, s_im[8], dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD);   // Adreno LRZ (vka_tex.c), outside the pass
+    if ((dp || sp) && g_lrz_touch) vka_lrz_touch(g_cb, s_im[8], s_l0[8], s_nl[8], dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD);   // Adreno LRZ (vka_tex.c), outside the pass
     #undef INAREA
     #undef WHOLE
     fbl_pass_begin();
