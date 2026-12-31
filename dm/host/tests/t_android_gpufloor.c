@@ -165,7 +165,8 @@ int main(void) {
                 }
             }
             CHECK(smo.engaged == 0, "thermal backoff cycle %d: expected release", cyc);
-            tf += 10;
+            // Advance past the 24-frame DCVS settle window (still well inside VKA_GF_SHORT_RELEASE_FRAMES = 90).
+            tf += VKA_GF_DCVS_SETTLE_FRAMES;
             // Ensure released_f is within short-release window for cycle 0 too by resetting on a fresh release if needed.
             if (cyc == 0) {
                 // Force a fresh release cycle so released_f is recent (< 90 frames).
@@ -176,7 +177,7 @@ int main(void) {
                     vka_gpufloor_step(&smo, &in);
                 }
                 CHECK(smo.engaged == 0, "re-released after initial re-engage");
-                tf += 10;
+                tf += VKA_GF_DCVS_SETTLE_FRAMES;
             }
             vka_gpufloor_in spike = {tf++, 15.1, 15.5, 16.4, 16.67, 3, 1.05f, VKA_GF_MODE_SAFE};
             CHECK(vka_gpufloor_step(&smo, &spike) == 1 && smo.engaged == 1, "thermal backoff cycle %d: expected bounce", cyc);
@@ -228,6 +229,84 @@ int main(void) {
         for (int i = 0; i < 100; i++) {
             vka_gpufloor_in in = {tf++, 32.7, 35.1, 38.0, 16.67, 3, 1.33f, VKA_GF_MODE_SAFE};
             CHECK(vka_gpufloor_step(&trails, &in) == 0 && trails.engaged == 1, "Trails GPU-bound 35.1 ms must stay engaged at thermal 3");
+        }
+    }
+
+    // 11. Pipelined 60 fps thermal-3 release and DCVS settle window (Phase 2 P2-A).
+    {
+        // 11a. DARK SOULS: REMASTERED pipelined 60 fps (GPU p50/p90 10.5/11.5 ms, span p90 19.5 ms, thermal 3):
+        // must release after 30 frames and stay released despite pipelined span > 1.0 * budget.
+        vka_gpufloor_state ds_pipe = {0};
+        vka_gpufloor_init(&ds_pipe);
+        uint64_t pf = 60000;
+        for (int i = 0; i < 29; i++) {
+            vka_gpufloor_in in = {pf++, 10.5, 11.5, 19.5, 16.67, 3, 1.32f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&ds_pipe, &in) == 0 && ds_pipe.engaged == 1, "DS pipelined must wait 30 frames");
+        }
+        {
+            vka_gpufloor_in in = {pf++, 10.5, 11.5, 19.5, 16.67, 3, 1.32f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&ds_pipe, &in) == -1 && ds_pipe.engaged == 0, "DS pipelined thermal 3 must release at 30 frames");
+        }
+        for (int i = 0; i < 60; i++) {
+            vka_gpufloor_in in = {pf++, 10.5, 11.5, 19.5, 16.67, 3, 1.32f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&ds_pipe, &in) == 0 && ds_pipe.engaged == 0, "DS pipelined must stay released (i=%d)", i);
+        }
+
+        // 11b. SMO post-release DCVS ramp transient: 12 frames at 15.4 ms (0.92 * b) then settles at 14.3 ms -> no bounce.
+        vka_gpufloor_state smo_settle = {0};
+        vka_gpufloor_init(&smo_settle);
+        pf = 70000;
+        for (int i = 0; i < 30; i++) {
+            vka_gpufloor_in in = {pf++, 8.5, 9.8, 15.2, 16.67, 3, 1.13f, VKA_GF_MODE_SAFE};
+            vka_gpufloor_step(&smo_settle, &in);
+        }
+        CHECK(smo_settle.engaged == 0, "SMO settle precondition: released");
+        for (int i = 0; i < 12; i++) {
+            vka_gpufloor_in in = {pf++, 14.8, 15.4, 16.5, 16.67, 3, 1.13f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&smo_settle, &in) == 0 && smo_settle.engaged == 0,
+                  "SMO DCVS ramp 15.4 ms during 24-frame settle must not bounce (i=%d)", i);
+        }
+        for (int i = 0; i < 40; i++) {
+            vka_gpufloor_in in = {pf++, 13.8, 14.3, 15.6, 16.67, 3, 1.13f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&smo_settle, &in) == 0 && smo_settle.engaged == 0,
+                  "SMO settled at 14.3 ms must stay released (i=%d)", i);
+        }
+
+        // 11c. True overload (16.5 ms > 0.98 * b) at frame +3 post-release must still re-engage in 1 frame.
+        vka_gpufloor_state ovl = {0};
+        vka_gpufloor_init(&ovl);
+        pf = 80000;
+        for (int i = 0; i < 30; i++) {
+            vka_gpufloor_in in = {pf++, 9.0, 10.0, 15.5, 16.67, 3, 1.13f, VKA_GF_MODE_SAFE};
+            vka_gpufloor_step(&ovl, &in);
+        }
+        CHECK(ovl.engaged == 0, "overload precondition: released");
+        pf += 2; // frame delta = 3 from release frame (pf was post-incremented by 1)
+        {
+            vka_gpufloor_in spike = {pf++, 15.8, 16.5, 17.5, 16.67, 3, 1.13f, VKA_GF_MODE_SAFE};
+            CHECK(vka_gpufloor_step(&ovl, &spike) == 1 && ovl.engaged == 1,
+                  "16.5 ms overload at +3 frames post-release must re-engage in 1 frame");
+            CHECK(ovl.backoff == 600, "overload bounce must double backoff to 600, got %llu",
+                  (unsigned long long)ovl.backoff);
+        }
+
+        // 11d. GPU-bound Trails (32 ms @ 16.67 ms), Witcher 3 (31 ms @ 33.333 ms), and 30 fps wide-span guard stay engaged.
+        vka_gpufloor_state trails = {0};
+        vka_gpufloor_init(&trails);
+        vka_gpufloor_state w3 = {0};
+        vka_gpufloor_init(&w3);
+        vka_gpufloor_state lego_span = {0};
+        vka_gpufloor_init(&lego_span);
+        pf = 90000;
+        for (int i = 0; i < 100; i++) {
+            vka_gpufloor_in in_tr = {pf, 30.0, 32.0, 36.0, 16.67, 3, 1.22f, VKA_GF_MODE_SAFE};
+            vka_gpufloor_in in_w3 = {pf, 28.0, 31.0, 33.2, 33.333, 3, 1.15f, VKA_GF_MODE_SAFE};
+            vka_gpufloor_in in_ls = {pf, 13.0, 13.7, 32.5, 33.333, 3, 1.18f, VKA_GF_MODE_SAFE};
+            pf++;
+            CHECK(vka_gpufloor_step(&trails, &in_tr) == 0 && trails.engaged == 1, "Trails 32 ms must stay engaged");
+            CHECK(vka_gpufloor_step(&w3, &in_w3) == 0 && w3.engaged == 1, "Witcher 3 31 ms @ 30 fps must stay engaged");
+            CHECK(vka_gpufloor_step(&lego_span, &in_ls) == 0 && lego_span.engaged == 1,
+                  "30 fps thermal 3 with span 32.5 ms (>= 0.95 * budget) must keep tighter release_span_frac");
         }
     }
 

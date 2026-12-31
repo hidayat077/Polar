@@ -17,14 +17,17 @@
 // 3. `DM_VK_GPU_FLOOR_ADAPT=2` (default on host-DCVS):
 //    - On 60 fps budgets (<= 22 ms): releases when cool below 65% budget (`< 10.8 ms` at 60 fps) over 60 frames,
 //      and under `thermal >= 3` (SEVERE, with `headroom < 0` or `>= 0.85` so Android 14 devices whose headroom
-//      caps at `1.00` trigger reliably) releases below 72% budget (`< 12.0 ms` at 60 fps) over 30 frames.
+//      caps at `1.00` trigger reliably) releases below 72% budget (`< 12.0 ms` at 60 fps) over 30 frames even
+//      when pipelined overlap lifts `span_p90` up to 130% budget (`< 21.7 ms` at 60 fps).
 //    - On 30 fps budgets (> 22 ms): while cool (`thermal < 3`), stays engaged unless GPU load is trivial
 //      (`< 38%` budget, `< 12.7 ms`, e.g. menus/2D), preventing 30 -> 20 fps host-DCVS drops. Under `thermal >= 3`,
 //      releases below 72% budget (`< 24.0 ms`) when `span_p90` stays within 95% budget.
 // 4. `DM_VK_GPU_FLOOR_ADAPT=1`: full adaptive mode (also releases cool 30 fps below 50% budget).
 // 5. `DM_VK_GPU_FLOOR_ADAPT=0`: bypasses adaptive gating (always engages highest clock on draw submissions).
-// 6. Immediate 1-frame re-engage on GPU-bound pressure + true exponential backoff (300 -> 600 -> 1200 -> 2400 -> 4800
-//    frames) whenever a release has to be undone within 90 frames, eliminating periodic clock oscillation.
+// 6. Immediate 1-frame re-engage on GPU-bound pressure (requiring `gpu_p90` near budget so pipelined 60 fps
+//    overlap does not lock the clock high, with a 24-frame thermal>=3 60 fps DCVS ramp settle window that still
+//    re-engages in 1 frame on >98% GPU or >125% span overload) + true exponential backoff (300 -> 600 -> 1200 ->
+//    2400 -> 4800 frames) whenever a release has to be undone within 90 frames, eliminating periodic oscillation.
 #ifndef VKA_GPUFLOOR_H
 #define VKA_GPUFLOOR_H
 #include <stdint.h>
@@ -41,6 +44,7 @@ enum {
     VKA_GF_BACKOFF_MAX = 4800,
     VKA_GF_SHORT_RELEASE_FRAMES = 90,
     VKA_GF_STABLE_RELEASE_FRAMES = 600,
+    VKA_GF_DCVS_SETTLE_FRAMES = 24,
 };
 
 typedef struct {
@@ -111,6 +115,8 @@ static inline int vka_gpufloor_step(vka_gpufloor_state *s, const vka_gpufloor_in
     // avoids KGSL vs host-DCVS tug-of-war while still re-engaging in 1 frame before a budget miss.
     double engage_gpu_frac = th_lvl >= 2 ? 0.94 : th_lvl == 1 ? 0.90 : 0.78;
     double span_miss_frac  = th_lvl >= 2 ? 1.00 : th_lvl == 1 ? 0.98 : 0.96;
+    // Require GPU busy near budget before classifying a pipelined span > budget as GPU-bound.
+    double span_gpu_min_frac = th_lvl >= 2 ? 0.88 : th_lvl == 1 ? 0.84 : 0.72;
     // Release thresholds (sustained headroom required before handing control back to DCVS).
     double release_gpu_frac;
     uint64_t release_frames;
@@ -127,14 +133,24 @@ static inline int vka_gpufloor_step(vka_gpufloor_state *s, const vka_gpufloor_in
         release_gpu_frac = 0.65;   // < 10.8 ms @ 60 fps (e.g. Odyssey ~9.3-10.6 ms)
         release_frames = 60;
     }
-    double release_span_frac = th_lvl >= 1 ? 0.95 : 0.92;
+    // Under thermal >= 1 on 60 fps, pipelined CPU+GPU overlap commonly pushes span_p90 past 1.0 * budget
+    // even while gpu_p90 stays below release_gpu_frac; keep the tighter 0.95/0.92 limit for 30 fps and cool paths.
+    double release_span_frac = (th_lvl >= 1 && !is_30fps) ? 1.30 : (th_lvl >= 1 ? 0.95 : 0.92);
 
-    int span_gpu_bound = in->span_p90_ms > b * span_miss_frac && in->gpu_p50_ms > in->span_p90_ms * 0.55;
+    int span_gpu_bound = in->span_p90_ms > b * span_miss_frac &&
+                         in->gpu_p50_ms > in->span_p90_ms * 0.55 &&
+                         in->gpu_p90_ms > b * span_gpu_min_frac;
     int want_on = in->gpu_p90_ms > b * engage_gpu_frac || span_gpu_bound;
     int span_ok = in->span_p90_ms <= 0.0 || in->span_p90_ms < b * release_span_frac;
     int can_release = in->gpu_p90_ms < b * release_gpu_frac && span_ok;
 
     int cur = s->engaged, next = cur;
+    if (!cur && th_lvl >= 1 && !is_30fps && s->released_f &&
+        in->frame >= s->released_f && in->frame - s->released_f < VKA_GF_DCVS_SETTLE_FRAMES) {
+        // After a thermal-3 60 fps release, host-DCVS briefly dips before climbing to a mid OPP:
+        // tolerate mild 0.90..0.98 * b transients for 24 frames while keeping 1-frame emergency re-engage.
+        want_on = in->gpu_p90_ms > b * 0.98 || in->span_p90_ms > b * 1.25;
+    }
     if (want_on) {
         s->below_cnt = 0;
         s->th_below_cnt = 0;
