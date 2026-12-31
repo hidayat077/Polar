@@ -44,6 +44,7 @@ Currently supported games:
 | [Hellblade: Senua's Sacrifice](../dm/games/010044500CF8E000/README.md) | 1.1.0 | `010044500CF8E000` |
 | [Hogwarts Legacy](../dm/games/0100F7E00C70E000/README.md) | 1.0.5 | `0100F7E00C70E000` |
 | [It Takes Two](../dm/games/010092A0172E4000/README.md) | 1.0.5 | `010092A0172E4000` |
+| [LEGO Horizon Adventures](../dm/games/010073C01AF34000/README.md) | 1.4.0 | `010073C01AF34000` |
 | [LEGO Jurassic World](../dm/games/01001C100E772000/README.md) | 1.0.1 | `01001C100E772000` |
 | [LEGO Star Wars: The Skywalker Saga](../dm/games/010042D00D900000/README.md) | 1.10.0 | `010042D00D900000` |
 | [Little Nightmares II](../dm/games/010097100EDD6000/README.md) | 1.4 | `010097100EDD6000` |
