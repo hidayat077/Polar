@@ -27,14 +27,14 @@ use crate::formats::archives::ue_shaders;
 use crate::formats::glslc::nvn_dumps;
 use crate::formats::nintendo::sarc_members;
 use crate::formats::{zstd_decompress, ScanContext};
-use crate::jobs::{execute_job, plan_scan_jobs_with_ue_inner, RomFileEntry, ScanJob};
+use crate::jobs::{execute_job, plan_scan_jobs_with_inner, RomFileEntry, ScanJob};
 use crate::key::{le_u32, skey, var_pairs, KeySkip, ShaderEntry, ShaderItem, Shaders};
 use crate::nro_collect::runtime_nros;
 use crate::resume::{remove_any, scan_digest, CachedExtra, CachedResult, ScanCache};
 use crate::scanner::{scan_blob, scan_main_image};
 use crate::targeted::{
-    build_id, keep_set, profile_differs_for_version, profile_files, profile_ue_inner,
-    version_for_main_build,
+    build_id, keep_set, profile_bdt_inner, profile_differs_for_version, profile_files,
+    profile_ue_inner, version_for_main_build,
 };
 use crate::writer::{build_split_tables, write_outputs, SplitTables};
 
@@ -911,10 +911,13 @@ pub fn run_split(
         if let Some(want) = want_opt {
             let ue_inner = profile_ue_inner(&game, &rel_set);
             let ue_inner_opt = (!ue_inner.is_empty()).then_some(&ue_inner);
-            let (big, todo) = plan_scan_jobs_with_ue_inner(
+            let bdt_inner = profile_bdt_inner(&game, &rel_set);
+            let bdt_inner_opt = (!bdt_inner.is_empty()).then_some(&bdt_inner);
+            let (big, todo) = plan_scan_jobs_with_inner(
                 &files,
                 Some(&want),
                 ue_inner_opt,
+                bdt_inner_opt,
                 &main_v,
                 &nros,
                 &ctx,
@@ -1032,7 +1035,7 @@ pub fn run_split(
                 format_commas(files.len() as u64)
             ))?;
             let (big, todo) =
-                plan_scan_jobs_with_ue_inner(&files, None, None, &main_v, &nros, &ctx)?;
+                plan_scan_jobs_with_inner(&files, None, None, None, &main_v, &nros, &ctx)?;
             log.emit_stage(&format!(
                 "reading every file of the game ({})",
                 format_commas(files.len() as u64)

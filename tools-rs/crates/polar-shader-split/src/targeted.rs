@@ -292,15 +292,7 @@ pub fn profile_files(
     Ok((Some(want), None))
 }
 
-/// Inner entry names referenced by `shader_map.tsv` for Unreal `.pak` and `.utoc` files
-/// (e.g. `Engine/GlobalShaderCache-SP_GLSL_SWITCH.bin` or `Engine/Content/.../Foo.uasset`).
-/// Files listed in `shader_files.tsv` are excluded so all of their inner entries are scanned.
-pub fn profile_ue_inner(game: &Game, rels: &HashSet<String>) -> HashMap<String, HashSet<String>> {
-    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
-    let map_path = game.table("shader_map.tsv");
-    let Ok(map_text) = fs::read_to_string(&map_path) else {
-        return out;
-    };
+fn profile_full_rels(game: &Game, rels: &HashSet<String>) -> HashSet<String> {
     let mut full_rels: HashSet<String> = HashSet::new();
     let fl = game.table("shader_files.tsv");
     if fl.is_file() {
@@ -312,6 +304,19 @@ pub fn profile_ue_inner(game: &Game, rels: &HashSet<String>) -> HashMap<String, 
             }
         }
     }
+    full_rels
+}
+
+/// Inner entry names referenced by `shader_map.tsv` for Unreal `.pak` and `.utoc` files
+/// (e.g. `Engine/GlobalShaderCache-SP_GLSL_SWITCH.bin` or `Engine/Content/.../Foo.uasset`).
+/// Files listed in `shader_files.tsv` are excluded so all of their inner entries are scanned.
+pub fn profile_ue_inner(game: &Game, rels: &HashSet<String>) -> HashMap<String, HashSet<String>> {
+    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    let map_path = game.table("shader_map.tsv");
+    let Ok(map_text) = fs::read_to_string(&map_path) else {
+        return out;
+    };
+    let full_rels = profile_full_rels(game, rels);
     for ln in map_text.lines() {
         let cols: Vec<&str> = ln.split('\t').collect();
         if cols.len() <= 4
@@ -336,6 +341,40 @@ pub fn profile_ue_inner(game: &Game, rels: &HashSet<String>) -> HashMap<String, 
             out.entry(rel.to_owned())
                 .or_default()
                 .insert(inner.to_owned());
+        }
+    }
+    out
+}
+
+/// BHD5 entry hashes referenced by `shader_map.tsv` for FromSoftware `.bdt` archives
+/// (e.g. `/dvdbnd0.bdt#31812108/FRPG_...`). Files listed in `shader_files.tsv` are excluded
+/// so all of their entries are scanned.
+pub fn profile_bdt_inner(game: &Game, rels: &HashSet<String>) -> HashMap<String, HashSet<u32>> {
+    let mut out: HashMap<String, HashSet<u32>> = HashMap::new();
+    let map_path = game.table("shader_map.tsv");
+    let Ok(map_text) = fs::read_to_string(&map_path) else {
+        return out;
+    };
+    let full_rels = profile_full_rels(game, rels);
+    for ln in map_text.lines() {
+        let cols: Vec<&str> = ln.split('\t').collect();
+        if cols.len() <= 4
+            || !cols[0].ends_with(".bin")
+            || !cols[4].starts_with('/')
+            || NOT_ROMFS.iter().any(|p| cols[4].starts_with(p))
+        {
+            continue;
+        }
+        let s = &cols[4][1..];
+        let Some((rel, rest)) = s.split_once('#') else {
+            continue;
+        };
+        if !rel.ends_with(".bdt") || !rels.contains(rel) || full_rels.contains(rel) {
+            continue;
+        }
+        let hex = rest.split(['/', '#']).next().unwrap_or("");
+        if let Ok(h) = u32::from_str_radix(hex, 16) {
+            out.entry(rel.to_owned()).or_default().insert(h);
         }
     }
     out
@@ -547,6 +586,39 @@ ps_x.bin\t0\tpixel\t0000000000000004\t/Paks/pak1.pak#Game/SkipMe.uasset#UE400
             )
         );
         assert!(!got.contains_key("Paks/pak1.pak"));
+    }
+
+    #[test]
+    fn profile_bdt_inner_extracts_hashes_and_respects_shader_files() {
+        let dir = std::env::temp_dir().join(format!("polar_bdt_inner_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).ok();
+        let map = "\
+package\tindex\tstage\tdm_ctl_sha16\tsource
+ps_d.bin\t0\tpixel\t0000000000000001\t/dvdbnd0.bdt#31812108/FRPG_Dbg.fpo#GLSLC@0x0
+vs_d.bin\t0\tvertex\t0000000000000002\t/dvdbnd0.bdt#00aabbcc/Foo.vpo#GLSLC@0x0
+ps_x.bin\t0\tpixel\t0000000000000003\t/dvdbnd1.bdt#deadbeef/Skip.fpo#GLSLC@0x0
+";
+        let _ = fs::write(dir.join("game.tsv"), "title_id\t01004AB00A260000\n");
+        let _ = fs::write(dir.join("shader_map.tsv"), map);
+        let _ = fs::write(dir.join("shader_files.tsv"), "dvdbnd1.bdt\n");
+        let game = Game::from_dir(&dir).ok();
+        let rels: HashSet<String> = ["dvdbnd0.bdt", "dvdbnd1.bdt"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let got = game
+            .as_ref()
+            .map(|g| profile_bdt_inner(g, &rels))
+            .unwrap_or_default();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(game.is_some());
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got.get("dvdbnd0.bdt"),
+            Some(&[0x3181_2108u32, 0x00aa_bbccu32].into_iter().collect())
+        );
+        assert!(!got.contains_key("dvdbnd1.bdt"));
     }
 
     #[test]

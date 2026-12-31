@@ -303,6 +303,20 @@ pub fn plan_scan_jobs_with_ue_inner(
     nros: &[(String, Vec<u8>)],
     ctx: &ScanContext,
 ) -> Result<(Vec<ScanJob>, Vec<ScanJob>)> {
+    plan_scan_jobs_with_inner(files, want, ue_inner, None, mains, nros, ctx)
+}
+
+/// Like [`plan_scan_jobs`], additionally restricting UE inline `.pak` / `.utoc` and FromSoftware
+/// `.bdt` scans to the inner entries recorded in `shader_map.tsv` for targeted splits.
+pub fn plan_scan_jobs_with_inner(
+    files: &[RomFileEntry],
+    want: Option<&HashSet<String>>,
+    ue_inner: Option<&HashMap<String, HashSet<String>>>,
+    bdt_inner: Option<&HashMap<String, HashSet<u32>>>,
+    mains: &[String],
+    nros: &[(String, Vec<u8>)],
+    ctx: &ScanContext,
+) -> Result<(Vec<ScanJob>, Vec<ScanJob>)> {
     let mut big: Vec<ScanJob> = Vec::new();
     let mut taken: HashSet<FileKey> = HashSet::new();
 
@@ -335,7 +349,7 @@ pub fn plan_scan_jobs_with_ue_inner(
     taken.extend(t);
 
     // 6. BDT / BHD5 (FromSoftware)
-    let (js, t) = bdt_jobs(files, 64)?;
+    let (js, t) = bdt_jobs(files, 64, ctx, bdt_inner)?;
     big.extend(js);
     taken.extend(t);
 
@@ -935,7 +949,12 @@ fn ue_legacy_jobs(
     Ok((jobs, taken))
 }
 
-fn bdt_jobs(files: &[RomFileEntry], parts: usize) -> Result<(Vec<ScanJob>, HashSet<FileKey>)> {
+fn bdt_jobs(
+    files: &[RomFileEntry],
+    parts: usize,
+    ctx: &ScanContext,
+    bdt_inner: Option<&HashMap<String, HashSet<u32>>>,
+) -> Result<(Vec<ScanJob>, HashSet<FileKey>)> {
     let mut jobs = Vec::new();
     let mut taken = HashSet::new();
     for f in files {
@@ -943,9 +962,26 @@ fn bdt_jobs(files: &[RomFileEntry], parts: usize) -> Result<(Vec<ScanJob>, HashS
             continue;
         };
         taken.insert(f.key());
+        if let Some(wanted) = bdt_inner.and_then(|m| m.get(&f.rel)) {
+            let all_len = ents.len();
+            let matched: Vec<_> = ents
+                .iter()
+                .copied()
+                .filter(|e| wanted.contains(&e.0))
+                .collect();
+            if !matched.is_empty() {
+                let _ = ctx.log.emit_line(&format!(
+                    "targeted split: /{}: scanning {} of {} bdt entries",
+                    f.rel,
+                    matched.len(),
+                    all_len
+                ));
+                ents = matched;
+            }
+        }
         ents.sort_by_key(|e| e.1);
         let total: usize = ents.iter().map(|e| e.2).sum();
-        let step = (total as f64) / (parts as f64);
+        let step = ((total as f64) / (parts as f64)).max(1.0);
         let mut cur = Vec::new();
         let mut size = 0usize;
         for e in ents {
