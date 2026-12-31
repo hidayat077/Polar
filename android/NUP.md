@@ -75,6 +75,9 @@ works (`/proc/self/fd/<n>` reopened by path is not reliable on every provider). 
 
 ## Tools (Python: dm/tools/nup.py and its users)
 
+- **Linux Rust CLI (preferred):** `polar-tool` ([tools-rs/README.md](../tools-rs/README.md)) replaces the Python scripts below natively:
+  `polar-tool nup <file.nup> [packages | ls [<name>] | cat <name> | verify [<name>]]`, `polar-tool nup-meta`, `polar-tool pack-dump`,
+  `polar-tool profile-guess`, `polar-tool shader-split`, and `polar-tool pack-android`. The Python tools below remain for desktop/macOS and parity tests.
 - `dm/tools/nup.py`: reader. Checks a `.nup` per SPEC §6.1 (TOC SHA-256 before any TOC value is used, bounds, no overlapping
   extents but shared ones, sorted acyclic directories; unknown codec, kind, flags refused), lists packages, resolves selectors,
   and gives walk / list / stat / read and seekable streams. zstd: in memory up to 64 MiB (a read near the start decodes only that far), streamed above that, a temp file in

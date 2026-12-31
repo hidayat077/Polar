@@ -21,10 +21,10 @@ Read the relevant guide before modifying a subsystem:
 | Core Vulkan & cache architecture | [ARCHITECTURE_NOTES.md](ARCHITECTURE_NOTES.md) | Sharded GPL cache, mini-shards, Boot #1 SPIR-V retype inference (`DM_VK_BOOT_PRECOMPILE_RETYPE`). |
 | Per-title status & profiles | [dm/games/README.md#games](dm/games/README.md#games) | Checking supported titles, build IDs, or per-title notes. Never hardcode a count of titles here or in docs. |
 | Android shader pipeline | [android/SHADERS.md#versions](android/SHADERS.md#versions) | Modifying shader tools, chains, or Android shader libraries. |
-| Rust tooling & on-device packer | [tools-rs/README.md](tools-rs/README.md) | Working on `polar-tool`, `polar-nso-rewrite`, `polar-spv`, `polar-vk-build`, or pure-Rust `libnxpack.so` (`polar-android-jni`). |
+| Rust tooling & on-device packer | [tools-rs/README.md](tools-rs/README.md) | Linux bring-up/shader CLI (`polar-tool`: `nup`, `profile-guess`, `shader-split`, `vk-build`, `patch-nso`, `pack-android`), `polar-nso-rewrite`, `polar-spv`, `polar-vk-build`, or `libnxpack.so`. |
 | Android graphics debugging | [docs/agents/05-debugging.md#on-device-diagnostics-android](docs/agents/05-debugging.md#on-device-diagnostics-android), [android/TESTING.md#live-control](android/TESTING.md#live-control) | Diagnosing visual bugs without long A/B testing (`framedump`, `glitch_watch`, `nxbisect.py`, `DM_VK_AUDIT`, `DM_VK_SAFE_RENDER`, `spv_inspect.py`, `nxreplay --diff-pools`). |
 | Launcher UI & localization | [android/GUI.md](android/GUI.md) | Editing Android UI, layouts, RTL support, or strings (`ui_strings.py --check`, `i18n_xml.py`). |
-| `.nup` inspection | [android/NUP.md](android/NUP.md) | Inspecting `.nup` archives in-place via `dm/tools/nup.py` without unpacking. |
+| `.nup` inspection | [android/NUP.md](android/NUP.md) | Inspecting `.nup` archives in-place without unpacking (`polar-tool nup` on Linux; `dm/tools/nup.py` Python fallback). |
 | Runtime game patches | [docs/agents/game-patches.md](docs/agents/game-patches.md) | Adding or updating patches in `dm/host/loader.c` or `patches.py` (regenerate docs via `docs_patches.py`). |
 | External contributions | [CONTRIBUTING.md](CONTRIBUTING.md), [docs/agents/07-pr-review.md](docs/agents/07-pr-review.md) | Reviewing or preparing external pull requests. |
 
@@ -37,7 +37,7 @@ Read the relevant guide before modifying a subsystem:
 - **Targeted search & reads:** Prefer `rg` over `grep` (use `grep` in portable CI scripts). Locate symbols first and read only relevant line ranges—never dump multi-thousand-line files or unrelated docs into context.
 - **Verify local code, not upstream memory:** Always inspect actual local files (including `nxnative:` markers, headers, and tests) before editing or porting; never assume upstream behavior.
 - **Minimal, clean diffs:** Keep edits strictly within task scope—do not reformat unrelated code or touch pre-existing warnings outside the task. Run `git status --short` and `git diff --check` before finishing.
-- **Adding a new title:** Prefer inspecting `.nup` files in-place with `dm/tools/nup.py`. When registering a new title ID, keep all of the following in sync:
+- **Adding a new title:** On Linux, prefer the fast Rust CLI `polar-tool` (`tools-rs/target/dev-bench/polar-tool`, built with `CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0 cargo build --manifest-path tools-rs/Cargo.toml --profile dev-bench --bin polar-tool`) for `.nup` inspection, survey, and shader split (`nup`, `nacp`, `nso`, `profile-guess`, `shader-split`, `vk-build`, `pack-android`; `insn_census.py` and standalone `nso_syms.py` remain Python-only). Python scripts (`dm/tools/nup.py`, `shader_split.py`) remain for macOS/parity workflows. When registering a new title ID, keep all of the following in sync:
   1. `dm/games/README.md`
   2. `readiness.tsv`
   3. `android/app/gradle.properties` (`nxGames`)
@@ -46,8 +46,8 @@ Read the relevant guide before modifying a subsystem:
 
 ## Shaders, Builds & Verification
 
-- **Android-first shader workflow:** Android work does **not** require building or testing macOS/iOS Metal libraries (`dmsh_build.py`). Use `vk_android_build.py` or `scripts/shader_fast_rebuild.py` for Android shader work.
-- **Verify on-device shader prep on Linux:** Before pushing shader or split fixes, run `python3 scripts/test_ondevice_shaders.py --game <ID> <android-shaders>` (default `audit`, `<1s`, checks `DMSH_VK_REQUIRE_ALL=1` against `vk_delta.tsv`, `pkg/*.bin` headers, and `shader_map.tsv` parity); use `--mode smoke` or `--mode aot-check` after C#/translator changes ([android/SHADERS.md#on-device-simulation](android/SHADERS.md#on-device-simulation)). `pack_android.py` also warns if `_vk_build.json` holds unexcused failures.
+- **Android-first shader workflow:** Android work does **not** require building or testing macOS/iOS Metal libraries (`dmsh_build.py`). On Linux, prefer `polar-tool vk-build` or `scripts/shader_fast_rebuild.py` (delegates to `polar-tool vk-build` when built; falls back to `vk_android_build.py`).
+- **Verify on-device shader prep on Linux:** Before pushing shader or split fixes, run `polar-tool test-ondevice-shaders --game <ID> <android-shaders>` (or `python3 scripts/test_ondevice_shaders.py --game <ID> <android-shaders>`; default `audit`, `<1s`, checks `DMSH_VK_REQUIRE_ALL=1` against `vk_delta.tsv`, `pkg/*.bin` headers, and `shader_map.tsv` parity); use `--mode smoke` or `--mode aot-check` after C#/translator changes ([android/SHADERS.md#on-device-simulation](android/SHADERS.md#on-device-simulation)). `pack_android.py` also warns if `_vk_build.json` holds unexcused failures.
 - **Shader chain source of truth:** Do not rely on hardcoded file lists. Check `dmsh_chain.py`, `vk_android_build.py --digest`, and `android/SHADERS.md#versions` for the current chain inputs.
 - **Chain headers (Direct work vs. External PRs):**
   - *Direct repo work (maintainer/agent):* After modifying shader chain tools, regenerate and commit the updated chain header (`vk_android_build.py --header` / `dmsh_chain.py --header`).
