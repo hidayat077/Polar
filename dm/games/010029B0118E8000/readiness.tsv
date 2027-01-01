@@ -1,0 +1,6 @@
+# Need for Speed: Hot Pursuit Remastered (010029B0118E8000): profile complete (game.tsv + shader tables); its Android shader library builds on a Linux host from the 1.0.3 (v196608) dump (targeted split reproduces shader_map.tsv, pack-android succeeds, on-device audit passed), but no Android device run is recorded yet — bring-up on Android is still open.
+# A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
+status	bring-up
+
+# No rows for the phone's needs yet: the library was built on a Linux host, not measured from a run on a phone.
+# After a Prepare and a run on device, run dm/tools/library_caps.py on its library folder and add the feature rows; the memory rows come from a measured run (the note).

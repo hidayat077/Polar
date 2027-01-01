@@ -56,6 +56,7 @@ Currently supported games:
 | [Mewgenics](../dm/games/04009B802881A000/README.md) | 1.1.21220 (Switch 2)| `04009B802881A000` |
 | [Minecraft Dungeons II](../dm/games/0100A7C01B792000/README.md) | 1.1.3.0 | `0100A7C01B792000` |
 | [MOUSE P.I. For Hire](../dm/games/040094B02455C000/README.md) | v458752 (Switch 2) | `040094B02455C000` |
+| [Need for Speed: Hot Pursuit Remastered](../dm/games/010029B0118E8000/README.md) | 1.0.3 | `010029B0118E8000` |
 | [Ni no Kuni Wrath of the White Witch](../dm/games/0100E5600D446000/README.md) | 1.0.2 | `0100E5600D446000` |
 | [NieR:Automata The End of YoRHa Edition, Asian release](../dm/games/0100B8E016F76000/README.md) | 1.0.3 | `0100B8E016F76000` |
 | [Nine Sols](../dm/games/0100D810170D0000/README.md) | 1.5 | `0100D810170D0000` |
