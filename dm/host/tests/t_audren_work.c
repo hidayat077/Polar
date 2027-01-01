@@ -24,12 +24,16 @@ static void work_free(void *p) {
 #undef free
 
 enum { SDK_WORK = 0x760000, SERVICE_WORK = 0x61d000 };
-static int opens, starts, joins, closes, fail_open, nested;
+static int opens, starts, joins, closes, fail_open, nested, no_inproc;
 static int event_destroys, event_binds, attaches, event_in_handle;
 static void *sdk_event, *game_event;
 static void *sdk_work;
 static void *map_key, *map_value;
 static size_t sdk_size(const uint8_t *param) {
+    if (no_inproc) {   // SDK 1: nn::audio is only the audren:u client; its parameter (0x34 bytes, revision at +0x30) stays untouched
+        assert(*(int32_t *)(param + 0x2c) == 0 && *(uint32_t *)(param + 0x30) == 0x32564552);
+        return SERVICE_WORK;
+    }
     assert(*(int32_t *)(param + P_DEVICE) == 1 && *(int32_t *)(param + P_MODE) == 1);
     assert((*(uint32_t *)(param + 0x34) & 0xffffff) == 0x564552 || (*(uint32_t *)(param + 0x38) & 0xffffff) == 0x564552);
     return SDK_WORK;
@@ -37,16 +41,17 @@ static size_t sdk_size(const uint8_t *param) {
 static Result sdk_open(void **handle, const uint8_t *param, void *work, size_t size) {
     opens++;
     size_t need = h_ar_WorkSize(param);   // SDK opens can query the already converted parameter through the PLT
-    assert(need == SDK_WORK);
+    assert(need == (no_inproc ? SERVICE_WORK : SDK_WORK));
     if (!work || ((uintptr_t)work & (WORK_PAGE - 1)) || size < need) return RES_FAIL;
     if (fail_open) return RES_FAIL;
-    assert(!backing || (work == backing && size == backing_size));
+    if (!no_inproc) assert(!backing || (work == backing && size == backing_size));
     sdk_work = work;
     memset(work, 0x5a, need);   // touch the entire area, not just the handle
     handle[0] = work; handle[1] = (uint8_t *)work + 0x80;
     return RES_OK;
 }
 static Result sdk_open_ev(void **handle, void *ev, const uint8_t *param, void *work, size_t size) {
+    if (no_inproc) { assert(ev == game_event); return sdk_open(handle, param, work, size); }   // the SDK's own service client gets the game's event
     assert(ev && ev != game_event);   // the SDK's CPU / manual open keeps this object and signals it on every render: the renderer's, never the game's
     sdk_event = ev;
     Result r = nested ? h_ar_Open0(handle, param, work, size) : sdk_open(handle, param, work, size);
@@ -61,10 +66,11 @@ static void sdk_attach(void *ev, uint32_t h, int managed, int clear) {   // the 
 }
 static void sdk_close(void *obj, void *state) {
     assert(obj == sdk_work && state == (event_in_handle ? sdk_event : (uint8_t *)sdk_work + 0x80));
-    assert(((uint8_t *)obj)[SDK_WORK - 1] == 0x5a);   // storage is alive through SDK teardown
+    assert(((uint8_t *)obj)[(no_inproc ? SERVICE_WORK : SDK_WORK) - 1] == 0x5a);   // storage is alive through SDK teardown
     closes++;
 }
 void *guest_sym(const char *name) {
+    if (!strcmp(name, "_ZN2nn5audio29ExecuteAudioRendererRenderingENS0_19AudioRendererHandleE")) return no_inproc ? NULL : (void *)sdk_size;
     if (!strcmp(name, hle_force_h_ar_WorkSize.name)) return sdk_size;
     if (!strcmp(name, hle_force_h_ar_Open.name)) return sdk_open_ev;
     if (!strcmp(name, hle_force_h_ar_Open0.name)) return sdk_open;
@@ -189,6 +195,24 @@ int main(void) {
     }
     event_in_handle = nested = 0;
     assert(event_destroys == 6 && event_binds == 3 && attaches == 3);   // each event open replaces the SDK's local event once, attaches the game's, and Close destroys it
+    // SDK 1 (Rayman Legends: Definitive Edition) has no in-process renderer: nn::audio is only the audren:u client (hle_audren_sv.c).
+    // Work size, open and close pass through with the game's parameter unchanged (SDK 1's revision sits at +0x30, the execution
+    // mode's offset in newer SDKs), and the host starts no render thread and takes over no event.
+    no_inproc = 1;
+    uint8_t p1[P_SIZE]; memcpy(p1, saved, sizeof p1);
+    *(uint32_t *)(p1 + 0x2c) = 0; *(uint32_t *)(p1 + 0x30) = 0x32564552; *(uint32_t *)(p1 + 0x34) = 0;
+    int o1 = opens, s1 = starts, j1 = joins, c1 = closes, d1 = event_destroys, b1 = event_binds, at1 = attaches, al1 = allocations;
+    assert(h_ar_WorkSize(p1) == SERVICE_WORK);
+    assert(*(uint32_t *)(p1 + 0x2c) == 0 && *(uint32_t *)(p1 + 0x30) == 0x32564552);   // not rewritten to CPU / manual
+    assert(!h_ar_Open0(handle, p1, work, SERVICE_WORK));
+    assert(opens == o1 + 1 && starts == s1 && joins == j1 && allocations == al1 && !map_key && !rev_find(handle[0]));
+    h_ar_Close(handle[0], handle[1]);
+    assert(closes == c1 + 1 && event_destroys == d1 && event_binds == b1 && attaches == at1);
+    assert(!h_ar_Open(handle, game_event, p1, work, SERVICE_WORK));
+    assert(opens == o1 + 2 && starts == s1 && allocations == al1 && !map_key && !rev_find(handle[0]));
+    h_ar_Close(handle[0], handle[1]);
+    assert(closes == c1 + 2 && joins == j1 && event_destroys == d1 && event_binds == b1 && attaches == at1);
+    no_inproc = 0; memcpy(param, saved, sizeof param);
     fail_open = 1;
     int s = starts;
     assert(h_ar_Open0(handle, param, work, SERVICE_WORK));
