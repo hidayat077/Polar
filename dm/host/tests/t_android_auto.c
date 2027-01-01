@@ -27,14 +27,26 @@ int main(void) {
     CHECK((v = val(r, n, "DM_VK_UBWC")) && !strcmp(v, "2"), "Turnip: selective colour UBWC");
     CHECK((v = val(r, n, "DM_VK_OCCLUSION_PRECISE")) && !strcmp(v, "0"), "Turnip: imprecise occlusion queries");
     CHECK((v = val(r, n, "DM_VK_QUAD_SHFL")) && !strcmp(v, "1"), "Turnip: quad shuffles as quad operations");
+    CHECK((v = val(r, n, "DM_VK_VIN_REBIND_ON_PIPE")) && !strcmp(v, "0"), "Turnip with vin_dyn: keep dynamic vertex input across pipeline binds");
     CHECK((v = val(r, n, "DM_VK_EDS3")) && !strcmp(v, "1"), "Turnip with EDS3 extension: EDS3 on");
     CHECK((v = val(r, n, "DM_VK_GPL_PRECOMPILE")) && !strcmp(v, "1"), "Turnip with GPL extension: GPL precompile on");
     CHECK((v = val(r, n, "DM_VK_BOOT_PRECOMPILE")) && !strcmp(v, "1"), "Turnip with GPL extension: Boot precompile on");
     CHECK(!val(r, n, "DM_VK_MESH") && !val(r, n, "DM_VK_GS_FILL") && !val(r, n, "DM_VK_ONE_LANE") && !val(r, n, "DM_VK_OQ_SPLIT_PASS") && !val(r, n, "DM_VK_PREWARM"),
           "Turnip: no Qualcomm rule");
-    CHECK(n == 12, "Turnip: 12 rules, got %d", n);
+    CHECK(n == 14, "Turnip: 14 rules, got %d", n);
     n = vka_auto_rules(&(vka_auto_in){.driver_id = VKA_DRV_TURNIP}, r, 24);
-    CHECK(!val(r, n, "DM_VK_EDS3") && !val(r, n, "DM_VK_GPL_PRECOMPILE") && !val(r, n, "DM_VK_BOOT_PRECOMPILE") && n == 9, "Turnip without EDS3/GPL extensions: 9 rules, got %d", n);
+    CHECK(!val(r, n, "DM_VK_VIN_REBIND_ON_PIPE") && !val(r, n, "DM_VK_EDS3") && !val(r, n, "DM_VK_GPL_PRECOMPILE") && !val(r, n, "DM_VK_BOOT_PRECOMPILE") && n == 10, "Turnip without vin_dyn/EDS3/GPL extensions: 10 rules, got %d", n);
+    {
+        vka_auto_rule rt[24]; char lb[256];
+        int nt = vka_auto_rules(&(vka_auto_in){.driver_id = VKA_DRV_TURNIP, .vin_dyn_ext = 1}, rt, 24);
+        int found = 0;
+        for (int i = 0; i < nt; i++) if (!strcmp(rt[i].key, "DM_VK_VIN_REBIND_ON_PIPE")) {
+            vka_auto_line(lb, sizeof lb, &rt[i], VKA_DRV_TURNIP, "turnip Mesa driver");
+            CHECK(!strcmp(lb, "[auto] DM_VK_VIN_REBIND_ON_PIPE=0 because driver_id=18 (turnip Mesa driver)"), "vin_rebind line: %s", lb);
+            found = 1;
+        }
+        CHECK(found, "Turnip with vin_dyn_ext logs DM_VK_VIN_REBIND_ON_PIPE=0");
+    }
 
     // Qualcomm's driver (512.800 or later), mesh draws through compute, profile with every key
     n = vka_auto_rules(&(vka_auto_in){.driver_id = VKA_DRV_QCOM, .mesh_ext = 1, .memu = 1, .vin_dyn_ext = 1, .prof_one_lane = 2, .prof_prepass_cut = 3, .prof_oq_split = 1, .eds3_ext = 1, .gpl_ext = 1}, r, 24);
@@ -43,7 +55,7 @@ int main(void) {
     CHECK((v = val(r, n, "DM_VK_ONE_LANE")) && !strcmp(v, "1"), "Qualcomm: profile's one-lane shaders");
     CHECK((v = val(r, n, "DM_VK_OQ_SPLIT_PASS")) && !strcmp(v, "1"), "Qualcomm: profile's occlusion split pass");
     CHECK(!val(r, n, "DM_VK_MESH_PREPASS_SKIP"), "Qualcomm through compute: the prepass cut does not apply");
-    CHECK(!val(r, n, "DM_VK_PREWARM") && !val(r, n, "DM_VK_VIN_DYN") && !val(r, n, "DM_VK_PSO_SLOTS") && !val(r, n, "DM_VK_QUAD_SHFL") && !val(r, n, "DM_VK_EDS3") && !val(r, n, "DM_VK_GPL_PRECOMPILE") && !val(r, n, "DM_VK_BOOT_PRECOMPILE") && !val(r, n, "DM_VK_UBWC") && !val(r, n, "DM_VK_OCCLUSION_PRECISE"), "Qualcomm 512.800+: no old-driver or Turnip rule");
+    CHECK(!val(r, n, "DM_VK_PREWARM") && !val(r, n, "DM_VK_VIN_DYN") && !val(r, n, "DM_VK_VIN_REBIND_ON_PIPE") && !val(r, n, "DM_VK_PSO_SLOTS") && !val(r, n, "DM_VK_QUAD_SHFL") && !val(r, n, "DM_VK_EDS3") && !val(r, n, "DM_VK_GPL_PRECOMPILE") && !val(r, n, "DM_VK_BOOT_PRECOMPILE") && !val(r, n, "DM_VK_UBWC") && !val(r, n, "DM_VK_OCCLUSION_PRECISE"), "Qualcomm 512.800+: no old-driver or Turnip rule");
     // ... with its mesh shaders (DM_VK_MESH=1): the prepass cut is on
     n = vka_auto_rules(&(vka_auto_in){.driver_id = VKA_DRV_QCOM, .mesh_ext = 1, .prof_prepass_cut = 3}, r, 16);
     CHECK((v = val(r, n, "DM_VK_MESH_PREPASS_SKIP")) && !strcmp(v, "1"), "Qualcomm with mesh shaders: prepass cut");

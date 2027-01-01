@@ -594,7 +594,8 @@ void vka_tex_clear_cpu_lazy(vka_img *im);           // clear cpu_lazy when the i
 VkFormat vka_tex_id_vkfmt(int id);   // the format texture ID id is viewed in, not its (possibly shared) image's (vka_tex.c)
 VkImageView vka_tex_id_view_bits(int id, VkCommandBuffer cb, VkImageLayout *layout);   // a storage view of its image as R32_UINT (4-byte texels), not written into the bindless table (vka_tex.c)
 int vka_tex_id_pending_rec(int id, uint8_t dim);
-uint64_t vka_tex_tabpool_gen(void);                 // monotonic generation for tabpool premake memoization (g_tgen | g_treg_gen)
+uint64_t vka_tex_tabpool_gen(void);                 // monotonic generation for raw pool registrations (g_tgen | g_treg_gen)
+uint64_t vka_tex_draw_gen(void);                    // narrowed generation for draw-side memos (g_tgen | g_treg_bound_gen)
 uint32_t vka_tex_id_ver(int id);                    // per-texture registration version (no lock)
 uint32_t vka_tex_sreg_gen(void);                    // monotonic sampler registration generation (no lock)
 int vka_tex_id_storage_pending(int id);            // texture ID id's image exists without storage use and would be remade with it at its next storage binding (a draw ends its pass first)

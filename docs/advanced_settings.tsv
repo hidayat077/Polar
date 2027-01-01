@@ -831,6 +831,7 @@ DM_VK_VB_FILTER	developer	Graphics			text			both
 DM_VK_VEGETATION	advanced	Graphics	Full vegetation		toggle			game		Game settings > Full vegetation					
 DM_VK_VIEW_LEARN	developer	Graphics			text			both							
 DM_VK_VIN_DYN	developer	Graphics			text		On where the device has it; off with Qualcomm's driver before 512.800	both							
+DM_VK_VIN_REBIND_ON_PIPE	developer	Graphics			text		Off (0) with Turnip, on (1) with other drivers	both							
 DM_VK_VIN_SKIP	developer	Graphics			text			both							
 DM_VK_WALK_MEMO	developer	Graphics			text			both							
 DM_VK_WB_FOLLOW	developer	Graphics			text			both							

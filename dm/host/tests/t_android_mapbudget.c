@@ -92,6 +92,32 @@ int main(void) {
         for (int i = 0; i < VKMB_HCAP + 10; i++) { snprintf(ln, sizeof ln, "1000-2000 rw-p 00000000 00:00 0   /data/f%c%c%c", 'a' + i % 26, 'a' + i / 26 % 26, 'a' + i / 676); vkmb_hist_add(&h, ln, strlen(ln)); }
         CHECK(h.dropped == 10 && h.lines == VKMB_HCAP + 10, "a full table counts the rest as dropped (%ld)", h.dropped);
     }
+    // Adaptive /proc/self/maps scan cadence (vkmb_sched)
+    {
+        vkmb_sched sc = {0};
+        CHECK(vkmb_sched_period_s(&sc) == VKMB_FAST_PERIOD_S && vkmb_sched_should_scan(&sc, 0, 0, 0), "initial scan at 5 s");
+        // Under 30%: backs off to 15 s and skips when mp/place deltas stay small
+        vkmb_sched_note_scan(&sc, mx * 20 / 100, mx, 1000, 50);
+        CHECK(vkmb_sched_period_s(&sc) == VKMB_SLOW_PERIOD_S, "under 30 %% backs off to %d s", VKMB_SLOW_PERIOD_S);
+        CHECK(!vkmb_sched_should_scan(&sc, 1000 + VKMB_MP_SKIP_MIN - 1, 50 + VKMB_PLACE_SKIP_MIN - 1, 15), "small delta skips scan");
+        CHECK(vkmb_sched_should_scan(&sc, 1000 + VKMB_MP_SKIP_MIN, 50, 15), "mprotect threshold triggers scan");
+        CHECK(vkmb_sched_should_scan(&sc, 1000, 50 + VKMB_PLACE_SKIP_MIN, 15), "placement threshold triggers scan");
+        CHECK(vkmb_sched_should_scan(&sc, 1000, 50, VKMB_MAX_IDLE_S), "idle heartbeat triggers scan");
+        // Large burst returns to 5 s cadence; calm follow-up backs off again
+        vkmb_sched_note_scan(&sc, mx * 22 / 100, mx, 1000 + VKMB_BURST_MP, 50);
+        CHECK(sc.last_burst && vkmb_sched_period_s(&sc) == VKMB_FAST_PERIOD_S, "large mp burst returns to 5 s");
+        vkmb_sched_note_scan(&sc, mx * 23 / 100, mx, 1000 + VKMB_BURST_MP + 100, 50 + VKMB_BURST_PLACE);
+        CHECK(sc.last_burst && vkmb_sched_period_s(&sc) == VKMB_FAST_PERIOD_S, "large placement burst returns to 5 s");
+        vkmb_sched_note_scan(&sc, mx * 23 / 100, mx, 1000 + VKMB_BURST_MP + 400, 50 + VKMB_BURST_PLACE + 1);
+        CHECK(!sc.last_burst && vkmb_sched_period_s(&sc) == VKMB_SLOW_PERIOD_S, "calm scan backs off to 15 s");
+        // At >= 30%: always 5 s and always scans regardless of deltas
+        vkmb_sched_note_scan(&sc, mx * 30 / 100 + 1, mx, 5000, 200);
+        CHECK(vkmb_sched_period_s(&sc) == VKMB_FAST_PERIOD_S && vkmb_sched_should_scan(&sc, 5000, 200, 0), ">= 30 %% stays at 5 s and always scans");
+        // Explicit DM_VK_MAPS_PERIOD_S override always wins
+        sc.explicit_period = 7;
+        vkmb_sched_note_scan(&sc, mx * 10 / 100, mx, 5000, 200);
+        CHECK(vkmb_sched_period_s(&sc) == 7 && vkmb_sched_should_scan(&sc, 5000, 200, 0), "explicit period overrides backoff and skip");
+    }
     printf("t_android_mapbudget: %s\n", fails ? "FAILED" : "all passed");
     return fails != 0;
 }

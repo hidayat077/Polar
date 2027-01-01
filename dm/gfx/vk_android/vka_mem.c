@@ -64,7 +64,7 @@ static pthread_rwlock_t g_rw = PTHREAD_RWLOCK_INITIALIZER;
 static pthread_mutex_t g_pl = PTHREAD_MUTEX_INITIALIZER;   // table changes and placements, one at a time (see Locks above)
 static int lock_whole(void) { static int v = -1; if (v < 0) { v = VKA_ENV("DM_VK_MEM_LOCK_WHOLE", 0) != 0; if (v) VLOG("DM_VK_MEM_LOCK_WHOLE=1: placements hold the segment table's write lock (lookups wait for them)"); } return v; }
 // Attribution ([longframe], vka_perf.c): time in placements and give-backs (any thread), and lookups that waited for the table's lock (the replay thread's and the others')
-static _Atomic uint64_t g_place_ns, g_place_bytes, g_place_n, g_give_ns, g_lkw_rec_ns, g_lkw_oth_ns;
+static _Atomic uint64_t g_place_ns, g_place_bytes, g_place_n, g_unplace_n, g_give_ns, g_lkw_rec_ns, g_lkw_oth_ns;
 void vka_mem_waits(uint64_t *place_ns, uint64_t *place_bytes, uint64_t *place_n, uint64_t *give_ns, uint64_t *wait_rec_ns, uint64_t *wait_other_ns) {
     *place_ns = atomic_load(&g_place_ns); *place_bytes = atomic_load(&g_place_bytes); *place_n = atomic_load(&g_place_n); *give_ns = atomic_load(&g_give_ns);
     *wait_rec_ns = atomic_load(&g_lkw_rec_ns); *wait_other_ns = atomic_load(&g_lkw_oth_ns);
@@ -730,6 +730,7 @@ static void detach(int i, segvec *v) {   // caller holds g_pl, and g_rw for writ
     if (v->n == v->cap) { v->cap = v->cap ? v->cap * 2 : 8; v->s = realloc(v->s, (size_t)v->cap * sizeof *v->s); }
     v->s[v->n++] = g_sg[i]; g_placed_bytes -= g_sg[i].hi - g_sg[i].lo;
     atomic_fetch_add(&g_sg_gen, 1);
+    atomic_fetch_add_explicit(&g_unplace_n, 1, memory_order_relaxed);
     memmove(&g_sg[i], &g_sg[i + 1], (size_t)(g_nsg - i - 1) * sizeof *g_sg); g_nsg--;
 }
 // Give a detached segment back: anonymous memory with its bytes and protection over its range. Called without g_rw (a submission being recorded may hold it while its fence
@@ -2119,7 +2120,7 @@ static void maps_hist_log(const mscan *m, int pct, int step, int hist_pct, uint6
     void vka_pso_builds_log(void); vka_pso_builds_log();   // the compiles running now (the driver's compiler is the suspect for the scudo secondary maps)
     armed = 0; last_step = step; last_ns = now;
 }
-static void maps_tick(int *line_due) {
+static int maps_tick(int *line_due, long *out_total, long *out_max) {
     static uint64_t last_compact_ns, last_line_ns; static int last_step = -1, nred_read, nred_cover;
     int mx = 0; plat_maps_count(&mx);   // (vm.max_map_count, read once)
     uint8_t *gb; size_t gs; void svc_guest_range(uint8_t **base, size_t *size); svc_guest_range(&gb, &gs);
@@ -2130,7 +2131,9 @@ static void maps_tick(int *line_due) {
     pthread_rwlock_unlock(&g_rw);
     int hist_pct = VKA_ENV("DM_VK_MAPS_HIST", 40);
     mscan m; uint64_t t0 = mono_ns();
-    if (!maps_scan(&m, nseg, (uintptr_t)gb, (uintptr_t)gb + gs, hist_pct > 0 ? &g_ms_hist : NULL, hist_pct > 0 ? &g_ms_ghist : NULL) || !m.total) { if (!nred_read++) VRED("memory maps: /proc/self/maps could not be read: the maps budget is off"); return; }
+    if (!maps_scan(&m, nseg, (uintptr_t)gb, (uintptr_t)gb + gs, hist_pct > 0 ? &g_ms_hist : NULL, hist_pct > 0 ? &g_ms_ghist : NULL) || !m.total) { if (!nred_read++) VRED("memory maps: /proc/self/maps could not be read: the maps budget is off"); return 0; }
+    if (out_total) *out_total = m.total;
+    if (out_max) *out_max = mx;
     double scan_ms = (mono_ns() - t0) / 1e6;
     atomic_store(&g_maps_n, (int)m.total); atomic_store(&g_maps_max, mx);
     nvn_dirty_set_high_maps(mx > 0 && m.total > mx / 2);
@@ -2169,14 +2172,34 @@ static void maps_tick(int *line_due) {
         last_line_ns = now; last_step = step; *line_due = 0;
     }
     maps_hist_log(&m, pct, step, hist_pct, now);
+    return 1;
 }
 static void *maps_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk-maps");
+    if (VKA_ENV("DM_VK_AFF_AUTO", 1) && !VKA_ENV("DM_VK_AFF_ALL", 0)) { vka_aff_masks aff = vka_aff_topology(); vka_aff_pin_self(aff.little); }
     int line_due = 1;
+    vkmb_sched sched = {0};
+    uint64_t last_scan_ns = 0;
     for (;;) {
-        int s = VKA_ENV("DM_VK_MAPS_PERIOD_S", 5); if (s < 1) s = 1;
+        char eb[32];
+        if (vka_env_str("DM_VK_MAPS_PERIOD_S", eb, sizeof eb) && eb[0]) {
+            int p = atoi(eb);
+            sched.explicit_period = p < 1 ? 1 : p;
+        } else {
+            sched.explicit_period = 0;
+        }
+        int s = vkmb_sched_period_s(&sched);
         sleep((unsigned)s);
-        maps_tick(&line_due);
+        uint64_t mp_calls = 0, mp_pages = 0, mp_ns = 0; nvn_dirty_mp_stats(&mp_calls, &mp_pages, &mp_ns);
+        uint64_t place_ops = atomic_load_explicit(&g_place_n, memory_order_relaxed) + atomic_load_explicit(&g_unplace_n, memory_order_relaxed);
+        uint64_t now = mono_ns();
+        uint64_t elapsed_s = last_scan_ns && now >= last_scan_ns ? (now - last_scan_ns) / 1000000000ull : (uint64_t)VKMB_MAX_IDLE_S;
+        if (!vkmb_sched_should_scan(&sched, mp_calls, place_ops, elapsed_s)) continue;
+        long total = -1, mx = 0;
+        if (maps_tick(&line_due, &total, &mx)) {
+            vkmb_sched_note_scan(&sched, total, mx, mp_calls, place_ops);
+            last_scan_ns = mono_ns();
+        }
     }
     return NULL;
 }

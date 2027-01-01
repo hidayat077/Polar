@@ -3,6 +3,7 @@
 // the last pushed set 0. Header-only, no Vulkan deps; tested by dm/host/tests/t_android_desc_stamp.c.
 #ifndef VKA_DESC_STAMP_H
 #define VKA_DESC_STAMP_H
+#include <stdatomic.h>
 #include <stdint.h>
 
 enum { VKA_DS_MAX_ST = 8 };
@@ -92,5 +93,31 @@ static inline int vka_swm_rp_ok(uint64_t entry_rp_gen, uint64_t cur_rp_gen,
 // tgen/mgen/sgen/tw_gen/ub_op_gen/rp_gen match.
 static inline int vka_swm_sub_ok(uint64_t entry_sub_id, uint64_t cur_sub_id, uint8_t uses_scratch) {
     return !uses_scratch || entry_sub_id == cur_sub_id;
+}
+
+// Pure draw-observed texture-ID tracking helpers (vka_tex.c treg / treg_seen_mark):
+// Only IDs observed by a draw (or replacing a live image/tbuf mapping) bump g_treg_bound_gen,
+// so registering brand-new unused IDs does not flush draw-side memos (g_swm, g_mi_memo, etc.).
+// Ordering: treg() writes slot metadata, g_tver[id], and g_tisbuf[id] BEFORE clearing the seen bit
+// with seq_cst and bumping bound_gen with release; readers mark seen with seq_cst BEFORE reading
+// metadata/versions, so a concurrent treg() either bumps bound_gen (invalidating the memo) or
+// publishes its new data before the reader loads it.
+static inline void vka_treg_mark_seen_word(_Atomic uint64_t *word, uint64_t bit) {
+    if (!word) return;
+    if (atomic_load_explicit(word, memory_order_acquire) & bit) return;
+    atomic_fetch_or_explicit(word, bit, memory_order_seq_cst);
+}
+
+static inline int vka_treg_bound_on_reg(_Atomic uint64_t *word, uint64_t bit, int had_live, _Atomic uint32_t *bound_gen) {
+    int was_seen = 0;
+    if (word) {
+        uint64_t prev = atomic_fetch_and_explicit(word, ~bit, memory_order_seq_cst);
+        was_seen = (prev & bit) != 0;
+    }
+    if (was_seen || had_live) {
+        if (bound_gen) atomic_fetch_add_explicit(bound_gen, 1, memory_order_release);
+        return 1;
+    }
+    return 0;
 }
 #endif

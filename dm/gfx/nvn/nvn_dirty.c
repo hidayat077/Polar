@@ -848,5 +848,7 @@ void nvn_dirty_stats(uint64_t *faults, uint64_t *preps) { *faults = atomic_load(
 void nvn_dirty_mp_fail(uint64_t *fails, int *err) { *fails = atomic_load(&g_mp_fail); *err = atomic_load(&g_mp_errno); }
 void nvn_dirty_mp_stats(uint64_t *calls, uint64_t *pages, uint64_t *ns) {
     static plat_timebase_t tb; if (!tb.denom) plat_timebase(&tb);
-    *calls = atomic_load(&g_mp_calls); *pages = atomic_load(&g_mp_pages); *ns = atomic_load(&g_mp_ticks) * tb.numer / tb.denom;
+    if (calls) *calls = atomic_load(&g_mp_calls);
+    if (pages) *pages = atomic_load(&g_mp_pages);
+    if (ns) *ns = atomic_load(&g_mp_ticks) * tb.numer / tb.denom;
 }

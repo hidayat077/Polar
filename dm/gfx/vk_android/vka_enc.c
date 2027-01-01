@@ -104,7 +104,7 @@ static void wait_tail(uint64_t want) {
         fwait(&g_pseq, s);
         uint64_t el = mono_ns() - t0;
         if (el > 500000000ull) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("command encoder: the replay thread has waited %.1f s for the encoder (tail %llu, want %llu, head %llu, encoder %s, in record %d)", el / 1e9,
-            (unsigned long long)atomic_load(&g_tail), (unsigned long long)want, (unsigned long long)atomic_load(&g_head), atomic_load(&g_csleep) ? "asleep" : "awake", atomic_load(&g_running)); }
+            (unsigned long long)atomic_load(&g_tail), (unsigned long long)want, (unsigned long long)atomic_load(&g_head), atomic_load(&g_csleep) ? "asleep" : "awake", atomic_load_explicit(&g_running, memory_order_relaxed)); }
     }
     atomic_store(&g_pwait, 0);
     { uint64_t w = mono_ns() - t0; g_wait_ns += w; atomic_fetch_add_explicit(&g_wait_all, w, memory_order_relaxed); }
@@ -685,6 +685,6 @@ void vka_enc_stats(char *b, size_t n, double frames) {   // per frame
 void vka_enc_snapshot(char *b, size_t n) {
     snprintf(b, n, "head=%llu tail=%llu pub=%llu pwait=%d csleep=%d running=%d",
              (unsigned long long)atomic_load(&g_head), (unsigned long long)atomic_load(&g_tail), (unsigned long long)__atomic_load_n(&g_pub, __ATOMIC_RELAXED),
-             atomic_load(&g_pwait), atomic_load(&g_csleep), atomic_load(&g_running));
+             atomic_load(&g_pwait), atomic_load(&g_csleep), atomic_load_explicit(&g_running, memory_order_relaxed));
 }
 #endif

@@ -27,6 +27,7 @@
 #include "vka_gml.h"
 #include "vka_tbuf_hash.h"
 #include "vka_pass_rar.h"
+#include "vka_desc_stamp.h"
 #include "vka_gw_opt.h"
 #include "vka_texlimit.h"
 #include "vka_lowram.h"
@@ -320,10 +321,13 @@ void vka_tex_alias_stats(char *b, size_t n) {
     snprintf(b, n, "images not GPU-written: cleared %.0f MB (%d, %.0f MB would fit their storage), filled once %.0f MB (%d, %.0f MB fit), tracked %.0f MB (%d, %.0f MB fit); GPU-written %.0f MB",
              by[0][0] / 1e6, cnt[0], by[0][1] / 1e6, by[1][0] / 1e6, cnt[1], by[1][1] / 1e6, by[2][0] / 1e6, cnt[2], by[2][1] / 1e6, gw / 1e6);
 }
-static _Atomic uint32_t g_tgen, g_treg_gen, g_sreg_gen, *g_tver, *g_sver;   // the recording thread's view memo: see unref_locked
+static _Atomic uint32_t g_tgen, g_treg_gen, g_treg_bound_gen, g_sreg_gen, *g_tver, *g_sver;   // the recording thread's view memo: see unref_locked
 static int g_tver_cap, g_tisbuf_cap;   // capacities of the lazily-grown g_tver / g_tisbuf arrays (grown in treg)
 uint64_t vka_tex_tabpool_gen(void) {
     return (uint64_t)atomic_load_explicit(&g_tgen, memory_order_acquire) << 32 | atomic_load_explicit(&g_treg_gen, memory_order_acquire);
+}
+uint64_t vka_tex_draw_gen(void) {
+    return (uint64_t)atomic_load_explicit(&g_tgen, memory_order_acquire) << 32 | atomic_load_explicit(&g_treg_bound_gen, memory_order_acquire);
 }
 uint32_t vka_tex_id_ver(int id) {
     return id > 0 && id < g_tver_cap && g_tver ? atomic_load_explicit(&g_tver[id], memory_order_acquire) : 0;
@@ -2165,8 +2169,35 @@ static int *g_tdirty, g_ntd, g_tdcap; static uint8_t *g_tdflag;
 #define TREG_CHUNKS (TREG_ID_LIMIT >> TREG_CHUNK_BITS)   // 1024 chunks
 typedef struct { tex_t t; view_t v; uint8_t has_v, img; uint64_t pgen; } treg_ent;   // pgen: the texture's pool's Initialize serial at registration (nvn_pool_live)
 static treg_ent *g_treg_chunks[TREG_CHUNKS];   // chunk[id >> TREG_CHUNK_BITS], NULL until first registration in that chunk
+typedef struct { _Atomic uint64_t w[TREG_CHUNK_SIZE / 64]; } tseen_chunk;
+static _Atomic(tseen_chunk *) g_tseen_chunks[TREG_CHUNKS];   // lazy per-ID draw-observed bitset (512 B/chunk, allocated on first observation)
 static int g_ntreg;   // dense watermark: max host texture ID ever registered + 1
 static _Atomic uint32_t *g_tver; static _Atomic uint8_t *g_tisbuf;   // per-ID view generation / buffer flag (flat, grown lazily to TREG_ID_LIMIT; capacities g_tver_cap / g_tisbuf_cap)
+static inline void treg_seen_mark_locked(int id) {   // caller holds g_tmu
+    if (id <= 0 || id >= (int)TREG_ID_LIMIT) return;
+    int c = id >> TREG_CHUNK_BITS;
+    tseen_chunk *ch = atomic_load_explicit(&g_tseen_chunks[c], memory_order_relaxed);
+    if (!ch) {
+        ch = calloc(1, sizeof *ch);
+        if (!ch) return;
+        atomic_store_explicit(&g_tseen_chunks[c], ch, memory_order_release);
+    }
+    int off = id & TREG_CHUNK_MASK;
+    vka_treg_mark_seen_word(&ch->w[off >> 6], 1ull << (off & 63));
+}
+static inline void treg_seen_mark(int id) {
+    if (id <= 0 || id >= (int)TREG_ID_LIMIT) return;
+    int c = id >> TREG_CHUNK_BITS;
+    tseen_chunk *ch = atomic_load_explicit(&g_tseen_chunks[c], memory_order_acquire);
+    if (ch) {
+        int off = id & TREG_CHUNK_MASK;
+        vka_treg_mark_seen_word(&ch->w[off >> 6], 1ull << (off & 63));
+        return;
+    }
+    pthread_mutex_lock(&g_tmu);
+    treg_seen_mark_locked(id);
+    pthread_mutex_unlock(&g_tmu);
+}
 static inline treg_ent *treg_ptr(int id) {   // NULL = not registered / out of range (caller holds g_tmu or is read-only under the lock)
     if (id <= 0 || id >= (int)TREG_ID_LIMIT) return NULL;
     treg_ent *ch = g_treg_chunks[id >> TREG_CHUNK_BITS];
@@ -4468,6 +4499,9 @@ static void treg(int id, const tex_t *t, const view_t *v, int img) {
       if (id + 1 > g_ntreg) g_ntreg = id + 1;
     }
     treg_ent *e = treg_ptr(id);   // not NULL now: the chunk exists
+    uint64_t prev_serial = e->t.serial;
+    int prev_isb = (id < g_tisbuf_cap && g_tisbuf && atomic_load_explicit(&g_tisbuf[id], memory_order_relaxed) != 0);
+    int prev_had_live = (prev_serial != 0 && map_get(prev_serial) != NULL) || prev_isb;
     e->t = *t; e->has_v = v != NULL; if (v) e->v = *v; e->img = (uint8_t)img; e->pgen = nvn_pool_live(t->pool, NULL, NULL);
     if (g_pfb_st && !img && id < (1 << 20)) g_pfb_st[id] &= (uint8_t)~(PFB_WANT | PFB_MADE | PFB_TBUF_REF);   // (a new incarnation of this ID: no pool reader asked for it yet; PFB_NULL stays, it describes the slot the GPU still holds until write_tex rewrites it)
     if (!img) {
@@ -4482,15 +4516,26 @@ static void treg(int id, const tex_t *t, const view_t *v, int img) {
     if (g_tver) atomic_fetch_add_explicit(&g_tver[id], 1, memory_order_release);
     atomic_fetch_add_explicit(&g_treg_gen, 1, memory_order_release);
     if (id + 1 > g_tisbuf_cap) { int n = g_tisbuf_cap ? g_tisbuf_cap : 256; while (n <= id) n *= 2; if (n > (int)TREG_ID_LIMIT) n = (int)TREG_ID_LIMIT; g_tisbuf = realloc(g_tisbuf, (size_t)n); memset(g_tisbuf + g_tisbuf_cap, 0, (size_t)(n - g_tisbuf_cap)); g_tisbuf_cap = n; }
+    int first_tbuf = 0;
     if (g_tisbuf) {
         int isb = (v && v->set_target ? v->target : t->d.target) == NVN_TEXTURE_TARGET_BUFFER;
         atomic_store_explicit(&g_tisbuf[id], (uint8_t)isb, memory_order_release);
-        if (isb && !atomic_load_explicit(&g_tisbuf_any, memory_order_relaxed)) atomic_store_explicit(&g_tisbuf_any, 1, memory_order_relaxed);
+        if (isb && !atomic_load_explicit(&g_tisbuf_any, memory_order_relaxed)) {
+            atomic_store_explicit(&g_tisbuf_any, 1, memory_order_release);
+            first_tbuf = 1;
+        }
+    }
+    if (id > 0) {
+        int c = id >> TREG_CHUNK_BITS, off = id & TREG_CHUNK_MASK;
+        tseen_chunk *ch = atomic_load_explicit(&g_tseen_chunks[c], memory_order_relaxed);
+        vka_treg_bound_on_reg(ch ? &ch->w[off >> 6] : NULL, 1ull << (off & 63), prev_had_live || first_tbuf, &g_treg_bound_gen);
     }
     pthread_mutex_unlock(&g_tmu);
 }
 int vka_tbuf_has_any(void) { return atomic_load_explicit(&g_tisbuf_any, memory_order_relaxed) != 0; }
 int vka_tex_id_is_buffer(int id) {   // (no lock: the draw path asks it for every texture binding)
+    if (!atomic_load_explicit(&g_tisbuf_any, memory_order_relaxed)) return 0;
+    treg_seen_mark(id);
     return tisbuf_get(id);
 }
 void mtl_reg_tex(int id, const tex_t *t, const view_t *v) { treg(id, t, v, 0); }
@@ -5068,7 +5113,7 @@ uint32_t vka_tex_id_in_pass(int id) {
     if (!g_nfb || id <= 0) return 0;
     pthread_mutex_lock(&g_tmu);
     uint32_t r = 0;
-    if (id > 0 && id < (int)TREG_ID_LIMIT) { treg_ent *te = treg_ptr(id); if (te && te->t.serial) { smap_ent *e = map_get(te->t.serial);
+    if (id > 0 && id < (int)TREG_ID_LIMIT) { treg_seen_mark_locked(id); treg_ent *te = treg_ptr(id); if (te && te->t.serial) { smap_ent *e = map_get(te->t.serial);
         if (e && e->im && in_fb(e->im)) {
             uint32_t l0, nl; VkImageAspectFlags asp;
             view_key_of(te, e->im, 0, &l0, &nl, &asp);   // same pre-cut levels and aspect as view_of
@@ -5117,6 +5162,7 @@ static inline void vm_store(int id, uint8_t dim, uint32_t ver, uint32_t gen, uin
 }
 uint32_t vka_tex_id_in_pass_rec(int id, uint8_t dim) {
     if (!g_nfb || id <= 0) return 0;
+    if (id < (int)TREG_ID_LIMIT) treg_seen_mark(id);
     if (id < (int)TREG_ID_LIMIT && g_tex_memo) {
         const vmemo *set = g_vm[vm_set_idx(id, dim)];
         uint32_t ver = tver_get(id), gen = atomic_load_explicit(&g_tgen, memory_order_acquire);
@@ -5145,7 +5191,9 @@ static VkImageView id_view_rec_impl(int id, int sid, int has_sid, VkCommandBuffe
         if (out_im) *out_im = im;
         return v;
     }
-    uint32_t gen = atomic_load_explicit(&g_tgen, memory_order_acquire), ver = tver_get(id);
+    uint32_t gen = atomic_load_explicit(&g_tgen, memory_order_acquire);
+    treg_seen_mark(id);
+    uint32_t ver = tver_get(id);
     vmemo *m = vm_find_hit(id, dim, ver, gen);
     if (m) {
         if (m->stamp_sub != g_rec_sub) { tex_rec_stamp(m->im); m->stamp_sub = g_rec_sub; }
@@ -5174,7 +5222,10 @@ VkImageView vka_tex_id_view_samp_rec_im(int id, int sid, VkCommandBuffer cb, uin
     return id_view_rec_impl(id, sid, 1, cb, dim, storage, layout, out_im);
 }
 int vka_tex_id_pending_rec(int id, uint8_t dim) {   // 0 at once when the memo holds the ID (its image was made)
-    if (id > 0 && id < (int)TREG_ID_LIMIT && g_tex_memo && vm_find_hit(id, dim, tver_get(id), atomic_load_explicit(&g_tgen, memory_order_acquire))) return 0;
+    if (id > 0 && id < (int)TREG_ID_LIMIT) {
+        treg_seen_mark(id);
+        if (g_tex_memo && vm_find_hit(id, dim, tver_get(id), atomic_load_explicit(&g_tgen, memory_order_acquire))) return 0;
+    }
     return vka_tex_id_pending(id);
 }
 VkSampler vka_samp_id_rec(int id) {
@@ -5221,7 +5272,7 @@ static int tex_fmt_class(vka_fmt f, int stencil) {
 int vka_tex_id_class(int id) {
     pthread_mutex_lock(&g_tmu);
     int r = 0;
-    if (id > 0 && id < (int)TREG_ID_LIMIT) { const treg_ent *e = treg_ptr(id); if (e && e->t.serial) { vka_fmt f;
+    if (id > 0 && id < (int)TREG_ID_LIMIT) { treg_seen_mark_locked(id); const treg_ent *e = treg_ptr(id); if (e && e->t.serial) { vka_fmt f;
         if (vka_fmt_of(e->has_v && e->v.set_format ? e->v.format : e->t.d.format, &f))
             r = tex_fmt_class(f, e->t.stencil || (e->has_v && e->v.set_dsmode && e->v.dsmode)); } }
     pthread_mutex_unlock(&g_tmu);
@@ -5231,6 +5282,7 @@ int vka_tex_id_class(int id) {
 int vka_tex_id_class_rec(int id) {
     static struct { int id; uint32_t ver; int cls; } m[2048];
     if (id <= 0 || id >= (int)TREG_ID_LIMIT) return vka_tex_id_class(id);
+    treg_seen_mark(id);
     uint32_t ver = tver_get(id);
     typeof(m[0]) *e = &m[(unsigned)id & 2047];
     if (e->id == id && e->ver == ver) return e->cls;
@@ -5249,6 +5301,7 @@ static VkImageView id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage,
     int writes = wbf_view_writes(storage); storage &= VKA_VIEW_STORAGE;   // (VKA_VIEW_RO: a shader image the shader only reads)
     pthread_mutex_lock(&g_tmu);
     if (id <= 0 || id >= (int)TREG_ID_LIMIT) { pthread_mutex_unlock(&g_tmu); return VK_NULL_HANDLE; }
+    treg_seen_mark_locked(id);
     treg_ent *ep = treg_ptr(id); if (!ep || !ep->t.serial) { pthread_mutex_unlock(&g_tmu); return VK_NULL_HANDLE; }
     treg_ent e = *ep, e0 = e;   // (e0: the registration as it is, for the slot's own view)
     if (storage && VKA_ENV("DM_VK_IMG_UPGRADE", 1)) e.t.d.flags |= NVN_TEXTURE_FLAGS_IMAGE;   // bound to an image slot: image intent (img_storage_upgrade)
@@ -5622,7 +5675,7 @@ void vka_tex_id_peek(int id, char *b, size_t n) {
 int vka_tex_id_target(int id) {
     pthread_mutex_lock(&g_tmu);
     int t = -1;
-    if (id > 0 && id < (int)TREG_ID_LIMIT) { treg_ent *ep = treg_ptr(id); if (ep && ep->t.serial) t = ep->has_v && ep->v.set_target ? ep->v.target : ep->t.d.target; }
+    if (id > 0 && id < (int)TREG_ID_LIMIT) { treg_seen_mark_locked(id); treg_ent *ep = treg_ptr(id); if (ep && ep->t.serial) t = ep->has_v && ep->v.set_target ? ep->v.target : ep->t.d.target; }
     pthread_mutex_unlock(&g_tmu);
     return t;
 }
@@ -5658,7 +5711,7 @@ int vka_tex_id_storage_info(int id, uint64_t *serial, uint64_t *addr, int *forma
 int vka_tex_id_storage_pending(int id) {
     pthread_mutex_lock(&g_tmu);
     smap_ent *e = NULL;
-    if (id > 0 && id < (int)TREG_ID_LIMIT) { treg_ent *ep = treg_ptr(id); if (ep && ep->t.serial) e = map_get(ep->t.serial); }
+    if (id > 0 && id < (int)TREG_ID_LIMIT) { treg_seen_mark_locked(id); treg_ent *ep = treg_ptr(id); if (ep && ep->t.serial) e = map_get(ep->t.serial); }
     vka_img *im = e ? e->im : NULL;
     // A BC texture bound as a shader image is remade into an uncompressed block image here too (bc_alias_fill copies it: vkCmdCopyImage, no pass open).
     int bc = im && VKA_ENV("DM_VK_BC_ALIAS", 1) && im->mem && !im->par && im->samples == 1
@@ -5671,6 +5724,7 @@ int vka_tex_id_pending(int id) {
     pthread_mutex_lock(&g_tmu);
     int r = 0;
     if (id > 0 && id < (int)TREG_ID_LIMIT) {
+        treg_seen_mark_locked(id);
         treg_ent *ep = treg_ptr(id);
         if (ep && ep->t.serial && (ep->t.d.target != NVN_TEXTURE_TARGET_BUFFER || !VKA_ENV("DM_VK_TBUF", 1))) {
             smap_ent *se = map_get(ep->t.serial);
