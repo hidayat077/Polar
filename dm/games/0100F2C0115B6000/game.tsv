@@ -49,3 +49,14 @@ fps_target	60
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/ApplicationPackage=layout /Shader/=shader /Effect/=effect /UI/=layout
 shader_note	Tears of the Kingdom shaders
+
+# ---- Runtime defaults (Android, measured on realme RMX3371 / SD870 / Adreno 650, Android 14, TurnipZ v0.6.0 ZSR) ----
+# Verified visually clean across 4d53f99 and 6950f69: converts all R.swrite RP-end barriers to narrow RP, cuts
+# vk-enc blocked switches (31-50 -> 15-21/f) and producer spin contention, reduces mid-pass/chunk submits on
+# 3,500-4,000+ draw frames, and starts dirty tracking in 64 KiB block mode with 64 KiB fault-run radius to cut
+# roaming re-uploads.
+# Deliberately omitted: DM_VK_GPU_FLOOR_ADAPT=0 (keeps global thermal-aware adaptive KGSL floor default; optional
+# Extra env for stricter GPU clock stability), DM_GUEST_AFF=127 (SoC-topology-specific CPU bitmask),
+# DM_VK_BOOT_PRECOMPILE=0 / DM_FPS_TARGET=30 (user/launcher settings), DM_VK_RT_WB=0 (breaks terrain normal
+# defragmentation / grass and ground lighting), and DM_VK_INSTANCE=1 (graphical bugs on Adreno 650 / TurnipZ v0.6.0 ZSR).
+game_env	DM_VK_RP_BAR_NARROW=2 DM_VK_CHUNK=1000 DM_VK_CHUNK_PASS=1000 DM_VK_ENC_BATCH=65536 DM_VK_ENC_TAIL=65536 DM_VK_ENC_CSPIN=20 DM_VK_ENC_SPIN=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64

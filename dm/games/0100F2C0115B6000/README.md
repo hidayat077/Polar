@@ -14,6 +14,7 @@ Update 1.4.3 (v720896) over the base game, SDK 20.5.22. Nintendo EPD's engine (s
 | `tex_dirty_upload on` | `game.tsv` | textures filled from the CPU with no flush at all (the magenta cave, the unlit stone blocks) |
 | Integer output rows | [`shader_facts_manual.tsv`](shader_facts_manual.tsv) | no PC version, so the translator has no output types: agl's BC4 encoder and the Ultrahand mask (`e3fb0bb58a691e10`, R8Uint, from PR #11; the Mac route does not reach it) |
 | `pad_layout full` | `game.tsv` | the 3D gamepad layout: the right stick turns the camera |
+| `game_env` `DM_VK_RP_BAR_NARROW=2 DM_VK_CHUNK=1000 DM_VK_CHUNK_PASS=1000 DM_VK_ENC_BATCH=65536 DM_VK_ENC_TAIL=65536 DM_VK_ENC_CSPIN=20 DM_VK_ENC_SPIN=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64` | `game.tsv` | verified Android Vulkan runtime defaults on SD870 / TurnipZ v0.6.0 ZSR (see [Android](#android)) |
 
 ## Frame rate
 
@@ -49,6 +50,32 @@ Game-specific findings. The general host changes they led to are listed under [F
 - About one draw per 8-bit index widening, up to a dozen widenings a frame on the title and load screens, no pass split (log line `8-bit index GPU expansion`).
 - Its 14,766 vertex shaders have no transform feedback.
 - Attachment loads and stores per frame on the Mac went from 1,100 to 700 MB once an inline uniform update inside a render pass stopped ending the pass ([development.md, Power](../../../docs/development.md#power)).
+
+## Android
+
+Measured on realme RMX3371 (Snapdragon 870, Adreno 650, Android 14 / SDK 34, 7.3 GiB RAM) with TurnipZ v0.6.0 ZSR (Mesa 27.0.0-devel git-791eb07243, driver ID 18, Vulkan 1.3.368), `DM_OPMODE=0`, `DM_RENDER_SCALE=0.5`, `DM_NVN_GPU_TS=segment`, and `DM_FPS_TARGET=30`. A/B runs also used `DM_VK_BOOT_PRECOMPILE=0` for fast iteration; both `DM_FPS_TARGET=30` and `DM_VK_BOOT_PRECOMPILE=0` are omitted from `game_env` as user/launcher settings.
+
+### Verified progression
+
+All runs below were visually clean:
+
+- **Roaming baseline** (`9828c22`, `thermal 3` `2054/2361 MHz`): 22.0–24.4 fps, frame time p50 41.47–43.01 ms (p95 52.61–56.79 ms), `vk-replay` 26.5–30.1 ms, `vk-enc` 16.7–17.6 ms busy / 31–50 blocked switches/f, 163–175 full barriers (139–147 narrow RP), periodic 155–161 ms `mprotect` stalls in `tex-prepare` / `new-image`.
+- **Env tuning** (`9828c22` + `game_env` + `DM_GUEST_AFF=127`): 24.0–24.8 fps at `2054/2361 MHz` (p50 39.59 ms @ 3,715 draws), 25.5–25.8 fps at `2419/3187 MHz` (p50 37.44 ms), 140 full / 160 narrow RP barriers, `vk-enc` blocked switches cut to 15–21/f; 107 ms `mp` stall still occurred at f1579.
+- **Batch C-1 + C4** (`4d53f99`, same env): 25.6–28.3 fps at `2419/3187 MHz` (p50 34.97–37.36 ms), `vk-replay` 23.15–23.97 ms, `vk-enc` 12.79–13.69 ms, `vertex/index buffers` calls cut by ~300–960/f (`DM_VK_VIN_REBIND_ON_PIPE=0`), 0 `slow tex-prepare (mp)` stalls over 3,000 frames.
+- **Batch C-2** (`6950f69`, `game_env` + `DM_GUEST_AFF=127`, default `DM_VK_GPU_FLOOR_ADAPT=2`, 2,326+ frames):
+  - Steady roaming (~3,150–3,770 draws, `2419/3187 MHz`): 26.3–29.0 fps, frame time p50 35.79–36.61 ms (p95 46.60–48.75 ms), `vk-replay` 21.71–23.07 ms, `sets.writes` images down to 0.58–0.80 us/draw (`DM_VK_FB_VIEW_MEMO=1`), `vk-enc` busy 12.26–13.20 ms, `prep_clear` RP ends 27.3–29.6/f (`DM_VK_PREP_CLEAR_DEFER=1`).
+  - Heavy 4,800–5,044 draw areas drop to ~20.9–21.5 fps (`replay` 30.1–32.5 ms, `GPU` 17.6–21.2 ms).
+  - Under default `DM_VK_GPU_FLOOR_ADAPT=2`, brief KGSL floor idle during lighter roaming caused transient Adreno DCVS spikes up to 26.0–28.9 ms GPU busy (f1800 GPU p95 23.94 ms).
+- **Optional `DM_VK_GPU_FLOOR_ADAPT=0` A/B** (`6950f69`, warm `thermal 3` `2054/2361 MHz`, 2,329+ frames): steady roaming (~2,777–3,735 draws) 26.4–28.3 fps, frame time p50 36.09–37.33 ms, GPU p50/p95/max locked to 13.58 / 16.35 / 18.36 ms (eliminates DCVS clock-drop spikes at the cost of higher sustained GPU heat; left out of `game_env` as an optional user trade-off).
+
+### Rejected / omitted A/B switches
+
+- `DM_VK_INSTANCE=1`: rejected — caused graphical bugs on Adreno 650 / TurnipZ v0.6.0 ZSR (keep default `0`).
+- `DM_VK_ENC=0`: rejected — regressed to 17.1–19.4 fps (`vk-replay` 37.7–43.6 ms).
+- `DM_VK_AFF_MID_FIRST=0`: rejected — regressed to 20.7–23.2 fps on RMX3371 (vendor governor capped exclusive Prime core to 1632 MHz).
+- `DM_VK_TEX_LAZY_IDLE=1`: visually clean but negligible effect on TOTK (`def 4–9, wake 1–7` per 300 frames); omitted from `game_env`.
+- `DM_GUEST_AFF=127`: helped reduce fast-core preemption on 1+3+4 SD870 (0 audio underruns over 24k callbacks); omitted from `game_env` because CPU affinity bitmasks are SoC-topology-specific.
+- `DM_VK_RT_WB=0`: unsafe on TOTK (breaks CPU defragmentation of terrain normal maps / grass and ground lighting).
 
 ## Command memory
 
