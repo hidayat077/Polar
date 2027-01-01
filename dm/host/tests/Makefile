@@ -153,6 +153,8 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_nvn_dirty_hold
 	$(B)/t_android_dirty_filter
 	$(B)/t_android_desc_stamp
+	$(B)/t_android_fb_view_memo
+	$(B)/t_android_pclear_defer
 	$(B)/t_android_fbsnap
 	$(B)/t_android_tex_lazy
 	$(B)/t_android_unplace_q
@@ -713,6 +715,12 @@ $(B)/t_android_dirty_filter: t_android_dirty_filter.c $(VKA)/vka_dirty_filter.h 
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_dirty_filter.c
 $(B)/t_android_desc_stamp: t_android_desc_stamp.c $(VKA)/vka_desc_stamp.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_desc_stamp.c
+$(B)/t_android_fb_view_memo: t_android_fb_view_memo.c $(VKA)/vka_fb_view_memo.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_fb_view_memo.c
+run: $(B)/t_android_fb_view_memo
+$(B)/t_android_pclear_defer: t_android_pclear_defer.c $(VKA)/vka_pclear_defer.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_pclear_defer.c
+run: $(B)/t_android_pclear_defer
 $(B)/t_android_fbsnap: t_android_fbsnap.c $(VKA)/vka_fbsnap.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_fbsnap.c
 run: $(B)/t_android_fbsnap

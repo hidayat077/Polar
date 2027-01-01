@@ -462,6 +462,7 @@ int vka_fbsnap_reopen_preserve(void);
 // Call it before taking a view of im for the write. Any thread that records (takes the table lock); no render pass may be open in cb unless upload batches are on
 void vka_tex_own(vka_img *im, VkCommandBuffer cb);
 int vka_tex_ensure_fmt(vka_img *im, VkCommandBuffer cb, VkFormat need);   // recreate UBWC image as mutable if need is outside its format list (no pass open)
+int vka_tex_fmt_ok(const vka_img *im, VkFormat need);   // 1 if need is already usable without recreating im (fl.any / in format list / raw_unorm_twin)
 void vka_lrz_touch(VkCommandBuffer cb, vka_img *cur, uint32_t layer, uint32_t nlayers, int loads);   // Adreno LRZ across depth buffers/layers, before a pass with depth image cur (vka_tex.c, DM_VK_LRZ_TOUCH; no pass open in cb)
 // Before a copy out of im, or into its texture level dst_level (-1: a copy out of it): a soft texture (vka_soft.h) the game copies from, or into at its finest level, is made
 // whole again from its storage and stays whole (vka_tex.c soft_harden). Any thread that records; no render pass may be open in cb unless upload batches are on
@@ -858,6 +859,10 @@ void vka_rp_bar_stats(char *b, size_t n, double frames);
 void vka_rp_prep_clear(const p_set_rt *rt, int has_rt); // before a clear of these targets: a pass or pending clears of other targets end
 // A clear of a bound target: everything the clear outside a pass needs (vka_clear_outside, vka_exec.c), and the value for the attachment inside one
 typedef struct { int ci; vka_img *im; VkFormat fmt; VkImageAspectFlags asp; uint32_t lv, l0, nl; VkRect2D rc; int whole; VkClearValue out, in; } vka_pclear;
+int vka_rp_prep_clear_can_wait(const p_set_rt *rt, int has_rt);   // 1 if a disjoint whole-target clear may try deferring instead of ending R now (DM_VK_PREP_CLEAR_DEFER)
+int vka_rp_try_defer_clear(const p_set_rt *rt, int has_rt, const vka_pclear *c, int has_view, const view_t *view);   // 1 if deferred into g_dcp without ending R
+vka_img *vka_tex_peek(const tex_t *t);              // side-effect-free lookup of a ready, non-lazy, non-zshare, non-aliased image (NULL = not ready)
+int vka_tex_peek_id(int id, vka_img **out_im, uint64_t *out_lo, uint64_t *out_hi);  // side-effect-free lookup of a live texture ID's image and guest range (0 = unknown/unmaterialized)
 void vka_clear_outside(const vka_pclear *c);         // the clear on the image, outside any pass, then a barrier
 // A clear of bound target c->ci (< 0: depth / stencil) into the render pass over those targets: an open one takes it as vkCmdClearAttachments; with none open it waits for
 // the next draw's pass (loadOp CLEAR), or is done outside when anything else comes first (vka_rp_end). 0 = not taken: the caller ends the pass and clears outside

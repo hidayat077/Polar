@@ -1445,6 +1445,28 @@ void vka_clear_outside(const vka_pclear *c) {
     if (c->ci >= 0 && im->bc_has_alias) vka_tex_img_bc_mark(im, im->base + c->lv, c->l0, c->nl, 0, 0, 0, 0);
 }
 static void clear_color(const p_clear_color *c) {
+    if (vka_rp_prep_clear_can_wait(&S.rt, S.has_rt) && !S.rc_skip && S.has_rt && c->index >= 0 && c->index < S.rt.n && c->index < 8 && S.rt.color[c->index] && c->mask) {
+        const tex_t *t = S.rt.color[c->index]; const view_t *v = &S.rt.cview[c->index]; int hv = S.rt.has_cview[c->index];
+        if (c->index == 0 && vka_pass_throttle_skip(t->serial)) return;
+        vka_img *im = vka_tex_peek(t); vka_fmt f;
+        if (im && im->samples == 1 && im->d.target != NVN_TEXTURE_TARGET_3D &&
+            (im->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) && (im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+            vka_fmt_of(hv && v->set_format ? v->format : t->d.format, &f) && f.kind < 3) {
+            unsigned chm = fmt_chmask(hv && v->set_format ? v->format : t->d.format);
+            vka_fmt fl = f; fl.srgb = 0;
+            if ((c->mask & chm) == chm && vka_tex_fmt_ok(im, f.vk) && vka_tex_fmt_ok(im, f.view)) {
+                uint32_t lv, l0, nl; rt_range(im, v, hv, &lv, &l0, &nl);
+                VkRect2D rc;
+                if (lv < im->levels && nl && !scissored(im, lv, &rc) && rc.extent.width) {
+                    vka_pclear pc = {c->index, im, f.vk, VK_IMAGE_ASPECT_COLOR_BIT, lv, l0, nl, rc, 1, {.color = color_value(&f, c->rgba)}, {.color = color_value(&fl, c->rgba)}};
+                    if (vka_rp_try_defer_clear(&S.rt, S.has_rt, &pc, hv, v)) {
+                        vka_img_written(im); g_stat_ops++;
+                        return;
+                    }
+                }
+            }
+        }
+    }
     vka_rp_prep_clear(&S.rt, S.has_rt);
     if (S.rc_skip) return;
     if (!S.has_rt || c->index < 0 || c->index >= S.rt.n || c->index >= 8 || !S.rt.color[c->index]) { VRED_ONCE("color clear of target %d, which is not bound", c->index); return; }
@@ -1524,6 +1546,30 @@ static void stencil_masked(vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl, V
     vka_dyn_invalidate();   // its pipeline's static state replaced the draws' dynamic state
 }
 static void clear_ds(const p_clear_ds *c) {
+    if (vka_rp_prep_clear_can_wait(&S.rt, S.has_rt) && !S.rc_skip && S.has_rt && S.rt.depth) {
+        if (S.rt.n > 0 && S.rt.color[0] && vka_pass_throttle_skip(S.rt.color[0]->serial)) return;
+        vka_img *im = vka_tex_peek(S.rt.depth);
+        if (im && im->f.kind >= 3 && im->samples == 1 && im->d.target != NVN_TEXTURE_TARGET_3D &&
+            (im->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) && (im->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
+            vka_tex_fmt_ok(im, im->f.vk)) {
+            VkImageAspectFlags asp = 0; unsigned sm = (unsigned)c->stencil_mask & 0xff;
+            if (c->depth_mask && (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) asp |= VK_IMAGE_ASPECT_DEPTH_BIT;
+            int masked = sm && sm != 0xff && (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT);
+            if (sm == 0xff && (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) asp |= VK_IMAGE_ASPECT_STENCIL_BIT;
+            if (!masked && asp) {
+                uint32_t lv, l0, nl; rt_range(im, &S.rt.dview, S.rt.has_dview, &lv, &l0, &nl);
+                VkRect2D rc;
+                if (lv < im->levels && nl && !scissored(im, lv, &rc) && rc.extent.width) {
+                    VkClearValue val = {.depthStencil = {c->depth, (uint32_t)c->stencil & 0xff}};
+                    vka_pclear pc = {-1, im, im->f.vk, asp, lv, l0, nl, rc, 1, val, val};
+                    if (vka_rp_try_defer_clear(&S.rt, S.has_rt, &pc, S.rt.has_dview, &S.rt.dview)) {
+                        vka_img_written(im); g_stat_ops++;
+                        return;
+                    }
+                }
+            }
+        }
+    }
     vka_rp_prep_clear(&S.rt, S.has_rt);
     if (S.rc_skip || !S.has_rt || !S.rt.depth) return;
     if (S.rt.n > 0 && S.rt.color[0] && vka_pass_throttle_skip(S.rt.color[0]->serial)) return;

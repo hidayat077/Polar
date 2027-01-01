@@ -22,6 +22,7 @@ static void fbl_pass_begin(void);
 #include "vka_gpl_stats.h"
 #include "vka_pass_rar.h"
 #include "vka_desc_stamp.h"
+#include "vka_pclear_defer.h"
 #include "vka_ibscan.h"
 #include <math.h>
 #include <stdio.h>
@@ -36,7 +37,14 @@ static int g_vin_skip = 1, g_vin_rebind_pipe = 1;   // DM_VK_VIN_SKIP (vin_build
 static int g_inst_on;   // DM_VK_INSTANCE (the instanced runs below)
 static int g_push_dedup = 1, g_push_delta = 1, g_push_ubo_fast = 1, g_tex_retype = 1, g_fout_retype = 1, g_shader_stats, g_table_premake = 1;
 static int g_ub_defer = 1, g_bc_rt = 1, g_rp_area = 1, g_lrz_touch, g_bar_keep = 1, g_xp_scissor, g_img_retype = 1, g_class_log, g_walk_memo = 1, g_write_memo = 1, g_ubo_split = 1, g_discard_ops = 1, g_ds_store_none = 1, g_tbdr_load_dc_en = 1, g_tbdr_store_dc_en = 1, g_tbdr_clear_promote = 1, g_rd_gw = 1;
-static int g_rp_bar_narrow = 0, g_bar_swrite_keep = 0;
+static int g_rp_bar_narrow = 0, g_bar_swrite_keep = 0, g_prep_clear_defer = 1;
+// Disjoint whole-target prep_clear deferral queue (DM_VK_PREP_CLEAR_DEFER, vka_pclear_defer.h)
+static vka_pcd_q g_dcp;
+static struct { p_set_rt rt; uint64_t rt_tag; vka_pclear c; uint8_t has_view; view_t view; } g_dcp_ent[VKA_PCD_MAX];
+enum { R_SEEN_MAX = 64 };
+static struct { int n, ovf; vka_pcd_span sp[R_SEEN_MAX]; } R_SEEN;
+static void rp_end_impl(int promote);
+static void dcp_flush_if_tex(const tex_t *t);
 enum { NDISC = 32 };
 static struct { uint64_t serial; uint8_t mask; } g_disc[NDISC];   // bit 0: colour/depth discarded, bit 1: stencil discarded
 static int g_disc_n;
@@ -70,9 +78,19 @@ void vka_rp_discard_clear(uint64_t serial) {
     if (!g_disc_n || !serial) return;
     for (int i = 0; i < NDISC; i++) if (g_disc[i].serial == serial) { g_disc[i].serial = 0; g_disc[i].mask = 0; if (g_disc_n > 0) g_disc_n--; return; }
 }
-void vka_rp_discard_clear_all(void) { if (!g_disc_n) return; memset(g_disc, 0, sizeof g_disc); g_disc_n = 0; }
-void vka_rp_discard_color(const tex_t *t) { if (g_discard_ops && t && t->serial) disc_set(t->serial, 1); }
-void vka_rp_discard_ds(const tex_t *t) { if (g_discard_ops && t && t->serial) disc_set(t->serial, 3); }
+void vka_rp_discard_clear_all(void) {
+    if (g_dcp.n) rp_end_impl(0);
+    if (!g_disc_n) return;
+    memset(g_disc, 0, sizeof g_disc); g_disc_n = 0;
+}
+void vka_rp_discard_color(const tex_t *t) {
+    if (g_dcp.n && t) dcp_flush_if_tex(t);
+    if (g_discard_ops && t && t->serial) disc_set(t->serial, 1);
+}
+void vka_rp_discard_ds(const tex_t *t) {
+    if (g_dcp.n && t) dcp_flush_if_tex(t);
+    if (g_discard_ops && t && t->serial) disc_set(t->serial, 3);
+}
 void vka_rp_set_hints(const vka_pass_hints *h) { if (h) g_pass_hints = *h; else memset(&g_pass_hints, 0, sizeof g_pass_hints); }
 void vka_rp_tbdr_stats(char *b, size_t n, double frames) {
     static uint64_t l0, s0, d0, c0, cn0;
@@ -682,6 +700,8 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_ub_cpu_gen++;
     g_sub_id++;
     vka_fbsnap_sub_begin(g_sub_id);
+    vka_pcd_reset(&g_dcp);
+    R_SEEN.n = 0; R_SEEN.ovf = 0;
     g_draw_tgen_valid = 0;
     // Versioned memos (g_wk_prev, g_swm_key/g_swm_data non-scratch, g_mi_memo, g_tb_list, g_tm_memo, g_ds_memo, g_bh_memo, g_vbmemo, g_tp_memo)
     // persist across submissions; per-submission scratch is guarded by drv_memo_reset(), uses_scratch/sub_id, and g_ub_cpu_gen.
@@ -726,6 +746,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_img_retype = VKA_ENV("DM_VK_IMG_RETYPE", 1);
     g_rp_bar_narrow = VKA_ENV("DM_VK_RP_BAR_NARROW", 0);
     if (g_rp_bar_narrow < 0) g_rp_bar_narrow = 0;
+    g_prep_clear_defer = (safe || !VKA_ENV("DM_VK_PASS_CLEARS", 1)) ? 0 : (VKA_ENV("DM_VK_PREP_CLEAR_DEFER", 1) != 0);
     g_class_log = VKA_ENV("DM_VK_CLASS_LOG", 0);
     memset(g_disc, 0, sizeof g_disc);
     g_disc_n = 0;
@@ -882,6 +903,79 @@ int vka_rp_ub_defer(uint64_t dst, uint64_t n, const void *data) {
 enum { NPC = 16 };
 static struct { int n; p_set_rt rt; vka_pclear c[NPC]; uint8_t has_view[NPC]; view_t view[NPC]; } PC;
 static void pc_flush(void) { int n = PC.n; PC.n = 0; for (int i = 0; i < n; i++) vka_clear_outside(&PC.c[i]); }
+// Disjoint whole-target prep_clear deferral helpers (DM_VK_PREP_CLEAR_DEFER, vka_pclear_defer.h)
+static inline vka_pcd_span img_span_of(const vka_img *im) {
+    uint64_t lo = im ? (uint64_t)(uintptr_t)im->mem : 0;
+    uint64_t hi = (im && im->mem && im->L.size) ? lo + im->L.size : 0;
+    return (vka_pcd_span){(uintptr_t)im, lo, hi};
+}
+static inline void r_seen_add(const vka_img *im) {
+    if (!g_prep_clear_defer || !R.on || R_SEEN.ovf || !im) return;
+    uintptr_t p = (uintptr_t)im;
+    for (int i = 0; i < R_SEEN.n; i++) if (R_SEEN.sp[i].im == p) return;
+    if (R_SEEN.n >= R_SEEN_MAX) { R_SEEN.ovf = 1; return; }
+    R_SEEN.sp[R_SEEN.n++] = img_span_of(im);
+}
+static uint64_t dcp_rt_tag(const p_set_rt *rt) {
+    uint64_t h = 1469598103934665603ull;
+    if (rt) {
+        uint64_t v = (uint64_t)rt->n ^ ((uint64_t)(uintptr_t)rt->depth << 4);
+        h = (h ^ v) * 1099511628211ull;
+        if (rt->depth && rt->has_dview) {
+            const view_t *dv = &rt->dview;
+            h = (h ^ ((uint64_t)dv->base_level | ((uint64_t)dv->nlevels << 8) | ((uint64_t)dv->min_layer << 16) | ((uint64_t)dv->nlayers << 32) | ((uint64_t)dv->format << 48))) * 1099511628211ull;
+        }
+        for (int i = 0; i < rt->n && i < 8; i++) {
+            h = (h ^ (uint64_t)(uintptr_t)rt->color[i]) * 1099511628211ull;
+            if (rt->color[i] && rt->has_cview[i]) {
+                const view_t *cv = &rt->cview[i];
+                h = (h ^ ((uint64_t)cv->base_level | ((uint64_t)cv->nlevels << 8) | ((uint64_t)cv->min_layer << 16) | ((uint64_t)cv->nlayers << 32) | ((uint64_t)cv->format << 48))) * 1099511628211ull;
+            }
+        }
+    }
+    return h ? h : 1ull;
+}
+static int rt_same(const p_set_rt *a, int ha, const p_set_rt *b, int hb);
+static void dcp_flush_if_tex(const tex_t *t) {
+    if (!g_dcp.n || !t) return;
+    uint64_t lo = (uint64_t)(uintptr_t)t->mem;
+    uint64_t hi = (t->mem && t->L.size) ? lo + t->L.size : 0;
+    vka_pcd_span cand = {0, lo, hi};
+    for (int i = 0; i < g_dcp.n; i++) {
+        const vka_img *im = g_dcp_ent[i].c.im;
+        if ((t->serial && im && im->serial == t->serial) || vka_pcd_span_overlap(g_dcp.sp[i], cand)) {
+            rp_end_impl(0);
+            return;
+        }
+    }
+}
+static void dcp_drain(int allow_pc) {
+    int n = g_dcp.n;
+    if (n <= 0) return;
+    g_dcp.n = 0;
+    uint64_t tags[VKA_PCD_MAX];
+    for (int i = 0; i < n; i++) tags[i] = g_dcp_ent[i].rt_tag;
+    int flush_end = allow_pc ? vka_pcd_split_promote(n, tags, PC.n == 0) : n;
+    if (flush_end < n) {
+        for (int i = flush_end; i < n - 1; i++) {
+            if (!rt_same(&g_dcp_ent[i].rt, 1, &g_dcp_ent[n - 1].rt, 1)) flush_end = i + 1;
+        }
+    }
+    int flushed = 0;
+    for (int i = 0; i < flush_end; i++) { vka_clear_outside(&g_dcp_ent[i].c); flushed++; }
+    if (flush_end < n && PC.n == 0 && (n - flush_end) <= NPC) {
+        PC.rt = g_dcp_ent[n - 1].rt;
+        for (int i = flush_end; i < n; i++) {
+            int k = PC.n++;
+            PC.c[k] = g_dcp_ent[i].c;
+            PC.has_view[k] = g_dcp_ent[i].has_view;
+            PC.view[k] = g_dcp_ent[i].view;
+        }
+    } else if (flush_end < n) {
+        for (int i = flush_end; i < n; i++) { vka_clear_outside(&g_dcp_ent[i].c); flushed++; }
+    }
+    if (!allow_pc && flushed) vka_clear_flush(g_cb);   // guarantee callers of vka_rp_end() never see un-barriered clears under DM_VK_CLEAR_BAR_COALESCE=1
+}
 // The same targets: the same textures and the same views of them (field by field: the records' padding is not compared)
 static int view_same(const view_t *a, const view_t *b) {
     return a->set_levels == b->set_levels && a->set_layers == b->set_layers && a->set_format == b->set_format && (!a->set_levels || (a->base_level == b->base_level && a->nlevels == b->nlevels)) &&
@@ -1119,12 +1213,12 @@ static uint64_t g_bar_nokeep_sw, g_bar_sw_kept;
 static uint32_t g_bar_nokeep_bits;
 int vka_rp_on(void) { return R.on; }
 static uint16_t g_audit_store_none, g_audit_store_dc;
-void vka_rp_end(void) {
+static void rp_end_impl(int promote) {
     uint64_t t0 = now_ns();
     memset(&g_pass_hints, 0, sizeof g_pass_hints);
     if (PC.n) pc_flush();
     vka_fbsnap_pass_end();
-    if (!R.on) return;
+    if (!R.on) { if (g_dcp.n) dcp_drain(promote); return; }
     g_rpe_total++;   // a pass actually ends here (Batch 2 reason accounting, vka_rp_bar_stats)
     if (g_zlog_pass && zlog_room()) VLOG("zlog pass %llu end", (unsigned long long)vka_n_rp);
     if (g_rtl_pass && g_rtl_skipped && rtl_room()) VLOG("rt log pass %llu: ... (+%u more draws)", (unsigned long long)vka_n_rp, g_rtl_skipped);
@@ -1179,10 +1273,13 @@ void vka_rp_end(void) {
         g_audit_store_none = g_audit_store_dc = 0;
     }
     R.on = 0; vka_tex_feedback(NULL, NULL, NULL, 0);
+    R_SEEN.n = 0; R_SEEN.ovf = 0;
+    if (g_dcp.n) dcp_drain(promote);
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
     if (vka_fd_on()) vka_fd_pass_end(g_cb, R.cim, R.clv, R.cl0, R.cslot, R.nci, R.cwrote_mask, R.dim, R.dlv, R.dl0, R.dwrote);
     g_rp_end_ns += now_ns() - t0; g_rp_end_n++;
 }
+void vka_rp_end(void) { rp_end_impl(0); }
 void vka_rp_end_r(int reason) {
     if (R.on && reason > 0 && reason < VKA_RPE_COUNT) g_rpe_other_site[reason]++;
     vka_rp_end();
@@ -1426,15 +1523,16 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
                 vka_fbsnap_pass_masks(&R.fb_wmask, &R.fb_rmask);
                 return 1;
             }
-        } else { g_rpe_setrt++; vka_rp_end(); }
+        } else { g_rpe_setrt++; rp_end_impl(1); }
     }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
-    if (R.on) { g_rpe_setrt++; vka_rp_end(); }
+    if (R.on) { g_rpe_setrt++; rp_end_impl(1); }
     if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1) && !pc_can_defer(rt, has_rt, "rp_begin")) pc_flush();   // clears of other or unproven targets: done before
     vka_clear_flush(g_cb);   // DM_VK_CLEAR_BAR_COALESCE: clears pc_flush just emitted (deferred) are barriered here, before the pass begins (second flush; the one at the top covers pendings from before this call — both are one load when idle)
     VkRenderingAttachmentInfo ca[8], da = {0}, sa; uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 0;
     vka_img *fb_im[9]; uint32_t fb_lv[9]; uint8_t fb_slot[9]; int nfb = 0;   // the attachments' images, levels and colour slot (8 = DS), for vka_tex_feedback
     vka_img *s_im[9] = {0}; uint32_t s_lv[9] = {0}, s_l0[9] = {0}, s_nl[9] = {0};   // per colour slot and the depth / stencil target (8): for a classic pass's framebuffer
     memset(&R, 0, sizeof R);
+    R_SEEN.n = 0; R_SEEN.ovf = 0;
     vka_fbsnap_pass_begin();
     if (has_rt) R.rt = *rt; R.has_rt = has_rt;
     int n = has_rt ? (rt->n < 8 ? rt->n : 8) : 0;
@@ -1820,6 +1918,7 @@ void vka_rp_set_rt(const p_set_rt *rt) { if (R.on && rt && rt_same(rt, 1, &R.rt,
 // the counts are in the replay statistics line either way
 int vka_rp_game_barrier(uint32_t bits) {
     if (!R.on) return 0;
+    if (g_dcp.n) return 0;   // never carry deferred disjoint clears across an NVN memory barrier
     g_bar_in++;
     if (!g_bar_keep || (bits & 0x8u)) return 0;   // 0x8: NVN_BARRIER_ORDER_INDIRECT_DATA_BIT (nvn.h): indirect argument buffers are not attachments
     if (R.swrite) {
@@ -1970,6 +2069,34 @@ void vka_rp_prep_clear(const p_set_rt *rt, int has_rt) {
     if (R.on) { if (!rt_same(rt, has_rt, &R.rt, R.has_rt)) vka_rp_end_r(VKA_RPE_PREP_CLEAR); }
     else if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1) && !pc_can_defer(rt, has_rt, "prep_clear")) pc_flush();
 }
+int vka_rp_prep_clear_can_wait(const p_set_rt *rt, int has_rt) {
+    return g_prep_clear_defer && R.on && has_rt && rt && !R_SEEN.ovf && g_dcp.n < VKA_PCD_MAX && !rt_same(rt, has_rt, &R.rt, R.has_rt);
+}
+int vka_rp_try_defer_clear(const p_set_rt *rt, int has_rt, const vka_pclear *c, int has_view, const view_t *view) {
+    if (!g_prep_clear_defer || !R.on || !has_rt || !rt || !c || !c->im || !c->whole || rt_same(rt, has_rt, &R.rt, R.has_rt)) return 0;
+    vka_pcd_span atts[32]; int natts = 0;
+    for (int i = 0; i < R.nci && natts < 32; i++) if (R.cim[i]) atts[natts++] = img_span_of(R.cim[i]);
+    if (R.dim && natts < 32) atts[natts++] = img_span_of(R.dim);
+    for (int i = 0; i < R.nbc && natts + 2 <= 32; i++) {
+        if (R.bc[i].im) atts[natts++] = img_span_of(R.bc[i].im);
+        if (R.bc[i].sh) atts[natts++] = img_span_of(R.bc[i].sh);
+    }
+    for (int i = 0; i < R.nms && natts + 2 <= 32; i++) {
+        if (R.ms[i].im) atts[natts++] = img_span_of(R.ms[i].im);
+        if (R.ms[i].sh) atts[natts++] = img_span_of(R.ms[i].sh);
+    }
+    vka_pcd_span cand = img_span_of(c->im);
+    if (!vka_pcd_can_enqueue(&g_dcp, cand, c->whole, 1, c->whole, 1, atts, natts, R_SEEN.sp, R_SEEN.n, R_SEEN.ovf)) return 0;
+    int idx = vka_pcd_push(&g_dcp, cand);
+    if (idx < 0) return 0;
+    g_dcp_ent[idx].rt = *rt;
+    g_dcp_ent[idx].rt_tag = dcp_rt_tag(rt);
+    g_dcp_ent[idx].c = *c;
+    g_dcp_ent[idx].has_view = (uint8_t)(has_view != 0);
+    if (has_view && view) g_dcp_ent[idx].view = *view;
+    else memset(&g_dcp_ent[idx].view, 0, sizeof g_dcp_ent[idx].view);
+    return 1;
+}
 // A clear of one of the bound targets (colour index ci, or depth / stencil when ci < 0) inside the render pass: an open pass over the same targets takes it as
 // vkCmdClearAttachments (rasterization-ordered with its draws), a closed one opens over them with it (loadOp CLEAR). 0 = not here: the caller ends the pass and clears outside.
 // rc is in the attachment's level (the scissored part), nl the layers the clear names: they must be the attachment's own, within the render area
@@ -1978,6 +2105,7 @@ int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_
     if (!g_cb || !has_rt || !draws_on()) return 0;
     if (R.on && !rt_same(rt, has_rt, &R.rt, R.has_rt)) return 0;
     if (!R.on) {
+        if (g_dcp.n) dcp_drain(0);
         // The pending array has a hard bound: never let a new defer path admit an entry past NPC.
         if (PC.n && (PC.n == NPC || !rt_same(rt, has_rt, &PC.rt, 1))) {
             if (PC.n != NPC && pc_can_defer(rt, has_rt, "clear")) PC.rt = *rt;
@@ -2974,6 +3102,10 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                     for (uint8_t j = 0; j < m->nims; j++) vka_tex_touch_rec(md->ims[j]);
                 }
             }
+            if (g_prep_clear_defer && R.on) {
+                if (pool & VKA_POOL_READS) R_SEEN.ovf = 1;
+                else for (uint8_t j = 0; j < m->nims; j++) r_seen_add(md->ims[j]);
+            }
             m->tick = ++g_swm_tick;
             if (out_stamp) *out_stamp = m->stamp;
             if (out_hit) *out_hit = 1;
@@ -3085,6 +3217,7 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                                       (unsigned long long)sh->key, st, r[i].binding, (unsigned long long)bound_im->serial, bound_im->w, bound_im->h, bound_im->d.format);
                     if (vka_audit_on() && !storage && v && bound_im)
                         vka_audit_check_read(bound_im->serial, sh->key, r[i].binding, bound_im->w, bound_im->h, (int32_t)bound_im->f.vk);
+                    if (g_prep_clear_defer && R.on && bound_im) r_seen_add(bound_im);
                     if (cacheable && bound_im) {
                         if (!swm_in_fb && vka_tex_is_in_fb(bound_im)) swm_in_fb = 1;
                         int dup = 0;
@@ -3094,6 +3227,7 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
                             else cacheable = 0;   // overflow: never cache a stage whose images would miss last_frame stamping
                         }
                     }
+                    if (g_prep_clear_defer && R.on && (pool & VKA_POOL_READS)) R_SEEN.ovf = 1;
                     if (storage && (r[i].flags & DMSH_VK_BF_RW)) vka_tex_id_bc_mark(tid);
                 }
                 if ((g_class_log || vka_audit_on()) && tid && v) class_note(sh, st, &r[i], tid, storage);
@@ -3838,6 +3972,10 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
                     md->stamp_fr = cur_fr;
                     for (uint8_t j = 0; j < m->nims; j++) vka_tex_touch_rec(md->ims[j]);
                 }
+                if (g_prep_clear_defer && R.on) {
+                    if (g_wk.pool[st_ids[i]] & VKA_POOL_READS) R_SEEN.ovf = 1;
+                    else for (uint8_t j = 0; j < m->nims; j++) r_seen_add(md->ims[j]);
+                }
             }
             if ((V.fb_loop || vka_audit_on() || vka_fbsnap_on()) && fb_loop_p) vka_tex_fb_loop_or(fb_loop_p);
             g_pd_skip++; g_pd_skip_all++;
@@ -3931,6 +4069,10 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
                     if (md->stamp_fr != cur_fr) {
                         md->stamp_fr = cur_fr;
                         for (uint8_t j = 0; j < m->nims; j++) vka_tex_touch_rec(md->ims[j]);
+                    }
+                    if (g_prep_clear_defer && R.on) {
+                        if (g_wk.pool[st_ids[i]] & VKA_POOL_READS) R_SEEN.ovf = 1;
+                        else for (uint8_t j = 0; j < m->nims; j++) r_seen_add(md->ims[j]);
                     }
                 }
                 if ((V.fb_loop || vka_audit_on() || vka_fbsnap_on()) && fb_loop_p) vka_tex_fb_loop_or(fb_loop_p);
@@ -5451,6 +5593,22 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     PT(2);
     uint64_t ipk_t_ = g_prof ? cntvct() : 0;   // images+pass+key sub-timers (g_ipk): walk | make | pass | key, boundaries at the marks below (diagnostic only, g_prof draws)
     walk_all(d, sh);
+    if (__builtin_expect(g_dcp.n != 0, 0)) {
+        int haz = 0;
+        for (int st = 0; st < VKA_NSTAGE && !haz; st++) {
+            if (!sh[st] || (st == 1 && d->rast_discard)) continue;
+            if (g_wk.pool[st] & VKA_POOL_READS) { haz = 1; break; }
+            for (int i = 0; i < g_wk.n[st]; i++) {
+                const vka_res *x = &g_wk.r[st][i];
+                if (!x->tid || (x->what != VKA_R_TEX && x->what != VKA_R_IMG)) continue;
+                if (vka_tex_id_is_buffer(x->tid)) { haz = 1; break; }
+                vka_img *im = NULL; uint64_t lo = 0, hi = 0;
+                if (!vka_tex_peek_id(x->tid, &im, &lo, &hi) ||
+                    vka_pcd_overlaps_any(&g_dcp, (vka_pcd_span){(uintptr_t)im, lo, hi})) { haz = 1; break; }
+            }
+        }
+        if (haz) rp_end_impl(0);
+    }
     g_fbs_fs = sh[1];
     vka_fbsnap_draw_begin((g_wk.pool[1] & VKA_POOL_READS) != 0);
     // Run tex_masks() BEFORE make_images() so integer-retyped buffer textures (e.g. deferred lighting UINT FETCH1D)
