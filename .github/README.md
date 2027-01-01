@@ -70,6 +70,7 @@ Currently supported games:
 | [Pokémon Pokopia](../dm/games/0400A3A01EE4C000/README.md) | 3.0.0 (Switch 2) | `0400A3A01EE4C000` |
 | [Pokémon Scarlet](../dm/games/0100A3D008C5C000/README.md) | 4.0.0 | `0100A3D008C5C000` |
 | [Pokémon Violet](../dm/games/01008F6008C5E000/README.md) | 1.0.0 | `01008F6008C5E000` |
+| [Rayman Legends: Definitive Edition](../dm/games/01005FF002E2A000/README.md) | 1.2 | `01005FF002E2A000` |
 | [Sid Meier's Civilization VII](../dm/games/0100C3601518C000/README.md) | 1.5.1 | `0100C3601518C000` |
 | [Silver Pines](../dm/games/0100D5B026844000/README.md) | 1.0.2 | `0100D5B026844000` |
 | [South Park: The Fractured but Whole](../dm/games/01008F2005154000/README.md) | 1.0.5 | `01008F2005154000` |
