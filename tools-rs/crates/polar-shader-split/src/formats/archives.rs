@@ -3,7 +3,8 @@
 //! Snowdrop (`BERG`/`SDF` zstd & zlib), Monolith (`ARH1`/`ARH2`/`XBC1`/`HCPS`/`SLCT`), Criterion (`BND2`),
 //! Heaps (`PAK`/base64), Alchemy (`IGA` LZMA), REDengine 3 (`RDHS`/`FZLC`), CryEngine (`CPCK`/LZSS),
 //! phx (`PDAT`/`PMAP`), `VFS2`/early `VFS3`, `ZIP`/`VZIP`/`VIPER`, Unreal (`UE3`, `UE4/5` inline & archive),
-//! Unity (`Shader`, `ComputeShader`, `TextAsset`), TT Games `ttdat_programs`, and Larian `bshd_shaders`.
+//! Unity (`Shader`, `ComputeShader`, `TextAsset`), TT Games `ttdat_programs`, Larian `bshd_shaders`,
+//! and UbiArt `IPK` (`.fxb` effect files).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Cursor;
@@ -22,9 +23,9 @@ use crate::formats::{
     ZSTD_MAGIC,
 };
 use crate::key::{
-    be_u32, check, field_u32, field_u64, glslc_stage, le_i32, le_u16, le_u32, le_u64, nvn2_ctl,
-    nvn2_stage, pixel_input_cover, skey, span, sph_stage, ShaderItem, Shaders, CS_MAGIC, CTL_MAGIC,
-    GFX_MAGIC, GLSLC_MAGIC, NVN2_KEY_CTL, NV_STAGES,
+    be_u32, be_u64, check, field_u32, field_u64, glslc_stage, le_i32, le_u16, le_u32, le_u64,
+    nvn2_ctl, nvn2_stage, pixel_input_cover, skey, span, sph_stage, ShaderItem, Shaders, CS_MAGIC,
+    CTL_MAGIC, GFX_MAGIC, GLSLC_MAGIC, NVN2_KEY_CTL, NV_STAGES,
 };
 use crate::scanner::scan_blob;
 
@@ -4110,4 +4111,140 @@ pub fn bshd_shaders(data: &[u8], label: &str) -> Result<Vec<ShaderItem>> {
         });
     }
     Ok(out)
+}
+
+// ============================================================================
+// UbiArt IPK (`.ipk` archives, Rayman Legends' `bundle_nn.ipk`)
+// ============================================================================
+
+/// One entry of a UbiArt IPK archive's directory.
+pub struct IpkEntry {
+    /// Path in the archive (`enginedata/shaders/compiled/nx/afterfx.fx.fxb`).
+    pub name: String,
+    /// Unpacked size in bytes.
+    pub unpacked_size: u64,
+    /// Stored (zlib stream) size in bytes; 0 means the entry is stored raw at its unpacked size.
+    pub stored_size: u64,
+    /// Absolute offset of the entry's data in the archive.
+    pub offset: u64,
+}
+
+/// The directory of a UbiArt IPK archive: a 48-byte big-endian header (the data base at +12, the
+/// entry count at +16), then per entry a 36-byte big-endian record {hash, ?, 1, unpacked size,
+/// stored size (0 = stored raw), timestamp u64, data offset u64 from the data base} and the
+/// directory and file names, each a big-endian u32 length with the bytes. `Ok(None)` when the
+/// layout does not validate, so a file that is not an IPK is scanned raw as any other.
+pub fn ipk_entries(reader: &dyn ReadAt) -> Result<Option<Vec<IpkEntry>>> {
+    let total = reader.len();
+    if total < 48 {
+        return Ok(None);
+    }
+    let head = reader.read_range(0, 48)?;
+    let data_base = u64::from(be_u32(&head, 12).unwrap_or(0));
+    let count = be_u32(&head, 16).unwrap_or(0) as u64;
+    // An entry is at least the record and two length words.
+    if data_base <= 48 || data_base > total || count == 0 || count > (data_base - 48) / 44 {
+        return Ok(None);
+    }
+    let dir_len = (data_base - 48) as usize;
+    if dir_len > (1 << 26) {
+        return Ok(None);
+    }
+    let dir = reader.read_range(48, dir_len)?;
+    let mut out = Vec::with_capacity(count as usize);
+    let mut p = 0usize;
+    for _ in 0..count {
+        let Some(st) = dir.get(p..p + 36) else {
+            return Ok(None);
+        };
+        if be_u32(st, 8) != Some(1) {
+            return Ok(None);
+        }
+        let unpacked_size = u64::from(be_u32(st, 12).unwrap_or(0));
+        let stored_size = u64::from(be_u32(st, 16).unwrap_or(0));
+        let rel_offset = be_u64(st, 28).unwrap_or(0);
+        p += 36;
+        let mut name = String::new();
+        for _ in 0..2 {
+            let Some(ln) = be_u32(&dir, p).map(|v| v as usize) else {
+                return Ok(None);
+            };
+            p += 4;
+            if ln > 4096 {
+                return Ok(None);
+            }
+            let Some(part) = dir.get(p..p + ln) else {
+                return Ok(None);
+            };
+            let Ok(part) = std::str::from_utf8(part) else {
+                return Ok(None);
+            };
+            if part.bytes().any(|b| b < 0x20 || b == 0x7f) {
+                return Ok(None);
+            }
+            name.push_str(part);
+            p += ln;
+        }
+        let Some(offset) = data_base.checked_add(rel_offset) else {
+            return Ok(None);
+        };
+        let stored_len = if stored_size == 0 {
+            unpacked_size
+        } else {
+            stored_size
+        };
+        if offset > total || stored_len > total - offset {
+            return Ok(None);
+        }
+        out.push(IpkEntry {
+            name,
+            unpacked_size,
+            stored_size,
+            offset,
+        });
+    }
+    Ok(Some(out))
+}
+
+/// The `.fxb` effect files of an IPK archive: whole GLSLC outputs, each entry its zlib stream or
+/// its stored bytes. The development build (`shaders_dev/`) is a second copy the game does not ask
+/// for and is left out.
+pub fn ipk_shaders(
+    ctx: &ScanContext,
+    reader: &dyn ReadAt,
+    rel: &str,
+    entries: &[IpkEntry],
+    out: &mut Shaders,
+) -> Result<()> {
+    for entry in entries {
+        if !entry.name.to_ascii_lowercase().ends_with(".fxb")
+            || entry.name.split('/').any(|seg| seg == "shaders_dev")
+        {
+            continue;
+        }
+        ctx.cancel.check()?;
+        let label = format!("/{rel}/{}", entry.name);
+        let stored_len = if entry.stored_size == 0 {
+            entry.unpacked_size
+        } else {
+            entry.stored_size
+        };
+        let raw = reader
+            .read_range(entry.offset, stored_len as usize)
+            .map_err(|e| PolarError::InvalidInput(format!("{label}: {e}")))?;
+        let data = if entry.stored_size == 0 {
+            raw
+        } else {
+            zlib_decompress(&raw, &label)?
+        };
+        if data.len() as u64 != entry.unpacked_size {
+            return Err(PolarError::InvalidInput(format!(
+                "{label}: {} of {} bytes decompressed",
+                data.len(),
+                entry.unpacked_size
+            )));
+        }
+        out.extend_items(glslc_shaders(&data, &label, true, &[], None, None)?)?;
+    }
+    Ok(())
 }

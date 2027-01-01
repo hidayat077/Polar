@@ -47,6 +47,7 @@
 #   · bnd2 (Criterion's Bundle 2, Need for Speed: Hot Pursuit Remastered): whole GLSLC outputs in the zlib resources of SHADERS.BNDL, see bnd2_resources and bnd2_shaders
 #   · Heaps (Dead Cells): whole GLSLC outputs in base64 after the GLSL of the engine's shader cache (shaders.cache.nx), inside its PAK archive, see heaps_pak_files and heaps_shaders
 #   · REDengine 3 (The Witcher 3): GLSLC outputs in the RDHS material cache (shadernx.cache) and the FZLC static cache (staticshadernx.cache), see rdhs_shaders and fzlc_shaders
+#   · IPK (Ubisoft UbiArt, Rayman Legends): whole GLSLC outputs in the .fxb effect files of the .ipk archives (big-endian directory, zlib or stored entries), the development build under shaders_dev/ left out, see ipk_entries and ipk_shaders
 #   · igArchive (Vicarious Visions' Alchemy, Crash Team Racing Nitro-Fueled): whole GLSLC outputs in the shader .igz files of its .pak archives (LZMA in 0x8000-byte blocks), see iga_entries and iga_shaders
 #   · Frostbite (EA SPORTS FC 27): the CompiledBytecode resources of the bundles its superbundle tables (.toc) list, in its cas files (Oodle Leviathan, decoded by the game's own decoder in the
 #       Mac host), each a VNVN record with one code area and control section (frostbite.py), see frostbite_jobs and frostbite_shaders
@@ -3575,6 +3576,55 @@ def arh_shaders(path, rel, entries, out):
             monolith_shaders(data, f'/{rel}{name}', out)
 
 
+def ipk_entries(path):
+    """A UbiArt IPK archive (Rayman Legends' bundle_nn.ipk: 2.6 GB, 26,878 entries): a 48-byte big-endian header (the data base at +12, the entry count at +16), then per entry a 36-byte big-endian record {hash, ?, 1, unpacked size, stored size (0 = stored raw), timestamp u64, data offset u64 from the data base} and the directory and file names, each a big-endian u32 length with the bytes.
+    → [(path in the archive, absolute offset, unpacked size, stored size)] or None when the layout does not validate, so a file that is not an IPK is scanned raw as any other"""
+    with open(path, 'rb') as f:
+        head = f.read(48)
+        if len(head) < 48: return None
+        size = f.seek(0, 2); f.seek(48)
+        data_base, count = struct.unpack_from('>2I', head, 12)
+        if not 48 < data_base <= size or not 0 < count <= (data_base - 48) // 44: return None   # an entry is at least the record and two length words
+        out = []
+        for _ in range(count):
+            st = f.read(36)
+            if len(st) < 36: return None
+            _hash, _w1, w2, unc, comp, _ts1, _ts2, off_hi, off_lo = struct.unpack('>9I', st)
+            if w2 != 1: return None
+            names = []
+            for _ in range(2):   # the directory, then the file name
+                ln_b = f.read(4)
+                if len(ln_b) < 4: return None
+                ln, = struct.unpack('>I', ln_b)
+                if ln > 4096: return None
+                names.append(f.read(ln))
+                if len(names[-1]) < ln: return None
+            try: name = b''.join(names).decode('utf-8')
+            except UnicodeDecodeError: return None
+            if any(ord(c) < 0x20 or ord(c) == 0x7f for c in name): return None
+            off = data_base + ((off_hi << 32) | off_lo)
+            if off > size or (comp or unc) > size - off: return None
+            out.append((name, off, unc, comp))
+        if f.tell() > data_base: return None
+        return out
+
+
+def ipk_shaders(path, rel, entries, out):
+    """The .fxb effect files of an IPK archive: whole GLSLC outputs, each entry its zlib stream or its stored bytes. The development build (shaders_dev/) is a second copy the game does not ask for and is left out"""
+    with open(path, 'rb') as f:
+        for name, off, unc, comp in entries:
+            if not name.lower().endswith('.fxb') or 'shaders_dev' in name.split('/'): continue
+            label = f'/{rel}/{name}'
+            f.seek(off); stored = f.read(comp or unc)
+            if len(stored) != (comp or unc): red(f'{label}: {len(stored)} of {comp or unc} bytes stored')
+            if comp:
+                try: data = zlib.decompress(stored)
+                except zlib.error as e: red(f'{label}: invalid zlib stream ({e})')
+                if len(data) != unc: red(f'{label}: {len(data)} of {unc} bytes decompressed')
+            else: data = stored
+            out.extend(glslc_shaders(data, label))
+
+
 GZIP_FLOOR = 1 << 30   # ungzip's budget for any file: deflate reaches about 1000x on repetitive data, and a file over budget counts as unreadable, which stops a registered game's build even if it holds no shaders
 
 def ungzip(d, label):
@@ -4711,6 +4761,10 @@ def scan_file_in(args):
     if head[:4] == IGA:   # an Alchemy igArchive (Crash Team Racing Nitro-Fueled's .pak files): GLSLC outputs in its LZMA files (iga_shaders)
         iga_shaders(path, rel, found)
         return rel, uniq_keys(found), var_pairs(found), trees
+    if ext == '.ipk':   # a UbiArt IPK archive (Rayman Legends' bundle_nn.ipk): GLSLC outputs in its .fxb effect files (ipk_shaders), when its layout validates
+        if (entries := ipk_entries(path)) is not None:
+            ipk_shaders(path, rel, entries, found)
+            return rel, uniq_keys(found), var_pairs(found), trees
     if head[:3] == b'PAK':   # a Heaps PAK archive (Dead Cells): only its shader cache is read, not its 2 GB of other files (heaps_pak_files, heaps_shaders)
         with open(path, 'rb') as f:
             members = heaps_pak_files(f)

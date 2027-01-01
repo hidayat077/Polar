@@ -11,9 +11,10 @@ use polar_core::{PolarError, Result};
 
 use crate::formats::archives::{
     bnd2_shaders, cpck_shaders, fzlc_shaders, heaps_pak_files, heaps_shaders, iga_shaders,
-    mgfx_shaders, monolith_shaders, rdhs_shaders, slct_shaders, snowdrop_shaders, ue3_body,
-    ue3_package, ue3_shaders, ue_modern_pack, unity_shaders, vfs2_shaders, viper_shader,
-    xnb_decompress, BND2, CPCK, FZLC, HEAPS_CACHE, IGA, MGFX, RDHS, SLCT_MAGIC, UE3_TAG, VFS2,
+    ipk_entries, ipk_shaders, mgfx_shaders, monolith_shaders, rdhs_shaders, slct_shaders,
+    snowdrop_shaders, ue3_body, ue3_package, ue3_shaders, ue_modern_pack, unity_shaders,
+    vfs2_shaders, viper_shader, xnb_decompress, BND2, CPCK, FZLC, HEAPS_CACHE, IGA, MGFX, RDHS,
+    SLCT_MAGIC, UE3_TAG, VFS2,
 };
 use crate::formats::engines::{
     gfpak_members, gust_gz, hgpak_shaders, idrk_shaders, kt_shaders, mtarc_shaders, nlg_shaders,
@@ -1001,6 +1002,15 @@ fn scan_single_file_inner(
             FileScanExtra::Trees(unityfs::TypeTreeMap::new()),
         ));
     }
+    if lower.ends_with(".ipk") {
+        if let Some(entries) = ipk_entries(&fh)? {
+            ipk_shaders(ctx, &fh, out_rel, &entries, out)?;
+            return Ok((
+                var_pairs(&out.seen, &out.bahs_var),
+                FileScanExtra::Trees(unityfs::TypeTreeMap::new()),
+            ));
+        }
+    }
     if ue_modern_pack(romfs, rel_in_romfs) {
         let _ = ctx.log.emit_line(&format!(
             "skipped /{out_rel}: {} bytes, an Unreal modern pak or an IoStore container (the shaders are in the shader code archives)",
@@ -1094,5 +1104,186 @@ mod tests {
             .ok()
             .flatten()
             .is_none());
+    }
+
+    fn glslc_stage_bytes(sph_type: u32, salt: u64) -> (Vec<u8>, Vec<u8>) {
+        // A control section and code area pair, as in dm/tools/fuzz/fuzz_shader_split.py's stage().
+        let mut code = Vec::new();
+        code.extend_from_slice(&GFX_MAGIC);
+        code.resize(0x30, 0);
+        code.extend_from_slice(&sph_type.to_le_bytes());
+        code.resize(0x30 + 4 + 0x4c, 0);
+        for _ in 0..8 {
+            code.extend_from_slice(&[0x0f, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        let salt_word = (0x0f00 + salt).to_le_bytes();
+        let n = code.len();
+        code[n - 16..n - 8].copy_from_slice(&salt_word);
+        let mut ctl = vec![0u8; 0x880];
+        ctl[..4].copy_from_slice(&CTL_MAGIC);
+        ctl[0x20..0x24].copy_from_slice(&0x880u32.to_le_bytes());
+        ctl[0x704..0x708].copy_from_slice(&(code.len() as u32).to_le_bytes());
+        (ctl, code)
+    }
+
+    fn glslc_program(salt: u64) -> Vec<u8> {
+        // A GLSLC output of a vertex and a pixel stage, as in fuzz_shader_split.py's glslc().
+        let stages = [
+            glslc_stage_bytes(0x0461, salt),
+            glslc_stage_bytes(0x1462, salt),
+        ];
+        let mut d = vec![0u8; 0x90 * (stages.len() + 1)];
+        d[..4].copy_from_slice(&GLSLC_MAGIC);
+        d[0x4c..0x50].copy_from_slice(&(stages.len() as u32).to_le_bytes());
+        for (i, (ctl, code)) in stages.iter().enumerate() {
+            let at = d.len();
+            d.extend_from_slice(ctl);
+            d.extend_from_slice(code);
+            let h = 0x90 + 0x90 * i;
+            d[h..h + 4].copy_from_slice(&((ctl.len() + code.len()) as u32).to_le_bytes());
+            d[h + 4..h + 8].copy_from_slice(&(at as u32).to_le_bytes());
+            d[h + 0x30..h + 0x34].copy_from_slice(&0u32.to_le_bytes());
+            d[h + 0x34..h + 0x38].copy_from_slice(&(ctl.len() as u32).to_le_bytes());
+            d[h + 0x38..h + 0x3c].copy_from_slice(&(code.len() as u32).to_le_bytes());
+            d[h + 0x3c..h + 0x40].copy_from_slice(&(ctl.len() as u32).to_le_bytes());
+        }
+        let total = d.len() as u32;
+        d[0x44..0x48].copy_from_slice(&total.to_le_bytes());
+        d
+    }
+
+    fn ipk_archive(entries: &[(&str, Vec<u8>, bool)]) -> Vec<u8> {
+        // A UbiArt IPK archive: the 48-byte header, the entries (36-byte record, directory and
+        // name as big-endian u32 lengths), an 8-byte trailer, then the entries' data.
+        use std::io::Write as _;
+        let mut chunks: Vec<Vec<u8>> = Vec::new();
+        let mut records: Vec<(String, u32, u32, u64)> = Vec::new();
+        for (name, raw, compress) in entries {
+            let data = if *compress {
+                let mut enc =
+                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+                enc.write_all(raw).unwrap();
+                enc.finish().unwrap()
+            } else {
+                raw.clone()
+            };
+            records.push((
+                (*name).to_owned(),
+                raw.len() as u32,
+                if *compress { data.len() as u32 } else { 0 },
+                0,
+            ));
+            chunks.push(data);
+        }
+        let mut directory_len = 8usize;
+        let mut at = 0u64;
+        for (rec, chunk) in records.iter_mut().zip(chunks.iter()) {
+            rec.3 = at;
+            at += chunk.len() as u64;
+            let cut = rec.0.rfind('/').map(|i| i + 1).unwrap_or(0);
+            directory_len += 36 + 4 + cut + 4 + (rec.0.len() - cut);
+        }
+        let data_base = 48 + directory_len as u32;
+        let mut out = Vec::new();
+        for word in [
+            0x50ec12ba_u32,
+            7,
+            10,
+            data_base,
+            records.len() as u32,
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
+        ] {
+            out.extend_from_slice(&word.to_be_bytes());
+        }
+        for (name, unc, comp, off) in &records {
+            for word in [0x12345678_u32, 0, 1, *unc, *comp, 0x01d2b874, 0x297d39e4, 0] {
+                out.extend_from_slice(&word.to_be_bytes());
+            }
+            out.extend_from_slice(&(*off as u32).to_be_bytes());
+            let cut = name.rfind('/').map(|i| i + 1).unwrap_or(0);
+            for part in [&name[..cut], &name[cut..]] {
+                out.extend_from_slice(&(part.len() as u32).to_be_bytes());
+                out.extend_from_slice(part.as_bytes());
+            }
+        }
+        out.extend_from_slice(&[0u8; 8]);
+        for chunk in &chunks {
+            out.extend_from_slice(chunk);
+        }
+        out
+    }
+
+    #[test]
+    fn ipk_compiled_fxb_entries_are_scanned() {
+        use polar_core::cancel::CancelToken;
+        use polar_core::env::EnvOverlay;
+        use polar_core::log::LogSink;
+
+        let fxb = |salt: u64| {
+            let mut v = vec![0u8; 0x1c];
+            v.extend_from_slice(&glslc_program(salt));
+            v
+        };
+        let data = ipk_archive(&[
+            (
+                "enginedata/shaders/compiled/nx/afterfx.fx.fxb",
+                fxb(1),
+                true,
+            ),
+            ("enginedata/shaders/compiled/nx/font.fx.fxb", fxb(2), false),
+            (
+                "enginedata/shaders_dev/compiled/nx/afterfx.fx.fxb",
+                fxb(3),
+                true,
+            ),
+            (
+                "cache/itf_cooked/some.tpl.ckd",
+                b"not an effect file".to_vec(),
+                false,
+            ),
+        ]);
+        let reader = MemReader(data);
+        let entries = ipk_entries(&reader).unwrap().expect("an IPK layout");
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "enginedata/shaders/compiled/nx/afterfx.fx.fxb",
+                "enginedata/shaders/compiled/nx/font.fx.fxb",
+                "enginedata/shaders_dev/compiled/nx/afterfx.fx.fxb",
+                "cache/itf_cooked/some.tpl.ckd",
+            ]
+        );
+        assert_eq!(entries[1].stored_size, 0); // stored raw
+
+        let ctx = ScanContext::new(
+            EnvOverlay::empty(),
+            LogSink::in_memory(),
+            CancelToken::new(),
+        );
+        let mut out = Shaders::new(ctx.key_skip, ctx.keep.clone());
+        ipk_shaders(&ctx, &reader, "bundle_nn.ipk", &entries, &mut out).unwrap();
+        // The zlib and the stored compiled .fxb, a vertex and a pixel stage each; the
+        // shaders_dev copy is left out.
+        assert_eq!(out.len(), 4);
+        let mut stages: Vec<&str> = out.seen.iter().map(|(_, st, _)| *st).collect();
+        stages.sort();
+        assert_eq!(stages, ["ps", "ps", "vs", "vs"]);
+        assert!(out.seen.iter().all(|(where_label, _, _)| where_label
+            .starts_with("/bundle_nn.ipk/enginedata/shaders/compiled/nx/")));
+    }
+
+    #[test]
+    fn ipk_layout_rejects_other_files() {
+        assert!(ipk_entries(&MemReader(vec![0u8; 4096])).unwrap().is_none());
+        let mut fxb = vec![0u8; 0x1c];
+        fxb.extend_from_slice(&glslc_program(1));
+        assert!(ipk_entries(&MemReader(fxb)).unwrap().is_none());
     }
 }
