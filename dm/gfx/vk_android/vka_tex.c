@@ -1212,7 +1212,7 @@ static uint64_t g_prep_ns[5], g_prep_fullscans;   // Batch 4 per-phase vka_tex_p
 static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t value, const void *data) {
     if (!n) return;
     vka_tbuf_wrote(dst, n);   // (images of buffer textures over it are copied again at their next use)
-    vka_ib_vmap(dst, n);      // (vpool IB mirrors over it re-copy GPU-written indices on next indexed draw)
+    vka_ib_gwrite(dst, n);    // (active vpool IB mirrors over it re-copy GPU-written indices on next indexed draw)
     pthread_mutex_lock(&g_tmu);
     if (g_ngw == g_gwcap) { g_gwcap = g_gwcap ? 2 * g_gwcap : 256; g_gw = realloc(g_gw, (size_t)g_gwcap * sizeof *g_gw); }
     if (kind == GW_OPAQUE)   // the same range again in this submission (a storage buffer bound by draw after draw): one entry, at the newest place

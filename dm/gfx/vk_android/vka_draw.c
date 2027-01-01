@@ -347,16 +347,22 @@ static void ibm_retire(VkBuffer buf, VkDeviceMemory mem) {
     if (r) { *r = (ibm_retire_t){buf, mem}; vka_after(vka_fence_last() + 1, ibm_destroy, r); }
 }
 static _Atomic int g_nibm_any;
-void vka_ib_vmap(uint64_t addr, uint64_t n) {
+static void ib_dirty_range(uint64_t addr, uint64_t n, int remap) {
     if (!n || !atomic_load_explicit(&g_nibm_any, memory_order_relaxed)) return;
+    uint64_t end = addr + n; if (end < addr) end = UINT64_MAX;
     pthread_mutex_lock(&g_ibm_mu);
     uint64_t cap = vpool_ib_cap();
     for (int i = 0; i < g_nibm; i++) {
-        uint64_t lo = g_ibm[i].base, hi = lo + (g_ibm[i].span ? g_ibm[i].span : cap);   // the held span, not the whole cap window
-        if (addr < hi && lo < addr + n) g_ibm[i].dirty = 1;
+        if (!remap && (!g_ibm[i].active || !g_ibm[i].span)) continue;
+        uint64_t w = remap ? cap : g_ibm[i].span;
+        uint64_t lo = g_ibm[i].base, hi = lo + w;   // remaps watch [base, base + cap) so later chunks promote 1-run/short entries; GPU writes dirty only active held spans
+        if (hi < lo) hi = UINT64_MAX;
+        if (addr < hi && lo < end) g_ibm[i].dirty = 1;
     }
     pthread_mutex_unlock(&g_ibm_mu);
 }
+void vka_ib_vmap(uint64_t addr, uint64_t n) { ib_dirty_range(addr, n, 1); }
+void vka_ib_gwrite(uint64_t addr, uint64_t n) { ib_dirty_range(addr, n, 0); }
 static int vpool_ib_need_range(uint64_t addr, uint64_t need) {
     if (!vpool_ib_on() || !addr || vka_canon(addr) == addr) return 0;
     pthread_mutex_lock(&g_ibm_mu);

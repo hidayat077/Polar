@@ -297,7 +297,8 @@ int vka_vmap_any_dirty(uint64_t vlo, uint64_t vhi, uint64_t stamp);   // 1 = som
 int vka_vmap_range_info(uint64_t addr, uint64_t limit, uint64_t *max_end, uint64_t *mapped_bytes, uint32_t *nruns);   // mapped virtual-pool span in [addr, addr + limit)
 uint32_t vka_vmap_fill_pt(uint64_t addr, uint64_t size, uint64_t sink_bda, uint64_t *pt, uint32_t max_entries);   // fill 64 KiB-page BDA table + trailing sink sentinel
 void vka_tbuf_vmap(uint64_t addr, uint64_t n, int unmap);   // vka_tbuf.c: virtual pool map/unmap overlapping a cached buffer-texture image
-void vka_ib_vmap(uint64_t addr, uint64_t n);                // vka_draw.c: virtual pool map/unmap overlapping a cached IB mirror
+void vka_ib_vmap(uint64_t addr, uint64_t n);                // vka_draw.c: virtual pool map/unmap in a cached IB mirror's cap window
+void vka_ib_gwrite(uint64_t addr, uint64_t n);              // vka_draw.c: GPU write overlapping an active IB mirror's held span
 extern _Atomic uint32_t vka_seg_gen;   // vka_mem.c: bumped when a segment's buffer is destroyed (views over segment buffers are made again)
 void vka_mem_join_due(void);   // the replay thread at a submission's start: joins the parts of pools placed by parts that a range given to the GPU lies across (vka_mem.c)
 int vka_pool_bda(uint64_t addr, VkDeviceAddress *bda);   // the device address of a pool byte (the table the binding side reads)
