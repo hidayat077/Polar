@@ -777,12 +777,15 @@ uint64_t vka_fence_queued(void) { return __atomic_load_n(&V.tl_queued, __ATOMIC_
 // ---------- Fences ----------
 // Fence n is reserved by the submission that signals timeline value n. The completion thread waits for the timeline, then runs that submission's CPU-side effects in order
 // and only then publishes n as done: a SyncWait that returns has seen the events and counters of everything before it, as nvn_mtl.m's post_complete does
+#include "vka_fence_wait.h"
+
 enum { POST_RING = 4096 };
 typedef struct { uint64_t fence; void *ops; int n; void (*run)(void *, int); } post_rec;
 static post_rec g_post[POST_RING];
 typedef struct after_rec { struct after_rec *next; uint64_t fence; void (*fn)(void *); void *arg; } after_rec;
 static after_rec *g_after;
 static uint64_t g_fence, g_submitted, g_done;
+static int g_lag_waiters;
 static pthread_mutex_t g_fmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_fcv = PTHREAD_COND_INITIALIZER, g_scv = PTHREAD_COND_INITIALIZER;
 
@@ -797,8 +800,9 @@ void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *, int)) 
         else if (fence <= g_done && atomic_fetch_add(&k, 1) < 8) VRED("fence %llu: completion effects (%d ops) posted after the fence was done (done %llu): they never run", (unsigned long long)fence, n, (unsigned long long)g_done);
     }
     g_post[fence % POST_RING] = (post_rec){fence, ops, n, run};
-    if (fence > g_submitted) g_submitted = fence;
-    pthread_cond_broadcast(&g_scv); pthread_mutex_unlock(&g_fmu);
+    if (fence > g_submitted) __atomic_store_n(&g_submitted, fence, __ATOMIC_RELEASE);
+    vka_fw_note_submitted_locked(&g_scv, &g_fcv, g_lag_waiters);
+    pthread_mutex_unlock(&g_fmu);
 }
 void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
     if (run) run(ops, n); else free(ops);
@@ -808,14 +812,14 @@ void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
         for (uint64_t f = g_done + 1; f < fence && f <= g_submitted; f++) if (g_post[f % POST_RING].fence == f) pend++;
         if (pend && atomic_fetch_add(&k, 1) < 8) VRED("fence %llu done on the CPU while %llu earlier fences' effects are pending (done %llu, submitted %llu)", (unsigned long long)fence, (unsigned long long)pend, (unsigned long long)g_done, (unsigned long long)g_submitted);
     }
-    if (fence > g_submitted) g_submitted = fence;
+    if (fence > g_submitted) __atomic_store_n(&g_submitted, fence, __ATOMIC_RELEASE);
     if (fence > g_done) __atomic_store_n(&g_done, fence, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&g_fcv); pthread_mutex_unlock(&g_fmu);
 }
 uint64_t vka_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }
 uint64_t vka_fence_submitted(void) { pthread_mutex_lock(&g_fmu); uint64_t f = g_submitted; pthread_mutex_unlock(&g_fmu); return f; }
 int vka_wait_lagged(uint64_t fence, uint64_t lag, uint64_t timeout_ns) {
-    uint64_t target = fence > lag ? fence - lag : 0;
+    uint64_t target = vka_fw_lag_target(fence, lag);
     if (vka_fence_submitted() >= fence && vka_done() >= target) return 1;
     if (!timeout_ns) return 0;
     int cw = vka_worker_cpu_wait(fence);   // as vka_wait_done: a parked queue or gate holding this fence back goes on once the worker is stuck
@@ -823,16 +827,8 @@ int vka_wait_lagged(uint64_t fence, uint64_t lag, uint64_t timeout_ns) {
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600000000000ull ? 3600000000000ull : timeout_ns);
     dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
     pthread_mutex_lock(&g_fmu);
-    for (;;) {
-        if (g_submitted >= fence && g_done >= target) break;
-        struct timespec now; clock_gettime(CLOCK_REALTIME, &now);
-        int64_t rem_ns = (int64_t)(dl.tv_sec - now.tv_sec) * 1000000000ll + (dl.tv_nsec - now.tv_nsec);
-        if (rem_ns <= 0) break;
-        struct timespec ts = dl;
-        if (rem_ns > 1000000) { ts = now; ts.tv_nsec += 1000000; if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; } }   // submitted advances broadcast on g_scv (vka_fence_post), done on g_fcv: 1 ms slices re-read both
-        if (pthread_cond_timedwait(&g_fcv, &g_fmu, &ts)) break;
-    }
-    int ok = g_submitted >= fence && g_done >= target; pthread_mutex_unlock(&g_fmu);
+    int ok = vka_fw_wait_lagged_locked(&g_fmu, &g_fcv, &g_submitted, &g_done, &g_lag_waiters, fence, target, &dl);
+    pthread_mutex_unlock(&g_fmu);
     vka_worker_cpu_wait_end(cw);
     return ok;
 }

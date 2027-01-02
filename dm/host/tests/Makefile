@@ -157,6 +157,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_pclear_defer
 	$(B)/t_android_vb_tbdr
 	$(B)/t_android_seg_cache
+	$(B)/t_android_fence_wait
 	$(B)/t_android_fbsnap
 	$(B)/t_android_tex_lazy
 	$(B)/t_android_unplace_q
@@ -729,6 +730,9 @@ run: $(B)/t_android_vb_tbdr
 $(B)/t_android_seg_cache: t_android_seg_cache.c $(VKA)/vka_seg_cache.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_seg_cache.c
 run: $(B)/t_android_seg_cache
+$(B)/t_android_fence_wait: t_android_fence_wait.c $(VKA)/vka_fence_wait.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_fence_wait.c -lpthread
+run: $(B)/t_android_fence_wait
 $(B)/t_android_fbsnap: t_android_fbsnap.c $(VKA)/vka_fbsnap.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_fbsnap.c
 run: $(B)/t_android_fbsnap
