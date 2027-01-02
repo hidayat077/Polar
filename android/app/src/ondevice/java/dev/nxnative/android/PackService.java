@@ -347,7 +347,7 @@ public final class PackService extends Service {
         PackLock.beginJob();   // from now on no shader layer build starts in this process; one that runs is stopped and waited for (waitForLayer)
         try {
             // A job of a game this app version does not include (a job.json an APK with its profile made: the launcher remembers it across installs): its steps would
-            // run with no profile in tools.zip and stop at an error no one can act on. One sentence instead, and no Retry (the card shows none for FIX_NONE)
+            // run with no profile in meta.zip and stop at an error no one can act on. One sentence instead, and no Retry (the card shows none for FIX_NONE)
             String missing = Profile.missing(j.titleId(), j.name());
             if (missing != null) {
                 stepLog(j, "not started: " + missing);
@@ -634,15 +634,27 @@ public final class PackService extends Service {
             for (ShaderResults.Failed f : again) b.append("[retry] translating again, it failed before: ").append(f).append('\n');
             if (b.length() > 0) Files.write(log.toPath(), b.toString().getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
         }
-        ActivityManager.MemoryInfo mi = s.equals("shaders") ? memoryInfo() : null;
+        ActivityManager.MemoryInfo mi = (s.equals("shaders") || s.equals("rewrite") || s.equals("split")) ? memoryInfo() : null;
         long availMem = mi != null ? mi.availMem : 0;
         boolean lowMem = mi != null && mi.lowMemory;
         int maxShaderProcs = s.equals("shaders") ? PackPolicy.memoryWorkers(CpuCores.shaderWorkers(), availMem, lowMem) : 1;
         int workers = PackPolicy.workers(Runtime.getRuntime().availableProcessors() - 2, thermal);   // heat: stepped down, never a pause (PackPolicy)
+        // Pure-Rust polar-nso-rewrite uses a deterministic rayon pool (no GIL/fork), so rewrite scales safely with big/mid cores, free RAM, and thermal state.
+        int rewriteWorkers = s.equals("rewrite") ? Math.max(1, Math.min(workers, PackPolicy.memoryWorkers(CpuCores.shaderWorkers(), availMem, lowMem))) : 1;
+        // Pure-Rust polar-shader-split uses a deterministic rayon pool with a bounded ByteBudget, so split scales safely with big/mid cores, free RAM, and thermal state.
+        int splitWorkers = s.equals("split") ? Math.max(1, Math.min(workers, PackPolicy.memoryWorkers(CpuCores.shaderWorkers(), availMem, lowMem))) : 1;
         PackEngine.setenv("DM_GAME", j.titleId());
-        PackEngine.setenv("DM_REWRITE_J", "1");
+        PackEngine.setenv("DM_REWRITE_J", String.valueOf(rewriteWorkers));
+        if (s.equals("rewrite")) {
+            String memNote = availMem > 0 ? (availMem / (1024L * 1024L)) + " MB free" + (lowMem ? ", lowMemory" : "") : "memory unknown";
+            Files.write(log.toPath(), ("[pack] rewrite workers: " + rewriteWorkers + " (" + memNote + ", " + readings() + ")\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+        }
+        if (s.equals("split")) {
+            String memNote = availMem > 0 ? (availMem / (1024L * 1024L)) + " MB free" + (lowMem ? ", lowMemory" : "") : "memory unknown";
+            Files.write(log.toPath(), ("[pack] split workers: " + splitWorkers + " (" + memNote + ", " + readings() + ")\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+        }
         PackEngine.setenv("NX_PACK_JOBS", String.valueOf(workers));
-        PackEngine.setenv("J", s.equals("split") ? "1" : (s.equals("shaders") ? String.valueOf(maxShaderProcs) : String.valueOf(workers)));   // split: 1 = in this process; shaders: 1 thread per sub-interpreter, gated by workersFile
+        PackEngine.setenv("J", s.equals("split") ? String.valueOf(splitWorkers) : (s.equals("shaders") ? String.valueOf(maxShaderProcs) : String.valueOf(workers)));   // split: bounded pure-Rust pool (env.txt J=1 overrides); shaders: 1 thread per sub-interpreter, gated by workersFile
         PackEngine.setenv("DM_SPLIT_RESUME", splitScan.getPath());   // the split's kept scan results (only shader_split.py reads it)
         // the dump the split's RomFS is of: a program n > 0 (a Switch 2 Edition's program 1) keeps its shaders in its application's add-ons, which the split then
         // reads too, as pack_android.py does (scripts/pack_dump.py split_addons; Polar issue #356: only the base's RomFS was read)
@@ -672,18 +684,22 @@ public final class PackService extends Service {
             }
         }
         PackEngine.setenv("DM_NUP_FD", nupFd);
-        // vk_android_build.py: the per-shader results (kept until the job is done: a rerun resumes from them), the translator and SPIRV-Tools from the APK's lib/
-        // (bare names: the linker finds them in the APK, as System.loadLibrary does; ctypes loads them in this process)
+        // vk_android_build.py: the per-shader results (kept until the job is done: a rerun resumes from them); translation runs in-memory via pure-Rust polar-xlate
+        // inside libnxpack.so, and SPIRV-Tools validation loads libSPIRV-Tools-shared.so from the APK's lib/ (bare name: the linker finds it in the APK).
         PackEngine.setenv("DMSH_VK_RESULTS", xlate.getPath());
+        PackEngine.setenv("DMSH_VK_RESULT_SHARDS", s.equals("shaders") ? "1" : "0");   // batch ok results into DMVKSHD1 shards during full Prepare; failed shaders stay .r for ShaderResults.dropFailed; env.txt can override
         // the delta update: entries of the pack's older libraries that the profile's manifest has unchanged are kept, only the rest translated (android/SHADERS.md#delta-updates)
         // and the library the run-time shader layer built for the game (<pack>/shaders/layer/lib/v-<V>, LayerService): its entries are taken only at the manifest's hash like any
         // older library's, so a full-build entry the layer holds is kept and any other (a vertex entry padded for a request-only pair differs) is translated; no manifest row, no reuse
         PackEngine.setenv("DMSH_VK_DELTA_FROM", new File(pack, "shaders").getPath() + File.pathSeparator + new File(pack, "shaders/layer/lib").getPath());
-        PackEngine.setenv("XLATE", "libdmsh_xlate.so");
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
+        // Verified profile builds use the fast pure-Rust structural SPIR-V verifier (~2x faster Prepare);
+        // "Try anyway" builds (untested game versions) keep full spirv-val. ondevice/env.txt can override.
+        PackEngine.setenv("DMSH_VK_VALIDATE", j.tryAnyway() ? "full" : "fast");
         // a library without every shader is a failed step, never a finished one; with Try anyway (the player's choice, warned that parts may not show) it is written
         PackEngine.setenv("DMSH_VK_REQUIRE_ALL", j.tryAnyway() ? "0" : "1");
-        PackEngine.setenv("DMSH_VK_XLATE_J", s.equals("shaders") ? String.valueOf(Math.min(3, maxShaderProcs)) : "2");       // up to 3 translator calls at once across workers; env.txt can override
+        PackEngine.setenv("DMSH_VK_XLATE_J", s.equals("shaders") ? String.valueOf(Math.min(4, maxShaderProcs)) : "2");       // up to 4 translator calls at once across pure-Rust workers; env.txt can override
+        PackEngine.setenv("DMSH_VK_BATCH", s.equals("shaders") ? "256" : "64");                                               // larger batch cuts sync/FFI overhead on-device; env.txt can override
         PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "1");   // fast on-device compression (saves CPU and heat; entry_hash ignores compressed bytes); env.txt can override
         // worker interpreters (sub-interpreters of this process, each with its own GIL: the Python half no longer runs on one core), one a big or mid core, at most 4
         // (CpuCores; android/SHADERS.md#build), capped by available memory (PackPolicy.memoryWorkers) and dynamically gated by thermal status (DMSH_VK_WORKERS_FILE).

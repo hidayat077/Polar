@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../nvn/dmsh_abi_vk.h"
 
 enum {
     VKA_INDEP_SET_PRE  = 0,   // Pre-rasterization stages (VS/TCS/TES/GS/TS/MS)
@@ -14,10 +15,11 @@ enum {
     VKA_INDEP_SET_PFB  = 3,   // Pool-read feedback bitmap
 };
 
-// Fragment stage bindings sit in [DMSH_VK_STAGE_FS * 64, (DMSH_VK_STAGE_FS + 1) * 64) = [256, 320).
-// Note: VKA_MEMU_ARENA_BINDING (382) is outside this range and stays in Set 0 (pre-raster).
+// Fragment stage bindings sit in [DMSH_VK_STAGE_FS * DMSH_VK_STAGE_BINDINGS, (DMSH_VK_STAGE_FS + 1) * DMSH_VK_STAGE_BINDINGS) = [512, 640).
+// Note: VKA_MEMU_ARENA_BINDING (766) is outside this range and stays in Set 0 (pre-raster).
 static inline int vka_binding_is_fs(uint32_t binding) {
-    return binding >= 256u && binding < 320u;
+    return binding >= (uint32_t)(DMSH_VK_STAGE_FS * DMSH_VK_STAGE_BINDINGS) &&
+           binding < (uint32_t)((DMSH_VK_STAGE_FS + 1) * DMSH_VK_STAGE_BINDINGS);
 }
 
 enum { VKA_GPL_LAT_CAP = 1024 };

@@ -44,6 +44,8 @@ Currently supported games:
 | [Hellblade: Senua's Sacrifice](../dm/games/010044500CF8E000/README.md) | 1.1.0 | `010044500CF8E000` |
 | [Hogwarts Legacy](../dm/games/0100F7E00C70E000/README.md) | 1.0.5 | `0100F7E00C70E000` |
 | [It Takes Two](../dm/games/010092A0172E4000/README.md) | 1.0.5 | `010092A0172E4000` |
+| [LEGO Horizon Adventures](../dm/games/010073C01AF34000/README.md) | 1.4.0 | `010073C01AF34000` |
+| [LEGO Jurassic World](../dm/games/01001C100E772000/README.md) | 1.0.1 | `01001C100E772000` |
 | [LEGO Star Wars: The Skywalker Saga](../dm/games/010042D00D900000/README.md) | 1.10.0 | `010042D00D900000` |
 | [Little Nightmares II](../dm/games/010097100EDD6000/README.md) | 1.4 | `010097100EDD6000` |
 | [Little Nightmares III](../dm/games/010066101A55A000/README.md) | 1.2.1 | `010066101A55A000` |
@@ -54,6 +56,7 @@ Currently supported games:
 | [Mewgenics](../dm/games/04009B802881A000/README.md) | 1.1.21220 (Switch 2)| `04009B802881A000` |
 | [Minecraft Dungeons II](../dm/games/0100A7C01B792000/README.md) | 1.1.3.0 | `0100A7C01B792000` |
 | [MOUSE P.I. For Hire](../dm/games/040094B02455C000/README.md) | v458752 (Switch 2) | `040094B02455C000` |
+| [Need for Speed: Hot Pursuit Remastered](../dm/games/010029B0118E8000/README.md) | 1.0.3 | `010029B0118E8000` |
 | [Ni no Kuni Wrath of the White Witch](../dm/games/0100E5600D446000/README.md) | 1.0.2 | `0100E5600D446000` |
 | [NieR:Automata The End of YoRHa Edition, Asian release](../dm/games/0100B8E016F76000/README.md) | 1.0.3 | `0100B8E016F76000` |
 | [Nine Sols](../dm/games/0100D810170D0000/README.md) | 1.5 | `0100D810170D0000` |
@@ -68,6 +71,7 @@ Currently supported games:
 | [Pokémon Pokopia](../dm/games/0400A3A01EE4C000/README.md) | 3.0.0 (Switch 2) | `0400A3A01EE4C000` |
 | [Pokémon Scarlet](../dm/games/0100A3D008C5C000/README.md) | 4.0.0 | `0100A3D008C5C000` |
 | [Pokémon Violet](../dm/games/01008F6008C5E000/README.md) | 1.0.0 | `01008F6008C5E000` |
+| [Rayman Legends: Definitive Edition](../dm/games/01005FF002E2A000/README.md) | 1.2 | `01005FF002E2A000` |
 | [Sid Meier's Civilization VII](../dm/games/0100C3601518C000/README.md) | 1.5.1 | `0100C3601518C000` |
 | [Silver Pines](../dm/games/0100D5B026844000/README.md) | 1.0.2 | `0100D5B026844000` |
 | [South Park: The Fractured but Whole](../dm/games/01008F2005154000/README.md) | 1.0.5 | `01008F2005154000` |
@@ -78,10 +82,15 @@ Currently supported games:
 | [Super Mario Odyssey](../dm/games/0100000000010000/README.md) | 1.4.1 | `0100000000010000` |
 | [Super Meat Boy 3D](../dm/games/040062C02722A000/README.md) | 1.0.0.10 (Switch 2) | `040062C02722A000` |
 | [The Adventures of Elliot: The Millennium Tales](../dm/games/0400B6302227E000/README.md) | v196608 (Switch 2) | `0400B6302227E000` |
+| [The Elder Scrolls V: Skyrim](../dm/games/01000A10041EA000/README.md) | 1.1.404 | `01000A10041EA000` |
 | [The Invincible](../dm/games/01001C70249B8000/README.md) | 1.0.0 | `01001C70249B8000` |
 | [The Legend of Zelda: Breath of the Wild](../dm/games/01007EF00011E000/README.md) | 1.9.0 | `01007EF00011E000` |
+| [The Legend of Zelda: Echoes of Wisdom](../dm/games/01008CF01BAAC000/README.md) | 1.1.0 | `01008CF01BAAC000` |
+| [The Legend of Zelda: Link's Awakening](../dm/games/01006BB00C6F0000/README.md) | 1.1.0 | `01006BB00C6F0000` |
 | [The Legend of Zelda: Tears of the Kingdom](../dm/games/0100F2C0115B6000/README.md) | 1.4.3 | `0100F2C0115B6000` |
 | [The Plucky Squire](../dm/games/01006BD018B54000/README.md) | 1.0.8 | `01006BD018B54000` |
+| [Trails in the Sky 1st Chapter](../dm/games/01002C9022770000/README.md) | 1.0.8 | `01002C9022770000` |
+| [Trails in the Sky 2nd Chapter](../dm/games/01007A2027548000/README.md) | 1.0.5 | `01007A2027548000` |
 | [TRIANGLE STRATEGY](../dm/games/0100CC80140F8000/README.md) | 1.1.1 | `0100CC80140F8000` |
 | [Troublemaker](../dm/games/01001040220E8000/README.md) | 1.0.2 | `01001040220E8000` |
 | [TRUXTON EXTREME](../dm/games/0400E5502720C000/README.md) | 1.0.3 (Switch 2) | `0400E5502720C000` |

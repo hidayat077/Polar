@@ -104,7 +104,7 @@ static void wait_tail(uint64_t want) {
         fwait(&g_pseq, s);
         uint64_t el = mono_ns() - t0;
         if (el > 500000000ull) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("command encoder: the replay thread has waited %.1f s for the encoder (tail %llu, want %llu, head %llu, encoder %s, in record %d)", el / 1e9,
-            (unsigned long long)atomic_load(&g_tail), (unsigned long long)want, (unsigned long long)atomic_load(&g_head), atomic_load(&g_csleep) ? "asleep" : "awake", atomic_load(&g_running)); }
+            (unsigned long long)atomic_load(&g_tail), (unsigned long long)want, (unsigned long long)atomic_load(&g_head), atomic_load(&g_csleep) ? "asleep" : "awake", atomic_load_explicit(&g_running, memory_order_relaxed)); }
     }
     atomic_store(&g_pwait, 0);
     { uint64_t w = mono_ns() - t0; g_wait_ns += w; atomic_fetch_add_explicit(&g_wait_all, w, memory_order_relaxed); }
@@ -485,24 +485,68 @@ static void enc_aff_set(unsigned mask) {
     cpu_set_t cs; CPU_ZERO(&cs); for (int c = 0; c < 32; c++) if (mask >> c & 1) CPU_SET(c, &cs);
     if (sched_setaffinity(0, sizeof cs, &cs)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("enc sched_setaffinity(%#x): errno %d", mask, errno); }
 }
-static void enc_aff_check(void) {
-    static unsigned m_was;
-    static int auto_done, topo_read;
+static void enc_aff_check(uint64_t cur_cpu_ns) {
+    static unsigned m_was, auto_cur;
+    static int auto_done, topo_read, prev_wait_ok;
     static vka_aff_masks topo;
+    static uint64_t last_f, prev_cpu, prev_wait;
+    static vka_aff_mid_state enc_mid_st;
     unsigned m = (unsigned)VKA_ENV("DM_VK_AFF_ENC", 0), a = (unsigned)VKA_ENV("DM_VK_AFF_ALL", 0);
     int auto_on = VKA_ENV("DM_VK_AFF_AUTO", 1);
+    int mid_first = VKA_ENV("DM_VK_AFF_MID_FIRST", 1) != 0;
+    int enc_adapt = VKA_ENV("DM_VK_AFF_ENC_ADAPT", 1) != 0;
     if (m != m_was) { m_was = m; if (m) { enc_aff_set(m); VLOG("DM_VK_AFF_ENC=%#x", m); } }
-    if (!a && !m && auto_on && !auto_done && nxhost_adpf_state() < 0) {
-        if (!topo_read) { topo = vka_aff_topology(); topo_read = 1; }
-        auto_done = 1;
-        if (topo.enc) { enc_aff_set(topo.enc); VLOG("DM_VK_AFF_AUTO: ADPF unavailable, encoder thread pinned to CPU mask %#x", topo.enc); }
+    if (!a && !m && auto_on && nxhost_adpf_state() < 0) {
+        if (!auto_done) {
+            if (!topo_read) { topo = vka_aff_topology(); topo_read = 1; }
+            auto_done = 1;
+            if (topo.enc) {
+                auto_cur = topo.enc;
+                enc_aff_set(topo.enc);
+                VLOG("DM_VK_AFF_AUTO: ADPF unavailable, encoder thread pinned to CPU mask %#x", topo.enc);
+            }
+        }
+        if (!enc_adapt && auto_cur && topo.enc && auto_cur != topo.enc) {
+            enc_aff_set(topo.enc);
+            auto_cur = topo.enc;
+            enc_mid_st = (vka_aff_mid_state){0};
+            VLOG("DM_VK_AFF_AUTO: encoder adaptive expansion disabled -> returned to mask %#x", topo.enc);
+        }
+        // Adaptive encoder expansion (DM_VK_AFF_ENC_ADAPT, default 1): when vk-enc starts on the mid cluster
+        // and suffers sustained CPU load or runnable wait (e.g. TotK 4,900+ draws/f), widen to mid | prime.
+        if (enc_adapt && mid_first && topo.mid && topo.prime && topo.enc == topo.mid) {
+            uint64_t f = vka_frame();
+            if (f != last_f) {
+                uint64_t cur_wait = 0;
+                int cur_wait_ok = vka_aff_self_wait_ns(&cur_wait);
+                if (last_f && f > last_f) {
+                    double df = (double)(f - last_f);
+                    double per_f_ms = (double)(cur_cpu_ns - prev_cpu) / 1e6 / df;
+                    int wait_valid = cur_wait_ok && prev_wait_ok && cur_wait >= prev_wait;
+                    double wait_ms = wait_valid ? (double)(cur_wait - prev_wait) / 1e6 / df : 0.0;
+                    double avg_cpu = 0.0, avg_wait = 0.0, budget = vka_floor_budget_ms();
+                    int has_w = 0;
+                    int act = vka_aff_mid_step(&enc_mid_st, per_f_ms, wait_ms, wait_valid, budget, &avg_cpu, &avg_wait, &has_w);
+                    if (act > 0 && auto_cur != topo.fast) {
+                        enc_aff_set(topo.fast); auto_cur = topo.fast;
+                        if (has_w) VLOG("DM_VK_AFF_AUTO: encoder CPU %.1f ms, wait %.1f ms (budget %.1f ms) -> expanded to mask %#x", avg_cpu, avg_wait, budget, topo.fast);
+                        else VLOG("DM_VK_AFF_AUTO: encoder CPU %.1f ms > 65%% of %.1f ms budget -> expanded to mask %#x", avg_cpu, budget, topo.fast);
+                    } else if (act < 0 && auto_cur != topo.mid) {
+                        enc_aff_set(topo.mid); auto_cur = topo.mid;
+                        if (has_w) VLOG("DM_VK_AFF_AUTO: encoder CPU %.1f ms, wait %.1f ms (budget %.1f ms) -> returned to mid mask %#x", avg_cpu, avg_wait, budget, topo.mid);
+                        else VLOG("DM_VK_AFF_AUTO: encoder CPU %.1f ms < 45%% of %.1f ms budget -> returned to mid mask %#x", avg_cpu, budget, topo.mid);
+                    }
+                }
+                last_f = f; prev_cpu = cur_cpu_ns; prev_wait = cur_wait; prev_wait_ok = cur_wait_ok;
+            }
+        }
     }
 }
 static void *enc_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk-enc"); vka_fp_host("vk-enc");
     vka_perf_thread(-8);   // the ADPF session and the replay thread's priority
     atomic_store(&g_enc_tid, gettid());
-    uint64_t t = 0, tpub = 0; unsigned samp = 0;
+    uint64_t t = 0, tpub = 0, enc_cpu_ns = 0; unsigned samp = 0;
     for (;;) {
         uint64_t h = atomic_load_explicit(&g_head, memory_order_acquire);
         if (t == h) {
@@ -525,7 +569,7 @@ static void *enc_main(void *arg) {
                 continue;
             }
         }
-        if (atomic_load_explicit(&g_aff_dirty, memory_order_relaxed) && atomic_exchange_explicit(&g_aff_dirty, 0, memory_order_relaxed)) enc_aff_check();
+        if (atomic_load_explicit(&g_aff_dirty, memory_order_relaxed) && atomic_exchange_explicit(&g_aff_dirty, 0, memory_order_relaxed)) enc_aff_check(enc_cpu_ns);
         uint64_t b0 = mono_ns(); uint32_t every = atomic_load_explicit(&g_tail_every, memory_order_relaxed);
         while (t != h) {
             const hdr *r = (const hdr *)(g_ring + t % RING);
@@ -544,7 +588,9 @@ static void *enc_main(void *arg) {
                 if (t == h) h = atomic_load_explicit(&g_head, memory_order_acquire);   // more came meanwhile
             }
         }
-        atomic_fetch_add_explicit(&g_busy_ns, mono_ns() - b0, memory_order_relaxed);
+        uint64_t db = mono_ns() - b0;
+        enc_cpu_ns += db;
+        atomic_fetch_add_explicit(&g_busy_ns, db, memory_order_relaxed);
     }
     return NULL;
 }
@@ -639,6 +685,6 @@ void vka_enc_stats(char *b, size_t n, double frames) {   // per frame
 void vka_enc_snapshot(char *b, size_t n) {
     snprintf(b, n, "head=%llu tail=%llu pub=%llu pwait=%d csleep=%d running=%d",
              (unsigned long long)atomic_load(&g_head), (unsigned long long)atomic_load(&g_tail), (unsigned long long)__atomic_load_n(&g_pub, __ATOMIC_RELAXED),
-             atomic_load(&g_pwait), atomic_load(&g_csleep), atomic_load(&g_running));
+             atomic_load(&g_pwait), atomic_load(&g_csleep), atomic_load_explicit(&g_running, memory_order_relaxed));
 }
 #endif

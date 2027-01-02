@@ -1,0 +1,6 @@
+# Rayman Legends: Definitive Edition (01005FF002E2A000): boots and runs smoothly on Android with TurnipZ v0.6.0 ZSR on a realme RMX3371 (Adreno 650, 7.3 GiB, Android 14): 13,232 frames at about 59.5 fps, audio running with 0 underruns, 0 crashes; stopped by the user (see README.md#verified-android-run).
+# A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
+status	bring-up
+
+# No rows for the phone's needs yet: the 2027-01-01 Android run is recorded in README.md, but no library_caps or memory measurement from it is recorded here.
+# Run dm/tools/library_caps.py on the Android shader library folder and add the feature rows; the memory rows come from a measured run (the note).

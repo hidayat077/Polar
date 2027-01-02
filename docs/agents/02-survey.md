@@ -22,6 +22,20 @@ Fire Emblem Engage, for example, came out as:
 - 27,152 UnityFS bundles holding the shaders;
 - 101 `nn::hid` imports, plus `irsensor`, `ro` and `swkbd`.
 
+**On Linux (especially for `.nup` archives), prefer the native Rust CLI `polar-tool`** ([tools-rs/README.md](../../tools-rs/README.md); build with `CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0 cargo build --manifest-path tools-rs/Cargo.toml --profile dev-bench --bin polar-tool` if missing):
+
+```bash
+polar-tool nup <game.nup> packages               # list base / update / addon packages
+polar-tool nup <game.nup> ls base/exefs          # inspect ExeFS / RomFS in-place
+polar-tool nup <game.nup> cat base/exefs/main > $W/exefs/main   # extract only what you need
+polar-tool nacp <control.nacp>                   # name (--version / --publisher / --languages)
+polar-tool nso <module> <out.bin>                # decompress NSO and print segments + build ID
+polar-tool profile-guess <exefs_dir> <romfs_or_manifest>  # provisional game.tsv keys + embedded nso_syms counts
+polar-tool loader-census <NSO or image>          # graphics loader census
+```
+
+`dm/tools/insn_census.py` and standalone `dm/tools/nso_syms.py` remain Python-only (though `polar-tool profile-guess` and `polar-tool shader-split` use the Rust `nso_syms` library internally).
+
 The tables below are what to check by hand afterwards.
 
 ## Identity and versions
@@ -43,7 +57,7 @@ The tables below are what to check by hand afterwards.
 ## SVCs and instructions to rewrite
 
 - `dm/tools/insn_census.py <module.nso> [--sites tsv]` counts every site the rewriter must handle: `svc`, `mrs/msr tpidr*`, `x18` use, exclusive windows (`ldxr`/`stxr`), timers (`cntpct`, `cntfrq`), cache maintenance, and system registers.
-- Run `python3 dm/tools/patch_nso.py <nso> <out dir> <name>` and check that its counts match the census. New system registers appear with new SDKs: SDK 16 reads `CTR_EL0` (macOS traps it), now rewritten to a constant.
+- Run `polar-tool patch-nso <nso> <out dir> <name>` on Linux (or `python3 dm/tools/patch_nso.py <nso> <out dir> <name>`) and check that its counts match the census. New system registers appear with new SDKs: SDK 16 reads `CTR_EL0` (macOS traps it), now rewritten to a constant.
 - Mario's SVC set was a subset of D2R's. A new SVC needs a case in `hle_svc.c` / `hle_thread.c`; the default case logs `SVC %#x … (placeholder returns success)` once and returns success, which is wrong for anything that returns data.
 
 ## NVN surface

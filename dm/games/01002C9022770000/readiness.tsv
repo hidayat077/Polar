@@ -1,0 +1,5 @@
+# Trails in the Sky 1st Chapter (01002C9022770000): boots and renders cleanly into gameplay on Android (RMX3371 / SD870 / Turnip, exp@9472721); broader testing pending.
+# A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
+status	bring-up
+
+# Feature and memory rows not recorded yet: run dm/tools/library_caps.py on the built Android shader library and record measured memory rows here.

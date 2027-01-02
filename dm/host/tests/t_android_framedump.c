@@ -63,7 +63,17 @@ static void test_shader_agg_and_anomalies(void) {
     vka_fd_ev_add_shader(&ev, &p2);
     assert(ev.nsh == 2);
 
-    // Trigger NAN + HUGE + SKIPPED
+    // Direct vs indirect draws of the same shader pair stay distinct.
+    vka_fd_shpair p2_ind = p2;
+    p2_ind.indirect = 1;
+    vka_fd_ev_add_shader(&ev, &p2_ind);
+    assert(ev.nsh == 3 && ev.sh[2].indirect == 1);
+
+    // Trigger NAN + HUGE + SKIPPED + IND + non-zero depth layer/mip formatting.
+    ev.ind_draws = 1;
+    ev.has_depth = 1;
+    ev.d_att.valid = 1; ev.d_att.serial = 219; ev.d_att.vk_fmt = VKA_FD_FMT_D16_UNORM;
+    ev.d_att.lv = 0; ev.d_att.l0 = 2; ev.d_att.layers = 1;
     float big = 2048.5f;
     uint32_t big_bits = 0;
     memcpy(&big_bits, &big, 4);
@@ -92,6 +102,8 @@ static void test_shader_agg_and_anomalies(void) {
     size_t tn = vka_fd_format_passes_tsv(list, 2, tsv, sizeof tsv);
     assert(tn > 0 && strstr(tsv, "idx\tkind\tsub\t") != NULL);
     assert(strstr(tsv, "p004_c0_s1042_1280x720_RGBA16F.png") != NULL);
+    assert(strstr(tsv, "ds:s219[a2](D16,LOAD)") != NULL);
+    assert(strstr(tsv, "IND") != NULL);
     assert(strstr(tsv, "NAN") != NULL && strstr(tsv, "ZERO") != NULL);
 
     vka_fd_format_anomalies(list, 2, anom, sizeof anom, &acnt);

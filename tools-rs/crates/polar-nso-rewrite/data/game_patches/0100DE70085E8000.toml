@@ -1,0 +1,107 @@
+# Declarative game patches migrated from dm/games/0100DE70085E8000/patches.py (Phase 5 WU-5C.1).
+title_id = "0100DE70085E8000"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0xf66368
+old = "080000f9"
+new = "1f2003d5"
+reason = "UE3 allocator: str x8, [x0] (guest vtable into the GMalloc object) → nop; the host installs its own at the gate"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0xf3a5bc
+old = "a8e240f9"
+new = "e8031faa"
+reason = "null chunk buffer: ldr x8, [x21, #0x1c0] → mov x8, xzr (workaround, open)"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0xf3a5c0
+old = "080540f9"
+new = "e8031faa"
+reason = "null chunk buffer: ldr x8, [x8, #8] → mov x8, xzr (workaround, open)"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0xf3a5c4
+old = "010d40f9"
+new = "e1031faa"
+reason = "null chunk buffer: ldr x1, [x8, #0x18] → mov x1, xzr (workaround, open)"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0x620408
+old = "68000034"
+new = "1f010071"
+reason = "MaxTickRate (60 fps): cbz w8, #+0x18 (limit flag in GSystemSettings+0x468) → cmp w8, #0"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0x62040c
+old = "001448bd"
+new = "094ea852"
+reason = "MaxTickRate (60 fps): ldr s0, [x0, #0x814] (the MaxTickRate config float) → mov w9, #0x42700000 (60.0f bits)"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0x620410
+old = "c0035fd6"
+new = "e903891a"
+reason = "MaxTickRate (60 fps): ret → csel w9, wzr, w9, eq (limit off → 0.0f bits, on → 60.0f bits)"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0x620414
+old = "e003271e"
+new = "2001271e"
+reason = "MaxTickRate (60 fps): fmov s0, wzr → fmov s0, w9"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0xf465e0
+old = "1515881a"
+new = "35008052"
+reason = "present interval (60 fps): cinc w21, w8, eq → mov w21, #1 (PresentBackBuffer: the movie check returning 0 gave 2)"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0xf465e8
+old = "f5031f32"
+new = "35008052"
+reason = "present interval (60 fps): mov w21, #2 → mov w21, #1 (PresentBackBuffer with no fullscreen movie)"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0xf46948
+old = "1615881a"
+new = "36008052"
+reason = "present interval (60 fps): cinc w22, w8, eq → mov w22, #1 (EndDrawingViewport: the movie check returning 0 gave 2)"
+
+[[cuts]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0xf46950
+old = "f6031f32"
+new = "36008052"
+reason = "present interval (60 fps): mov w22, #2 → mov w22, #1 (EndDrawingViewport with no fullscreen movie)"
+
+[[obs]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0xf66374
+oid = 21
+orig_word = "f9000100"
+why = "GMalloc setup: str x0, [x8] stores the 8-byte allocator object; x0 is the object (hle_uemalloc.c obj_made)"
+
+[[obs]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0x761100
+oid = 300
+orig_word = "1e211800"
+why = "view rect aspect division (fdiv s0,s0,s1, rect width/height); divisor s1 adjusted so the ratio becomes the picture shape"
+
+[[obs]]
+build_id = "f18acda7a11cb2875beda73d69d915a1"
+offset = 0x7611b4
+oid = 8492
+orig_word = "1e20182c"
+why = "constrained camera horizontal scale division (fdiv s12,s1,s0, 1.0/tan); dividend s1 scaled when the custom aspect in s10 is the frame shape"

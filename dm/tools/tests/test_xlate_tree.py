@@ -82,17 +82,15 @@ class CheckLib(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
-    def test_gradle_checks_before_packing(self):
+    def test_gradle_no_longer_bundles_libdmsh_xlate(self):
         g = (REPO / 'android/app/build.gradle').read_text(encoding='utf-8')
-        self.assertIn("tasks.register('nxPackXlateCheck')", g)
-        self.assertIn("new ProcessBuilder('python3', tool.path, '--check-lib', lib.path)", g)
-        jni = g[g.index("tasks.register('nxPackJni', Sync)"):]
-        self.assertIn('dependsOn xlateCheck', jni[:jni.index('}')], 'the library is checked before it is packed')
+        self.assertNotIn("tasks.register('nxPackXlateCheck')", g)
+        self.assertNotIn('libdmsh_xlate.so', g)
 
-    def test_stage_build_checks_what_it_copies(self):
+    def test_stage_build_no_longer_builds_libdmsh_xlate(self):
         sh = (REPO / 'android/ondevice/build.sh').read_text(encoding='utf-8')
-        cp = sh.index('cp $W/xlate/lib/libdmsh_xlate.so')
-        self.assertIn('xlate_tree.py --check-lib $S/lib/libdmsh_xlate.so || exit 1', sh[cp:])
+        self.assertNotIn('libdmsh_xlate.so', sh)
+        self.assertIn('build_spirv_tools.sh', sh)
 
 
 if __name__ == '__main__':

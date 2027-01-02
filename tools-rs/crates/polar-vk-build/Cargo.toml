@@ -1,0 +1,30 @@
+[package]
+name = "polar-vk-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+ampere-mesh-gpl = ["polar-xlate/ampere-mesh-gpl"]
+
+[lints]
+workspace = true
+
+[dependencies]
+libc.workspace = true
+libloading.workspace = true
+memchr.workspace = true
+polar-containers = { path = "../polar-containers" }
+polar-core = { path = "../polar-core" }
+polar-shader-split = { path = "../polar-shader-split" }
+polar-spv = { path = "../polar-spv" }
+polar-xlate = { path = "../polar-xlate" }
+rayon.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+zstd.workspace = true

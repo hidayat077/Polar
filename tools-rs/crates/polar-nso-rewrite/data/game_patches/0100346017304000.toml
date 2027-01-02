@@ -1,0 +1,33 @@
+# Declarative game patches migrated from dm/games/0100346017304000/patches.py (Phase 5 WU-5C.1).
+title_id = "0100346017304000"
+
+[[cuts]]
+build_id = "f5ab74b9d45f955de2dc91da8e039c57"
+offset = 0x443fac
+old = "087c149be9e301b2291191f2087dc99b14fd45d3"
+new = "087c149b890780520809c99a9f060071f403889a"
+reason = "frame limiter threshold: N × tick frequency / 60 (umulh by 1/60 → udiv by 60), then 0 when N = 1 (cmp w20, #1; csel x20, xzr, x8, eq): one vsync a frame is the present pacing's; N = 2 keeps the 2 ms rounds"
+
+[[match_cuts]]
+module = "main"
+name = "frame limiter threshold: 0 when N = 1"
+size = 0x16c
+fingerprints = ["3191958fa93fa496f5b57c61cf4a08fd6154d947f0b16f481d119ba38c28c48d"]
+
+[[match_cuts.cuts]]
+offset = 0x120
+old = "087c149be9e301b2291191f2087dc99b14fd45d3"
+new = "087c149b890780520809c99a9f060071f403889a"
+reason = "frame limiter threshold: 0 when N = 1 (as 1.1.1 main+0x443fac)"
+
+[[match_cuts]]
+module = "main"
+name = "frame limiter threshold: 0 when N = 1"
+size = 0xac
+fingerprints = ["8fda590c2f6df29ae21230a600452979e26c0972dcb738cec24130239aef1346"]
+
+[[match_cuts.cuts]]
+offset = 0x68
+old = "087c149be9e301b2291191f2087dc99b14fd45d3"
+new = "087c149b890780520809c99a9f060071f403889a"
+reason = "frame limiter threshold: 0 when N = 1 (as v0 main+0x43e1a8)"

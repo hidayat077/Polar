@@ -15,6 +15,14 @@ Check whether the SDK carries the renderer: list the `sdk` module's exports for 
 The open then goes through `CreateAudioRendererManagerByDfc`; no IPC.
 For a replaced DSP renderer the size query keeps the service's work-buffer contract; a larger local CPU representation is a backend cost. See [A sound engine's heap too small for its renderer and players](#a-sound-engines-heap-too-small-for-its-renderer-and-players).
 
+### SDK 1: the renderer is the `audren:u` service
+
+- **Symptom:** boot aborts with `FATAL audren: missing SDK symbol _ZN2nn5audio29ExecuteAudioRendererRenderingENS0_19AudioRendererHandleE`, after `audren:u: GetWorkBufferSize for revision 0x1, which the service budget does not know: 1 MB` and `audren: renderer 0 opened from main+0x…`.
+- **Cause:** SDK 1.3.1 (Rayman Legends: Definitive Edition) has no in-process renderer: `nn::audio` is only the client of `audren:u`, which `hle_audren_sv.c` serves. The host's in-process hooks in `hle_audren.c` still took over `GetAudioRendererWorkBufferSize` and `OpenAudioRenderer` for every 64-bit guest, rewrote the parameter to CPU / manual (on SDK 1 that rewrite lands on the revision word at `+0x30`, so the service saw revision `0x1` and fell back to 1 MB) and started `render_main`, whose `gsym("_ZN2nn5audio29ExecuteAudioRendererRenderingENS0_19AudioRendererHandleE")` then aborted because the symbol does not exist.
+- **Fix:** `audren_inproc()` in `hle_audren.c` checks for that symbol. When it is absent, `h_ar_WorkSize`, `ar_open` and `h_ar_Close` pass the SDK's own `GetAudioRendererWorkBufferSize`, `OpenAudioRenderer` and `CloseAudioRenderer` through with the game's parameter unchanged (no CPU / manual rewrite, no event takeover, no host render thread), leaving `audren:u` rendering to `hle_audren_sv.c`. Games whose SDK has the symbol keep the existing in-process path unchanged. `t_audren_work` covers both.
+- **Check:** the log has `audren: the SDK has no in-process renderer: OpenAudioRenderer passes through to the SDK (audren:u service)`, `audren:u: work buffer 0x1e000 for 48000 Hz, 2 voices, revision REV2` and no `FATAL`; `make -C dm/host/tests GAME=<id> audren-work` passes.
+- **Found on:** [Rayman Legends: Definitive Edition](../../dm/games/01005FF002E2A000/README.md) (SDK 1.3.1, Android build `9828c220`).
+
 ### SDK 8's longer `AudioRendererParameter`
 
 - **Symptom:** abort with Result 0x499 in `audio::GetAudioRendererWorkBufferSize`.

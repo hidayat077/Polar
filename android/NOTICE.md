@@ -3,21 +3,31 @@
 Polar (the Android launcher in `android/app` and the host it builds, `libnxhost.so`) is based on [nxnative](https://github.com/seedds/nxnative) by seedds,
 which is MIT-licensed ([LICENSE](../LICENSE)).
 
-**The Android build that includes LSFG is GPL-3.0-or-later.** By default the host links Lossless Scaling frame generation, a C port of
-[Eden](https://git.eden-emu.dev/eden-emu/eden)'s implementation (itself based on [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk)), in
-[`dm/gfx/vk_android/lsfg`](../dm/gfx/vk_android/lsfg/LICENSE.md), licensed GPL-3.0-or-later. An APK or `libnxhost.so` built with it is therefore distributed as a
-whole under the GNU General Public License, version 3 or later ([COPYING](../dm/gfx/vk_android/lsfg/COPYING)); whoever passes such an APK on must offer its
-complete source (this repository at the commit in the build tag). The MIT files keep their MIT license on their own; the rest of nxnative (the Mac and iPhone
-builds) stays MIT. `./gradlew apk -PnxLsfg=false` builds an APK without LSFG; it is still GPL-3.0-or-later as a whole when it carries the on-device packer, whose translator is GPL too (below).
+**Frame generation uses ZeroFG 1.3 (Apache-2.0 OR GPL-2.0-or-later, used under Apache-2.0) with a GPL-3.0-or-later pacer.** By default the host links the
+[ZeroFG 1.3](https://github.com/ZeroFGLabs/ZeroFG) engine subset vendored in [`dm/third_party/zerofg`](../dm/third_party/zerofg/ATTRIBUTION.md) (prebuilt SPIR-V shaders
+included; no external `Lossless.dll` is required). Dual-licensed `Apache-2.0 OR GPL-2.0-or-later`; Polar uses it under Apache-2.0 (both license texts and GLSL shader sources
+are kept in `dm/third_party/zerofg/`). The frame-generation pacer ([`dm/gfx/vk_android/vka_fg_pacer.c`](../dm/gfx/vk_android/vka_fg_pacer.c)) is ported to C from
+[Eden](https://git.eden-emu.dev/eden-emu/eden)'s `frame_gen_pacer.cpp`, licensed GPL-3.0-or-later. `./gradlew apk -PnxZeroFg=false` builds an APK without ZeroFG;
+`libnxhost.so` is still GPL-3.0-or-later as a whole due to compute mesh emulation (below), `vka_fg_pacer.c`, and the optional wide patches.
 
-**The shader translator is GPL-3.0-or-later as a whole.** It translates Switch 2 task and mesh programs with
+```text
+ZeroFG — frame generation for mobile GPUs
+https://github.com/ZeroFGLabs/ZeroFG
+Copyright 2026 hy300leosquizz and the ZeroFG contributors
+Version: 1.3.0 (commit 3103dd4, v1.3.0-29-g3103dd4)
+Used under: Apache-2.0
+Local changes: engine subset only (no host/ or legacy/), direct RGBA8 output enabled via CMake
+```
+
+**The on-device shader translator is pure-Rust `polar-xlate` (MIT + optional GPL-3.0-or-later).** Android APKs no longer bundle the .NET NativeAOT `libdmsh_xlate.so` binary.
+Shader translation runs in-memory inside `libnxpack.so` via `polar-xlate` (`tools-rs/crates/polar-xlate*`): the six core crates (`polar-xlate-ir`, `polar-xlate-decoders`,
+`polar-xlate-emit`, `polar-xlate-opt`, `polar-xlate-spv`, and `polar-xlate`) are MIT-licensed. The optional `polar-xlate-mesh-gpl` crate (Switch 2 Ampere task/mesh opcodes,
+gated behind the opt-in Cargo feature `ampere-mesh-gpl`, default off) is licensed GPL-3.0-or-later ([COPYING.GPL-3.0](../dm/third_party/ryujinx/COPYING.GPL-3.0)). The legacy
+C# translator (`dm/gfx/tools/dmsh_xlate_bin`) retained for macOS and iPhone shader builds still compiles
 [`InstEmitAmpereMesh.cs`](../dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMesh.cs), ported from
-[switch2mac](https://github.com/azmasm/switch2mac)'s `nx2_lower` (from [Eglantine](https://github.com/djihads80/eglantine)), GPL-3.0-or-later
-([COPYING.GPL-3.0](../dm/third_party/ryujinx/COPYING.GPL-3.0)). The on-phone translator `libdmsh_xlate.so` and the Mac `dmsh_xlate_bin` are built with it, so
-they are combined works under the GPL (see [dm/third_party/ryujinx/README.md](../dm/third_party/ryujinx/README.md)); the shader libraries they produce are the
-games' own shaders translated, not part of this code. The other translator files keep their MIT license. Every APK that carries the on-device packer (`libdmsh_xlate.so`) is
-therefore a GPL-3.0-or-later work whatever `nxLsfg` says, and the Mac and iPhone builds stay MIT only as apps: the committed translator `dm/gfx/tools/dmsh_xlate_bin` they run to
-build shader libraries is the same GPL combined work.
+[switch2mac](https://github.com/azmasm/switch2mac)'s `nx2_lower` (from [Eglantine](https://github.com/djihads80/eglantine)), GPL-3.0-or-later, so that desktop binary remains a
+combined work under the GPL (see [dm/third_party/ryujinx/README.md](../dm/third_party/ryujinx/README.md)); the shader libraries either translator produces are the games' own
+shaders translated, not part of this code.
 
 **Mesh draws through compute are GPL-3.0-or-later.** On a device without `VK_EXT_mesh_shader` the host draws NVN2 task and mesh programs through compute with
 [`dm/gfx/vk_android/vka_memu.c`](../dm/gfx/vk_android/vka_memu.c), `vka_memu_spv.c`, `vka_memu_draw.inc`, `vka_memu_abi.h` and the passes in `memu/`, after
@@ -50,14 +60,16 @@ The texture pool's read reports (`DM_VK_POOL_FB`: `vka_spv_pool_fb` in `dm/gfx/v
 permission notice in [LICENSE](../LICENSE)): a bit per texture ID set before each read of the pool, the bitmap copied out and cleared at each submission's end. Written
 anew for this host, which rewrites the modules at pipeline time instead of in the shader library. Thanks to them.
 
-The on-device packer's Python home (`assets/pack/python.zip`) carries, besides the [CPython](https://www.python.org/) Android build (PSF License),
-[Capstone](https://www.capstone-engine.org/) 5.0.7 (BSD-3-Clause) and [python-lz4](https://github.com/python-lz4/python-lz4) 4.4.5 (BSD-3-Clause, with LZ4's BSD-2-Clause
-sources). Since 0.2.2 the APK also carries `lib/arm64-v8a/libzbicdec.so`, which decodes the ZBIC segments of system 22.0.0+ modules for the packer's
-`dm/tools/nso.py`: [Zstandard](https://github.com/facebook/zstd) 1.5.7's decoder by Meta (BSD; zstd is BSD or GPL-2.0, the BSD terms are taken), unmodified, with
-an independent reader of ZBIC's entropy tables and the ZBIC frame magic (MIT, Polar), written from a description of the format with no code from any other
-ZBIC implementation ([dm/third_party/zstd-zbic](../dm/third_party/zstd-zbic/README.md), zstd's licence in its `LICENSE`). Thanks to
-[Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) and Yannik Marchand's [zbic](https://github.com/kinnay/zbic) for discovering and documenting the format.
-On a PC or Mac the packer may instead use the zbic package from PyPI (GPL-2.0), which the user installs (`android/environment.yml` lists it); it is not in the APK.
+The on-device packer is a pure-Rust native library (`lib/arm64-v8a/libnxpack.so`, built from `tools-rs/crates/polar-android-jni`, MIT) paired with lightweight metadata
+(`assets/pack/meta.zip`, `meta/manifest.tsv`, and `version.txt`); CPython, `python.zip`, `tools.zip`, and `python-lz4` are no longer bundled in the APK.
+`libnxpack.so` statically links [Capstone](https://www.capstone-engine.org/) 5 via `capstone-sys` (BSD-3-Clause) alongside its MIT/Apache-2.0 Rust dependencies.
+The APK also retains `lib/arm64-v8a/libSPIRV-Tools-shared.so` (SPIRV-Tools, Apache-2.0), `lib/arm64-v8a/libarm32_xlate.so` (MIT, Polar), `lib/arm64-v8a/libzstdlegacy.so`
+(Zstandard legacy decoder, BSD), and `lib/arm64-v8a/libzbicdec.so`, which decodes the ZBIC segments of system 22.0.0+ modules: [Zstandard](https://github.com/facebook/zstd)
+1.5.7's decoder by Meta (BSD; zstd is BSD or GPL-2.0, the BSD terms are taken), unmodified, with an independent reader of ZBIC's entropy tables and the ZBIC frame magic
+(MIT, Polar), written from a description of the format with no code from any other ZBIC implementation ([dm/third_party/zstd-zbic](../dm/third_party/zstd-zbic/README.md),
+zstd's licence in its `LICENSE`). Thanks to [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) and Yannik Marchand's [zbic](https://github.com/kinnay/zbic) for
+discovering and documenting the format. On a PC or Mac the host Python packer may instead use the zbic package from PyPI (GPL-2.0), which the user installs
+(`android/environment.yml` lists it); it is not in the APK.
 
 The Upscaler choice **SGSR 1** (`DM_VK_NDSR=4`) runs Qualcomm's [Snapdragon Game Super Resolution 1](https://github.com/SnapdragonStudios/snapdragon-gsr),
 ported to a compute shader in [`dm/gfx/vk_android/sgsr/ndsr_sgsr.comp`](../dm/gfx/vk_android/sgsr/ndsr_sgsr.comp) and built into the host as SPIR-V
@@ -90,8 +102,7 @@ headers (MIT, [dm/third_party/fidelityfx-fsr1](../dm/third_party/fidelityfx-fsr1
 Super Resolution 3.1's upscaler passes from the FidelityFX SDK 1.1.4, compiled to SPIR-V (`dm/gfx/vk_android/fsr3/*.h`): Copyright (c) Advanced Micro Devices, Inc., under the MIT
 license in [dm/third_party/fidelityfx-fsr3](../dm/third_party/fidelityfx-fsr3/LICENSE.txt).
 
-`Lossless.dll` belongs to Lossless Scaling (proprietary, sold separately). It is never in this repository or in an APK: the user supplies their own copy, which the
-launcher finds on the phone or lets the user pick, and copies into the app's private files.
+Frame generation shaders are built into `libnxhost.so` via ZeroFG 1.3; no external `Lossless.dll` is needed or loaded.
 
 Custom GPU drivers are never in this repository or in an APK either. The launcher's **Download…** (`DriverFetch.java`) fetches a driver zip only when the user
 taps it, from the public GitHub release pages of [MrPurple666/purple-turnip](https://github.com/MrPurple666/purple-turnip),

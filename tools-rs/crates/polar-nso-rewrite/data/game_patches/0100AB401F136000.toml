@@ -1,0 +1,366 @@
+# Declarative game patches migrated from dm/games/0100AB401F136000/patches.py (Phase 5 WU-5C.1).
+title_id = "0100AB401F136000"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc337c8
+old = "3f01086b"
+new = "e0031faa"
+reason = "recv packet guard: cmp w9, w8 (the append check) → mov x0, xzr (the null result; the flags keep b.le taken, as the check did)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc337e0
+old = "a90a80d2"
+new = "c98a02d0"
+reason = "recv packet guard: mov x9, #0x55 → adrp x9, main+0x5d8d000 (the \"UE4\" string in rodata)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc337e4
+old = "a908a0f2"
+new = "294141f9"
+reason = "recv packet guard: movk x9, #0x45, lsl #16 → ldr x9, [x9, #0x280] (the \"UE4\" string)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc337e8
+old = "8906c0f2"
+new = "090100f9"
+reason = "recv packet guard: movk x9, #0x34, lsl #32 → str x9, [x8] (the \"UE4\" store, one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc337ec
+old = "090100f9"
+new = "140100b4"
+reason = "recv packet guard: the \"UE4\" store → cbz x20, main+0xc3380c (skip the call on a null online-subsystem argument, to its cleanup)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0df84
+old = "ff7600b9"
+new = "bf7f3fa9"
+reason = "recv packet guard: str wzr, [x23, #0x74] → stp xzr, xzr, [x29, #-0x10] (zero the returned-pair temp the skipped call would have written; the field keeps the fresh allocation's zero)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0df88
+old = "7f9a08b9"
+new = "e80314aa"
+reason = "recv packet guard: str wzr, [x19, #0x898] → mov x8, x20 (preset the call's return buffer, the temp at fp-0x10; the field keeps the fresh allocation's zero)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0df94
+old = "080040f9"
+new = "800000b4"
+reason = "recv packet guard: ldr x8, [x0] → cbz x0, main+0xc0dfa4 (skip the +0x28 call on the null pair object, to its insertion)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0df98
+old = "091540f9"
+new = "090040f9"
+reason = "recv packet guard: ldr x9, [x8, #0x28] → ldr x9, [x0] (the vtable, one instruction later)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0df9c
+old = "a84300d1"
+new = "291540f9"
+reason = "recv packet guard: sub x8, x29, #0x10 → ldr x9, [x9, #0x28] (the +0x28 virtual; the buffer is preset in x8)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e078
+old = "00013fd6"
+new = "a84300d1"
+reason = "recv packet guard: the release tail's blr x8 → sub x8, x29, #0x10 (preset the next call's return buffer; the tail is a refcount release the offline path never reaches)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e080
+old = "080040f9"
+new = "800000b4"
+reason = "recv packet guard: ldr x8, [x0] → cbz x0, main+0xc0e090 (skip the +0x88 call on the null pair object, to its insertion; the temp is already zero)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e084
+old = "094540f9"
+new = "090040f9"
+reason = "recv packet guard: ldr x9, [x8, #0x88] → ldr x9, [x0] (the vtable, one instruction later)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e088
+old = "a84300d1"
+new = "294540f9"
+reason = "recv packet guard: sub x8, x29, #0x10 → ldr x9, [x9, #0x88] (the +0x88 virtual; the buffer is preset in x8)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e1cc
+old = "b44300d1"
+new = "a84300d1"
+reason = "recv packet guard: sub x20, x29, #0x10 → sub x8, x29, #0x10 (preset the call's return buffer in x8; the end-pointer compare then sees the stale x20, never the node end)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e1d0
+old = "080040f9"
+new = "800000b4"
+reason = "recv packet guard: ldr x8, [x0] → cbz x0, main+0xc0e1e0 (skip the +0xc8 call on the null pair object, to its insertion; the temp is already zero)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e1d4
+old = "096540f9"
+new = "090040f9"
+reason = "recv packet guard: ldr x9, [x8, #0xc8] → ldr x9, [x0] (the vtable, one instruction later)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e1d8
+old = "a84300d1"
+new = "296540f9"
+reason = "recv packet guard: sub x8, x29, #0x10 → ldr x9, [x9, #0xc8] (the +0xc8 virtual; the buffer is preset in x8)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e354
+old = "a9035ff8"
+new = "80220691"
+reason = "recv packet guard: ldur x9, [x29, #-0x10] → add x0, x20, #0x188 (the first registration's container, one instruction earlier; the temp's null check it carried only fires on allocation failure)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e358
+old = "a90000b4"
+new = "b40000b4"
+reason = "recv packet guard: cbz x9, main+0xc0e36c → cbz x20, main+0xc0e36c (skip the registration when the stored pair's object is null, to the prototype's cleanup)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e35c
+old = "80220691"
+new = "a14300d1"
+reason = "recv packet guard: add x0, x20, #0x188 → sub x1, x29, #0x10 (the registration's temp argument)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e360
+old = "a14300d1"
+new = "b2d2ef97"
+reason = "recv packet guard: sub x1, x29, #0x10 → bl main+0x802e28 (the registration add, one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e364
+old = "b1d2ef97"
+new = "a8835fb8"
+reason = "recv packet guard: bl main+0x802e28 → ldur w8, [x29, #-8] (the count reload the original holds after the call)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e480
+old = "a9035ff8"
+new = "80a20491"
+reason = "recv packet guard: ldur x9, [x29, #-0x10] → add x0, x20, #0x128 (the second registration's container, one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e484
+old = "a90000b4"
+new = "b40000b4"
+reason = "recv packet guard: cbz x9, main+0xc0e498 → cbz x20, main+0xc0e498 (skip the registration when the stored pair's object is null)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e488
+old = "80a20491"
+new = "a14300d1"
+reason = "recv packet guard: add x0, x20, #0x128 → sub x1, x29, #0x10 (the registration's temp argument)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e48c
+old = "a14300d1"
+new = "67d2ef97"
+reason = "recv packet guard: sub x1, x29, #0x10 → bl main+0x802e28 (the registration add, one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e490
+old = "66d2ef97"
+new = "a8835fb8"
+reason = "recv packet guard: bl main+0x802e28 → ldur w8, [x29, #-8] (the count reload the original holds after the call)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e5ac
+old = "a9035ff8"
+new = "80c20591"
+reason = "recv packet guard: ldur x9, [x29, #-0x10] → add x0, x20, #0x170 (the third registration's container, one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e5b0
+old = "a90000b4"
+new = "b40000b4"
+reason = "recv packet guard: cbz x9, main+0xc0e5c4 → cbz x20, main+0xc0e5c4 (skip the registration when the stored pair's object is null)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e5b4
+old = "80c20591"
+new = "a14300d1"
+reason = "recv packet guard: add x0, x20, #0x170 → sub x1, x29, #0x10 (the registration's temp argument)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e5b8
+old = "a14300d1"
+new = "1cd2ef97"
+reason = "recv packet guard: sub x1, x29, #0x10 → bl main+0x802e28 (the registration add, one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e5bc
+old = "1bd2ef97"
+new = "a8835fb8"
+reason = "recv packet guard: bl main+0x802e28 → ldur w8, [x29, #-8] (the count reload the original holds after the call)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e6d8
+old = "a9035ff8"
+new = "80020291"
+reason = "recv packet guard: ldur x9, [x29, #-0x10] → add x0, x20, #0x80 (the fourth registration's container, one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e6dc
+old = "a90000b4"
+new = "b40000b4"
+reason = "recv packet guard: cbz x9, main+0xc0e6f0 → cbz x20, main+0xc0e6f0 (skip the registration when the stored pair's object is null)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e6e0
+old = "80020291"
+new = "a14300d1"
+reason = "recv packet guard: add x0, x20, #0x80 → sub x1, x29, #0x10 (the registration's temp argument)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e6e4
+old = "a14300d1"
+new = "d1d1ef97"
+reason = "recv packet guard: sub x1, x29, #0x10 → bl main+0x802e28 (the registration add, one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e6e8
+old = "d0d1ef97"
+new = "a8835fb8"
+reason = "recv packet guard: bl main+0x802e28 → ldur w8, [x29, #-8] (the count reload the original holds after the call)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e7f8
+old = "a9035ff8"
+new = "80a20191"
+reason = "recv packet guard: ldur x9, [x29, #-0x10] → add x0, x20, #0x68 (the fifth registration's container, one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e7fc
+old = "a90000b4"
+new = "b40000b4"
+reason = "recv packet guard: cbz x9, main+0xc0e810 → cbz x20, main+0xc0e810 (skip the registration when the stored pair's object is null)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e800
+old = "80a20191"
+new = "a14300d1"
+reason = "recv packet guard: add x0, x20, #0x68 → sub x1, x29, #0x10 (the registration's temp argument)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e804
+old = "a14300d1"
+new = "89d1ef97"
+reason = "recv packet guard: sub x1, x29, #0x10 → bl main+0x802e28 (the registration add, one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e808
+old = "88d1ef97"
+new = "a8835fb8"
+reason = "recv packet guard: bl main+0x802e28 → ldur w8, [x29, #-8] (the count reload the original holds after the call)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e890
+old = "00013fd6"
+new = "16d58952"
+reason = "recv packet guard: the cleanup's blr x8 → mov w22, #0x4ea8 (preset the low half of the tail's field offset in the callee-saved x22, dead here; the cleanup is the prototype free the offline path never reaches)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e898
+old = "08a140f9"
+new = "c80000b4"
+reason = "recv packet guard: ldr x8, [x8, #0x140] → cbz x8, main+0xc0e8b0 (skip the lobby interface fetch on a null pair object, to the epilogue)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e89c
+old = "000540f9"
+new = "08a140f9"
+reason = "recv packet guard: ldr x0, [x8, #8] → ldr x8, [x8, #0x140] (the platform handle field, one instruction later)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e8a0
+old = "44ace994"
+new = "000540f9"
+reason = "recv packet guard: bl EOS_Platform_GetLobbyInterface → ldr x0, [x8, #8] (the platform handle, one instruction later)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e8a4
+old = "08d58952"
+new = "43ace994"
+reason = "recv packet guard: mov w8, #0x4ea8 → bl EOS_Platform_GetLobbyInterface (one instruction earlier)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e8a8
+old = "4800a072"
+new = "5600a072"
+reason = "recv packet guard: movk w8, #2, lsl #16 → movk w22, #2, lsl #16 (complete the preset field offset 0x24ea8)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0xc0e8ac
+old = "606a28f8"
+new = "606a36f8"
+reason = "recv packet guard: str x0, [x19, x8] → str x0, [x19, x22] (store the lobby interface through the preset offset)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0x9e42f4
+old = "7357f294"
+new = "606e03d0"
+reason = "recv packet guard: bl EOS_Platform_Create → adrp x0, main+0x77b2000 (return a dummy platform handle: the singleton object, opaque to every EOS call the wrapper makes)"
+
+[[cuts]]
+build_id = "2167621035d65f3ef051134f64a9fec5"
+offset = 0x9e42f8
+old = "201c00b4"
+new = "00000591"
+reason = "recv packet guard: cbz x0, main+0x9e467c → add x0, x0, #0x140 (complete the dummy handle; the null check it carried cannot fire)"

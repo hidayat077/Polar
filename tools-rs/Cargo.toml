@@ -1,0 +1,88 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/polar-core",
+    "crates/polar-containers",
+    "crates/polar-shader-split",
+    "crates/polar-spv",
+    "crates/polar-vk-build",
+    "crates/polar-nso-rewrite",
+    "crates/polar-xlate-ir",
+    "crates/polar-xlate-decoders",
+    "crates/polar-xlate-emit",
+    "crates/polar-xlate-mesh-gpl",
+    "crates/polar-xlate-opt",
+    "crates/polar-xlate-spv",
+    "crates/polar-xlate",
+    "crates/polar-cli",
+    "crates/polar-android-jni",
+    "tests/parity",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[workspace.dependencies]
+aes = "0.8"
+base64 = "0.22"
+capstone-sys = { version = "0.18", default-features = false, features = ["full", "arch_arm64", "arch_arm"] }
+crc32fast = "1"
+encoding_rs = "0.8"
+flate2 = "1"
+jni = { version = "0.21", default-features = false }
+libc = "0.2"
+libloading = "0.8"
+lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
+lzma-rs = "0.3"
+memchr = "2"
+rayon = "1.10"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+toml = "1"
+zstd = { version = "0.13", default-features = false }
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+lto = false
+
+[profile.dev.package.lz4_flex]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.aes]
+opt-level = 2
+
+[profile.dev.package.zstd-safe]
+opt-level = 2
+
+[profile.dev.package.capstone-sys]
+opt-level = 2
+
+[profile.dev-bench]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = "debuginfo"
+
+[profile.release-ci]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"

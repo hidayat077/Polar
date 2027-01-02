@@ -32,6 +32,7 @@ FromSoftware's engine draws forward into a 1920x1080 RGBA16F target, with depth 
 
 - **Resolved: distant walls and floors smeared sideways.** The map materials (`FRPG_Phn_*Lit*`) read their combined texture / sampler handles from a uniform buffer (`fp_t_cb13_*`, resolved at replay by `ubo_handle`), and the game keeps 12 sampler pools of 2,304 entries, each with its own samplers under the same IDs (ID 261 is clamp-to-edge with LOD 0..0 in one pool, repeat with mips in others), one per command buffer that records the scene. The replay resolved uniform-buffer handles in the first pool, so the walls' tiling base textures (u ≈ −3.45) took a clamp-to-edge sampler and repeated their edge column across the wall. The replay now keeps the texture and sampler pools bound (`OP_SET_TEX_POOL` / `OP_SET_SAMP_POOL`) and adds their bases to handles read from uniform buffers (`ubo_tex_id` / `ubo_samp_id` in `nvn_mtl.m`). Found by highlighting the six most common fragment shaders of the scene pass (`DM_NVN_HILITE`), then the next six, and reading the wall draw's binding lines (`DM_NVN_PASSDUMP_ALL`).
 - **Resolved: 6,734 red lines in one run.** The list of command buffers that bound a non-first pool had 64 entries and was never cleared, and this game binds a non-first pool in more than 64. The bases of bound handles now live in each command buffer (`cmd_t` `tex_base` / `samp_base`).
+- **Resolved on Android: lighting, flickering, smeared walls/floors, and weird fonts (`d16cd6ae`).** The 12 sampler pools of 2,304 entries span `27,648` host IDs (`pool #2` at `2304` through `pool #12` at `25344`). `vka_tex.c` capped the CPU sampler registry at `16,384` (`4096 * 4`) and `vka_bind.c` masked `SID_OF()` to `0x3fff`, dropping pools #8–#12 onto the default sampler. Raising `SREG_ID_LIMIT` to `65,536` and widening `SID_OF()` to `0xffff` (while keeping the bindless set-1 table at `16,384`) resolved the artifacts.
 
 ## Files and shaders
 
@@ -76,7 +77,16 @@ General host changes first needed here; each applies to every game:
 - **The real-time declaration covering the window thread's peak frames** (`rt_comp_tick` in `hle_nvn.c`): [Time-constraint computation declared below the thread's peaks](../../../docs/reference/frame-rate.md#time-constraint-computation-declared-below-the-threads-peaks).
 - [The alpha test through a library of its own](../../../docs/reference/rendering.md#the-alpha-test-through-a-library-of-its-own): grass, ferns and tree leaves came out as solid quads (Firelink Shrine, Darkroot Garden), reported with an implementation of its own on PR #32.
 
+## Verified Android run
+
+- **Device:** realme RMX3371 (Snapdragon 870 / Adreno 650, 7.3 GiB RAM, Android 14 / SDK 34), `dev.nxnative.android.exp@d16cd6a`, Turnip `v27.0.0-R3_SD870-Opt_` (Mesa 27.0.0-devel, Vulkan 1.3.368).
+- **Rendering & sampler fix (`d16cd6ae`):** lighting, flickering, smeared textures, and fonts verified normal by visual play. `pool #2` (`2304`) through `pool #12` (`25344`) created normally, with one informational log (`sampler ID 16384 beyond bindless table (16384); set-0 lookups still resolve it up to 65536`) and no `[RED]` sampler errors. `448` graphics + `0` compute pipelines (`0 failed`, `154/154` variant manifest precompiled, `ir3_miss 9`, `rehydrate 424`, `frontend_shader_translate_count=0`).
+- **Performance (up to frame 7200):** steady `59.5–59.8 fps` (`interval 1 100 %`, frame time p50 `16.70–16.90 ms`, GPU busy p50 `8.99–10.06 ms` at `333–586` draws/frame; earlier peak `883` draws at `13.9 ms` GPU busy, `59.5 fps`). Replay worker game wait `0.0 ms/frame`.
+- **Audit (`DM_VK_AUDIT=1`):** no `NULL_BINDING`, `CLASS_MISMATCH`, or crash. Remaining pre-existing entries: `UNWRITTEN_SAMPLE: 71` (`tex#1` 4×4), `ALIAS_HAZARD: 1` (`tex#29` vs `tex#28` at frame 0), `TBDR_DISCARD_HAZARD: 1` (`19a145348a987785` reading `tex#10`). Non-stub `[RED]`: `ADPF session not made` (2×) and `shader-code pools: more than 1024 live`.
+
 ## Open
+
+- Re-prepare on-device to verify the BDT targeted scan filter (`d0db8513`, scans `6` of `5,575` `dvdbnd0.bdt` entries on Linux in `0.93 s`); the verified run above reused a shader pack prepared before `d0db8513`.
 
 - Check the foliage with the host's alpha test (reported fixed on PR #32 with another implementation).
 - Climbing ladders still misplays at 60 fps (with the community's cheat too).

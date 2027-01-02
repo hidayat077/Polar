@@ -23,9 +23,9 @@ __attribute__((visibility("default"))) int nxhost_vk_selftest(struct ANativeWind
 // out[4] images per game frame, out[5] the GPU's busy time a game frame in ms, averaged over recent frames (-1: no GPU timestamps; only computed when n > 5).
 // n is out's length (at most 6 are written). 1 = fresh numbers, 0 = no present for 2.5 s (the rates are 0 then)
 __attribute__((visibility("default"))) int nxhost_fps(float *out, int n);
-// Frame generation (Lossless Scaling's LSFG, vka_framegen.c): on / off, images per game frame (2..4), a target output rate (0 = the fixed multiplier), the optical flow's
-// resolution in % of the game's (0 = auto: 100 %), taken from the next frame. The status: 0 off, 1 generating, 2 on and not generating, -1 unavailable; buf gets the reason
-__attribute__((visibility("default"))) void nxhost_framegen_set(int on, int multiplier, int target_rate, int flow_pct);
+// Frame generation (ZeroFG 1.3, vka_framegen.c): on / off, images per game frame (2..4), a target output rate (0 = the fixed multiplier), backend (0 = auto with compat fallback,
+// 1 = compat), taken from the next frame. The status: 0 off, 1 generating, 2 on and not generating, -1 unavailable; buf gets the reason
+__attribute__((visibility("default"))) void nxhost_framegen_set(int on, int multiplier, int target_rate, int backend);
 __attribute__((visibility("default"))) int nxhost_framegen_status(char *buf, int n);
 // Where the letterboxed picture sits in the window's free space, never scaled or cropped: x 0 = left, 1 = right; y 0 = top, 1 = bottom (as the user sees it); 0.5 = centred,
 // the default. Taken from the next present; values outside 0..1 are clamped

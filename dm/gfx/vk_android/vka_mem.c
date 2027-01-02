@@ -21,6 +21,7 @@
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/nvn_dirty.h"
 #include "vka_place.h"
+#include "vka_maps_scan.h"
 #include "vka_gmem.h"
 #include "vka_aff.h"
 #include "vka_lowram.h"
@@ -63,7 +64,7 @@ static pthread_rwlock_t g_rw = PTHREAD_RWLOCK_INITIALIZER;
 static pthread_mutex_t g_pl = PTHREAD_MUTEX_INITIALIZER;   // table changes and placements, one at a time (see Locks above)
 static int lock_whole(void) { static int v = -1; if (v < 0) { v = VKA_ENV("DM_VK_MEM_LOCK_WHOLE", 0) != 0; if (v) VLOG("DM_VK_MEM_LOCK_WHOLE=1: placements hold the segment table's write lock (lookups wait for them)"); } return v; }
 // Attribution ([longframe], vka_perf.c): time in placements and give-backs (any thread), and lookups that waited for the table's lock (the replay thread's and the others')
-static _Atomic uint64_t g_place_ns, g_place_bytes, g_place_n, g_give_ns, g_lkw_rec_ns, g_lkw_oth_ns;
+static _Atomic uint64_t g_place_ns, g_place_bytes, g_place_n, g_unplace_n, g_give_ns, g_lkw_rec_ns, g_lkw_oth_ns;
 void vka_mem_waits(uint64_t *place_ns, uint64_t *place_bytes, uint64_t *place_n, uint64_t *give_ns, uint64_t *wait_rec_ns, uint64_t *wait_other_ns) {
     *place_ns = atomic_load(&g_place_ns); *place_bytes = atomic_load(&g_place_bytes); *place_n = atomic_load(&g_place_n); *give_ns = atomic_load(&g_give_ns);
     *wait_rec_ns = atomic_load(&g_lkw_rec_ns); *wait_other_ns = atomic_load(&g_lkw_oth_ns);
@@ -229,19 +230,21 @@ static void fault_explain(void *addr) {
 // only when the end state may differ from what a snapshot holds (swap_end_ok).
 // Hits (answers from a snapshot that was not read again for them) are checked against the text: the first 16, then every 64th; a difference turns the snapshot off for
 // the run ([RED], with the range and the first run that differs). DM_VK_MAPS_CACHE=0: the text each time
-typedef struct { uintptr_t lo, hi; int prot; } prun;
-enum { MAXRUN = 64, MAXRUN_ = MAXRUN, PBLK_SHIFT = 18 };
+typedef vka_maps_run prun;
+enum { MAXRUN = 64, MAXRUN_ = MAXRUN, PBLK_SHIFT_SMALL = 16, PBLK_SHIFT_LARGE = 18 };
 static _Atomic uint64_t g_pgen = 1;
-static _Atomic(_Atomic uint64_t *) g_pblk; static uintptr_t g_pg_lo, g_pg_hi;   // the guest block's generation per 256 KiB block (allocated at the first read)
+static _Atomic unsigned g_pblk_shift = PBLK_SHIFT_LARGE;
+static _Atomic(_Atomic uint64_t *) g_pblk; static uintptr_t g_pg_lo, g_pg_hi;   // the guest block's generation per block (64 KiB for <= 8 GiB, 256 KiB otherwise; allocated at first read)
 // Snapshot reads begun and ended (+1 each: odd while one runs)
 static _Atomic uint64_t g_snap_reads;
 static void prot_mark(uintptr_t a, size_t n) {   // async-signal-safe (the dirty tracker unprotects in its fault handler): atomics only
     uint64_t g = atomic_fetch_add_explicit(&g_pgen, 1, memory_order_acq_rel) + 1;
     _Atomic uint64_t *b = atomic_load_explicit(&g_pblk, memory_order_acquire);
     if (!b || !n) return;
+    unsigned sh = atomic_load_explicit(&g_pblk_shift, memory_order_relaxed);
     uintptr_t lo = a > g_pg_lo ? a : g_pg_lo, hi = a + n < g_pg_hi ? a + n : g_pg_hi;
-    for (uintptr_t x = lo; x < hi; x = ((x >> PBLK_SHIFT) + 1) << PBLK_SHIFT) {   // the block's generation only rises: a thread that took an older one and stores late must not hide a newer change
-        _Atomic uint64_t *e = &b[(x - g_pg_lo) >> PBLK_SHIFT]; uint64_t o = atomic_load_explicit(e, memory_order_relaxed);
+    for (uintptr_t x = lo; x < hi; x = ((x >> sh) + 1) << sh) {   // the block's generation only rises: a thread that took an older one and stores late must not hide a newer change
+        _Atomic uint64_t *e = &b[(x - g_pg_lo) >> sh]; uint64_t o = atomic_load_explicit(e, memory_order_relaxed);
         while (o < g && !atomic_compare_exchange_weak_explicit(e, &o, g, memory_order_release, memory_order_relaxed)) {}
     }
 }
@@ -342,52 +345,34 @@ static int maps_line(FILE *f, char *ln, int n, int *err) {
     if (!strchr(ln, '\n')) { int c; while ((c = getc(f)) != EOF && c != '\n') {} if (ferror(f)) { *err = 1; return 0; } }
     return 1;
 }
-static inline int parse_maps_line(const char *s, unsigned long *lo, unsigned long *hi, int *prot) {
-    unsigned long a = 0, b = 0; int da = 0, db = 0;
-    for (unsigned char c; (c = (unsigned char)*s); s++) {
-        unsigned d = c - '0' < 10 ? c - '0' : (c | 32) - 'a' < 6 ? ((c | 32) - 'a' + 10) : 16;
-        if (d >= 16) break;
-        a = (a << 4) | d; da = 1;
-    }
-    if (!da || *s++ != '-') return 0;
-    for (unsigned char c; (c = (unsigned char)*s); s++) {
-        unsigned d = c - '0' < 10 ? c - '0' : (c | 32) - 'a' < 6 ? ((c | 32) - 'a' + 10) : 16;
-        if (d >= 16) break;
-        b = (b << 4) | d; db = 1;
-    }
-    if (!db || (*s != ' ' && *s != '\t')) return 0;
-    while (*s == ' ' || *s == '\t') s++;
-    if (!*s) return 0;
-    int p = 0;
-    for (int i = 0; i < 4 && *s && *s != ' ' && *s != '\t' && *s != '\n'; i++, s++) {
-        if (*s == 'r') p |= PROT_READ; else if (*s == 'w') p |= PROT_WRITE; else if (*s == 'x') p |= PROT_EXEC;
-    }
-    *lo = a; *hi = b; *prot = p;
-    return 1;
-}
 static int snap_read(void) {   // the guest block's runs from the text; caller holds g_snapmu. 0 = no snapshot (none is used until a read succeeds)
     g_snap.ok = 0;
     if (!atomic_load(&g_pblk)) {
         uint8_t *gb; size_t gs; void svc_guest_range(uint8_t **base, size_t *size); svc_guest_range(&gb, &gs);
         if (!gb || !gs) return 0;
-        g_pg_lo = (uintptr_t)gb & ~(((uintptr_t)1 << PBLK_SHIFT) - 1); g_pg_hi = (uintptr_t)gb + gs;
-        _Atomic uint64_t *b = calloc(((g_pg_hi - g_pg_lo) >> PBLK_SHIFT) + 1, sizeof *b); if (!b) return 0;
+        unsigned sh = gs <= (8ull << 30) ? PBLK_SHIFT_SMALL : PBLK_SHIFT_LARGE;
+        atomic_store_explicit(&g_pblk_shift, sh, memory_order_release);
+        g_pg_lo = (uintptr_t)gb & ~(((uintptr_t)1 << sh) - 1); g_pg_hi = (uintptr_t)gb + gs;
+        _Atomic uint64_t *b = calloc(((g_pg_hi - g_pg_lo) >> sh) + 1, sizeof *b); if (!b) return 0;
         atomic_store_explicit(&g_pblk, b, memory_order_release);
     }
     atomic_fetch_add(&g_snap_reads, 1);
     uint64_t g0 = atomic_load_explicit(&g_pgen, memory_order_acquire);
-    FILE *f = fopen("/proc/self/maps", "re"); if (!f) { atomic_fetch_add(&g_snap_reads, 1); return 0; }
-    char ln[512]; int err = 0, ok = 1; g_snap.n = 0;
-    while (maps_line(f, ln, sizeof ln, &err)) {
-        unsigned long a, b; int p;
-        if (!parse_maps_line(ln, &a, &b, &p)) continue;
+    static char g_snap_scan_buf[VKA_MAPS_BUF_SZ];   // caller holds g_snapmu: keep 64 KiB off small guest thread stacks
+    vka_maps_scan sc;
+    if (!vka_maps_open(&sc, "/proc/self/maps", g_snap_scan_buf, sizeof g_snap_scan_buf)) { atomic_fetch_add(&g_snap_reads, 1); return 0; }
+    int ok = 1; g_snap.n = 0;
+    unsigned long a = 0, b = 0; int p = 0, parsed = 0;
+    while (vka_maps_next(&sc, &a, &b, &p, &parsed)) {
+        if (!parsed) continue;
         if (a >= g_pg_hi) break;   // /proc/self/maps is in ascending address order: the guest block ends here, the thousands of mappings past it are not read
         if (b <= g_pg_lo) continue;
         if (g_snap.n && g_snap.r[g_snap.n - 1].prot == p && g_snap.r[g_snap.n - 1].hi == a) { g_snap.r[g_snap.n - 1].hi = b; continue; }
         if (g_snap.n == g_snap.cap) { int nc = g_snap.cap ? 2 * g_snap.cap : 4096; prun *nr = realloc(g_snap.r, (size_t)nc * sizeof *nr); if (!nr) { ok = 0; break; } g_snap.r = nr; g_snap.cap = nc; }
         g_snap.r[g_snap.n++] = (prun){a, b, p};
     }
-    fclose(f);
+    int err = sc.err;
+    vka_maps_close(&sc);
     atomic_fetch_add(&g_snap_reads, 1);
     if (!ok || err) { g_snap.n = 0; return 0; }   // a truncated snapshot would answer "unmapped" for the rest (and the copy would zero those bytes)
     // A mark of generation g <= g0 took its number before g0 was loaded, after its call (prot_mark runs after the system call; the fetch_add and this acquire load are
@@ -396,12 +381,15 @@ static int snap_read(void) {   // the guest block's runs from the text; caller h
     g_snap.gen = g0 + 1; g_snap.ok = 1;
     return 1;
 }
-static int snap_valid(uintptr_t lo, uintptr_t hi) {   // no block of [lo, hi) changed since the snapshot began (marked g_snap.gen or later)
+static int snap_valid_why(uintptr_t lo, uintptr_t hi) {   // 0 = valid, 1 = unbuilt, 2 = out of range, 3 = dirty block
     _Atomic uint64_t *b = atomic_load_explicit(&g_pblk, memory_order_acquire);
-    if (!g_snap.ok || !b || lo < g_pg_lo || hi > g_pg_hi) return 0;
-    for (uintptr_t x = lo; x < hi; x = ((x >> PBLK_SHIFT) + 1) << PBLK_SHIFT) if (atomic_load_explicit(&b[(x - g_pg_lo) >> PBLK_SHIFT], memory_order_acquire) >= g_snap.gen) return 0;
-    return 1;
+    if (!g_snap.ok || !b) return 1;
+    if (lo < g_pg_lo || hi > g_pg_hi) return 2;
+    unsigned sh = atomic_load_explicit(&g_pblk_shift, memory_order_relaxed);
+    for (uintptr_t x = lo; x < hi; x = ((x >> sh) + 1) << sh) if (atomic_load_explicit(&b[(x - g_pg_lo) >> sh], memory_order_acquire) >= g_snap.gen) return 3;
+    return 0;
 }
+static int snap_valid(uintptr_t lo, uintptr_t hi) { return snap_valid_why(lo, hi) == 0; }
 static int snap_runs(uintptr_t lo, uintptr_t hi, prun *out, int max) {   // [lo, hi) from the snapshot; 0 = more than max runs
     int a = 0, z = g_snap.n;   // the first run ending after lo
     while (a < z) { int m = (a + z) / 2; if (g_snap.r[m].hi <= lo) a = m + 1; else z = m; }
@@ -416,25 +404,30 @@ static int snap_runs(uintptr_t lo, uintptr_t hi, prun *out, int max) {   // [lo,
     if (at < hi) { if (n == max) return 0; out[n++] = (prun){at, hi, -1}; }
     return n;
 }
-#define PROT_SNAP_VLOG() VLOG("placed memory: protections from the snapshot, %llu snapshot rebuilds for %llu snapshot answers (%llu hits), %llu text answers", (unsigned long long)nread, (unsigned long long)nuse, (unsigned long long)nhit, (unsigned long long)ntext)
+#define PROT_SNAP_VLOG() VLOG("placed memory: protections from the snapshot, %llu snapshot rebuilds for %llu snapshot answers (%llu hits), %llu text answers (miss: oob %llu, dirty %llu, unbuilt %llu, cool %llu)", (unsigned long long)nread, (unsigned long long)nuse, (unsigned long long)nhit, (unsigned long long)ntext, (unsigned long long)g_miss_oob, (unsigned long long)g_miss_dirty, (unsigned long long)g_miss_unbuilt, (unsigned long long)g_miss_cool)
+#define PROT_SNAP_TEXT_LOG(nt) ((nt) == 64 || (nt) == 512 || (nt) == 1024 || (nt) == 2048 || !((nt) & 4095))
 static int prot_runs(uintptr_t lo, uintptr_t hi, prun *out, int max) {
     if (!VKA_ENV("DM_VK_MAPS_CACHE", 1)) return prot_runs_text(lo, hi, out, max);
     pthread_mutex_lock(&g_snapmu);
-    static uint64_t nuse, nread, nhit, ntext; static int nfail;
+    static uint64_t nuse, nread, nhit, ntext, g_miss_oob, g_miss_dirty, g_miss_unbuilt, g_miss_cool; static int nfail;
     if (g_snap.off) { pthread_mutex_unlock(&g_snapmu); return prot_runs_text(lo, hi, out, max); }
     int hit = 1;
-    if (!snap_valid(lo, hi)) {
-        // The range has a 256 KiB block changed since the snapshot began (the dirty tracker's mprotect, a swap, ...). Answering from the
-        // snapshot would need rebuilding all of it (the whole /proc/self/maps up to the guest block's end, ~8,000 lines, ~1.3 ms on the
-        // phone), while the text costs only the lines up to hi (~28 lines here). So a miss is answered from the text directly; the
-        // snapshot is rebuilt on first use, or after a cooldown when misses keep coming (so a block that has settled is a hit again).
+    int why = snap_valid_why(lo, hi);
+    if (why) {
+        if (why == 1) g_miss_unbuilt++;
+        else if (why == 2) g_miss_oob++;
+        else g_miss_dirty++;
+        // The range has a block changed since the snapshot began (the dirty tracker's mprotect, a swap, ...). Answering from the
+        // snapshot would need rebuilding all of it (the whole /proc/self/maps up to the guest block's end, ~8,000 lines), while the
+        // text costs only the lines up to hi. So a miss is answered from the text directly; the snapshot is rebuilt on first use,
+        // or after a cooldown when misses keep coming (so a block that has settled is a hit again).
         uint64_t now = mono_ns();
         int build = !g_snap.ok || (g_snap_miss >= 16 && now - g_snap_last_build >= 250000000ull);
-        if (!build) { g_snap_miss++; ntext++; if (ntext == 64 || !(ntext & 4095)) PROT_SNAP_VLOG(); pthread_mutex_unlock(&g_snapmu); return prot_runs_text(lo, hi, out, max); }
+        if (!build) { g_miss_cool++; g_snap_miss++; ntext++; if (PROT_SNAP_TEXT_LOG(ntext)) PROT_SNAP_VLOG(); pthread_mutex_unlock(&g_snapmu); return prot_runs_text(lo, hi, out, max); }
         int rd = snap_read();
         if (rd) { nfail = 0; nread++; g_snap_last_build = now; g_snap_miss = 0; }
         else if (++nfail >= 8) { g_snap.off = 1; VRED("placed memory: the protections snapshot could not be read 8 times in a row: read from the text from now on"); }   // (else every answer reads the text twice)
-        if (!rd || !snap_valid(lo, hi)) { g_snap_miss++; ntext++; if (ntext == 64 || !(ntext & 4095)) PROT_SNAP_VLOG(); pthread_mutex_unlock(&g_snapmu); return prot_runs_text(lo, hi, out, max); }
+        if (!rd || !snap_valid(lo, hi)) { g_snap_miss++; ntext++; if (PROT_SNAP_TEXT_LOG(ntext)) PROT_SNAP_VLOG(); pthread_mutex_unlock(&g_snapmu); return prot_runs_text(lo, hi, out, max); }
         hit = 0;
     }
     int n = snap_runs(lo, hi, out, max); nuse++;
@@ -462,24 +455,33 @@ static int prot_runs(uintptr_t lo, uintptr_t hi, prun *out, int max) {
     pthread_mutex_unlock(&g_snapmu);
     return n;
 }
+#undef PROT_SNAP_TEXT_LOG
 #undef PROT_SNAP_VLOG
 static int prot_runs_text(uintptr_t lo, uintptr_t hi, prun *out, int max) {
-    FILE *f = fopen("/proc/self/maps", "re"); if (!f) return 0;
-    char ln[512]; int n = 0, err = 0; uintptr_t at = lo;
-    while (at < hi && maps_line(f, ln, sizeof ln, &err)) {
-        g_maps_lines++;
-        unsigned long a, b; int p;
-        if (!parse_maps_line(ln, &a, &b, &p) || b <= at) continue;
-        if (a >= hi) break;
-        if (a > at) { if (n == max) break; out[n++] = (prun){at, a, -1}; at = a; }
-        uintptr_t e = b < hi ? b : hi;
-        if (n && out[n - 1].prot == p && out[n - 1].hi == at) out[n - 1].hi = e; else { if (n == max) break; out[n++] = (prun){at, e, p}; }
-        at = e;
+    // Keep the 64 KiB read buffer off the stack (guest threads can have 64 KiB stacks, e.g. LEGO Jurassic World).
+    static char g_text_scan_buf[VKA_MAPS_BUF_SZ];
+    static _Atomic int g_text_scan_busy;
+    char fallback_sb[1024];
+    int owns_static = !atomic_exchange_explicit(&g_text_scan_busy, 1, memory_order_acquire);
+    char *heap_buf = NULL;
+    char *buf;
+    size_t cap;
+    if (owns_static) {
+        buf = g_text_scan_buf; cap = sizeof g_text_scan_buf;
+    } else if ((heap_buf = malloc(VKA_MAPS_BUF_SZ)) != NULL) {
+        buf = heap_buf; cap = VKA_MAPS_BUF_SZ;
+    } else {
+        buf = fallback_sb; cap = sizeof fallback_sb;
     }
-    fclose(f);
-    if (err) return 0;
-    if (at < hi && n < max) out[n++] = (prun){at, hi, -1};
-    return at >= hi || (n && out[n - 1].hi == hi) ? n : 0;
+    vka_maps_scan sc;
+    int n = 0;
+    if (vka_maps_open(&sc, "/proc/self/maps", buf, cap)) {
+        n = vka_maps_prot_runs_scan(&sc, lo, hi, out, max, &g_maps_lines);
+        vka_maps_close(&sc);
+    }
+    if (heap_buf) free(heap_buf);
+    if (owns_static) atomic_store_explicit(&g_text_scan_busy, 0, memory_order_release);
+    return n;
 }
 
 // The swap's protection changes (sw_mprotect: unmarked, failures noted). A swap maps its whole range read-write, so it leaves the range as a snapshot has it only when every
@@ -687,6 +689,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
     sg_insert(&s);
     g_placed_bytes += n; if (g_placed_bytes > g_placed_peak) g_placed_peak = g_placed_bytes; t_place_bytes += n;
     if (!lock_whole()) pthread_rwlock_unlock(&g_rw);
+    nvn_dirty_mark_placed(lo, hi, 1);
     vka_mem_grew(n);   // (its log line outside the table's lock: no log line under a lock another logging thread may wait for)
     return 1;
 }
@@ -727,6 +730,7 @@ static void detach(int i, segvec *v) {   // caller holds g_pl, and g_rw for writ
     if (v->n == v->cap) { v->cap = v->cap ? v->cap * 2 : 8; v->s = realloc(v->s, (size_t)v->cap * sizeof *v->s); }
     v->s[v->n++] = g_sg[i]; g_placed_bytes -= g_sg[i].hi - g_sg[i].lo;
     atomic_fetch_add(&g_sg_gen, 1);
+    atomic_fetch_add_explicit(&g_unplace_n, 1, memory_order_relaxed);
     memmove(&g_sg[i], &g_sg[i + 1], (size_t)(g_nsg - i - 1) * sizeof *g_sg); g_nsg--;
 }
 // Give a detached segment back: anonymous memory with its bytes and protection over its range. Called without g_rw (a submission being recorded may hold it while its fence
@@ -812,6 +816,7 @@ static void unplace(const seg_t *sp, int waited, uint64_t fence) {
     for (int k = 0; k < npr; k++) if (pr[k].prot >= 0 && pr[k].prot != (PROT_READ | PROT_WRITE)) sw_mprotect(pr[k].lo, pr[k].hi - pr[k].lo, pr[k].prot);
     swap_end_ok(!t_fail && exact);   // (marked as well when a call failed, e.g. the mremap and its fallback map)
     swap_end();
+    nvn_dirty_mark_placed(s.lo, s.hi, 0);
     uint64_t left = vka_mem_placed_bytes(NULL);
     static int nlog; if (nlog++ < 4) VLOG("pool memory %#lx+%#zx given back as anonymous memory (%.2f GiB placed)", (unsigned long)s.lo, n, left / 1073741824.0);
 }
@@ -1116,14 +1121,32 @@ void vka_mem_describe(uint64_t addr, char *out, size_t n) {
     }
     pthread_rwlock_unlock(&g_rw);
 }
-uint64_t vka_addr_run_ex(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, int *is_vmap) {
+uint64_t vka_addr_seg_ex(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off,
+                         uint64_t *out_lo, uint64_t *out_hi, VkDeviceSize *out_base_off, int *is_vmap) {
     vseg_t tmp; const vseg_t *g = lookup((uintptr_t)addr, &tmp); uint64_t n = 0;
     if (g) {
         n = g->hi - addr; if (n > len) n = len;
         *buf = g->buf; *off = g->boff + (addr - g->lo);
         if (is_vmap) *is_vmap = (g->cpu != g->lo);
-    } else if (is_vmap) *is_vmap = 0;
+        if (g->buf != VK_NULL_HANDLE && g->hi > g->lo) {
+            if (out_lo) *out_lo = (uint64_t)g->lo;
+            if (out_hi) *out_hi = (uint64_t)g->hi;
+            if (out_base_off) *out_base_off = g->boff;
+        } else {
+            if (out_lo) *out_lo = 0;
+            if (out_hi) *out_hi = 0;
+            if (out_base_off) *out_base_off = 0;
+        }
+    } else {
+        if (is_vmap) *is_vmap = 0;
+        if (out_lo) *out_lo = 0;
+        if (out_hi) *out_hi = 0;
+        if (out_base_off) *out_base_off = 0;
+    }
     return n;
+}
+uint64_t vka_addr_run_ex(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, int *is_vmap) {
+    return vka_addr_seg_ex(addr, len, buf, off, NULL, NULL, NULL, is_vmap);
 }
 uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
     return vka_addr_run_ex(addr, len, buf, off, NULL);
@@ -2115,7 +2138,7 @@ static void maps_hist_log(const mscan *m, int pct, int step, int hist_pct, uint6
     void vka_pso_builds_log(void); vka_pso_builds_log();   // the compiles running now (the driver's compiler is the suspect for the scudo secondary maps)
     armed = 0; last_step = step; last_ns = now;
 }
-static void maps_tick(int *line_due) {
+static int maps_tick(int *line_due, long *out_total, long *out_max) {
     static uint64_t last_compact_ns, last_line_ns; static int last_step = -1, nred_read, nred_cover;
     int mx = 0; plat_maps_count(&mx);   // (vm.max_map_count, read once)
     uint8_t *gb; size_t gs; void svc_guest_range(uint8_t **base, size_t *size); svc_guest_range(&gb, &gs);
@@ -2126,9 +2149,12 @@ static void maps_tick(int *line_due) {
     pthread_rwlock_unlock(&g_rw);
     int hist_pct = VKA_ENV("DM_VK_MAPS_HIST", 40);
     mscan m; uint64_t t0 = mono_ns();
-    if (!maps_scan(&m, nseg, (uintptr_t)gb, (uintptr_t)gb + gs, hist_pct > 0 ? &g_ms_hist : NULL, hist_pct > 0 ? &g_ms_ghist : NULL) || !m.total) { if (!nred_read++) VRED("memory maps: /proc/self/maps could not be read: the maps budget is off"); return; }
+    if (!maps_scan(&m, nseg, (uintptr_t)gb, (uintptr_t)gb + gs, hist_pct > 0 ? &g_ms_hist : NULL, hist_pct > 0 ? &g_ms_ghist : NULL) || !m.total) { if (!nred_read++) VRED("memory maps: /proc/self/maps could not be read: the maps budget is off"); return 0; }
+    if (out_total) *out_total = m.total;
+    if (out_max) *out_max = mx;
     double scan_ms = (mono_ns() - t0) / 1e6;
     atomic_store(&g_maps_n, (int)m.total); atomic_store(&g_maps_max, mx);
+    nvn_dirty_set_high_maps(mx > 0 && m.total > mx / 2);
     int pct = (int)(m.total * 100 / mx), step = pct / 10, act = 0;
     size_t want = vkmb_block(m.total, mx, 64 << 10), had = nvn_dirty_block_bytes();
     if (want > had) { nvn_dirty_block_at_least(want); act = 1; }
@@ -2164,14 +2190,34 @@ static void maps_tick(int *line_due) {
         last_line_ns = now; last_step = step; *line_due = 0;
     }
     maps_hist_log(&m, pct, step, hist_pct, now);
+    return 1;
 }
 static void *maps_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk-maps");
+    if (VKA_ENV("DM_VK_AFF_AUTO", 1) && !VKA_ENV("DM_VK_AFF_ALL", 0)) { vka_aff_masks aff = vka_aff_topology(); vka_aff_pin_self(aff.little); }
     int line_due = 1;
+    vkmb_sched sched = {0};
+    uint64_t last_scan_ns = 0;
     for (;;) {
-        int s = VKA_ENV("DM_VK_MAPS_PERIOD_S", 5); if (s < 1) s = 1;
+        char eb[32];
+        if (vka_env_str("DM_VK_MAPS_PERIOD_S", eb, sizeof eb) && eb[0]) {
+            int p = atoi(eb);
+            sched.explicit_period = p < 1 ? 1 : p;
+        } else {
+            sched.explicit_period = 0;
+        }
+        int s = vkmb_sched_period_s(&sched);
         sleep((unsigned)s);
-        maps_tick(&line_due);
+        uint64_t mp_calls = 0, mp_pages = 0, mp_ns = 0; nvn_dirty_mp_stats(&mp_calls, &mp_pages, &mp_ns);
+        uint64_t place_ops = atomic_load_explicit(&g_place_n, memory_order_relaxed) + atomic_load_explicit(&g_unplace_n, memory_order_relaxed);
+        uint64_t now = mono_ns();
+        uint64_t elapsed_s = last_scan_ns && now >= last_scan_ns ? (now - last_scan_ns) / 1000000000ull : (uint64_t)VKMB_MAX_IDLE_S;
+        if (!vkmb_sched_should_scan(&sched, mp_calls, place_ops, elapsed_s)) continue;
+        long total = -1, mx = 0;
+        if (maps_tick(&line_due, &total, &mx)) {
+            vkmb_sched_note_scan(&sched, total, mx, mp_calls, place_ops);
+            last_scan_ns = mono_ns();
+        }
     }
     return NULL;
 }

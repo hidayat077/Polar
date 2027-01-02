@@ -91,7 +91,7 @@ typedef struct {
 typedef struct {
     uint64_t vs, fs, gs, tcs, tes, ms;
     uint8_t topo, cull, dt, dw, dop;
-    uint8_t blend_mask, write_mask, pad;
+    uint8_t blend_mask, write_mask, indirect;
     uint32_t draws;
 } vka_fd_shpair;
 
@@ -116,7 +116,7 @@ typedef struct {
     uint8_t has_depth, has_stencil;
     uint8_t capped_sh; // 1 if > VKA_FD_MAX_SHADERS distinct shader pairs
     uint8_t pad;
-    uint32_t draws, skipped;
+    uint32_t draws, skipped, ind_draws;
     uint32_t gx, gy, gz;
     uint64_t cs_key;
     vka_fd_att c_att[8];
@@ -284,7 +284,8 @@ static inline void vka_fd_ev_add_shader(vka_fd_ev *ev, const vka_fd_shpair *p) {
         vka_fd_shpair *q = &ev->sh[i];
         if (q->vs == p->vs && q->fs == p->fs && q->gs == p->gs && q->ms == p->ms &&
             q->dt == p->dt && q->dw == p->dw && q->dop == p->dop &&
-            q->blend_mask == p->blend_mask && q->write_mask == p->write_mask) {
+            q->blend_mask == p->blend_mask && q->write_mask == p->write_mask &&
+            q->indirect == p->indirect) {
             q->draws += p->draws ? p->draws : 1;
             return;
         }
@@ -480,6 +481,25 @@ static inline int vka_fd_decode_to_rgb(const uint8_t *src, uint32_t src_w, uint3
     return 1;
 }
 
+static inline size_t vka_fd_fmt_subres(const vka_fd_att *a, char *out, size_t cap) {
+    if (!a || (!a->lv && !a->l0 && a->layers <= 1)) {
+        if (cap) out[0] = 0;
+        return 0;
+    }
+    int w = 0;
+    if (a->lv && (a->l0 || a->layers > 1)) {
+        if (a->layers > 1) w = snprintf(out, cap, "[m%u,a%u+%u]", a->lv, a->l0, a->layers);
+        else w = snprintf(out, cap, "[m%u,a%u]", a->lv, a->l0);
+    } else if (a->lv) {
+        w = snprintf(out, cap, "[m%u]", a->lv);
+    } else if (a->layers > 1) {
+        w = snprintf(out, cap, "[a%u+%u]", a->l0, a->layers);
+    } else {
+        w = snprintf(out, cap, "[a%u]", a->l0);
+    }
+    return w > 0 ? ((size_t)w < cap ? (size_t)w : cap - 1) : 0;
+}
+
 static inline size_t vka_fd_format_passes_tsv(const vka_fd_ev *evs, int nev, char *out, size_t cap) {
     size_t o = 0;
     if (!cap) return 0;
@@ -488,19 +508,21 @@ static inline size_t vka_fd_format_passes_tsv(const vka_fd_ev *evs, int nev, cha
         const vka_fd_ev *ev = &evs[i];
         uint32_t nan = 0, inf = 0; float mx = 0.0f, nzp = 0.0f;
         uint32_t am = vka_fd_ev_anomalies(ev, &nan, &inf, &mx, &nzp);
-        char tg[192] = "", sh[128] = "", fl[96] = "", pn[96] = "-";
+        char tg[256] = "", sh[128] = "", fl[96] = "", pn[96] = "-";
         size_t to = 0, fo = 0;
         if (ev->kind == 'R') {
             for (uint32_t c = 0; c < ev->ncolor && c < 8 && to + 24 < sizeof tg; c++) {
                 if (!ev->c_att[c].valid) continue;
-                to += (size_t)snprintf(tg + to, sizeof tg - to, "%sc%u:s%llu(%s,%s)",
-                    to ? "," : "", c, (unsigned long long)ev->c_att[c].serial,
+                char sub[24]; vka_fd_fmt_subres(&ev->c_att[c], sub, sizeof sub);
+                to += (size_t)snprintf(tg + to, sizeof tg - to, "%sc%u:s%llu%s(%s,%s)",
+                    to ? "," : "", c, (unsigned long long)ev->c_att[c].serial, sub,
                     vka_fd_vkfmt_name(ev->c_att[c].vk_fmt), vka_fd_load_name(ev->c_att[c].load_op));
                 if (pn[0] == '-' && !pn[1] && ev->c_png[c][0]) snprintf(pn, sizeof pn, "%s", ev->c_png[c]);
             }
             if ((ev->has_depth || ev->has_stencil) && to + 24 < sizeof tg) {
-                to += (size_t)snprintf(tg + to, sizeof tg - to, "%sds:s%llu(%s,%s)",
-                    to ? "," : "", (unsigned long long)ev->d_att.serial,
+                char sub[24]; vka_fd_fmt_subres(&ev->d_att, sub, sizeof sub);
+                to += (size_t)snprintf(tg + to, sizeof tg - to, "%sds:s%llu%s(%s,%s)",
+                    to ? "," : "", (unsigned long long)ev->d_att.serial, sub,
                     vka_fd_vkfmt_name(ev->d_att.vk_fmt), vka_fd_load_name(ev->d_att.load_op));
                 if (pn[0] == '-' && !pn[1] && ev->d_png[0]) snprintf(pn, sizeof pn, "%s", ev->d_png);
             }
@@ -516,6 +538,7 @@ static inline size_t vka_fd_format_passes_tsv(const vka_fd_ev *evs, int nev, cha
             if (ev->c_png[0][0]) snprintf(pn, sizeof pn, "%s", ev->c_png[0]);
         }
         if (ev->kind == 'R' && fo + 8 < sizeof fl) fo += (size_t)snprintf(fl + fo, sizeof fl - fo, "%s%s", fo ? "," : "", ev->classic ? "rp" : "dyn");
+        if (ev->kind == 'R' && ev->ind_draws > 0) fo += (size_t)snprintf(fl + fo, sizeof fl - fo, "%sIND", fo ? "," : "");
         if (am & VKA_FD_A_NAN) fo += (size_t)snprintf(fl + fo, sizeof fl - fo, "%sNAN", fo ? "," : "");
         if (am & VKA_FD_A_INF) fo += (size_t)snprintf(fl + fo, sizeof fl - fo, "%sINF", fo ? "," : "");
         if (am & VKA_FD_A_HUGE) fo += (size_t)snprintf(fl + fo, sizeof fl - fo, "%sHUGE", fo ? "," : "");

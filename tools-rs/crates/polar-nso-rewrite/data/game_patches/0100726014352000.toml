@@ -1,0 +1,34 @@
+# Declarative game patches migrated from dm/games/0100726014352000/patches.py (Phase 5 WU-5C.1).
+title_id = "0100726014352000"
+
+[[cuts]]
+build_id = "db0507f36b84200ac05f75d76ed5026f"
+offset = 0x1979bc
+old = "e8a79f1a"
+new = "28008052"
+reason = "offline allowed (last online within 30 days): cset w8,lt → mov w8,#1"
+
+[[cuts]]
+build_id = "db0507f36b84200ac05f75d76ed5026f"
+offset = 0x1979c4
+old = "e8031f2a"
+new = "28008052"
+reason = "offline allowed (no \"User Last Online\" setting): mov w8,wzr → mov w8,#1"
+
+[[match_cuts]]
+module = "main"
+name = "offline allowed without a recent Battle.net login"
+size = 0x13c
+fingerprints = ["0904297729da61276db29eeb9880aad2da62c0003c822113b7e6142be7cd8db1"]
+
+[[match_cuts.cuts]]
+offset = 0x110
+old = "e8a79f1a"
+new = "28008052"
+reason = "offline allowed (last online within 30 days): cset w8,lt → mov w8,#1 (as 1.0.34.0 main+0x1979bc)"
+
+[[match_cuts.cuts]]
+offset = 0x118
+old = "e8031f2a"
+new = "28008052"
+reason = "offline allowed (no \"User Last Online\" setting): mov w8,wzr → mov w8,#1 (as 1.0.34.0 main+0x1979c4)"

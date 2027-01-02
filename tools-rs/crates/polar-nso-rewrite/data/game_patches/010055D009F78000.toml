@@ -1,0 +1,51 @@
+# Declarative game patches migrated from dm/games/010055D009F78000/patches.py (Phase 5 WU-5C.1).
+title_id = "010055D009F78000"
+
+[[cuts]]
+build_id = "89048449ba238c8cf565518b83bf02d3"
+offset = 0xd13de0
+old = "020000000100000002000000020000000100000002000000"
+new = "010000000100000001000000010000000100000001000000"
+reason = "per-render-mode present interval table {2,1,2,2,1,2} → all 1 (60 fps; the game logic already runs at 60 updates a second)"
+
+[[cuts]]
+build_id = "89048449ba238c8cf565518b83bf02d3"
+offset = 0xd13e40
+old = "000000400000803f00000040000000400000803f00000040"
+new = "0000803f0000803f0000803f0000803f0000803f0000803f"
+reason = "per-render-mode interval as float {2.0,1.0,2.0,2.0,1.0,2.0} → all 1.0 (render-thread per-frame steps)"
+
+[[cuts]]
+build_id = "89048449ba238c8cf565518b83bf02d3"
+offset = 0x50fb7c
+old = "2801082a"
+new = "e8031f2a"
+reason = "render thread forced interval 2: orr w8,w9,w8 (either flag) → mov w8,wzr (the mode's interval, 1)"
+
+[[cuts]]
+build_id = "89048449ba238c8cf565518b83bf02d3"
+offset = 0x50f8e8
+old = "01102e1e"
+new = "483d0090"
+reason = "render thread wait timeout: fmov s1,#1.0 → adrp x8,#0xcb7000"
+
+[[cuts]]
+build_id = "89048449ba238c8cf565518b83bf02d3"
+offset = 0x50f8ec
+old = "2018201e"
+new = "08514bbd"
+reason = "render thread wait timeout: fdiv s0,s1,s0 → ldr s8,[x8,#0xb50] (1000.0)"
+
+[[cuts]]
+build_id = "89048449ba238c8cf565518b83bf02d3"
+offset = 0x50f8f0
+old = "483d0090"
+new = "0019201e"
+reason = "render thread wait timeout: adrp x8,#0xcb7000 → fdiv s0,s8,s0 (1000/fps; the fmul by s8 that follows makes it µs)"
+
+[[cuts]]
+build_id = "89048449ba238c8cf565518b83bf02d3"
+offset = 0x50f8f4
+old = "08514bbd"
+new = "1f2003d5"
+reason = "render thread wait timeout: ldr s8,[x8,#0xb50] → nop (moved up)"

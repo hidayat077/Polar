@@ -24,6 +24,7 @@
 #define ARM32_AUX_SIZE         0x05000000u
 #define ARM32_STACK_START      0x10000000u   // Horizon stack region (256 MiB)
 #define ARM32_STACK_SIZE       0x10000000u
+#define ARM32_MAIN_STACK_SIZE  0x00400000u   // main thread guest stack at start of stack region (4 MiB)
 #define ARM32_ALIAS_START      0x20000000u   // Horizon alias region (256 MiB)
 #define ARM32_ALIAS_SIZE       0x10000000u
 #define ARM32_HEAP_START       0x30000000u   // Horizon heap region (3.218 GiB: 0x30000000..0xFE000000, fits Switch app_pool 0xCD500000)

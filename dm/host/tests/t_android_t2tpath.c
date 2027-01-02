@@ -62,6 +62,40 @@ int main(void) {
     CHECK(p.raw_copy && p.same_eff_fmt && !p.src_bridge && !p.dst_bridge && !p.mirror_ok,
           "set_format override with equal effective formats: raw copy but mirror rejected (raw=%d same=%d sb=%d db=%d mir=%d)",
           p.raw_copy, p.same_eff_fmt, p.src_bridge, p.dst_bridge, p.mirror_ok);
+    // sRGB encoding mismatches (backing VkImages store RGBA8_SRGB=43 as RGBA8_UNORM=37).
+    enum { RGBA8_SRGB = 43 };
+    CHECK(t2t_srgb_diff(COLOR, 1, 1, 0, COLOR, 1, 1, 1) == 1, "linear -> sRGB must require conversion");
+    CHECK(t2t_srgb_diff(COLOR, 1, 1, 1, COLOR, 1, 1, 0) == 1, "sRGB -> linear must require conversion");
+    CHECK(t2t_srgb_diff(COLOR, 1, 1, 1, COLOR, 1, 1, 1) == 0, "sRGB -> sRGB should keep raw format");
+    CHECK(t2t_srgb_diff(COLOR, 1, 1, 0, COLOR, 1, 1, 0) == 0, "linear -> linear should keep raw format");
+    CHECK(t2t_srgb_diff(COLOR, 4, 4, 0, COLOR, 4, 4, 1) == 0, "compressed BC/ASTC copy must not request blit sRGB conversion");
+    CHECK(t2t_srgb_diff(UINT, 1, 1, 0, COLOR, 1, 1, 1) == 0, "integer copy must not request blit sRGB conversion");
+    // Link's Awakening / Echoes of Wisdom: B10G11R11 (122, linear) -> RGBA8_SRGB (eff 43 over backing image 37): conversion blit with dst bridge.
+    p = t2t_fmt_decide(&(t2t_fmt_in){FMT(B10G11R11), DFMT(RGBA8_SRGB), SIMG(B10G11R11), DIMG(RGBA8), .same_size = 0, .no_mirror = 1, .same_samples = 1});
+    CHECK(!p.raw_copy && !p.same_eff_fmt && !p.src_bridge && p.dst_bridge && !p.mirror_ok,
+          "LA/EoW B10G11R11 -> RGBA8_SRGB: expected conversion blit with dst bridge (raw=%d same=%d sb=%d db=%d mir=%d)",
+          p.raw_copy, p.same_eff_fmt, p.src_bridge, p.dst_bridge, p.mirror_ok);
+    // Same-size RGBA8_UNORM (37) -> RGBA8_SRGB (eff 43 over image 37): must not raw-copy; needs dst bridge.
+    p = t2t_fmt_decide(&(t2t_fmt_in){FMT(RGBA8), DFMT(RGBA8_SRGB), SIMG(RGBA8), DIMG(RGBA8), .same_size = 1, .no_mirror = 1, .same_samples = 1});
+    CHECK(!p.raw_copy && !p.same_eff_fmt && !p.src_bridge && p.dst_bridge && !p.mirror_ok,
+          "RGBA8_UNORM -> RGBA8_SRGB: expected conversion blit with dst bridge (raw=%d same=%d sb=%d db=%d mir=%d)",
+          p.raw_copy, p.same_eff_fmt, p.src_bridge, p.dst_bridge, p.mirror_ok);
+    // Same-size RGBA8_SRGB (eff 43 over image 37) -> RGBA8_UNORM (37): must not raw-copy; needs src bridge.
+    p = t2t_fmt_decide(&(t2t_fmt_in){FMT(RGBA8_SRGB), DFMT(RGBA8), SIMG(RGBA8), DIMG(RGBA8), .same_size = 1, .no_mirror = 1, .same_samples = 1});
+    CHECK(!p.raw_copy && !p.same_eff_fmt && p.src_bridge && !p.dst_bridge && !p.mirror_ok,
+          "RGBA8_SRGB -> RGBA8_UNORM: expected conversion blit with src bridge (raw=%d same=%d sb=%d db=%d mir=%d)",
+          p.raw_copy, p.same_eff_fmt, p.src_bridge, p.dst_bridge, p.mirror_ok);
+    // Same-size RGBA8_SRGB -> RGBA8_SRGB (eff stays 37 when t2t_srgb_diff == 0): raw copy, no bridge, mirror allowed.
+    p = t2t_fmt_decide(&(t2t_fmt_in){FMT(RGBA8), DFMT(RGBA8), SIMG(RGBA8), DIMG(RGBA8), .same_size = 1, .no_mirror = 1, .same_samples = 1});
+    CHECK(p.raw_copy && p.same_eff_fmt && !p.src_bridge && !p.dst_bridge && p.mirror_ok,
+          "RGBA8_SRGB -> RGBA8_SRGB: expected raw copy, no bridge (raw=%d same=%d sb=%d db=%d mir=%d)",
+          p.raw_copy, p.same_eff_fmt, p.src_bridge, p.dst_bridge, p.mirror_ok);
+    // sRGB-only view override (e.g. 0x25 -> 0x38): must bridge source and disable CPU mirror.
+    p = t2t_fmt_decide(&(t2t_fmt_in){FMT(RGBA8_SRGB), DFMT(RGBA8), SIMG(RGBA8), DIMG(RGBA8), .same_size = 1, .no_mirror = 1, .same_samples = 1,
+                                      .src_view_overrides = 1});
+    CHECK(!p.raw_copy && !p.same_eff_fmt && p.src_bridge && !p.dst_bridge && !p.mirror_ok,
+          "sRGB view override 0x25->0x38: expected src bridge and mirror rejected (raw=%d same=%d sb=%d db=%d mir=%d)",
+          p.raw_copy, p.same_eff_fmt, p.src_bridge, p.dst_bridge, p.mirror_ok);
     #undef FMT
     #undef DFMT
     #undef SIMG

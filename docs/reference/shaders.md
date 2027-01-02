@@ -35,6 +35,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** [FINAL FANTASY X/X-2 HD Remaster](../../dm/games/0100BC300CB48000/README.md); base and both supplied DLC packs yield 5,752 unique shaders.
 - **Check:** `test_vbf.py` covers raw and zlib blocks, shared/missing members, truncation, unaligned effects, loose shader keys and inconsistent lengths. All 5,752 programs translate on the Mac.
 
+### Bethesda BSA shader packages
+
+- **Symptom:** the split finds no RomFS shaders (only the few in `main`), although `Skyrim - Shaders.bsa` holds the game's compiled programs.
+- **Cause:** a Bethesda BSA archive (version 105) whose single member, `shadersfx/shaders011.fxp`, packs one single-stage shader per record: a record header (a `0x11223344` word in it), then a control section immediately followed by its code area. That is neither a whole GLSLC output nor a BNSH variation, so the generic scan passed the whole archive over; the other 88 `.bsa` archives hold meshes, textures and sound, not shaders.
+- **Fix:** `bsa_entries`/`bsa_shaders`/`fxp_shaders` in both splitters read the BSA directory (24-byte folder records, then the sequential folder data blocks of {name, {hash, size, offset}} records, then the file-name block; a size word with bit `0x40000000` is a zlib entry behind its u32 unpacked size) and scan each `.fxp` member's records by their control magic, code header and the lengths at control `+0x20`/`+0x704`. Only `.fxp` members are read; a file whose layout does not validate falls back to the raw scan. The records are single-stage programs (not vertex/pixel pairs), so they take the pixel-input cover like other single-stage sources.
+- **Check:** `dm/tools/tests/test_split_bsa.py` and the Rust `bsa_fxp_entries_are_scanned` test cover stored and compressed `.fxp` members, non-shader members left unread, and layouts that are not BSA. On Skyrim the split keys 23,133 unique shaders (23,080 from the `.fxp`, 53 from `main`), the targeted split reads 1 of 195 RomFS files and reproduces the profile's tables byte for byte, and the Python splitter reproduces them as well.
+- **Found on:** [The Elder Scrolls V: Skyrim](../../dm/games/01000A10041EA000/README.md).
+
 ### A file no reader reads
 
 - **Symptom:** the shader split stops on one archive with a Python traceback (an `IndexError` or `struct.error` naming no file), or a reader's `[RED]` line about a format it does not know, and nothing is written; the NSP script loses the build at the split.

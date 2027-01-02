@@ -98,9 +98,11 @@ static void test_topo_unrestricted_and_gpl_stats(void) {
     CHECK(r1.topo == 0 && r2.topo == 0, "non-patch topology masked when topo_unrestricted=1");
     CHECK(r3.topo == 10, "PATCH_LIST topology preserved");
 
-    CHECK(!vka_binding_is_fs(0) && !vka_binding_is_fs(255), "VS/GS bindings are not FS");
-    CHECK(vka_binding_is_fs(256) && vka_binding_is_fs(319), "FS bindings [256..319] detected");
-    CHECK(!vka_binding_is_fs(320) && !vka_binding_is_fs(382), "CS/MEMU_ARENA bindings are not FS");
+    CHECK(!vka_binding_is_fs(0) && !vka_binding_is_fs(DMSH_VK_STAGE_FS * DMSH_VK_STAGE_BINDINGS - 1), "VS/GS bindings are not FS");
+    CHECK(vka_binding_is_fs(DMSH_VK_STAGE_FS * DMSH_VK_STAGE_BINDINGS) &&
+          vka_binding_is_fs((DMSH_VK_STAGE_FS + 1) * DMSH_VK_STAGE_BINDINGS - 1), "FS bindings [512..639] detected");
+    CHECK(!vka_binding_is_fs((DMSH_VK_STAGE_FS + 1) * DMSH_VK_STAGE_BINDINGS) &&
+          !vka_binding_is_fs(6 * DMSH_VK_STAGE_BINDINGS - 2), "post-FS/MEMU_ARENA bindings are not FS");
 
     vka_gpl_lat st = {0};
     for (uint32_t i = 1; i <= 1100; i++) vka_gpl_lat_add(&st, (uint64_t)i * 1000ull);

@@ -569,14 +569,15 @@ static int texel_read_op(uint32_t op) {   // a read whose result is the texel ve
     return op == OpImageSampleImplicitLod || op == OpImageSampleExplicitLod || op == OpImageSampleProjImplicitLod || op == OpImageSampleProjExplicitLod
         || op == OpImageFetch || op == OpImageGather || op == OpImageRead;
 }
-uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64_t umask, uint64_t smask, size_t *out_nw, char *err, size_t errn) {
+uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, vka_bmask umask, vka_bmask smask, size_t *out_nw, char *err, size_t errn) {
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
     uint32_t *cls = NULL, *bind = NULL, *set = NULL, *ty = NULL, *rt = NULL, *ptee = NULL, *si_of = NULL, *limg = NULL; vec_t o = {0};
     // cls[id]: 1 uint / 2 int (bit 4: a retyped variable, else a loaded image; bit 5: a sampled image); ty[id]: components of a float scalar / vector type; rt[id]: an id's
     // result type; si_of[id]: the image type of sampled image type id
     if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
     uint32_t bound = w[3];
-    if ((umask | smask) == 0 || (umask & smask)) { snprintf(err, errn, "no image, or an image both uint and int"); return NULL; }
+    vka_bmask both = vka_bmask_or(umask, smask);
+    if (!vka_bmask_any(both) || vka_bmask_any(vka_bmask_and(umask, smask))) { snprintf(err, errn, "no image, or an image both uint and int"); return NULL; }
     if (!(cls = calloc(bound, 4)) || !(bind = calloc(bound, 4)) || !(set = calloc(bound, 4)) || !(ty = calloc(bound, 4)) || !(rt = calloc(bound, 4)) || !(ptee = calloc(bound, 4))
         || !(si_of = calloc(bound, 4)) || !(limg = calloc(bound, 4))) FAIL("out of memory");
     for (uint32_t i = 0; i < bound; i++) bind[i] = set[i] = ~0u;
@@ -605,13 +606,13 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64
     for (int c = 0; c < 2; c++) t_ivec[c][1] = t_int[c];
     // The variables to retype: set 0, binding base + n of a mask, a pointer to a float, non-arrayed, unknown-format storage image (Sampled 2), a float sampled image (Sampled 1)
     // or a sampled image type of one (a combined image and sampler)
-    enum { MAXV = 64 };
-    uint32_t vid[MAXV], vimg[MAXV]; int nv = 0; uint64_t found = 0;
+    enum { MAXV = 128 };
+    uint32_t vid[MAXV], vimg[MAXV]; int nv = 0; vka_bmask found = {0, 0};
     for (size_t i = 5; i < first_fn;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         if (op == OpVariable && len >= 4 && w[i + 3] == SCUniformConstant && w[i + 2] < bound && w[i + 1] < bound) {
             uint32_t id = w[i + 2], b = bind[id];
-            if (set[id] == 0 && b >= base && b - base < 64 && ((umask | smask) >> (b - base) & 1)) {
+            if (set[id] == 0 && b >= base && b - base < 128 && vka_bmask_test(both, b - base)) {
                 uint32_t pt = ptee[w[i + 1]]; int comb = 0;
                 if (pt && pt < bound && si_of[pt]) { pt = si_of[pt]; comb = 1; }
                 int k = 0; while (k < nimg && img_id[k] != pt) k++;
@@ -620,14 +621,17 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64
                 int storage = f[5] == 2 && f[6] == 0 && !comb, sampled = f[5] == 1 && f[2] != 1;
                 if (f[0] != t_f32 || !(storage || sampled)) FAIL("binding %u is not a float storage image of unknown format or a float texture", b);
                 if (nv == MAXV) FAIL("too many images");
-                int c = umask >> (b - base) & 1 ? 0 : 1;
+                int c = vka_bmask_test(umask, b - base) ? 0 : 1;
                 cls[id] = (uint32_t)(c + 1) | 16 | (comb ? 32 : 0); vid[nv] = id; vimg[nv++] = (uint32_t)k;
-                found |= 1ull << (b - base);
+                vka_bmask_set(&found, b - base);
             }
         }
         i += len;
     }
-    if (found != (umask | smask)) FAIL("bindings %#llx are not image or texture variables", (unsigned long long)((umask | smask) & ~found));
+    if (!vka_bmask_eq(found, both)) {
+        vka_bmask miss = vka_bmask_andnot(both, found);
+        FAIL("bindings %#llx:%#llx are not image or texture variables", (unsigned long long)miss.hi, (unsigned long long)miss.lo);
+    }
     // New ids: the integer scalar / vector types the module lacks, an integer twin of each image type taken (or the existing one), its sampled image type (for a texture),
     // and pointers to them
     uint32_t nb = bound, mk_t[2][5] = {{0}}, need[2] = {0};
@@ -3281,7 +3285,7 @@ fail:
 // vka_spv_vpool_ssbo: rewrite BufferBlock uint[] SSBOs at set 0 bindings base + b (bit b in ssbo_mask) to treat the bound
 // SSBO as a 64 KiB-page uint64_t VkDeviceAddress table (with a trailing 64 KiB zero-sink sentinel) and load/store/atomic
 // directly into the physical 4 MiB VkBuffers via PhysicalStorageBuffer64.
-uint32_t *vka_spv_vpool_ssbo(const uint32_t *w, size_t nw, uint32_t base, uint64_t ssbo_mask, size_t *out_nw, char *err, size_t errn) {
+uint32_t *vka_spv_vpool_ssbo(const uint32_t *w, size_t nw, uint32_t base, vka_bmask ssbo_mask, size_t *out_nw, char *err, size_t errn) {
     enum {
         OpExt = 10, OpExtImp = 11, OpMemModel = 14, OpCap = 17, OpTypeBool_ = 20, OpTypeRuntimeArr = 29, OpTypeStruct_ = 30,
         OpConst = 43, OpFnCall = 57, OpStore_ = 62, OpCopyMem = 63, OpArrLen = 68, OpUConv = 113, OpConvUToPtr = 120,
@@ -3291,7 +3295,7 @@ uint32_t *vka_spv_vpool_ssbo(const uint32_t *w, size_t nw, uint32_t base, uint64
         DecBufBlock = 3, DecBind = 33, DecSet = 34,
     };
     if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
-    if (!ssbo_mask) { snprintf(err, errn, "empty ssbo_mask"); return NULL; }
+    if (!vka_bmask_any(ssbo_mask)) { snprintf(err, errn, "empty ssbo_mask"); return NULL; }
     uint32_t bound = w[3];
     uint8_t *is_bblock = calloc(bound, 1), *is_mask_var = calloc(bound, 1), *is_ac_ptr = calloc(bound, 1), *is_u32_id = calloc(bound, 1);
     uint32_t *dset = calloc(bound, 4), *dbind = calloc(bound, 4), *ptee = calloc(bound, 4), *st_m0 = calloc(bound, 4);
@@ -3350,9 +3354,9 @@ uint32_t *vka_spv_vpool_ssbo(const uint32_t *w, size_t nw, uint32_t base, uint64
         } else if (op == OpVariable && len >= 4 && w[i + 2] < bound && i < first_fn) {
             var_type[w[i + 2]] = w[i + 1];
             id_ty[w[i + 2]] = w[i + 1];
-            if (w[i + 3] == SCUniform_ && dset[w[i + 2]] == 0 && dbind[w[i + 2]] >= base && dbind[w[i + 2]] < base + 64) {
+            if (w[i + 3] == SCUniform_ && dset[w[i + 2]] == 0 && dbind[w[i + 2]] >= base && dbind[w[i + 2]] < base + 128) {
                 uint32_t b = dbind[w[i + 2]] - base;
-                if ((ssbo_mask >> b) & 1ull) {
+                if (vka_bmask_test(ssbo_mask, b)) {
                     uint32_t st = w[i + 1] < bound ? ptee[w[i + 1]] : 0;
                     uint32_t rta = st < bound ? st_m0[st] : 0;
                     uint32_t el = rta < bound ? rta_elem[rta] : 0;
@@ -3376,7 +3380,7 @@ uint32_t *vka_spv_vpool_ssbo(const uint32_t *w, size_t nw, uint32_t base, uint64
     if (!mem_model_at) { snprintf(err, errn, "missing OpMemoryModel"); goto fail; }
     int nvars = 0;
     for (uint32_t id = 1; id < bound; id++) if (is_mask_var[id]) nvars++;
-    if (!nvars) { snprintf(err, errn, "no matching SSBO variables for mask %#llx", (unsigned long long)ssbo_mask); goto fail; }
+    if (!nvars) { snprintf(err, errn, "no matching SSBO variables for mask %#llx:%#llx", (unsigned long long)ssbo_mask.hi, (unsigned long long)ssbo_mask.lo); goto fail; }
     if (!t_u32) { snprintf(err, errn, "missing uint32 type"); goto fail; }
 
     // Pass 1b: validate all accesses and pointer uses inside functions

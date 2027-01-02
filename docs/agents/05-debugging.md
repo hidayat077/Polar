@@ -156,7 +156,7 @@ To check a change to the replay layer on a frame without playing to it, or to te
 
 ## On-device diagnostics (Android)
 
-The test app (`dev.nxnative.android`) takes switches from `env.txt` in its files folder and logs each run to `files/logs/`; a crash leaves its report in logcat ([android/TESTING.md](../../android/TESTING.md#diagnostic-switches)). Logs: [digest first](#players-issues-and-logs). Never touch the play app or a real save; run the system driver and Turnip (`DM_VK_DRIVER`).
+`dev.nxnative.android[.exp]` reads `env.txt`/`env-<id>.txt`, logs to `files/logs/`, crashes to logcat ([switches](../../android/TESTING.md#diagnostic-switches)). Live triage (`nxctl.sh`, `DM_VK_AUDIT`, `DM_VK_SAFE_RENDER`, `glitch_watch`, `passdump`, `spv_dump`, `env_reset`): [live control](../../android/TESTING.md#live-control). Logs: [digest first](#players-issues-and-logs). Never touch play app or real saves; test system and Turnip (`DM_VK_DRIVER`).
 
 ## Players' issues and logs
 

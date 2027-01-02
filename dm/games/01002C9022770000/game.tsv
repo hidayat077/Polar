@@ -1,0 +1,48 @@
+# Game profile of Trails in the Sky 1st Chapter (Switch, packed v458752 = display 1.0.8): registered from the .nup read in place, bring-up is open (mem_alias lowered after RMX3371 boot abort; CI APK rebuild pending). See README.md.
+# Format: see dm/games/README.md
+# Nihon Falcom's engine (the Trails in the Sky 2nd Chapter's, SDK 21.4.4 — the sdk and subsdk0 build IDs are that profile's too: NintendoSDK_movie in subsdk0).
+# The .nup holds one package (base, v458752; .nup meta version 1.0.8) with exefs main/main.npdm/rtld/sdk/subsdk0 and a 90,231-file RomFS (90,246 files in the package).
+# Code module build IDs are from offset 0x40 of each NSO.
+
+# ---- Identity ----
+title_id	01002C9022770000
+program_id	01002C9022770000
+
+# ---- App ----
+# Game name: only a label for profile listings and the Mac window title; the iOS app name is the game name in the base NSP, and the bundle ID comes from the base game title ID (build_ipa.sh / NSP script)
+name	Trails in the Sky 1st Chapter
+ipa	TrailsInTheSky1stChapter.ipa
+app_category	public.app-category.role-playing-games
+
+# ---- Versions ----
+build	v458752	1.0.8	main=4cabd528adbc28e8f35ec047c0abc4cd	subsdk0=fc537f0b21c880e89d6f247d22a150ca	sdk=148394139d9d26ca8afd5c9ba5d30601
+package	v458752
+shader_versions	v458752
+
+# ---- Files ----
+# every module main imports from (profile_guess.py on the extracted ExeFS and the .nup RomFS)
+modules	main subsdk0 sdk
+romfs_marker	movie_en/mp4/sora_1st_ed.mp4
+zip_store	.bmp:.mp4:.otf:.png:.metallib
+
+# ---- Memory ----
+# main+0x56a440 queries memory info, aligns (total - used) down to 2 MiB, and subtracts 0x48200000 (1.127 GiB) before calling SetMemoryHeapSize (main+0x56a470).
+# For app_pool 0xCD500000 that asks for <= 0x85200000 (2.08 GiB); with the earlier guessed mem_alias 0x118000000, base_heap was only 0x08000000 (128 MiB) and SetHeapSize failed with 0xD001 (abort at main+0x56a4c8).
+# Match Trails in the Sky 2nd Chapter's mem_alias 0x98000000 so base_heap is 0x88000000 (2.125 GiB). On Android without DM_ALIAS_SIZE, hle_svc.c raises the alias region to a 64 GiB VA floor (which fits main+0x56e154's 10.0x = 11.27 GiB reservation).
+mem_reserve	0x140000000
+mem_alias	0x98000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares 16 MB of system resource
+sys_resource	0x1000000
+
+# ---- Shader split ----
+# the RomFS top-level groups, as Trails in the Sky 2nd Chapter's (the same engine and RomFS layout; verified against this RomFS's top level)
+shader_groups	/asset/=asset /voice/=voice /voice_en/=voiceen /vfx/=vfx /se/=se /scene/=scene /script_de/=scriptde /script_en/=scripten /script_es/=scriptes /script_fr/=scriptfr /table_de/=tablede /table_en/=tableen /table_es/=tablees /table_fr/=tablefr /asset_de/=assetde /asset_fr/=assetfr /asset_es/=assetes /asset_en/=asseten /bgm1/=bgm1 /bgm2/=bgm2 /bgm3/=bgm3 /layout/=layout /system/=system /movie_en/=movieen
+shader_note	Trails in the Sky 1st Chapter shaders
+
+# ---- Graphics ----
+# as in Trails in the Sky 2nd Chapter: the game calls nvnDeviceSetDepthMode with near = 0 at boot (the NSP script's address region check): the pipeline bases made before it runs are made for that mode. Not yet confirmed on this build.
+depth_mode	zero
+# Per-game post-processing toggle (requires rewritten main with TR1_PATCHES marker; dm/host/loader.c tr1_patches_apply)
+option	DM_TR1_NO_POSTFX	Disable post-processing	Skips SSAO, SSR, Volumetric Fog, DoF, Glow/Bloom, God Rays, Motion Blur, TAA, SMAA, and FXAA: major GPU speedup, sharper picture	live	needs=TR1_PATCHES

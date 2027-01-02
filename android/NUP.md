@@ -75,6 +75,9 @@ works (`/proc/self/fd/<n>` reopened by path is not reliable on every provider). 
 
 ## Tools (Python: dm/tools/nup.py and its users)
 
+- **Linux Rust CLI (preferred):** `polar-tool` ([tools-rs/README.md](../tools-rs/README.md)) replaces the Python scripts below natively:
+  `polar-tool nup <file.nup> [packages | ls [<name>] | cat <name> | verify [<name>]]`, `polar-tool nup-meta`, `polar-tool pack-dump`,
+  `polar-tool profile-guess`, `polar-tool shader-split`, and `polar-tool pack-android`. The Python tools below remain for desktop/macOS and parity tests.
 - `dm/tools/nup.py`: reader. Checks a `.nup` per SPEC §6.1 (TOC SHA-256 before any TOC value is used, bounds, no overlapping
   extents but shared ones, sorted acyclic directories; unknown codec, kind, flags refused), lists packages, resolves selectors,
   and gives walk / list / stat / read and seekable streams. zstd: in memory up to 64 MiB (a read near the start decodes only that far), streamed above that, a temp file in
@@ -83,8 +86,8 @@ works (`/proc/self/fd/<n>` reopened by path is not reliable on every provider). 
   a NUP view, so `shader_split.py`, `romfs_image.py` and `pack_dump.py` (scan, pack_version, pack_dlc) take `.nup` paths with
   no code of their own. `<file>.nup:` with an empty selector is the container root (folders `base`, `update/<v>`,
   `addon/<tid>`); a path naming a missing package is not found.
-- zstd module: `compression.zstd` (Python 3.14: polar-env on the Mac, the phone's CPython 3.14.6), else
-  `backports.zstd`; imported at the first compressed file, so a raw-only `.nup` needs none.
+- zstd module (host Python tooling): `compression.zstd` (Python 3.14, e.g. polar-env on the Mac), else
+  `backports.zstd`; imported at the first compressed file, so a raw-only `.nup` needs none. *(On Android, pure-Rust `libnxpack.so` reads `.nup` archives natively through `polar-core`.)*
 - The rewriter reads plain files: `pack_android.py` copies a NUP module into the pack's `.nup-src/<module>/` for
   `patch_nso.py` and deletes it after (`rewriter_src`). `nso.py` and the other `REWRITER` files are unchanged, so the rewrite
   key is the same for a folder and a `.nup` of it, and packs made before this branch keep their modules.

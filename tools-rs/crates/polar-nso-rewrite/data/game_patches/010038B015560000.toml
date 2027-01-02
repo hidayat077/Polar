@@ -1,0 +1,16 @@
+# Declarative game patches migrated from dm/games/010038B015560000/patches.py (Phase 5 WU-5C.1).
+title_id = "010038B015560000"
+
+[[cuts]]
+build_id = "3cfd457814dd647f4cd0f0ae9f9454d2"
+offset = 0x12554
+old = "000040f9"
+new = "000400f9"
+reason = "job pool wake: ldr x0,[x0] → str x0,[x0,#8] (pending = nonzero: the woken worker signals once more)"
+
+[[cuts]]
+build_id = "3cfd457814dd647f4cd0f0ae9f9454d2"
+offset = 0x12558
+old = "36fc1814"
+new = "fdffff17"
+reason = "job pool wake: b SignalEvent → b 0x1254c (ldr x0,[x0]; b SignalEvent)"

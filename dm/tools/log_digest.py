@@ -603,7 +603,7 @@ def audio_lines(a):
 ADV_RX = re.compile(r'^(?:\[nxlaunch\] )*\[adv\] (.*)$')   # GameActivity's [adv] lines (AdvancedSettings.notes): KEY=value (source), or "none: ..."
 MAX_ADV = 300
 ENV_RX = re.compile(r'^\[nxlaunch\] env ([A-Z_][A-Z0-9_]*)=(.*)$')
-PATH_KEYS = {'NX_EXIT_RECORD', 'DM_ROMFS', 'DM_SAVE', 'DM_TEMP', 'DM_ROOT', 'DM_AOC_DIR', 'HOME', 'TMPDIR', 'DM_CTL', 'NX_BUILD_TAG', 'DM_BUILD_COMMIT', 'DM_LSFG_DLL', 'DM_WINDOW_SIZE'}
+PATH_KEYS = {'NX_EXIT_RECORD', 'DM_ROMFS', 'DM_SAVE', 'DM_TEMP', 'DM_ROOT', 'DM_AOC_DIR', 'HOME', 'TMPDIR', 'DM_CTL', 'NX_BUILD_TAG', 'DM_BUILD_COMMIT', 'DM_WINDOW_SIZE'}
 
 
 def switches(env):

@@ -323,7 +323,9 @@ class Abi(unittest.TestCase):
         self.assertEqual(define('DMSH_VK_ABI_COMPAT').split(), rows, 'DMSH_VK_ABI_COMPAT (the launcher\'s list) is the table\'s ABIs in order')
         self.assertNotIn(delta.abi_digest(), rows)
         self.assertNotIn('vka_abi_compat', ' '.join(map(os.path.basename, (delta.ABI_VK, delta.ABI))))
-        self.assertIn('674db0a4ff79', rows, 'the ABI before a319e773 (the write log of pages): libraries of it play while their update runs')
+        # DMSH_VK_STAGE_BINDINGS moved from 64 to 128: pre-b62a6a5598af libraries use the old set-0 stride and must stay excluded.
+        self.assertNotIn('674db0a4ff79', rows)
+        self.assertNotIn('abd0416b2496', rows)
 
     def test_build_uses_these(self):
         src = (REPO / 'dm/gfx/tools/vk_android_build.py').read_text()
@@ -671,14 +673,16 @@ class Launcher(unittest.TestCase):
         self.assertEqual(self.java('translate', '', '66d1dd2cd5ff'), '-1')
         self.assertEqual(self.java('translate', '66d1dd2cd5ff=0', '66d1dd2cd5ff'), '0')
         lo, hi, text = self.java('minutes', 22852).split(' ', 2)
-        self.assertTrue(18 <= int(lo) <= 25 and 32 <= int(hi) <= 42, (lo, hi))   # the full step's 20-35 minutes (android/ONDEVICE.md)
+        self.assertTrue(6 <= int(lo) <= 10 and 9 <= int(hi) <= 14, (lo, hi))   # calibrated on Hogwarts Legacy SD870 (65,047 shaders in 10.6 min)
         lo2, hi2, _ = self.java('minutes', 2322).split(' ', 2)
-        self.assertTrue(int(lo2) < int(lo) and int(hi2) < int(hi) and int(lo2) >= 5)
+        self.assertTrue(int(lo2) < int(lo) and int(hi2) < int(hi) and int(lo2) >= 3)
         self.assertRegex(text, r'^about \d+-\d+ minutes$')
-        # A whole Prepare: the rewrite and the shaders step, by the game's shader count (DKB 22,852 within the 30-45 minutes measured and estimated, MKW 11,604 less)
+        # A whole Prepare: the rewrite and the shaders step, by the game's shader count (Hogwarts Legacy 65,047 took 14 min 03 s on SD870; DKB and MKW scale down)
+        hl = [int(x) for x in re.fullmatch(r'about (\d+)-(\d+) minutes', self.java('job', 65047)).groups()]
         dkb = [int(x) for x in re.fullmatch(r'about (\d+)-(\d+) minutes', self.java('job', 22852)).groups()]
         mkw = [int(x) for x in re.fullmatch(r'about (\d+)-(\d+) minutes', self.java('job', 11604)).groups()]
-        self.assertTrue(dkb[0] >= int(lo) and 40 <= dkb[1] <= 50 and mkw[0] < dkb[0] and mkw[1] < dkb[1], (dkb, mkw))
+        self.assertTrue(14 <= hl[0] <= 18 and 22 <= hl[1] <= 30, hl)
+        self.assertTrue(dkb[0] >= int(lo) and dkb[1] < hl[1] and mkw[0] < dkb[0] and mkw[1] < dkb[1], (hl, dkb, mkw))
 
 
 class RequireAll(unittest.TestCase):

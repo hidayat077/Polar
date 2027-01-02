@@ -211,8 +211,8 @@ public final class LayerService extends Service {
         PackEngine.setenv("DM_GAME", game);
         PackEngine.setenv("J", "1");
         PackEngine.setenv("DM_NUP_FD", nupFd);
-        PackEngine.setenv("XLATE", "libdmsh_xlate.so");
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
+        PackEngine.setenv("DMSH_VK_VALIDATE", "fast");
         PackEngine.setenv("DMSH_VK_XLATE_J", Integer.toString(procs));
         PackEngine.setenv("DMSH_VK_PROCS", Integer.toString(procs));
         PackEngine.setenv("TMPDIR", getCacheDir().getPath());
@@ -246,8 +246,8 @@ public final class LayerService extends Service {
         PackEngine engine = PackEngine.create(this);
         if (engine.simulated()) return;
         PackEngine.setenv("DM_GAME", game);   // (shader_split.py reads the profile when it is imported)
-        PackEngine.setenv("XLATE", "libdmsh_xlate.so");
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
+        PackEngine.setenv("DMSH_VK_VALIDATE", "fast");
         PackEngine.setenv("DMSH_VK_XLATE_J", Integer.toString(procs));     // the game is running: one or two translator calls at a time and as many workers (LayerGuard.procs)
         PackEngine.setenv("DMSH_VK_PROCS", Integer.toString(procs));
         PackEngine.setenv("TMPDIR", getCacheDir().getPath());

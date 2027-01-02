@@ -1,0 +1,9 @@
+# Declarative game patches migrated from dm/games/010029B0118E8000/patches.py (Phase 5 WU-5C.1).
+title_id = "010029B0118E8000"
+
+[[cuts]]
+build_id = "799d1061182c1302e08e706b84ce76e5"
+offset = 0x4835a4
+old = "2cffff54"
+new = "1f2003d5"
+reason = "frame limiter spin: b.gt main+0x483588 → nop (the host paces the frames)"

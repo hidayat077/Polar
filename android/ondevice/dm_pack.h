@@ -1,12 +1,16 @@
-// The on-device packer's entry point (android/ONDEVICE.md): the repository's Python tools (pack_android.py, patch_nso.py, shader_split.py, ...) run unchanged
-// in CPython 3.14 embedded in the calling process, one tool at a time, each as `python3 <tool> <args>` would run it.
+// The on-device packer's entry point (android/ONDEVICE.md): built from tools-rs/crates/polar-android-jni
+// as a Phase 4 hybrid router (`libnxpack.so`). Shader-pipeline tools (`shader_split.py`, `vk_android_build.py`,
+// `shader_layer.py`, `shader_sample.py`, `shader_seed.py`) execute natively in Rust without initializing CPython;
+// unported tools (`scripts/pack_android.py`, `patch_nso.py`) lazily `dlopen("libpython3.14.so")` and run in
+// embedded CPython 3.14 with the exact `_dm_pack.run` contract from `dm_pack.c`.
 //
-// Library: libnxpack.so (android/ondevice/build.sh), needs libpython3.14.so (loaded first, or found by the dynamic linker).
-// The Python home is a folder with lib/python3.14/ (the standard library, lib-dynload/ and site-packages/ with capstone and lz4) as build.sh stages it;
-// the app copies it from its assets into its private storage (extension modules are loaded with dlopen from there; nothing is executed as a program).
+// Library: libnxpack.so (android/ondevice/build.sh); libpython3.14.so is loaded lazily via dlopen only when a
+// Python fallback tool is invoked. The Python home is a folder with lib/python3.14/ (the standard library,
+// lib-dynload/ and site-packages/ with capstone and lz4) as build.sh stages it; the app copies it from its assets
+// into its private storage (extension modules are loaded with dlopen from there; nothing is executed as a program).
 //
-// Threads: any thread may call dm_pack_run; runs are serialized (one tool at a time per process, they share one interpreter). A tool must not fork:
-// pass DM_REWRITE_J=1 to patch_nso.py and J=1 to shader_split.py (pack_android.py --in-process does both).
+// Threads: any thread may call dm_pack_run; runs are serialized (one tool at a time per process). A tool must not fork
+// (pure-Rust polar-nso-rewrite honors explicit DM_REWRITE_J via a rayon pool; legacy CPython fallback passes DM_REWRITE_J=1 and J=1).
 #ifndef DM_PACK_H
 #define DM_PACK_H
 #ifdef __cplusplus

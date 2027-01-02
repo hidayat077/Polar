@@ -1,0 +1,30 @@
+# Declarative game patches migrated from dm/games/01008DB008C2C000/patches.py (Phase 5 WU-5C.1).
+title_id = "01008DB008C2C000"
+
+[[cuts]]
+build_id = "a16802625e7826bf83b6f9708e475b91"
+offset = 0xcab14c
+old = "800000b4"
+new = "000100b4"
+reason = "dress-up slot (part index + 7) empty: skip main+0x64f970 (cbz x0 → main+0xcab16c instead of main+0xcab15c)"
+
+[[cuts]]
+build_id = "a16802625e7826bf83b6f9708e475b91"
+offset = 0xcab198
+old = "800000b4"
+new = "000100b4"
+reason = "dress-up slot (part index) empty: skip main+0x64f970 (cbz x0 → main+0xcab1b8 instead of main+0xcab1a8)"
+
+[[cuts]]
+build_id = "a16802625e7826bf83b6f9708e475b91"
+offset = 0xcab224
+old = "800000b4"
+new = "000100b4"
+reason = "dress-up slot (part index) empty: skip main+0x64f970 (cbz x0 → main+0xcab244 instead of main+0xcab234)"
+
+[[cuts]]
+build_id = "a16802625e7826bf83b6f9708e475b91"
+offset = 0xcab274
+old = "800000b4"
+new = "000100b4"
+reason = "dress-up slot (part index + 7) empty: skip main+0x64f970 (cbz x0 → main+0xcab294 instead of main+0xcab284)"

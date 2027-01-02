@@ -1,0 +1,58 @@
+# Declarative game patches migrated from dm/games/0100BAC01E57E000/patches.py (Phase 5 WU-5C.1).
+title_id = "0100BAC01E57E000"
+
+[[cuts]]
+build_id = "c55f6b8aefa54324c8e3debe0912c57c"
+offset = 0x2227d0
+old = "c9038052"
+new = "89078052"
+reason = "engine init frame config: mov w9, #30 → mov w9, #60 (stored to config+0x34, the minimum-delta/dynamic-resolution target)"
+
+[[cuts]]
+build_id = "c55f6b8aefa54324c8e3debe0912c57c"
+offset = 0x2227d8
+old = "c1038052"
+new = "81078052"
+reason = "engine init presenter: mov w1, #30 → mov w1, #60 (argued to the presenter +0xd8 call)"
+
+[[cuts]]
+build_id = "c55f6b8aefa54324c8e3debe0912c57c"
+offset = 0x22a88c
+old = "c1038052"
+new = "81078052"
+reason = "Falcom logo presenter: mov w1, #30 → mov w1, #60 (argued to the presenter +0xd8 call; its w9 store stays as in StevensND's mod)"
+
+[[cuts]]
+build_id = "c55f6b8aefa54324c8e3debe0912c57c"
+offset = 0x22b6a8
+old = "c9038052"
+new = "89078052"
+reason = "menu/gameplay frame config: mov w9, #30 → mov w9, #60 (stored to config+0x34; the speedup fix)"
+
+[[cuts]]
+build_id = "c55f6b8aefa54324c8e3debe0912c57c"
+offset = 0x22b6ac
+old = "c1038052"
+new = "81078052"
+reason = "menu/gameplay presenter: mov w1, #30 → mov w1, #60 (argued to the presenter +0xd8 call)"
+
+[[cuts]]
+build_id = "c55f6b8aefa54324c8e3debe0912c57c"
+offset = 0x22bc74
+old = "c9038052"
+new = "89078052"
+reason = "per-scene frame config: mov w9, #30 → mov w9, #60 (stored to config+0x34; the applier skips this block for title/logo scenes)"
+
+[[cuts]]
+build_id = "c55f6b8aefa54324c8e3debe0912c57c"
+offset = 0x22bc7c
+old = "c1038052"
+new = "81078052"
+reason = "per-scene presenter: mov w1, #30 → mov w1, #60 (argued to the presenter +0xd8 call)"
+
+[[obs]]
+build_id = "c55f6b8aefa54324c8e3debe0912c57c"
+offset = 0x8ff6bc
+oid = 2090
+orig_word = "bd0357e8"
+why = "perspective camera aspect store (str s8,[sp,#0x354], aspect = width/height from fdiv at +0x8ff698); s8 widened before the store"

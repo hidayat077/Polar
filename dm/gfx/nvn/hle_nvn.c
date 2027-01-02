@@ -123,9 +123,19 @@ HLE_FORCE("nvnBootstrapLoader", "the NVN graphics API is replaced wholesale with
 #include "nvn_cmdcache.h"
 #if defined(__ANDROID__)
 extern int vka_cmdmem_cache_want(void) __attribute__((weak));
-static inline int cmdmem_cache_on(void) { return vka_cmdmem_cache_want && vka_cmdmem_cache_want(); }
+extern uint64_t vka_fence_last(void) __attribute__((weak));
+extern uint64_t vka_done(void) __attribute__((weak));
+static int g_cmdcache_env = -1;
+static inline int cmdmem_cache_on(void) {
+    if (g_cmdcache_env < 0) { const char *e = getenv("DM_NVN_CMDCACHE"); g_cmdcache_env = e && atoi(e) != 0; }
+    return g_cmdcache_env && vka_cmdmem_cache_want && vka_cmdmem_cache_want();
+}
+static inline uint64_t cmdcache_free_fence(void) { return (cmdmem_cache_on() && vka_fence_last) ? vka_fence_last() + 1 : 0; }
+static inline uint64_t cmdcache_done_fence(void) { return vka_done ? vka_done() : UINT64_MAX; }
 #else
 static inline int cmdmem_cache_on(void) { return 0; }
+static inline uint64_t cmdcache_free_fence(void) { return 0; }
+static inline uint64_t cmdcache_done_fence(void) { return UINT64_MAX; }
 #endif
 
 // ---------- Device ----------
@@ -813,8 +823,10 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
     return 1;
 }
 static void fl_add(const uint8_t *a, uint64_t n); static void fl_drop(const uint8_t *a, uint64_t n);   // flushed ranges, see nvn_flushed
+static void cmdcache_release(uintptr_t lo, uintptr_t hi);
 NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) { lent_pool_put((const pool_t *)p); pthread_rwlock_wrlock(&g_pl_use); pl_del((const pool_t *)p); pthread_rwlock_unlock(&g_pl_use); pc_del((const pool_t *)p); shp_del((const pool_t *)p); if (((pool_t *)p)->flags & 0x200 && ((pool_t *)p)->vp) vpool_release((pool_t *)p);
     if (((pool_t *)p)->mem && !(((pool_t *)p)->flags & 0x200)) {   // A virtual pool's storage is borrowed from a physical pool; do not unregister it
+ if (((pool_t *)p)->size) cmdcache_release((uintptr_t)((pool_t *)p)->mem, (uintptr_t)((pool_t *)p)->mem + ((pool_t *)p)->size);
  nvn_dirty_remove_range(((pool_t *)p)->mem); mtl_pool_del(((pool_t *)p)->mem); fl_drop(((pool_t *)p)->mem, ((pool_t *)p)->size); } mtl_alias_drop_pool(p); ((pool_t *)p)->magic = 0; }
 static void ft_flush(const uint8_t *a, uint64_t n);
 NVN(nvnMemoryPoolFlushMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {   // see ft_add and nvn_flushed
@@ -1680,11 +1692,19 @@ static uint8_t *hostseg_take(const cmd_t *o, size_t n) {
     if (t == 1 || t % 1024 == 0) LOG("[nvn] the game's command memory ran short, the host lends a segment of %zu KB (%u times so far, frame %llu, segment pool %d segments, %llu KB)", n >> 10, t, (unsigned long long)f, ns, (unsigned long long)(bytes >> 10));
     return m;
 }
+// Release cached command-memory segments overlapping [lo, hi), quarantined until in-flight fences finish
+static void cmdcache_release(uintptr_t lo, uintptr_t hi) {
+    uint64_t ff = cmdcache_free_fence();
+    pthread_mutex_lock(&g_hostseg_mu);
+    nvn_cmdcache_release_at(&g_cmdcache, lo, hi, ff);
+    pthread_mutex_unlock(&g_hostseg_mu);
+}
 // The game gives out [lo, hi): segments whose recording's guest bytes overlap it are dead, reclaim them
 static void hostseg_release(uintptr_t lo, uintptr_t hi) {
+    uint64_t ff = cmdcache_free_fence();
     pthread_mutex_lock(&g_hostseg_mu);
     for (int i = 0; i < g_nhostseg; i++) if (g_hostseg[i].busy && g_hostseg[i].org_hi > lo && g_hostseg[i].org_lo < hi) g_hostseg[i].busy = 0;
-    nvn_cmdcache_release(&g_cmdcache, lo, hi);
+    nvn_cmdcache_release_at(&g_cmdcache, lo, hi, ff);
     pthread_mutex_unlock(&g_hostseg_mu);
 }
 NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {
@@ -1697,8 +1717,9 @@ NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemory
     hostseg_release((uintptr_t)(pl->mem + off), (uintptr_t)(pl->mem + off + n));
     uint8_t *dst = pl->mem + off; int cached_grant = 0;
     if (cmdmem_cache_on()) {
+        uint64_t done = cmdcache_done_fence();
         pthread_mutex_lock(&g_hostseg_mu);
-        uint8_t *cm = nvn_cmdcache_take(&g_cmdcache, (uintptr_t)(pl->mem + off), n);
+        uint8_t *cm = nvn_cmdcache_take_at(&g_cmdcache, (uintptr_t)(pl->mem + off), n, done);
         pthread_mutex_unlock(&g_hostseg_mu);
         if (cm) {
             dst = cm; cached_grant = 1;
@@ -1751,8 +1772,36 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     return (NVNcommandHandle)o->begin;
 }
 NVN(nvnCommandBufferIsRecording, NVNboolean, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->recording != 0; }
+static void copy_commands(NVNcommandBuffer *c, int n, const NVNcommandHandle *h, uint64_t ra) {
+    if (n <= 0) return;
+    if (!h) {
+        static _Atomic int red;
+        if (atomic_fetch_add(&red, 1) < 4) {
+            module_t *m = module_of((void *)ra);
+            LOG("[RED] Copy/CallCommands: null handle array (cmd=%p, n=%d, caller=%s+%#llx)", (void *)c, n,
+                m ? m->name : "?", m ? (unsigned long long)(ra - (uint64_t)m->base) : (unsigned long long)ra);
+        }
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        uint64_t t = (uint64_t)h[i];
+        if (!t || (t & 7u)) {
+            static _Atomic int red;
+            if (atomic_fetch_add(&red, 1) < 8) {
+                module_t *m = module_of((void *)ra);
+                const cmd_t *o = CB(c);
+                LOG("[RED] Copy/CallCommands: invalid handle %#llx (cmd=%p, i=%d/%d, caller=%s+%#llx, h=%p, rec=%d begin=%p cur=%p end=%p)",
+                    (unsigned long long)t, (void *)c, i, n,
+                    m ? m->name : "?", m ? (unsigned long long)(ra - (uint64_t)m->base) : (unsigned long long)ra,
+                    (const void *)h, o->recording, (const void *)o->begin, (const void *)o->cur, (const void *)o->end);
+            }
+            continue;
+        }
+        uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_CALL, 16); memcpy(p + 8, &t, 8);
+    }
+}
 NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
-    for (int i = 0; i < n; i++) { uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_CALL, 16); memcpy(p + 8, &h[i], 8); }
+    copy_commands(c, n, h, (uint64_t)__builtin_return_address(0));
 }
 NVN(nvnCommandBufferSignalEvent, void, NVNcommandBuffer *c, const NVNevent *e, NVNeventSignalMode m, NVNeventSignalLocation loc, int flags, uint32_t v) {
     (void)loc; (void)flags;
@@ -2279,7 +2328,8 @@ NVN(nvnWindowInitialize, NVNboolean, NVNwindow *w, const NVNwindowBuilder *b) {
       LOG("[nvn] WindowInitialize from %s+%#llx", m ? m->name : "?", m ? (unsigned long long)(ra - (uint64_t)m->base) : 0ULL); }
     return 1;
 }
-NVN(nvnWindowGetPresentInterval, int, const NVNwindow *w) { return ((const win_t *)w)->interval; }   // Link's Awakening reads it back every frame
+static int window_interval(const win_t *o);
+NVN(nvnWindowGetPresentInterval, int, const NVNwindow *w) { return window_interval((const win_t *)w); }   // Link's Awakening reads it back every frame; in display mode return the effective interval
 NVN(nvnWindowSetPresentInterval, void, NVNwindow *w, int v) {
     if (((win_t *)w)->interval != v) { uint64_t ra = (uint64_t)dm_bigstack_caller(__builtin_return_address(0)); module_t *m = ra ? module_of((const void *)(uintptr_t)ra) : NULL;
         LOG("[nvn] the game sets present interval %d → %d (from %s+%#llx)", ((win_t *)w)->interval, v, m ? m->name : "?", m ? (unsigned long long)(ra - (uint64_t)m->base) : 0ULL); }
@@ -2664,8 +2714,9 @@ static int thermal_capped(void) {
     return result;
 }
 __attribute__((weak)) int dm_fps_limit_step(void) { return 0; }   // hle_fpslock.c; graphics unit tests have no host
+__attribute__((weak)) int dm_fps_state_no_fstep(void) { return 0; }   // loader.c: 1 when the state page holds render-scale/graphics controls only
 static int fps_step_cap(void) {
-    if (!dm_fps_state) return 0;
+    if (!dm_fps_state || dm_fps_state_no_fstep()) return 0;
     uint32_t b = __atomic_load_n((uint32_t *)dm_fps_state, __ATOMIC_RELAXED); float t; memcpy(&t, &b, sizeof t);
     if (t <= 0) return 0;
     // Movies and a 30 fps target still need thermal samples: heat must reset the
@@ -2690,8 +2741,14 @@ __attribute__((weak)) int dm_fps_target_gen(void) { return 0; }
 __attribute__((weak)) int dm_fps_lock_floor(void) { return 0; }
 __attribute__((weak)) int dm_fps_cut_active(void) { return 0; }   // loader.c: the runtime 60 fps patch is in effect (the game sets its own present interval)
 static int g_present_cap = -1, g_present_gen;
+static int display_mode(void) {   // present_cfg's choice, also before its first call (the cap can be asked for before the window's first interval)
+    if (g_hz >= 0) return g_display_mode;
+    const char *m = getenv("DM_PRESENT_INTERVAL");
+    return m ? !strcmp(m, "display") : DM_GAME_PRESENT_DISPLAY;
+}
+int nvn_present_display_mode(void) { return display_mode(); }
 static int fps_present_cap(void) {
-    if (dm_fps_state) return fps_step_cap();
+    if (dm_fps_state && !dm_fps_state_no_fstep()) return fps_step_cap();
     int gen = dm_fps_target_gen();
     if (g_present_cap < 0 || gen != g_present_gen) {
         int t = dm_fps_target(), first = g_present_cap < 0; g_present_gen = gen;
@@ -2700,9 +2757,15 @@ static int fps_present_cap(void) {
             LOG("[nvn] present interval stays the game's own (runtime frame-rate patch, target %d fps)", g_present_cap);
             g_present_cap = 0;
         } else if (g_present_cap && !dm_fps_lock_engine()) {
-            if (dm_fps_lock_floor()) LOG("[nvn] present cap %d fps: the game's frame-rate controller holds it (a floor or a step count the host writes, hle_fpslock.c), so presentation follows the interval the game sets", g_present_cap);
-            else LOG("[nvn] present cap %d fps not applied: this main has neither a frame step nor an engine frame limit the host writes that fixes the rate, so the game's own present interval stays", g_present_cap);
-            g_present_cap = 0;
+            if (dm_fps_lock_floor()) {
+                LOG("[nvn] present cap %d fps: the game's frame-rate controller holds it (a floor or a step count the host writes, hle_fpslock.c), so presentation follows the interval the game sets", g_present_cap);
+                g_present_cap = 0;
+            } else if (display_mode()) {
+                LOG("[nvn] present cap %d fps applied by the present interval alone: display mode, and this main has no engine frame limit the host writes", g_present_cap);
+            } else {
+                LOG("[nvn] present cap %d fps not applied: this main has neither a frame step nor an engine frame limit the host writes that fixes the rate, so the game's own present interval stays", g_present_cap);
+                g_present_cap = 0;
+            }
         } else if (!first) LOG("[nvn] present cap now %d%s", g_present_cap, g_present_cap ? " fps" : " (the game's own interval)");
     }
     return g_present_cap;
@@ -2727,6 +2790,7 @@ static void present_cfg(const win_t *o) {
         m ? "DM_PRESENT_INTERVAL" : "game profile present_interval", o->interval, scr > 0 ? "window, fixed 60 Hz" : "no window, fixed 60 Hz");
 }
 static int present_itv(const win_t *o) { int c = fps_present_cap(), k = atomic_load(&g_fs_k); return c ? (k && fstep_on() ? k : 60 / c) : g_display_mode ? 1 : o->interval > 0 ? o->interval : 1; }   // vsyncs per frame that presentation follows
+static int window_interval(const win_t *o) { present_cfg(o); return g_display_mode ? present_itv(o) : o->interval; }
 // The acquire's wait for the display link: the present interval's vsyncs (60 Hz units), or with present_interval display above 60 Hz (DM_PRESENT_HZ=120 on a 120 Hz link,
 // DM_PRESENT_LINK=2) one tick of the present rate, as many link ticks as that takes. Before, a 120 Hz link waited two ticks per frame there, and display mode never went past 60 fps
 static int link_wait(const win_t *o, uint64_t timeout_ns) {
@@ -2890,7 +2954,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     dm_fps_lock_tick(); dm_ue_cvar_tick();
     if (dm_fps_state) __atomic_store_n((uint32_t *)(dm_fps_state + 4), (uint32_t)dm_movie_playing(), __ATOMIC_RELAXED);   // the stubs' copy of the movie state (hle.h)
     int c = fps_step_cap();
-    if (dm_fps_state) { static int was; if (c != was) { LOG("[nvn] frame step cap %d → %d fps at present %llu%s", was, c, (unsigned long long)o->presents, c == 30 && was == 60 ? (dm_movie_playing() ? " (movie playing)" : thermal_capped() ? " (thermal state serious)" : "") : ""); was = c; } }
+    if (dm_fps_state && !dm_fps_state_no_fstep()) { static int was; if (c != was) { LOG("[nvn] frame step cap %d → %d fps at present %llu%s", was, c, (unsigned long long)o->presents, c == 30 && was == 60 ? (dm_movie_playing() ? " (movie playing)" : thermal_capped() ? " (thermal state serious)" : "") : ""); was = c; } }
     if (c) fstep_tick(o, c);
     static uint64_t prev_in, prev_out, prev_pass, prev_draw;
     present_cfg(o);
@@ -3896,7 +3960,7 @@ NVN_NOPROTO(nvnProgramSetSampleShading, NVNboolean, NVNprogram *p, int mode) { (
 // Singular / combined forms → plural / separate forms; state the replay layer does not have yet (conditional render, depth bounds, ...) is logged once and drawing continues (better to over-draw than to drop).
 #include "../tex/nvn_deswizzle.h"
 
-NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) { h_nvnCommandBufferCopyCommands(c, n, h); }   // the replay layer treats CALL and COPY alike
+NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) { copy_commands(c, n, h, (uint64_t)__builtin_return_address(0)); }   // the replay layer treats CALL and COPY alike
 // Combined texture handle (texture id | sampler id << 20) is recorded into the texture slot as is: the replay layer takes the texture from the low 20 bits and the sampler from the high bits (nvn_mtl.m NVN_RB_SAMPT)
 // One combined handle: recorded as the hardware lays the command out, the handle 16 bytes in, where Luigi's Mansion 3 patches it after recording (nvn_obj.h p_bind_tex1)
 NVN(nvnCommandBufferBindTexture, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNtextureHandle h) {

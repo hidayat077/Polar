@@ -43,6 +43,35 @@ int main(void) {
     assert(vka_audit_ranges_overlap(0x2000, 0x1000, 0x1200, 0x1800) == 0);
     assert(VKA_AUDIT_CAT_COUNT == 12);
 
+    // Per-category log cap & summary formatter.
+    _Atomic uint32_t cats[VKA_AUDIT_CAT_COUNT];
+    memset(cats, 0, sizeof cats);
+    int cap_hits = 0, logged = 0;
+    for (int i = 0; i < 30; i++) {
+        int ch = 0;
+        if (vka_audit_cat_should_log(cats, VKA_AUDIT_INFLIGHT_CPU_WRITE, 0, &ch)) logged++;
+        if (ch) cap_hits++;
+    }
+    assert(logged == VKA_AUDIT_CAT_LOG_CAP);
+    assert(cap_hits == 1);
+    assert(atomic_load(&cats[VKA_AUDIT_INFLIGHT_CPU_WRITE]) == 30u);
+
+    // Verbose mode (DM_VK_AUDIT=2) never caps.
+    int ch_v = 0;
+    assert(vka_audit_cat_should_log(cats, VKA_AUDIT_INFLIGHT_CPU_WRITE, 1, &ch_v) == 1 && ch_v == 0);
+    assert(atomic_load(&cats[VKA_AUDIT_INFLIGHT_CPU_WRITE]) == 31u);
+    assert(vka_audit_cat_should_log(cats, VKA_AUDIT_ALIAS_HAZARD, 0, &ch_v) == 1 && ch_v == 0);
+
+    uint32_t snap[VKA_AUDIT_CAT_COUNT] = {0};
+    char sum[512];
+    assert(vka_audit_format_summary(snap, sum, sizeof sum) == 0 && sum[0] == 0);
+    for (int i = 0; i < VKA_AUDIT_CAT_COUNT; i++) snap[i] = atomic_load(&cats[i]);
+    size_t slen = vka_audit_format_summary(snap, sum, sizeof sum);
+    assert(slen > 0);
+    assert(strstr(sum, "32 unique") != NULL);
+    assert(strstr(sum, "ALIAS_HAZARD=1") != NULL);
+    assert(strstr(sum, "INFLIGHT_CPU_WRITE=31") != NULL);
+
     free(slots);
     printf("t_android_audit: OK\n");
     return 0;

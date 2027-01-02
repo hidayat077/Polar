@@ -29,6 +29,7 @@ int nxhost_main(int argc, char **argv);
 // ---- The host's launcher interface: the headers are the host's own, so a signature change there fails here at compile time; every entry point is weak ----
 #include "input_android.h"
 #include "vk_android.h"
+#include "vka_aff.h"
 #pragma weak nxhost_env_changed
 void nxhost_env_changed(void);
 #pragma weak nxhost_set_window
@@ -447,10 +448,10 @@ JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_overlaySet(JNIEnv *e
 }
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_overlayState(JNIEnv *env, jclass cls) { (void)env; (void)cls; return nxhost_overlay_state ? nxhost_overlay_state() : -1; }
 
-// Frame generation (nxhost_framegen_set / _status): the in-game settings, and the state with its reason as "<state> <reason>" (state 0 off, 1 generating, 2 on and not
-// generating, -1 unavailable; "-2 ..." when this host has no frame generation)
-JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenSet(JNIEnv *env, jclass cls, jboolean on, jint mult, jint target, jint flow) {
-    (void)env; (void)cls; if (nxhost_framegen_set) nxhost_framegen_set(on, mult, target, flow);
+// Frame generation (nxhost_framegen_set / _status): the in-game settings (backend: 0 auto with compat fallback, 1 compat), and the state with its reason as "<state> <reason>"
+// (state 0 off, 1 generating, 2 on and not generating, -1 unavailable; "-2 ..." when this host has no frame generation)
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenSet(JNIEnv *env, jclass cls, jboolean on, jint mult, jint target, jint backend) {
+    (void)env; (void)cls; if (nxhost_framegen_set) nxhost_framegen_set(on, mult, target, backend);
 }
 JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_frameGenStatus(JNIEnv *env, jclass cls) {
     (void)cls; char buf[300], out[320];
@@ -552,12 +553,11 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_rumbleRoute(JNIEnv *env,
 
 // ---- Thread placement (Native.pinThreads, every few seconds while the game runs): vk-replay and vk-enc own
 // their affinity in the host (DM_VK_AFF_AUTO, vka_worker.c / vka_enc.c). Here the game's own threads
-// (named "0x<id> ...") are placed in two tiers when the SoC has both a prime and a mid cluster (1+3+4-class,
-// e.g. Snapdragon 870): the critical ones (main/JobThr/Render/Scene in their 15-char comm) go to MID|PRIME —
-// vk-replay is idle over half of a frame waiting for the guest to submit, so the prime core is mostly free
-// for them — and every other guest thread to MID, never the little cores (a job thread slipped onto a
-// little core under thermal caps costs a whole frame). Without both clusters the guest keeps the older
-// placement (MID+LITTLE, or MID on wider topologies). Background host threads go to LITTLE, async/boot
+// (named "0x<id> ...") are placed from the cluster topology (vka_aff_guest_compute in vka_aff.h): on narrow
+// 3-cluster SoCs (<= 3 MID cores, e.g. 1+3+4 Snapdragon 870), critical threads (main/JobThr/Render/Scene in
+// their 15-char comm) get MID|PRIME (0xf0) while non-critical guest threads get MID|LITTLE (0x7f) so they can
+// spill onto LITTLE instead of contending with vk-replay/vk-enc on the 3 MID cores; wider 3-cluster SoCs
+// (>= 4 MID cores) keep non-critical guest threads on MID. Background host threads go to LITTLE, async/boot
 // compilers to LITTLE+MID. DM_GUEST_CRIT_AFF / DM_GUEST_AFF (decimal CPU masks, read live on every call)
 // override the two guest masks for on-device A/B without rebuilding the APK. The clusters are the cores'
 // top clocks (cpuinfo_max_freq). Android may reset a thread to all cores, and each call places the ones not
@@ -568,7 +568,6 @@ static long cpu_max_khz(int c) {
     return v;
 }
 // Guest placement masks as 32-bit CPU bitmasks (the pinThreads tiers and the DM_GUEST_*_AFF overrides)
-static unsigned long aff_mask_of(const cpu_set_t *s) { unsigned long m = 0; for (int c = 0; c < 32 && c < CPU_SETSIZE; c++) if (CPU_ISSET(c, s)) m |= 1ul << c; return m; }
 static void aff_from_mask(cpu_set_t *s, unsigned long m) { CPU_ZERO(s); for (int c = 0; c < 32 && c < CPU_SETSIZE; c++) if (m >> c & 1ul) CPU_SET(c, s); }
 static unsigned long env_aff_mask(const char *name) { const char *e = getenv(name); if (!e || !*e) return 0; char *end = NULL; unsigned long v = strtoul(e, &end, 10); return end != e ? v : 0; }  // decimal; 0 = unset
 static int guest_critical(const char *name) { return strstr(name, "main") || strstr(name, "JobThr") || strstr(name, "Render") || strstr(name, "Scene"); }
@@ -579,46 +578,20 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_adpfState(JNIEnv *env, j
 }
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
-    static cpu_set_t mid, guest, guest_crit, little, bg_async; static int ready, has_little;
+    static cpu_set_t guest, guest_crit, little, bg_async; static int ready, has_little;
     static unsigned long guest_def_mask, guest_crit_def_mask, guest_cur_mask, guest_crit_cur_mask;
     if (!ready) {
-        int n = (int)sysconf(_SC_NPROCESSORS_CONF); if (n > CPU_SETSIZE) n = CPU_SETSIZE;
-        long top = 0, lo = 0;
-        for (int c = 0; c < n; c++) {
-            long k = cpu_max_khz(c);
-            if (k <= 0) continue;
-            if (k > top) top = k;
-            if (!lo || k < lo) lo = k;
-        }
-        if (!top || top == lo) return -1;   // no cpufreq or homogeneous: leave the scheduler alone
-        // vk-replay and vk-enc own their own affinity in vka_worker.c / vka_enc.c (DM_VK_AFF_AUTO).
-        // Here we pin background host threads to LITTLE cores, async/boot compilers to LITTLE+MID (off Prime),
-        // and guest threads ("0x*") in two tiers (critical MID|PRIME, other guest MID) when both a prime and
-        // a mid cluster exist; otherwise the older guest placement (MID+LITTLE, or MID on wider topologies).
-        cpu_set_t fast;
-        CPU_ZERO(&fast); CPU_ZERO(&mid); CPU_ZERO(&guest); CPU_ZERO(&guest_crit); CPU_ZERO(&little); CPU_ZERO(&bg_async);
-        for (int c = 0; c < n; c++) {
-            long k = cpu_max_khz(c);
-            if (k <= 0) continue;
-            if (k == lo) CPU_SET(c, &little);
-            else if (k == top) CPU_SET(c, &fast);
-            else CPU_SET(c, &mid);
-        }
-        has_little = CPU_COUNT(&little) > 0;
-        int mid_count0 = CPU_COUNT(&mid);
-        if (!CPU_COUNT(&mid)) mid = fast;
-        unsigned long mid_m = aff_mask_of(&mid), prime_m = aff_mask_of(&fast);
-        if (prime_m && mid_count0) {
-            guest_crit_def_mask = mid_m | prime_m;
-            guest_def_mask = mid_m;
-        } else if (CPU_COUNT(&mid) <= 3 && CPU_COUNT(&fast) + CPU_COUNT(&mid) < n) {
-            unsigned long gm = 0;
-            for (int c = 0; c < n; c++) { long k = cpu_max_khz(c); if (k > 0 && k < top && c < 32) gm |= 1ul << c; }
-            if (!gm) gm = mid_m;
-            guest_def_mask = guest_crit_def_mask = gm;
-        } else {
-            guest_def_mask = guest_crit_def_mask = mid_m;
-        }
+        int n = (int)sysconf(_SC_NPROCESSORS_CONF); if (n > 32) n = 32;
+        if (n > CPU_SETSIZE) n = CPU_SETSIZE;
+        long khz[32] = {0};
+        for (int c = 0; c < n; c++) khz[c] = cpu_max_khz(c);
+        vka_aff_masks tm = vka_aff_compute(khz, n);
+        vka_aff_guest_masks gm = vka_aff_guest_compute(&tm);
+        if (!gm.crit || !gm.guest) return -1;   // no cpufreq or homogeneous: leave the scheduler alone
+        has_little = tm.little != 0;
+        guest_crit_def_mask = gm.crit;
+        guest_def_mask = gm.guest;
+        aff_from_mask(&little, tm.little);
         aff_from_mask(&guest, guest_def_mask); aff_from_mask(&guest_crit, guest_crit_def_mask);
         guest_cur_mask = guest_def_mask; guest_crit_cur_mask = guest_crit_def_mask;
         {   // startup overrides (the live re-read below applies later changes the same way)
@@ -626,10 +599,9 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
             if (ec) { aff_from_mask(&guest_crit, ec); guest_crit_cur_mask = ec; }
             if (eg) { aff_from_mask(&guest, eg); guest_cur_mask = eg; }
         }
-        for (int c = 0; c < n; c++) {
-            if (CPU_ISSET(c, &little) || (CPU_ISSET(c, &mid) && !CPU_ISSET(c, &fast))) CPU_SET(c, &bg_async);
-        }
-        if (!CPU_COUNT(&bg_async)) bg_async = has_little ? little : mid;
+        unsigned long bg_m = tm.little | tm.mid;
+        if (!bg_m) bg_m = tm.fast;
+        aff_from_mask(&bg_async, bg_m);
         ready = 1;
         fprintf(stderr, "[nxlaunch] thread placement: guest critical threads on %d core(s) (mask %#lx), guest threads on %d core(s) (mask %#lx), background on %d little, async compilers on %d (vk-replay/vk-enc self-managed)\n",
                 CPU_COUNT(&guest_crit), guest_crit_cur_mask, CPU_COUNT(&guest), guest_cur_mask, CPU_COUNT(&little), CPU_COUNT(&bg_async));
@@ -658,7 +630,7 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
         // dm-audio-ev / dm-audio-feed are deliberately not pinned to LITTLE: they run at user-interactive QoS, and
         // their release-event latency feeds the guest's AudioOut drift loop (a multi-ms delay shifts the AI timer).
         else if (has_little && (!strcmp(name, "vk-prewarm") || !strcmp(name, "vk-pcache") ||
-                                !strcmp(name, "vk-rss") || !strcmp(name, "dm-lfthreads") ||
+                                !strcmp(name, "vk-rss") || !strcmp(name, "vk-maps") || !strcmp(name, "dm-lfthreads") ||
                                 !strcmp(name, "nxlog"))) to = &little;
         if (!to) continue;   // vk-replay, vk-enc and vk-upload (pinned by the host, DM_VK_AFF_AUTO), or unplaced thread
         cpu_set_t cur;

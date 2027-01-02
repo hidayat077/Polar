@@ -39,7 +39,7 @@ enum { BLK_SHIFT = 10, BLK = 1 << BLK_SHIFT, NBLK = 256, MAX_RANGE = BLK * NBLK 
 // it was in no pool) could not see a write made in between: the old pool's pages were made writable when it was destroyed, and the game wrote the next pool's data into them
 // without a fault. A stamp older than born therefore counts as written (nvn_dirty_since_span, nvn_dirty_bounds_since). Atomic: a reader through a kept handle may read it while
 // the slot is registered again; it then sees either value, and the next check, after the release store of live, sees the new one
-typedef struct { uintptr_t base, end, mem; _Atomic uint8_t *state; _Atomic uint64_t *gen, *sgen; _Atomic uint8_t *ever; size_t cap; _Atomic int live, red; int prot_inflight, shared_n; _Atomic uint64_t born, rgen; } range_t;   // red: a write protection in it failed (logged once); prot_inflight: active nvn_dirty_protect() outside g_slot_mu (under g_slot_mu); shared_n: live ranges overlapping [base, end) (under g_slot_mu)
+typedef struct { uintptr_t base, end, mem; _Atomic uint8_t *state; _Atomic uint64_t *gen, *sgen; _Atomic uint8_t *ever; size_t cap; _Atomic int live, red, placed; int prot_inflight, shared_n; _Atomic uint64_t born, rgen; } range_t;   // red: a write protection in it failed (logged once); placed: refcount of overlapping placed KGSL mappings; prot_inflight: active nvn_dirty_protect() outside g_slot_mu (under g_slot_mu); shared_n: live ranges overlapping [base, end) (under g_slot_mu)
 static _Atomic(range_t *) g_blk[NBLK];
 static inline range_t *rg(int i) { return &atomic_load_explicit(&g_blk[i >> BLK_SHIFT], memory_order_acquire)[i & (BLK - 1)]; }
 static _Atomic int g_nr;
@@ -265,11 +265,32 @@ static int release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t 
 // every mmap, mprotect and thread creation in the process failed with ENOMEM: an unprotect failed and the write crashed the game, placed maps failed, MapMemory stopped
 // the host, Java could not start a thread. A whole run is one protection call's stretch (one texture's pages, nvn_dirty_protect), so releasing it splits nothing; the
 // cap bounds what a write next to many textures stamps. The textures over the run upload again at their next use, as the pages the game is overwriting would anyway
-static uintptr_t g_frun = 256;
+static uintptr_t g_frun = 256, g_frun_anon = 16;   // placed KGSL (1024 KiB) vs anonymous (64 KiB) radius in pages
+static _Atomic int g_high_maps;
+void nvn_dirty_mark_placed(uintptr_t lo, uintptr_t hi, int placed) {
+    if (hi <= lo) return;
+    int n = atomic_load(&g_nr);
+    for (int i = 0; i < n; i++) {
+        range_t *r = rg(i);
+        if (!live_at(i) || hi <= r->base || lo >= r->end) continue;
+        if (placed > 0) {
+            atomic_fetch_add_explicit(&r->placed, 1, memory_order_relaxed);
+        } else {
+            int cur = atomic_load_explicit(&r->placed, memory_order_relaxed);
+            while (cur > 0 && !atomic_compare_exchange_weak_explicit(&r->placed, &cur, cur - 1, memory_order_relaxed, memory_order_relaxed)) {}
+        }
+    }
+}
+void nvn_dirty_set_high_maps(int high) {
+    atomic_store_explicit(&g_high_maps, high ? 1 : 0, memory_order_relaxed);
+}
 static void fault_run(range_t *r, uintptr_t *p, uintptr_t *q) {
+    uintptr_t rad = nvn_dirty_fault_run_pages(atomic_load_explicit(&r->placed, memory_order_relaxed),
+                                              atomic_load_explicit(&g_high_maps, memory_order_relaxed),
+                                              g_frun, g_frun_anon);
     size_t np = (r->end - r->base) >> g_shift; uintptr_t s = *p, e = *q;
-    while (s > 0 && *p - s < g_frun && atomic_load(&r->state[s - 1]) == PG_PROT) s--;
-    while (e + 1 < np && e - *q < g_frun && atomic_load(&r->state[e + 1]) == PG_PROT) e++;
+    while (s > 0 && *p - s < rad && atomic_load(&r->state[s - 1]) == PG_PROT) s--;
+    while (e + 1 < np && e - *q < rad && atomic_load(&r->state[e + 1]) == PG_PROT) e++;
     *p = s; *q = e;
 }
 static int on_fault(void *addr, int is_write, void *uc) {
@@ -376,6 +397,7 @@ static void dirty_env(void) {
     e = getenv("DM_DIRTY_BLOCK_AT"); g_block_at = e ? strtoull(e, NULL, 0) : 8192;
     if (!g_block_at) g_bmask = g_bwant;
     e = getenv("DM_DIRTY_FAULT_RUN_KB"); { size_t kb2 = e ? strtoul(e, NULL, 0) : 1024; g_frun = (kb2 << 10) >> g_shift; }
+    e = getenv("DM_DIRTY_FAULT_RUN_ANON_KB"); { size_t kb3 = e ? strtoul(e, NULL, 0) : 64; g_frun_anon = (kb3 << 10) >> g_shift; }
 }
 void nvn_dirty_add_range(const void *mem, size_t size) {
     static pthread_once_t env_once = PTHREAD_ONCE_INIT;
@@ -417,7 +439,7 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
         memset((void *)state, 0, np); memset((void *)gen, 0, np * sizeof *gen); memset((void *)ever, 0, np);
         if (sgen && nb) memset((void *)sgen, 0, nb * sizeof *sgen);
     }
-    r->base = base; r->end = end; r->mem = (uintptr_t)mem; r->state = state; r->gen = gen; r->sgen = sgen; r->ever = ever; r->prot_inflight = 0; atomic_store(&r->red, 0);
+    r->base = base; r->end = end; r->mem = (uintptr_t)mem; r->state = state; r->gen = gen; r->sgen = sgen; r->ever = ever; r->prot_inflight = 0; atomic_store(&r->red, 0); atomic_store_explicit(&r->placed, 0, memory_order_relaxed);
     int shared = 0;
     for (int i = 0; i < n; i++) {
         if (i == slot || !live_at(i)) continue;
@@ -826,5 +848,7 @@ void nvn_dirty_stats(uint64_t *faults, uint64_t *preps) { *faults = atomic_load(
 void nvn_dirty_mp_fail(uint64_t *fails, int *err) { *fails = atomic_load(&g_mp_fail); *err = atomic_load(&g_mp_errno); }
 void nvn_dirty_mp_stats(uint64_t *calls, uint64_t *pages, uint64_t *ns) {
     static plat_timebase_t tb; if (!tb.denom) plat_timebase(&tb);
-    *calls = atomic_load(&g_mp_calls); *pages = atomic_load(&g_mp_pages); *ns = atomic_load(&g_mp_ticks) * tb.numer / tb.denom;
+    if (calls) *calls = atomic_load(&g_mp_calls);
+    if (pages) *pages = atomic_load(&g_mp_pages);
+    if (ns) *ns = atomic_load(&g_mp_ticks) * tb.numer / tb.denom;
 }

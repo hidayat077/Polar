@@ -45,13 +45,13 @@ import java.util.Locale;
  * readable width, centered on a wide window. The activity handles rotation itself (configChanges), so a size change builds the page again (onConfigurationChanged).
  */
 public final class MainActivity extends Activity {
-    private static final int PICK_GAME = 1, PICK_PACK = 2, PICK_DLL = 3, PICK_DRIVER = 4, PICK_NUP = 5, PICK_NUP_HERE = 6;
+    private static final int PICK_GAME = 1, PICK_PACK = 2, PICK_DRIVER = 4, PICK_NUP = 5, PICK_NUP_HERE = 6;
 
     private final List<Game> games = new ArrayList<>();
     private LinearLayout gameBox;   // the game cards (refresh)
     private View accessCard;
     private View background;   // the plain colour behind the screen
-    private Ui.Setting overlayRow, resRow, renderScaleRow, capRow, upsRow, sharpRow, drsRow, lsfgRow, gpuRow, updateRow, timeRow, usersRow;
+    private Ui.Setting overlayRow, resRow, renderScaleRow, capRow, upsRow, sharpRow, drsRow, fgRow, gpuRow, updateRow, timeRow, usersRow;
     private boolean resumed, settingsPage;
     private boolean usersPage;   // the Users page (UsersUi) in place of Home
     private boolean usersFromSettings;   // Users was opened from Settings › System (Back returns there)
@@ -681,8 +681,8 @@ public final class MainActivity extends Activity {
         drsRow = new Ui.Setting(this, "📐", Tx.s(R.string.common_dynamic_resolution), v -> DrsSlider.dialog(this, "", Prefs.drs(this), null, true, w -> Prefs.drsDefault(this, w),
                 this::refreshSettings)).chevron(this);
         perf.addView(drsRow.view);
-        lsfgRow = new Ui.Setting(this, "✨", Tx.s(R.string.settings_frame_generation), v -> frameGen()).chevron(this);
-        play.addView(lsfgRow.view);   // no per-game twin (the in-game panel has it): not a default, so it stays on the page
+        fgRow = new Ui.Setting(this, "✨", Tx.s(R.string.settings_frame_generation), v -> frameGen()).chevron(this);
+        play.addView(fgRow.view);   // no per-game twin (the in-game panel has it): not a default, so it stays on the page
         gpuRow = new Ui.Setting(this, "🎮", Tx.s(R.string.common_gpu_driver), v -> GpuDriver.dialog(this, PICK_DRIVER)).chevron(this);   // custom GPU drivers (GpuDriver.java)
         sys.addView(gpuRow.view);
         timeRow = new Ui.Setting(this, "🕒", Tx.s(R.string.common_time_of_day), v -> TimeOfDay.dialog(this, this::refreshSettings)).chevron(this);   // the clock the next start gives the game (Prefs.timeOverride → DM_TIME)
@@ -900,7 +900,10 @@ public final class MainActivity extends Activity {
         sharpRow.value(GameUpscaler.sharpName(GameUpscaler.sharp(this)));
         sharpRow.view.setVisibility(GameUpscaler.mode(this) == GameUpscaler.MODE_FSR ? View.VISIBLE : View.GONE);
         drsRow.value(Prefs.DRS_NAMES[Prefs.drs(this)]);
-        lsfgRow.value(!BuildConfig.NX_LSFG ? Tx.s(R.string.home_not_in_this_build) : Lsfg.on(this) ? Tx.s(R.string.home_on_multiplier, Lsfg.multiplier(this)) + (Lsfg.find(this) == null ? Tx.s(R.string.home_lossless_dll_missing) : "") : Tx.s(R.string.game_off));
+        fgRow.value(!BuildConfig.NX_ZEROFG ? Tx.s(R.string.home_not_in_this_build)
+                : !FrameGen.on(this) ? Tx.s(R.string.game_off)
+                : FrameGen.target(this) > 0 ? Tx.s(R.string.home_on_target_fps, FrameGen.target(this))
+                : Tx.s(R.string.home_on_multiplier, FrameGen.multiplier(this)));
         GpuDriver.Info d = GpuDriver.selected(this);
         gpuRow.value(d == null ? Tx.s(R.string.common_system) : d.label());
         timeRow.value(TimeOfDay.label(this));
@@ -1876,11 +1879,6 @@ public final class MainActivity extends Activity {
             gamePicked(new File(p));
             return;
         }
-        if (request == PICK_DLL) {
-            String err = Lsfg.install(this, data.getData());
-            Toast.makeText(this, err == null ? Tx.s(R.string.home_lossless_dll_installed) : Tx.s(R.string.home_lossless_dll_not_installed, err), Toast.LENGTH_LONG).show();
-            return;
-        }
         String path = PathUtil.treeToPath(data.getData());
         if (path == null) { error(Tx.s(R.string.err_folder_not_on_storage, data.getData())); return; }
         File dir = new File(path);
@@ -2305,18 +2303,15 @@ public final class MainActivity extends Activity {
                 .setNegativeButton(Tx.s(R.string.common_cancel), null).show();
     }
 
-    /** Frame generation's settings and the Lossless.dll found (or a manual pick when it is in none of the known places) */
+    /** Built-in ZeroFG 1.3 frame generation settings. */
     private void frameGen() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        File dll = Lsfg.find(this);
-        Lsfg.rows(this, box, Lsfg.note + (dll != null ? "" : Tx.s(R.string.game_put_dll_in_documents)), () -> {});
-        Ui.add(box, Ui.small(this, Tx.s(R.string.home_ported_from_eden_gpl_3)), 10);
-        Ui.sheet(this, Tx.s(R.string.home_frame_generation), box).setPositiveButton(Tx.s(R.string.common_done), null).setOnDismissListener(d -> refreshSettings())
-                .setNeutralButton(Tx.s(R.string.home_pick_lossless_dll), (d, w) -> {
-                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-                    startActivityForResult(i, PICK_DLL);
-                }).show();
+        FrameGen.rows(this, box, null, () -> {});
+        Ui.add(box, Ui.small(this, Tx.s(R.string.home_zerofg_credit)), 10);
+        Ui.sheet(this, Tx.s(R.string.home_frame_generation), box)
+                .setPositiveButton(Tx.s(R.string.common_done), null)
+                .setOnDismissListener(d -> refreshSettings()).show();
     }
 
     /** The newest log of a game (titleId), or of any run (null) */

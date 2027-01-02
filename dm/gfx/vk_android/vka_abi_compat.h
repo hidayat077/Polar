@@ -14,28 +14,16 @@
 
 // The host ABI the rows were checked against: when DMSH_VK_ABI moves, the table is not used (vka_abi_compat_of) until its rows are checked again against the new
 // headers and this line is raised (the unit test t_android_shlib fails meanwhile)
-#define VKA_ABI_COMPAT_FOR "abd0416b2496"
-// The rows' ABIs, space-separated, in the table's order: what the launcher reads (build.gradle NX_DMSH_VK_ABI_COMPAT, ShaderLibs.playable)
-#define DMSH_VK_ABI_COMPAT "228b73bd10f6 674db0a4ff79 4fbeb79f5ab7 1bdea87a8878 ddd94eb8d4d3 4e357a381fe5"
+#define VKA_ABI_COMPAT_FOR "b62a6a5598af"
+// The rows' ABIs, space-separated, in the table's order: what the launcher reads (build.gradle NX_DMSH_VK_ABI_COMPAT, ShaderLibs.playable).
+// Empty since DMSH_VK_STAGE_BINDINGS moved from 64 to 128: every non-VS stage's set-0 binding stride changed (s * 64 + n -> s * 128 + n), so no older library is compatible.
+#define DMSH_VK_ABI_COMPAT ""
 
 typedef struct { const char *abi; unsigned differs; } vka_abi_compat_row;
 static const vka_abi_compat_row vka_abi_compat[] = {
-    // Before the image handles in uniform buffers (2026-11-13; Vulkan chains up to 65883461079b): the headers differ only in the kind added (dmsh_abi_vk.h
-    // DMSH_VK_KIND_IMG_UBO, dmsh_abi.h DMSH_KIND_IMG_UBO), which no library of that ABI holds; every other convention is this host's
-    {"228b73bd10f6", 0},
-    // Before a319e773 (2026-11-07; Vulkan chains up to d64f157175fd): a pool table of 4096 entries, searched in 12 steps, and the page-hash write log.
-    // The table of 8192 entries is a superset (entries 0..4095 the same, the lookup hint in word 6 unread; entry 0's sink in words 6 and 7 still written); the log is not
-    {"674db0a4ff79", VKA_ABI_LOG_PAGES},
-    // Before transform feedback capture (dde4117e, 2026-11-20; up to Vulkan chain 49f03d56a65e): the headers differ only in the added DMSH_VK_MOD_TF module, which no library of that ABI holds
-    {"4fbeb79f5ab7", 0},
-    // Before the dynamic texture / sampler slot arrays (dmsh_abi_vk.h DMSH_VK_KIND_TEX_DYN / SAMP_DYN): additive, an older library holds neither kind
-    {"1bdea87a8878", 0},
-    // Before pooled storage images (dmsh_abi_vk.h DMSH_VK_KIND_IMG_POOL, the pool set's texel binding): additive, an older library holds no such binding
-    {"ddd94eb8d4d3", 0},
-    // Before handle type 2 raw sampler IDs in uniform buffers (dmsh_abi_vk.h DMSH_VK_KIND_SAMP_ID_UBO): additive, an older library holds no such kind
-    {"4e357a381fe5", 0},
+    {"", 0},   // sentinel so the array is non-empty in strict C; VKA_ABI_COMPAT_N is 0
 };
-enum { VKA_ABI_COMPAT_N = sizeof vka_abi_compat / sizeof vka_abi_compat[0] };
+enum { VKA_ABI_COMPAT_N = 0 };
 
 // A header's abi field (12 characters, no NUL) against the table: its differences (0 = none), or -1 when it is not a row, or the table is not for this host's DMSH_VK_ABI
 static inline int vka_abi_compat_of(const char abi[12]) {

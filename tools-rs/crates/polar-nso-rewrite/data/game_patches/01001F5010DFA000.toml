@@ -1,0 +1,38 @@
+# Declarative game patches migrated from dm/games/01001F5010DFA000/patches.py (Phase 5 WU-5C.1).
+title_id = "01001F5010DFA000"
+
+[[match_cuts]]
+module = "main"
+name = "capture demo: the empty result when the weak reference at +0x88 is unset or dead"
+size = 0xa70
+fingerprints = ["123f93c4fa74d68f6100dab6ec8310a5047b2b3535b72361b6e658e3e48d792e"]
+
+[[match_cuts.cuts]]
+offset = 0x30
+old = "bf031af8"
+new = "64020014"
+reason = "capture demo: the empty result when the weak reference at +0x88 is unset or dead: no reference at +0x88 (as 1.1.1 main+0x16e341c)"
+
+[[match_cuts.cuts]]
+offset = 0x43c
+old = "fefeff17"
+new = "5f010014"
+reason = "capture demo: the empty result when the weak reference at +0x88 is unset or dead: after the lock (as 1.1.1 main+0x16e3828)"
+
+[[match_cuts.cuts]]
+offset = 0x5c8
+old = "811f0054"
+new = "a11e0054"
+reason = "capture demo: the empty result when the weak reference at +0x88 is unset or dead: frees a duplicate block (as 1.1.1 main+0x16e39b4)"
+
+[[match_cuts.cuts]]
+offset = 0x610
+old = "811d0054"
+new = "611c0054"
+reason = "capture demo: the empty result when the weak reference at +0x88 is unset or dead: frees a duplicate block (as 1.1.1 main+0x16e39fc)"
+
+[[match_cuts.cuts]]
+offset = 0x9b8
+old = "f7031f2a1bffff17f7031f2a19ffff17"
+new = "a8035af8c8b3ffb59f7e00a9c8ffff17"
+reason = "capture demo: the empty result when the weak reference at +0x88 is unset or dead: the null check and the empty result (as 1.1.1 main+0x16e3da4)"

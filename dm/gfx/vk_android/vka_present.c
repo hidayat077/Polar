@@ -1009,6 +1009,11 @@ static int present_one(const pq_item *it) {
     void vka_qhold_add(int k, uint64_t ns); uint64_t th0 = now_ns();
     r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, g_fr[k].fence);
     uint64_t th1 = now_ns();
+    int sep_pq = V.pq && V.pq != V.q;
+    if (sep_pq) {
+        vka_qhold_add(0, th1 - th0);
+        pthread_mutex_unlock(&V.qmu);
+    }
     VkResult pr = r;
     if (!r) {
         // The image's desired present time, chosen here, after the waits above (the frame's timeline value, a gate, the queue lock) and the submission: chosen before them
@@ -1026,10 +1031,18 @@ static int present_one(const pq_item *it) {
         VkPresentTimeGOOGLE pt = {(uint32_t)it->ticket, want};
         VkPresentTimesInfoGOOGLE ptv = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, .swapchainCount = 1, .pTimes = &pt};
         VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = V.display_timing ? &ptv : NULL, .waitSemaphoreCount = 1, .pWaitSemaphores = &g_sdone[idx], .swapchainCount = 1, .pSwapchains = &g_swap, .pImageIndices = &idx};
-        pr = vk.vkQueuePresentKHR(V.q, &pi);
+        if (sep_pq) {
+            pthread_mutex_lock(&V.pqmu);
+            pr = vk.vkQueuePresentKHR(V.pq, &pi);
+            pthread_mutex_unlock(&V.pqmu);
+        } else {
+            pr = vk.vkQueuePresentKHR(V.q, &pi);
+        }
     }
-    vka_qhold_add(0, th1 - th0); vka_qhold_add(1, now_ns() - th1);
-    pthread_mutex_unlock(&V.qmu);
+    if (!sep_pq) {
+        vka_qhold_add(0, th1 - th0); vka_qhold_add(1, now_ns() - th1);
+        pthread_mutex_unlock(&V.qmu);
+    }
     g_fr[k].held = im;
     if (!r) vka_ctl_shot_done(g_fr[k].fence);
     if (r == VK_ERROR_DEVICE_LOST || pr == VK_ERROR_DEVICE_LOST) vka_device_lost(r ? "the present's submission" : "vkQueuePresentKHR");

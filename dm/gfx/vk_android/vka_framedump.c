@@ -239,14 +239,14 @@ static void write_detail_json(const char *path, const vka_fd_ev *evs, int nev) {
                     (unsigned long long)ev->cs_key, ev->gx, ev->gy, ev->gz, ev->indirect ? "true" : "false");
             if (ev->c_png[0][0]) fprintf(f, ",\"png\":\"%s\"", ev->c_png[0]);
         } else {
-            fprintf(f, ",\"late_clears\":%u,\"color\":[", ev->late_clears);
+            fprintf(f, ",\"ind_draws\":%u,\"late_clears\":%u,\"color\":[", ev->ind_draws, ev->late_clears);
             int first = 1;
             for (uint32_t c = 0; c < ev->ncolor && c < 8; c++) {
                 if (!ev->c_att[c].valid) continue;
                 const vka_fd_att *a = &ev->c_att[c];
                 const vka_fd_stat *s = &ev->c_stat[c];
-                fprintf(f, "%s{\"slot\":%u,\"serial\":%llu,\"fmt\":\"%s\",\"vk_fmt\":%d,\"load\":\"%s\",\"store\":\"%s\",\"wrote\":%s,\"png\":\"%s\"",
-                        first ? "" : ",", c, (unsigned long long)a->serial, vka_fd_vkfmt_name(a->vk_fmt),
+                fprintf(f, "%s{\"slot\":%u,\"serial\":%llu,\"lv\":%u,\"l0\":%u,\"layers\":%u,\"fmt\":\"%s\",\"vk_fmt\":%d,\"load\":\"%s\",\"store\":\"%s\",\"wrote\":%s,\"png\":\"%s\"",
+                        first ? "" : ",", c, (unsigned long long)a->serial, a->lv, a->l0, a->layers, vka_fd_vkfmt_name(a->vk_fmt),
                         a->vk_fmt, vka_fd_load_name(a->load_op), vka_fd_store_name(a->store_op),
                         a->wrote ? "true" : "false", ev->c_png[c]);
                 if (s->valid) {
@@ -259,18 +259,18 @@ static void write_detail_json(const char *path, const vka_fd_ev *evs, int nev) {
             fputs("]", f);
             if (ev->has_depth || ev->has_stencil) {
                 const vka_fd_att *a = &ev->d_att;
-                fprintf(f, ",\"depth\":{\"serial\":%llu,\"fmt\":\"%s\",\"vk_fmt\":%d,\"load\":\"%s\",\"store\":\"%s\",\"wrote\":%s,\"png\":\"%s\"}",
-                        (unsigned long long)a->serial, vka_fd_vkfmt_name(a->vk_fmt), a->vk_fmt,
+                fprintf(f, ",\"depth\":{\"serial\":%llu,\"lv\":%u,\"l0\":%u,\"layers\":%u,\"fmt\":\"%s\",\"vk_fmt\":%d,\"load\":\"%s\",\"store\":\"%s\",\"wrote\":%s,\"png\":\"%s\"}",
+                        (unsigned long long)a->serial, a->lv, a->l0, a->layers, vka_fd_vkfmt_name(a->vk_fmt), a->vk_fmt,
                         vka_fd_load_name(a->load_op), vka_fd_store_name(a->store_op),
                         a->wrote ? "true" : "false", ev->d_png);
             }
             fputs(",\"shaders\":[", f);
             for (uint32_t j = 0; j < ev->nsh; j++) {
                 const vka_fd_shpair *p = &ev->sh[j];
-                fprintf(f, "%s{\"vs\":\"%016llx\",\"fs\":\"%016llx\",\"gs\":\"%016llx\",\"ms\":\"%016llx\",\"draws\":%u,\"dt\":%u,\"dw\":%u,\"dop\":%u,\"blend\":%u,\"wmask\":%u}",
+                fprintf(f, "%s{\"vs\":\"%016llx\",\"fs\":\"%016llx\",\"gs\":\"%016llx\",\"ms\":\"%016llx\",\"draws\":%u,\"ind\":%u,\"dt\":%u,\"dw\":%u,\"dop\":%u,\"blend\":%u,\"wmask\":%u}",
                         j ? "," : "", (unsigned long long)p->vs, (unsigned long long)p->fs,
                         (unsigned long long)p->gs, (unsigned long long)p->ms,
-                        p->draws, p->dt, p->dw, p->dop, p->blend_mask, p->write_mask);
+                        p->draws, p->indirect, p->dt, p->dw, p->dop, p->blend_mask, p->write_mask);
             }
             fprintf(f, "]%s", ev->capped_sh ? ",\"shaders_capped\":true" : "");
         }
@@ -843,7 +843,7 @@ void vka_fd_pass_begin(uint32_t w, uint32_t h, uint32_t layers, int classic, int
 
 void vka_fd_draw(uint64_t vs, uint64_t fs, uint64_t gs, uint64_t tcs, uint64_t tes, uint64_t ms,
                  uint8_t topo, uint8_t cull, uint8_t dt, uint8_t dw, uint8_t dop,
-                 uint8_t blend_mask, uint8_t write_mask) {
+                 uint8_t blend_mask, uint8_t write_mask, int indirect) {
     if (!vka_fd_on()) return;
     pthread_mutex_lock(&g_mu);
     if (g_state != VKA_FD_RECORDING || g_cur_ev < 0 || !g_evs) {
@@ -852,7 +852,8 @@ void vka_fd_draw(uint64_t vs, uint64_t fs, uint64_t gs, uint64_t tcs, uint64_t t
     }
     vka_fd_ev *ev = &g_evs[g_cur_ev];
     ev->draws++;
-    vka_fd_shpair p = {vs, fs, gs, tcs, tes, ms, topo, cull, dt, dw, dop, blend_mask, write_mask, 0, 1};
+    if (indirect) ev->ind_draws++;
+    vka_fd_shpair p = {vs, fs, gs, tcs, tes, ms, topo, cull, dt, dw, dop, blend_mask, write_mask, indirect ? 1 : 0, 1};
     vka_fd_ev_add_shader(ev, &p);
     pthread_mutex_unlock(&g_mu);
 }

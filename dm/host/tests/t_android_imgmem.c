@@ -46,6 +46,27 @@ int main(void) {
     while (n) { run r = live[--n]; vke_free(&l, (uint32_t)r.u, r.n); }
     CHECK(vke_empty(&l) && l.nf == 1 && l.f[0].a == 0 && l.f[0].n == UNITS, "everything given back leaves one free extent");
     vke_fini(&l);
+
+    // 8 GB-aware block sizing policy (vke_imem_block_bytes)
+    uint64_t sd870 = 7475ull * VKE_MIB, big = 12ull * 1024 * VKE_MIB, ma = 256ull * VKE_MIB;
+    CHECK(vke_is_8gb(sd870) && vke_is_8gb(VKE_8GB) && !vke_is_8gb(VKE_8GB + VKE_MIB) && !vke_is_8gb(0), "vke_is_8gb edge");
+    CHECK(vke_imem_block_bytes(sd870, 0, 0, ma) == 32ull * VKE_MIB, "8 GB default block: 32 MiB");
+    CHECK(vke_imem_block_bytes(sd870, 1, 0, ma) == 16ull * VKE_MIB && vke_imem_block_bytes(sd870, 2, 0, ma) == 16ull * VKE_MIB, "8 GB + RAM saver block: 16 MiB");
+    CHECK(vke_imem_block_bytes(big, 0, 0, ma) == 64ull * VKE_MIB && vke_imem_block_bytes(big, 1, 0, ma) == 64ull * VKE_MIB, ">8.5 GiB keeps 64 MiB block");
+    CHECK(vke_imem_block_bytes(0, 0, 0, ma) == 64ull * VKE_MIB, "unknown MemTotal keeps 64 MiB block");
+    CHECK(vke_imem_block_bytes(sd870, 0, 64, ma) == 64ull * VKE_MIB, "DM_VK_IMGMEM_BLOCK_MB=64 restores 64 MiB on 8 GB");
+    CHECK(vke_imem_block_bytes(sd870, 0, 4, ma) == 8ull * VKE_MIB && vke_imem_block_bytes(sd870, 0, 128, ma) == 64ull * VKE_MIB, "env_mb clamped to [8, 64] MiB");
+    CHECK(vke_imem_block_bytes(sd870, 0, 0, 12ull * VKE_MIB) == 12ull * VKE_MIB, "max_alloc bounds block size");
+    CHECK(vke_imem_block_bytes(sd870, 0, 0, 0) == 32ull * VKE_MIB, "max_alloc == 0 ignored");
+    CHECK(vke_imem_block_bytes(sd870, 0, 0, 2ull * VKE_MIB) == 2ull * VKE_MIB, "max_alloc < 4 MiB still respected");
+
+    // Empty block release policy (vke_imem_should_free_empty)
+    CHECK(!vke_imem_should_free_empty(1, 0, 0) && !vke_imem_should_free_empty(1, 1, 0), ">8.5 GiB keeps 1 empty block regardless of other_has_room");
+    CHECK(vke_imem_should_free_empty(2, 0, 0) && vke_imem_should_free_empty(2, 0, 1), "always frees when empties > 1");
+    CHECK(!vke_imem_should_free_empty(1, 0, 1), "8 GB keeps lone empty block when no other block has >= 4 MiB free");
+    CHECK(vke_imem_should_free_empty(1, 1, 1), "8 GB frees empty block when another active block has >= 4 MiB free");
+    CHECK(!vke_imem_should_free_empty(0, 1, 1), "empties == 0 never frees");
+
     printf("t_android_imgmem: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
 }

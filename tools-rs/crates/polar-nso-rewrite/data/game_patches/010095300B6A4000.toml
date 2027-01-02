@@ -1,0 +1,14 @@
+# Declarative game patches migrated from dm/games/010095300B6A4000/patches.py (Phase 5 WU-5C.1).
+title_id = "010095300B6A4000"
+
+[[match_cuts]]
+module = "main"
+name = "South Park 60 fps target"
+size = 0x1c8
+fingerprints = ["d72e9caa42c81c64e580ac7b4000c0f4821c3ba74206772170869ee5662c4659"]
+
+[[match_cuts.cuts]]
+offset = 0x19c
+old = "e00f1f32"
+new = "80078052"
+reason = "pass 60 fps to the Onyx frame-rate setter"

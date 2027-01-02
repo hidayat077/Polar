@@ -2,6 +2,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "vka_gkey.h"
 // The vertex module w (nw words) with the vec4 float Input variables at the locations of umask retyped as uvec4 and those of smask as ivec4, every load of them bit-cast back
 // to float: the shader then sees the integer register bits Maxwell's fetch gives an integer format. A malloc'd copy (*out_nw words), or NULL with the reason in err
 uint32_t *vka_spv_vin_retype(const uint32_t *w, size_t nw, uint32_t umask, uint32_t smask, size_t *out_nw, char *err, size_t errn);
@@ -27,13 +28,13 @@ uint32_t *vka_spv_dual_src(const uint32_t *w, size_t nw, size_t *out_nw, char *e
 // Virtual-pool SSBO software page table (BDA): rewrites BufferBlock uint[] SSBOs at set 0 bindings base + b (bit b in ssbo_mask) to look up a 64 KiB-page
 // uint64_t VkDeviceAddress table bound in the same SSBO slot (clamped to the trailing sink entry via OpArrayLength) and access via PhysicalStorageBuffer64.
 // Malloc'd (*out_nw words), or NULL with err if unsupported or none matched.
-uint32_t *vka_spv_vpool_ssbo(const uint32_t *w, size_t nw, uint32_t base, uint64_t ssbo_mask, size_t *out_nw, char *err, size_t errn);
+uint32_t *vka_spv_vpool_ssbo(const uint32_t *w, size_t nw, uint32_t base, vka_bmask ssbo_mask, size_t *out_nw, char *err, size_t errn);
 // A compute-like module's specialization constants made plain constants, SpecId spec_id taking value, when it reads a subgroup lane built-in (Qualcomm's driver reads the
 // lane as 0 in such a module that has any specialization constant): malloc'd (*out_nw words), NULL when there is nothing to do or it cannot (vka_spvpatch.c)
 uint32_t *vka_spv_spec_freeze(const uint32_t *w, size_t nw, uint32_t spec_id, uint32_t value, size_t *out_nw);
 // The module's float storage images of unknown format at set 0 bindings base + n (n in umask / smask) as images of uint / int sampled type, each read and written texel
 // bit-cast, for integer textures bound to them (a formatted surface access moves register bits the texture's format reads): malloc'd (*out_nw words), NULL with the reason in err
-uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64_t umask, uint64_t smask, size_t *out_nw, char *err, size_t errn);
+uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, vka_bmask umask, vka_bmask smask, size_t *out_nw, char *err, size_t errn);
 // The module's float / sint storage texel buffer arrays at set 1 binding 3 (the pool texel binding, DMSH_VK_POOL_TEXEL_BINDING)
 // as uint storage texel arrays, each read bit-cast back to the float / sint vector the body expects and each texel written the
 // bit-cast of its float / sint vector: the bits pass unchanged, as on the Switch, while the pool slot holds a uint view of the

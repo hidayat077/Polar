@@ -31,3 +31,6 @@ dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate-linux
 
 # Local uv environment lockfile
 uv.lock
+
+# Rust tooling workspace build artifacts (keep tools-rs/Cargo.lock committed)
+/tools-rs/target/

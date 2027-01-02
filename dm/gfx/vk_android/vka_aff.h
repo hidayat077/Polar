@@ -51,6 +51,41 @@ static inline vka_aff_masks vka_aff_compute(const long *khz, int n) {
     return r;
 }
 
+typedef struct {
+    uint32_t crit;    // critical guest threads (main/JobThr/Render/Scene)
+    uint32_t guest;   // non-critical guest threads ("0x*")
+} vka_aff_guest_masks;
+
+static inline int vka_aff_popcount32(uint32_t x) {
+    int n = 0;
+    while (x) { x &= x - 1u; n++; }
+    return n;
+}
+
+// Default guest-thread placement masks for Native.pinThreads (nxlaunch.c) from cluster topology:
+// - 3-cluster (prime + mid, e.g. 1+3+4 SD870): critical threads get MID|PRIME (0xf0). When MID is narrow
+//   (<= 3 cores, shared with vk-replay/vk-enc/critical threads) and LITTLE exists, non-critical guest threads
+//   get MID|LITTLE (0x7f on 1+3+4) so background/audio/worker guest threads can spill off the 3 MID cores.
+//   Wider 3-cluster SoCs (>= 4 MID cores) keep non-critical guest threads on MID.
+// - 2-cluster (big.LITTLE, mid == 0): narrow fast cluster (<= 3 cores, e.g. 2+6) puts critical on fast and
+//   non-critical on fast|little; wide fast cluster (>= 4 cores, e.g. 4+4) keeps both on fast.
+// - Homogeneous / unknown (fast == 0): returns {0, 0} (leave scheduler alone).
+static inline vka_aff_guest_masks vka_aff_guest_compute(const vka_aff_masks *m) {
+    vka_aff_guest_masks g = {0, 0};
+    if (!m || !m->fast) return g;
+    if (m->prime && m->mid) {
+        g.crit = m->mid | m->prime;
+        g.guest = (vka_aff_popcount32(m->mid) <= 3 && m->little) ? (m->mid | m->little) : m->mid;
+    } else if (vka_aff_popcount32(m->fast) <= 3 && m->little) {
+        g.crit = m->fast;
+        g.guest = m->fast | m->little;
+    } else {
+        g.crit = m->fast;
+        g.guest = m->fast;
+    }
+    return g;
+}
+
 // Reads /sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq and returns computed affinity masks.
 static inline vka_aff_masks vka_aff_topology(void) {
     long khz[32] = {0};
@@ -140,11 +175,23 @@ static inline int vka_aff_mid_step(vka_aff_mid_state *s, double cpu_ms, double w
 
 #if defined(__ANDROID__)
 #include <sched.h>
+#include <sys/syscall.h>
 static inline void vka_aff_pin_self(uint32_t mask) {
     if (!mask) return;
     cpu_set_t cs; CPU_ZERO(&cs);
     for (int c = 0; c < 32; c++) if (mask >> c & 1u) CPU_SET(c, &cs);
     sched_setaffinity(0, sizeof cs, &cs);
+}
+static inline int vka_aff_self_wait_ns(uint64_t *wait_ns) {
+    int tid = (int)syscall(SYS_gettid);
+    char p[64], b[256];
+    snprintf(p, sizeof p, "/proc/self/task/%d/schedstat", tid);
+    FILE *f = fopen(p, "re");
+    if (!f) return 0;
+    size_t k = fread(b, 1, sizeof b - 1, f);
+    b[k] = 0;
+    fclose(f);
+    return vka_aff_parse_schedstat_wait(b, wait_ns);
 }
 #endif
 #endif

@@ -39,6 +39,8 @@ void dm_pcmout_wait(void *k, int ms);
 enum { P_DEVICE = 0x2c, P_MODE = 0x30, P_SIZE = 0x40, WORK_PAGE = 0x1000, FRAME_MAX = 1024, NBUF = PLAT_APPLE ? 4 : 8, FRAME_NS = 5000000 };
 static void *gsym(const char *n) { void *p = guest_sym(n); if (!p) die("audren: missing SDK symbol %s", n); return p; }
 static void cpu_manual(uint8_t *dst, const uint8_t *src) { memcpy(dst, src, P_SIZE); *(int32_t *)(dst + P_DEVICE) = 1; *(int32_t *)(dst + P_MODE) = 1; }
+// Whether the SDK ships the in-process renderer the host drives: nn::audio::ExecuteAudioRendererRendering, the symbol render_main calls. SDK 1.3.1 (Rayman Legends: Definitive Edition) does not have it: nn::audio is only the client of the audren:u service, which hle_audren_sv.c answers. Without it the host leaves the work buffer size, the open and the close to the SDK with the game's own parameter (forcing CPU / manual would also overwrite SDK 1's revision word at +0x30 with the execution mode and destroy the renderer lookup).
+static int audren_inproc(void) { return guest_sym("_ZN2nn5audio29ExecuteAudioRendererRenderingENS0_19AudioRendererHandleE") != NULL; }
 
 static size_t ar_align(size_t n, size_t alignment) { return (n + alignment - 1) & ~(alignment - 1); }
 // Horizon's renderer service budget, through renderer revision 15. Its command/state representation is independent of the application's SDK: an older client still uses the
@@ -89,6 +91,7 @@ size_t dm_audren_work_size(const uint8_t *p, uint32_t revision) {
 HLE_FORCE("_ZN2nn5audio30GetAudioRendererWorkBufferSizeERKNS0_22AudioRendererParameterE", "renderer work buffer: DSP service budget, with extra local CPU backend storage supplied by the host",
           size_t, h_ar_WorkSize, const uint8_t *param) {
     static size_t (*orig)(const uint8_t *); if (!orig) orig = gsym("_ZN2nn5audio30GetAudioRendererWorkBufferSizeERKNS0_22AudioRendererParameterE");
+    if (!audren_inproc()) return orig(param);
     uint8_t p[P_SIZE]; cpu_manual(p, param); size_t n = orig(p);
     size_t service = *(int32_t *)(param + P_DEVICE) == 0 ? ar_service_work_size(p) : 0;
     size_t guest_n = service ? service : n;
@@ -243,6 +246,10 @@ static Result ar_open(void **handle, void *ev, const uint8_t *param, void *work,
     if (!orig_ev) orig_ev = gsym("_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEventERKNS0_22AudioRendererParameterEPvm");
     if (!orig) orig = gsym("_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleERKNS0_22AudioRendererParameterEPvm");
     if (t_in_open) return orig(handle, param, work, sz);
+    if (!audren_inproc()) {
+        static int once; if (!once++) LOG("audren: the SDK has no in-process renderer: OpenAudioRenderer passes through to the SDK (audren:u service)");
+        return ev ? orig_ev(handle, ev, param, work, sz) : orig(handle, param, work, sz);
+    }
     uint8_t p[P_SIZE]; cpu_manual(p, param);
     LOG("audren: OpenAudioRenderer%s rate %d samples per frame %d mix buffers %d submixes %d voices %d sinks %d effects %d splitters %d (original device %d mode %d → CPU / manual) work buffer %p+%#zx",
         ev ? "" : " (no event)", *(int32_t *)param, *(int32_t *)(param + 4), *(int32_t *)(param + 8), *(int32_t *)(param + 0xc), *(int32_t *)(param + 0x10), *(int32_t *)(param + 0x14),
@@ -306,6 +313,7 @@ HLE_FORCE("_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleERKNS0_22Au
           Result, h_ar_Open0, void **handle, const uint8_t *param, void *work, size_t sz) { return ar_open(handle, NULL, param, work, sz, __builtin_return_address(0)); }
 HLE_FORCE("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE", "close the renderer: stop the host render thread first, then hand over to the SDK", void, h_ar_Close, void *obj, void *state) {
     static void (*orig)(void *, void *); if (!orig) orig = gsym("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE");
+    if (!audren_inproc()) { orig(obj, state); return; }
     // Join the render thread first (it checks open every round and at most every 10 ms while waiting for the output): it may be inside exec(), which uses the renderer the SDK is about to free.
     // A fixed 20 ms sleep used to stand in for this, and a renderer reopened inside that window ran a second thread over the first one's blocks
     // The renderer's own slot and thread; the slot is free again once the SDK has closed the renderer
@@ -420,11 +428,20 @@ static int capture(ar_t *a, const uint8_t *cl, size_t len, int16_t *dst) {
     }
     if (!hist_logged && ncmd > 4) {   // first full command list: command ID histogram and the sink ID check
         hist_logged = 1;
-        int hist[64] = {0}, cand = -1, ncand = 0, cand4 = -1, ncand4 = 0, sink_sz = 0x148 + sink_body(); const uint8_t *q = cl + 0x20; char line[512] = {0}; size_t o = 0;
+        int hist[64] = {0}, cand = -1, ncand = 0, cand4 = -1, ncand4 = 0, sink_ok = 0, sink_sz = 0x148 + sink_body(); const uint8_t *q = cl + 0x20; char line[512] = {0}; size_t o = 0;
         for (uint32_t i = 0; i < ncmd; i++) {
-            int sz = cmd_size(q); hist[cmd_id(q) & 63]++;
-            if (sz == sink_sz && *(const uint32_t *)(q + 0x130 + sink_body()) - 1 < 6) { cand = cmd_id(q); ncand++; }
-            if (g_hdr6 && (sz == 0x130 || sz == 0x138) && *(const uint32_t *)(q + 0x120) - 1 < 6) { cand4 = cmd_id(q); ncand4++; g_sink5 = sz == 0x138; }
+            int sz = cmd_size(q), id = cmd_id(q); hist[id & 63]++;
+            // Verify size (and input count) so an unrelated command that shares the default ID (SDK 7's I3dl2ReverbEffect is 0x13, 0xa0 bytes,
+            // while DeviceSink is 0x10, 0x148 bytes: LEGO Jurassic World) cannot mask the fallback scan and be read out of bounds.
+            if (sz == sink_sz) {
+                uint32_t n; memcpy(&n, q + 0x130 + sink_body(), sizeof n);
+                if (id == g_sink_id && n <= 6) sink_ok = 1;
+                if (n - 1 < 6) { cand = id; ncand++; }
+            }
+            if (g_hdr6 && (sz == 0x130 || sz == 0x138)) {
+                uint32_t n; memcpy(&n, q + 0x120, sizeof n);
+                if (n - 1 < 6) { cand4 = id; ncand4++; g_sink5 = sz == 0x138; }
+            }
             q += sz;
         }
         for (int k = 0; k < 64; k++) if (hist[k]) {
@@ -435,25 +452,30 @@ static int capture(ar_t *a, const uint8_t *cl, size_t len, int16_t *dst) {
             o += (size_t)n;
         }
         LOG("audren: first-frame commands %u, by command ID: %s", ncmd, line);
-        if (!hist[g_sink_id & 63] && ncand == 1) { LOG("audren: no command with ID %#x in the command list; the only 0x148-byte command is ID %#x, taking it as DeviceSink", g_sink_id, cand); g_sink_id = cand; }
-        else if (!hist[g_sink_id & 63] && !ncand && ncand4 == 1) { LOG("audren: no command with ID %#x in the command list; the only %#x-byte command is ID %#x, taking it as the SDK %d DeviceSink", g_sink_id, g_sink5 ? 0x138 : 0x130, cand4, g_sink5 ? 5 : 4); g_sink_id = cand4; g_sink4 = 1; }
-        else if (!hist[g_sink_id & 63]) LOG("[RED] audren: no DeviceSink (ID %#x) in the command list, %d commands of %#x bytes: the game will have no sound", g_sink_id, ncand, sink_sz);
+        if (!sink_ok && ncand == 1) { LOG("audren: no %#x-byte DeviceSink with ID %#x in the command list; the only %#x-byte command is ID %#x, taking it as DeviceSink", sink_sz, g_sink_id, sink_sz, cand); g_sink_id = cand; }
+        else if (!sink_ok && !ncand && ncand4 == 1) { LOG("audren: no %#x-byte DeviceSink with ID %#x in the command list; the only %#x-byte command is ID %#x, taking it as the SDK %d DeviceSink", sink_sz, g_sink_id, g_sink5 ? 0x138 : 0x130, cand4, g_sink5 ? 5 : 4); g_sink_id = cand4; g_sink4 = 1; }
+        else if (!sink_ok) LOG("[RED] audren: no DeviceSink (ID %#x, %#x bytes) in the command list, %d commands of %#x bytes: the game will have no sound", g_sink_id, sink_sz, ncand, sink_sz);
     }
+    int sink_sz = g_sink4 ? (g_sink5 ? 0x138 : 0x130) : (0x148 + sink_body());
+    uint32_t nbuf = *(const uint32_t *)(cl + 0x10);
     c = cl + 0x20;
     for (uint32_t i = 0; i < ncmd; i++) {
         int size = cmd_size(c);
-        if (cmd_id(c) == g_sink_id && cmd_on(c)) {
+        if (cmd_id(c) == g_sink_id && cmd_on(c) && size == sink_sz) {
             const uint8_t *b = c + sink_body();
             uint32_t nin = *(const uint32_t *)(b + (g_sink4 ? 0x120 : 0x130)); int16_t in[6];
             for (uint32_t j = 0; j < 6; j++) in[j] = g_sink4 && !g_sink5 ? ((const int8_t *)(b + 0x124))[j] : ((const int16_t *)(b + (g_sink4 ? 0x124 : 0x134)))[j];
             const int32_t *up = *(const int32_t *const *)(b + (g_sink4 ? 0x118 : 0x128));
             if (!a->sink_logged++) LOG("audren: DeviceSink inputs %u (%d %d …) rate %u samples per frame %u mix buffer %p upsample buffer %p%s", nin, nin ? in[0] : -1, nin > 1 ? in[1] : -1, rate, samples, (void *)mix, (void *)up,
                                rate == 32000 ? " (32 kHz: resampled to 48 kHz on the host)" : "");
-            if (!nin || samples > (rate == 48000 ? FRAME_MAX : FRAME_MAX * 2 / 3 - 1)) return 0;
+            if (!nin || nin > 6 || samples > (rate == 48000 ? FRAME_MAX : FRAME_MAX * 2 / 3 - 1)) return 0;
             if (rate != 48000 && rate != 32000) { static int once; if (!once++) LOG("[RED] audren: renderer sample rate %u (the SDK takes 32000 or 48000): no sound", rate); return 0; }
             // Input buffers: the mix buffers the DeviceSink inputs name, at the renderer's rate (with CPU rendering the SDK makes no upsampler, below)
-            const int32_t *ch[6]; uint32_t k = nin > 6 ? 6 : nin;
-            for (uint32_t j = 0; j < k; j++) ch[j] = mix + (size_t)in[j] * samples;
+            const int32_t *ch[6]; uint32_t k = nin;
+            for (uint32_t j = 0; j < k; j++) {
+                if (in[j] < 0 || (nbuf && (uint32_t)in[j] >= nbuf)) return 0;
+                ch[j] = mix + (size_t)in[j] * samples;
+            }
             // Channel order front-left front-right center LFE back-left back-right; 6 → 2 with the system default downmix coefficients (front 1.0, center 0.707, LFE 0.251, back 0.707, Q15)
             enum { CF = 32768, CC = 23167, CL = 8224, CB = 23167 };
             static int32_t st[FRAME_MAX * 2];   // the stereo downmix before clamping (capture runs under g_render_mu)

@@ -26,7 +26,6 @@ This guide sets up a game with the phone alone. A Windows PC or a Mac prepares a
   `exefs/` and `romfs/` directly in `base/` and `updates/<version>/`, works too.
 - About 1 GB free on the phone for the prepared game (the dump itself is read in place); preparing on the phone needs
   2 GB more while it runs.
-- Optional: your own `Lossless.dll` from Lossless Scaling for Windows, for frame generation (not included).
 
 ## Steps
 

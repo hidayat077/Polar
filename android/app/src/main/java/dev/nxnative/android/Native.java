@@ -103,8 +103,8 @@ final class Native {
     /** 1 = the present has drawn the overlay (the launcher's views hide), 0 = not yet, -1 = the present does not draw it (DM_VK_OVERLAY=0, a failure, or not in this host) */
     static native int overlayState();
 
-    /** Frame generation's settings for the next frames (nxhost_framegen_set): on, images per game frame 2..4, target rate (0 = fixed), flow scale % (0 = auto). */
-    static native void frameGenSet(boolean on, int multiplier, int targetRate, int flowPct);
+    /** Frame generation's settings for the next frames (nxhost_framegen_set): on, images per game frame 2..4, target rate (0 = fixed), backend (0 = auto with compat fallback, 1 = compat). */
+    static native void frameGenSet(boolean on, int multiplier, int targetRate, int backend);
 
     /** "<state> <reason>": state 0 off, 1 generating, 2 on and not generating, -1 unavailable, -2 not in this host. */
     static native String frameGenStatus();

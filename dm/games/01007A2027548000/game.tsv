@@ -1,8 +1,9 @@
-# Game profile of Trails in the Sky 2nd Chapter (Switch, update 1.0.4 = v393216). Plays on the Mac (the title, a new game on Normal, the prologue's cutscenes in Grancel Castle, walking
-# in its garden terrace, the save menu, at 60 fps)
+# Game profile of Trails in the Sky 2nd Chapter (Switch, update 1.0.4 = v393216, plays on the Mac (the title, a new game on Normal, the prologue's cutscenes in Grancel Castle, walking
+# in its garden terrace, the save menu, at 60 fps); packed update 1.0.5 = v458752 registered from the .nup read in place, Android bring-up (see README.md))
 # Format: see dm/games/README.md
 # Nihon Falcom's engine (the Trails in the Sky 1st Chapter remake's), SDK 21.4.4, the SDK's movie player (subsdk0). Its shaders are GLSLC compiler outputs: 11,322 in asset/nx/shader/*.nvn
-# and 18 in main. The provisional profile's guesses held: no key needed changing
+# and 18 in main, in both builds (the same 11,340 keys; only the 18 in main moved, by 0x1100, in 1.0.5's main). The shader tables are 1.0.5's (shader_versions below).
+# The provisional profile's guesses held for 1.0.4 on the Mac: no key needed changing there; 1.0.5 carries the same keys over, unconfirmed until a first boot
 
 # ---- Identity ----
 title_id	01007A2027548000
@@ -16,8 +17,10 @@ app_category	public.app-category.role-playing-games
 
 # ---- Versions ----
 build	v393216	1.0.4	main=a4823d39bb21f39bf8aff69aa00a5c09	subsdk0=fc537f0b21c880e89d6f247d22a150ca	sdk=148394139d9d26ca8afd5c9ba5d30601
-package	v393216
-shader_versions	v393216
+# packed in the .nup on hand (a single base package, v458752 = display 1.0.5); its sdk and subsdk0 are 1.0.4's builds, only main differs
+build	v458752	1.0.5	main=8e4e0e0b4d5d763c5c18efb5a6310fe4	subsdk0=fc537f0b21c880e89d6f247d22a150ca	sdk=148394139d9d26ca8afd5c9ba5d30601
+package	v458752
+shader_versions	v458752
 
 # ---- Files ----
 # every module main imports from

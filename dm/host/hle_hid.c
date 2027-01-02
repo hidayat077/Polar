@@ -222,6 +222,7 @@ void hid_keys_init(void) {
 #if defined(__ANDROID__)
 void dm_gfx_ctl_env(const char *key, const char *val); int dm_gfx_ctl(const char *line);
 #endif
+__attribute__((weak)) int dm_postfx_ctl_env(const char *key, const char *val) { (void)key; (void)val; return 0; }
 // "P<n> key[+key][~hold]" (n 2..8): the same press on player n's controller, for two-player menus driven from a shell (Orbitals' Play Local starts once player 2 has joined,
 // as upstream nxnative scripts it). Player n counts as connected from its first such line on (g_ctl_players, ORed into the front end's controllers by dm_pad_players)
 static _Atomic uint32_t g_ctl_players;
@@ -258,11 +259,16 @@ static void *ctl_main(void *arg) {
                 if (!strncmp(line, "fps ", 4)) { void dm_fps_target_set(int t, const char *src); dm_fps_target_set(atoi(line + 4), "DM_CTL fps"); LOG("DM_CTL: fps %d", atoi(line + 4)); continue; }
                 if (!strncmp(line, "opmode ", 7)) { void dm_set_opmode(int m); int m = atoi(line + 7) != 0; dm_set_opmode(m); LOG("DM_CTL: opmode %d", m); continue; }
                 if (!strncmp(line, "cvarf ", 6)) { void dm_ctl_cvar_f32(uint64_t off, float v); char *e2; uint64_t off = strtoull(line + 6, &e2, 16); dm_ctl_cvar_f32(off, strtof(e2, NULL)); continue; }
+                if (!strncmp(line, "env ", 4)) { char *eq = strchr(line + 4, '='); if (eq) { *eq = 0; if (dm_postfx_ctl_env(line + 4, eq + 1)) { setenv(line + 4, eq + 1, 1); continue; }
 #if defined(__ANDROID__)
-                if (!strncmp(line, "env ", 4)) { char *eq = strchr(line + 4, '='); if (eq) { *eq = 0; dm_gfx_ctl_env(line + 4, eq + 1); } continue; }
+                    dm_gfx_ctl_env(line + 4, eq + 1);
+#else
+                    setenv(line + 4, eq + 1, 1); LOG("DM_CTL: env %s=%s", line + 4, eq + 1);
+#endif
+                } continue; }
+#if defined(__ANDROID__)
                 if (dm_gfx_ctl(line)) continue;
 #endif
-                if (!strncmp(line, "env ", 4)) { char *eq = strchr(line + 4, '='); if (eq) { *eq = 0; setenv(line + 4, eq + 1, 1); LOG("DM_CTL: env %s=%s", line + 4, eq + 1); } continue; }
                 if (!strncmp(line, "texdump ", 8)) { void dm_gfx_texdump_next(const char *path); dm_gfx_texdump_next(line + 8); LOG("DM_CTL: colour targets of the next frame → %s (as DM_NVN_TEXDUMP)", line + 8); continue; }
                 if (!strncmp(line, "passdump ", 9)) { void dm_gfx_passdump_next(long n); dm_gfx_passdump_next(atol(line + 9)); LOG("DM_CTL: passes of the next %ld frames (as DM_NVN_PASSDUMP)", atol(line + 9)); continue; }
                 if (!strncmp(line, "drag ", 5)) {   // one finger, a step every 8 ms

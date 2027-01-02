@@ -105,6 +105,16 @@ int main(void) {
         assert(vka_df_bands_worth(256, 1024) == 1);
     }
 
+    // 6. fault_run radius policy: placed KGSL & high-map fallback keep full radius; anonymous uses bounded radius
+    {
+        assert(nvn_dirty_fault_run_pages(0, 0, 256, 16) == 16);   // anonymous: 64 KiB
+        assert(nvn_dirty_fault_run_pages(1, 0, 256, 16) == 256);  // placed KGSL: 1024 KiB
+        assert(nvn_dirty_fault_run_pages(2, 0, 256, 16) == 256);  // overlapping placed refcount: 1024 KiB
+        assert(nvn_dirty_fault_run_pages(0, 1, 256, 16) == 256);  // high maps guard: 1024 KiB
+        assert(nvn_dirty_fault_run_pages(0, 0, 256, 0) == 256);   // anon=0: use placed radius
+        assert(nvn_dirty_fault_run_pages(0, 0, 8, 16) == 8);      // anon never exceeds placed radius
+    }
+
     puts("t_android_dirty_filter: PASS");
     return 0;
 }

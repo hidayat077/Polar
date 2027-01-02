@@ -1,0 +1,37 @@
+# Declarative game patches migrated from dm/games/04004D300C5AE001/patches.py (Phase 5 WU-5C.1).
+title_id = "04004D300C5AE001"
+
+[[cuts]]
+build_id = "395fc326c2e5b1651d937074f8cfd75d"
+offset = 0x863910
+old = "a8050035"
+new = "2d000014"
+reason = "main allocator: no NaN fill of a new block (cbnz w8 on the global no-fill byte → b, the same target)"
+
+[[cuts]]
+build_id = "395fc326c2e5b1651d937074f8cfd75d"
+offset = 0x869604
+old = "28050035"
+new = "29000014"
+reason = "allocator (main+0x869400 kind): no NaN fill of a new block (cbnz w8 on the no-fill byte at +9 → b, the same target)"
+
+[[cuts]]
+build_id = "395fc326c2e5b1651d937074f8cfd75d"
+offset = 0x8698c4
+old = "28050035"
+new = "29000014"
+reason = "allocator (main+0x869400 kind): no NaN fill of a new block (cbnz w8 on the no-fill byte at +9 → b, the same target)"
+
+[[cuts]]
+build_id = "395fc326c2e5b1651d937074f8cfd75d"
+offset = 0x869e24
+old = "28050035"
+new = "29000014"
+reason = "allocator (main+0x869400 kind): no NaN fill of a new block (cbnz w8 on the no-fill byte at +9 → b, the same target)"
+
+[[cuts]]
+build_id = "395fc326c2e5b1651d937074f8cfd75d"
+offset = 0x86d018
+old = "68050035"
+new = "2b000014"
+reason = "StandardAllocator wrapper (main+0x86ce00): no NaN fill of a new block (cbnz w8 on the no-fill byte at +9 → b, the same target)"

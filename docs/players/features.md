@@ -2,9 +2,9 @@
 
 Back to the [main page](../../.github/README.md).
 
-- **Frame generation (LSFG):** Lossless Scaling's frame generation is built in: 2x, 3x or 4x, or a target of 60 / 90 /
-  120 fps, with some added latency. It needs your own `Lossless.dll` (put it in `Download/` or pick it in Settings ›
-  Frame generation).
+- **Frame generation (ZeroFG 1.3):** Built-in ZeroFG 1.3 frame generation with no external files needed: 2x, 3x or 4x,
+  or a target of 60 / 90 / 120 fps, with some added latency. Choose Auto (default, with automatic compat fallback) or
+  Compat backend in Settings › Frame generation or the in-game panel.
 - **Fold-aware layout:** separate layouts for the outer and inner screen, switched live when you fold or unfold, with
   no restart. Move the picture up or down and place the controls where you want them; on a square inner screen the
   picture can sit at the top with the controls below it.

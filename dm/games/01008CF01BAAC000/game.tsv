@@ -47,3 +47,9 @@ shader_note	The Legend of Zelda: Echoes of Wisdom shaders
 # ---- After the rewrite ----
 # The four rewritten modules need 100 MB; the default 64 MB undercounts them.
 mem_used	0x6400000
+# Per-game live graphics toggles (requires rewritten 1.1.0 main with EOW_PATCHES marker; dm/host/loader.c eow_patches_apply)
+option	DM_EOW_NO_DOF	Disable depth of field	Skips DoF and tilt-shift blur passes for a sharper view and fewer render passes	live	needs=EOW_PATCHES
+option	DM_EOW_NO_BLOOM	Disable bloom	Skips bloom glow passes while keeping color grading and fades intact	live	needs=EOW_PATCHES
+option	DM_EOW_NO_SSAO	Disable ambient occlusion	Clears SSAO cleanly to white and skips FastSSAO for extra GPU headroom	live	needs=EOW_PATCHES
+option	DM_EOW_NO_FXAA	Disable FXAA	Skips post-process FXAA anti-aliasing for a crisper image and faster GPU	live	needs=EOW_PATCHES
+option	DM_EOW_NO_SSR	Disable reflections (SSR)	Skips screen-space reflection raymarching while keeping reflective surfaces visible	live	needs=EOW_PATCHES

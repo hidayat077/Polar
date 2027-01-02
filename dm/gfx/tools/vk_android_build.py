@@ -51,10 +51,57 @@ vk_values = delta.vk_values
 VK = vk_values()
 
 
+RUST_VK_ROOTS = (
+    'tools-rs/crates/polar-spv/src',
+    'tools-rs/crates/polar-vk-build/src',
+    'tools-rs/crates/polar-xlate-ir/src',
+    'tools-rs/crates/polar-xlate-decoders/src',
+    'tools-rs/crates/polar-xlate-emit/src',
+    'tools-rs/crates/polar-xlate-mesh-gpl/src',
+    'tools-rs/crates/polar-xlate-opt/src',
+    'tools-rs/crates/polar-xlate-spv/src',
+    'tools-rs/crates/polar-xlate/src',
+)
+
+
+def rust_vk_files():
+    """Lexicographically sorted Rust Vulkan chain sources relative to repo root, or [] when tools-rs/ is absent (e.g. Android meta.zip)."""
+    repo = os.path.dirname(os.path.dirname(GFX))
+    out = []
+    for root in RUST_VK_ROOTS:
+        base = os.path.join(repo, root)
+        if not os.path.isdir(base): continue
+        for dp, _, fs in os.walk(base):
+            for fn in fs:
+                if fn.endswith('.rs'): out.append(os.path.relpath(os.path.join(dp, fn), repo).replace(os.sep, '/'))
+    out.sort()
+    return out
+
+
+def _meta_manifest_value(repo, key):
+    """Read <key> from <repo>/meta/manifest.tsv when running from an unpacked Android meta.zip, else None."""
+    p = os.path.join(repo, 'meta', 'manifest.tsv')
+    if not os.path.isfile(p): return None
+    with open(p, encoding='utf-8') as f:
+        for line in f:
+            if line.startswith('#') or not line.strip(): continue
+            parts = line.rstrip('\n').split('\t', 1)
+            if len(parts) == 2 and parts[0] == key and parts[1].strip():
+                return parts[1].strip()
+    return None
+
+
 def tools_digest():
-    """The hash of the files that make the library: DMSH_CHAIN and VK_FILES. A library version is a tools digest; see vk_version"""
+    """The hash of the files that make the library: DMSH_CHAIN, VK_FILES, and (when present) RUST_VK_FILES.
+    On an unpacked Android meta.zip (no tools-rs/, meta/manifest.tsv present), returns dmsh_vk_chain from meta/manifest.tsv."""
+    repo = os.path.dirname(os.path.dirname(GFX))
+    rfiles = rust_vk_files()
+    if not rfiles:
+        manifest_vk = _meta_manifest_value(repo, 'dmsh_vk_chain')
+        if manifest_vk: return manifest_vk
     h = hashlib.sha256(b'dmsh_chain\0' + dmsh_chain.version().encode() + b'\0')
     for f in VK_FILES: h.update(f.encode() + b'\0' + open(os.path.join(GFX, f), 'rb').read() + b'\0')
+    for f in rfiles: h.update(f.encode() + b'\0' + open(os.path.join(repo, f), 'rb').read() + b'\0')
     return h.hexdigest()[:12]
 
 
@@ -70,7 +117,11 @@ def same_rows():
 
 def vk_version():
     """DMSH_VK_CHAIN, the library version: the tools digest, or the earlier version vk_android_same.tsv says these tools' libraries are byte-identical to (so a change that
-    does not change the output, a build cache say, keeps the libraries already made valid)"""
+    does not change the output, a build cache say, keeps the libraries already made valid). On unpacked Android meta.zip, reads dmsh_vk_chain from meta/manifest.tsv."""
+    repo = os.path.dirname(os.path.dirname(GFX))
+    if not rust_vk_files():
+        manifest_vk = _meta_manifest_value(repo, 'dmsh_vk_chain')
+        if manifest_vk: return manifest_vk
     d = tools_digest()
     return same_rows().get(d, d)
 

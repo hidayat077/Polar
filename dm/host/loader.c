@@ -298,6 +298,11 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "DATA_OFF")) m->data_off = v;
         else if (!strcmp(key, "FPS_STATE_OFF")) m->fps_state_off = v;
         else if (!strcmp(key, "OOT_PATCHES")) m->oot_patches = v == 1;
+        else if (!strcmp(key, "LA_PATCHES")) m->la_patches = v == 1;
+        else if (!strcmp(key, "EOW_PATCHES")) m->eow_patches = v == 1;
+        else if (!strcmp(key, "TR1_PATCHES")) m->tr1_patches = v == 1;
+        else if (!strcmp(key, "TOTK_PATCHES")) m->totk_patches = v == 1;
+        else if (!strcmp(key, "NO_FSTEP")) m->no_fstep = v == 1;
         else if (!strcmp(key, "UE_MALLOC_VT")) m->ue_malloc_vt = v;
         else if (!strcmp(key, "UE_MALLOC_SLOT")) m->ue_malloc_slot = (unsigned)v;
         else if (!strcmp(key, "FPS_TARGET_PTR")) m->fps_target_ptr = v;
@@ -367,12 +372,137 @@ static void read_layout(module_t *m, const char *dir) {
 uint8_t *dm_fps_state;
 int dm_fps_step_max;   // the largest step the stubs give the game (STEP_MAX in its fixups table; 0 = FSTEP_MAX): the frame step holds frames and pays back within it (hle_nvn.c)
 static const char *g_fps_mod;   // the module holding the state page (for the log)
-static unsigned g_oot_patches;
+static unsigned g_oot_patches, g_la_patches, g_eow_patches, g_tr1_patches, g_totk_patches, g_no_fstep;
+static uint32_t g_totk_flags, g_eow_flags;
+int dm_fps_state_no_fstep(void) { return g_no_fstep || g_la_patches || g_eow_patches || g_tr1_patches; }
 static void install_fps_state(module_t *m) {
-    size_t used = m->oot_patches ? 0x48 : 0x40;
+    size_t used = (m->oot_patches || m->totk_patches) ? 0x48 : 0x40;
     if (m->fps_state_off + used > m->size || m->fps_state_off < m->key_page_off + m->key_page_size) die("%s: frame step state page out of range", m->name);
     dm_fps_state = m->base + m->fps_state_off; g_fps_mod = m->name; dm_fps_step_max = (int)m->step_max;
     g_oot_patches = m->oot_patches;
+    g_la_patches = m->la_patches;
+    g_eow_patches = m->eow_patches;
+    g_tr1_patches = m->tr1_patches;
+    g_totk_patches = m->totk_patches;
+    g_no_fstep = m->no_fstep;
+    g_totk_flags = 0;
+    g_eow_flags = 0;
+}
+
+static void totk_flag_write(const char *key, uint32_t bit, uint32_t on, int live) {
+    if (!dm_fps_state || !g_totk_patches) {
+        if (on) LOG("[RED] Tears of the Kingdom graphics toggle %s requires a rewritten main with TOTK_PATCHES support", key);
+        return;
+    }
+    g_totk_flags = on ? (g_totk_flags | bit) : (g_totk_flags & ~bit);
+    uint8_t *p = dm_fps_state + 0x3c;
+    if (live) dm_guest_write_prepare(p, sizeof g_totk_flags);
+    memcpy(p, &g_totk_flags, sizeof g_totk_flags);
+    LOG("%s: Tears of the Kingdom add-ons: %s %s (flags=0x%x%s)", g_fps_mod, key, on ? "on" : "off", g_totk_flags, live ? ", live" : "");
+}
+
+static void eow_flag_write(const char *key, uint32_t mask, uint32_t on, int live) {
+    if (!dm_fps_state || !g_eow_patches) {
+        if (on) LOG("[RED] Echoes of Wisdom graphics toggle %s requires a rewritten main with EOW_PATCHES support", key);
+        return;
+    }
+    g_eow_flags = on ? (g_eow_flags | mask) : (g_eow_flags & ~mask);
+    uint8_t *p = dm_fps_state + 0x3c;
+    if (live) dm_guest_write_prepare(p, sizeof g_eow_flags);
+    memcpy(p, &g_eow_flags, sizeof g_eow_flags);
+    LOG("%s: Echoes of Wisdom add-ons: %s %s (flags=0x%x%s)", g_fps_mod, key, on ? "on" : "off", g_eow_flags, live ? ", live" : "");
+}
+
+static void postfx_patch_write(const char *key, const char *title, unsigned active, uint32_t no_pfx, int live) {
+    if (!dm_fps_state || !active) {
+        if (no_pfx) LOG("[RED] %s post-processing toggle requires a rewritten main with %s support", title,
+                        !strcmp(key, "DM_LA_NO_POSTFX") ? "LA_PATCHES" : "TR1_PATCHES");
+        return;
+    }
+    uint8_t *p = dm_fps_state + 0x3c;
+    if (live) dm_guest_write_prepare(p, sizeof no_pfx);
+    memcpy(p, &no_pfx, sizeof no_pfx);
+    LOG("%s: %s add-ons: disable post-processing %s (%s%s)", g_fps_mod, title, no_pfx ? "on" : "off", key, live ? ", live" : "");
+}
+
+int dm_postfx_ctl_env(const char *key, const char *val) {
+    uint32_t no_pfx = (val && !strcmp(val, "1")) ? 1u : 0u;
+    if (!strcmp(key, "DM_LA_NO_POSTFX")) { postfx_patch_write(key, "Link's Awakening", g_la_patches, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_POSTFX")) { eow_flag_write(key, 0x1fu, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_DOF")) { eow_flag_write(key, 1u << 0, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_BLOOM")) { eow_flag_write(key, 1u << 1, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_SSAO")) { eow_flag_write(key, 1u << 2, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_FXAA")) { eow_flag_write(key, 1u << 3, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_SSR")) { eow_flag_write(key, 1u << 4, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR1_NO_POSTFX")) { postfx_patch_write(key, "Trails in the Sky 1st Chapter", g_tr1_patches, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_NO_DOF")) { totk_flag_write(key, 1u << 0, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_NO_BLOOM")) { totk_flag_write(key, 1u << 1, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_LOW_GRASS")) { totk_flag_write(key, 1u << 2, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_LOW_SHADOW")) { totk_flag_write(key, 1u << 3, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_THROTTLE_PROBES")) { totk_flag_write(key, 1u << 4, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_NO_SSAO")) { totk_flag_write(key, 1u << 5, no_pfx, 1); return 1; }
+    return 0;
+}
+
+static void totk_patches_apply(void) {
+    const char *e_dof = getenv("DM_TOTK_NO_DOF");
+    const char *e_bloom = getenv("DM_TOTK_NO_BLOOM");
+    const char *e_grass = getenv("DM_TOTK_LOW_GRASS");
+    const char *e_shadow = getenv("DM_TOTK_LOW_SHADOW");
+    const char *e_probes = getenv("DM_TOTK_THROTTLE_PROBES");
+    const char *e_ssao = getenv("DM_TOTK_NO_SSAO");
+    int no_dof = e_dof && !strcmp(e_dof, "1");
+    int no_bloom = e_bloom && !strcmp(e_bloom, "1");
+    int low_grass = e_grass && !strcmp(e_grass, "1");
+    int low_shadow = e_shadow && !strcmp(e_shadow, "1");
+    int throttle_probes = e_probes && !strcmp(e_probes, "1");
+    int no_ssao = e_ssao && !strcmp(e_ssao, "1");
+    uint32_t flags = (uint32_t)(no_dof | (no_bloom << 1) | (low_grass << 2) | (low_shadow << 3) | (throttle_probes << 4) | (no_ssao << 5));
+    g_totk_flags = flags;
+    if (!dm_fps_state || !g_totk_patches) {
+        if (flags) LOG("[RED] Tears of the Kingdom graphics toggles require a rewritten main with TOTK_PATCHES support");
+        return;
+    }
+    uint32_t zero = 0;
+    memcpy(dm_fps_state + 0x3c, &flags, sizeof flags);
+    memcpy(dm_fps_state + 0x40, &zero, sizeof zero);
+    LOG("%s: Tears of the Kingdom add-ons: No DoF %s, No Bloom %s, Low Grass %s, Low Shadow %s, Throttle Probes %s, No SSAO %s", g_fps_mod,
+        no_dof ? "on" : "off", no_bloom ? "on" : "off", low_grass ? "on" : "off", low_shadow ? "on" : "off",
+        throttle_probes ? "on" : "off", no_ssao ? "on" : "off");
+}
+
+static void tr1_patches_apply(void) {
+    const char *np = getenv("DM_TR1_NO_POSTFX");
+    postfx_patch_write("DM_TR1_NO_POSTFX", "Trails in the Sky 1st Chapter", g_tr1_patches, (np && !strcmp(np, "1")) ? 1u : 0u, 0);
+}
+
+static void eow_patches_apply(void) {
+    const char *e_all = getenv("DM_EOW_NO_POSTFX");
+    const char *e_dof = getenv("DM_EOW_NO_DOF");
+    const char *e_bloom = getenv("DM_EOW_NO_BLOOM");
+    const char *e_ssao = getenv("DM_EOW_NO_SSAO");
+    const char *e_fxaa = getenv("DM_EOW_NO_FXAA");
+    const char *e_ssr = getenv("DM_EOW_NO_SSR");
+    int all = e_all && !strcmp(e_all, "1");
+    int no_dof = all || (e_dof && !strcmp(e_dof, "1"));
+    int no_bloom = all || (e_bloom && !strcmp(e_bloom, "1"));
+    int no_ssao = all || (e_ssao && !strcmp(e_ssao, "1"));
+    int no_fxaa = all || (e_fxaa && !strcmp(e_fxaa, "1"));
+    int no_ssr = all || (e_ssr && !strcmp(e_ssr, "1"));
+    uint32_t flags = (uint32_t)(no_dof | (no_bloom << 1) | (no_ssao << 2) | (no_fxaa << 3) | (no_ssr << 4));
+    g_eow_flags = flags;
+    if (!dm_fps_state || !g_eow_patches) {
+        if (flags) LOG("[RED] Echoes of Wisdom graphics toggles require a rewritten main with EOW_PATCHES support");
+        return;
+    }
+    memcpy(dm_fps_state + 0x3c, &flags, sizeof flags);
+    LOG("%s: Echoes of Wisdom add-ons: No DoF %s, No Bloom %s, No SSAO %s, No FXAA %s, No SSR %s (flags=0x%x)", g_fps_mod,
+        no_dof ? "on" : "off", no_bloom ? "on" : "off", no_ssao ? "on" : "off", no_fxaa ? "on" : "off", no_ssr ? "on" : "off", flags);
+}
+
+static void la_patches_apply(void) {
+    const char *np = getenv("DM_LA_NO_POSTFX");
+    postfx_patch_write("DM_LA_NO_POSTFX", "Link's Awakening", g_la_patches, (np && !strcmp(np, "1")) ? 1u : 0u, 0);
 }
 
 static void oot_patches_apply(void) {
@@ -413,6 +543,10 @@ int dm_fps_cut_set(int fps) {
 }
 void dm_fps_state_apply(void) {
     oot_patches_apply();
+    la_patches_apply();
+    eow_patches_apply();
+    tr1_patches_apply();
+    totk_patches_apply();
     // A 32-bit module's timing page (arm32_xlate's FPS_CUT_MODE, found at the Level-5 frame-interval load): its byte selects the engine's 60 fps interval (1) or its own 30 fps one (0).
     // These modules have no frame step state page, so this runs before the dm_fps_state check; the game keeps its own present interval either way (hle_nvn.c fps_present_cap)
     g_fps_cut_active = 0;
@@ -427,14 +561,20 @@ void dm_fps_state_apply(void) {
         else LOG("[RED] %s: DM_FPS_TARGET=%s: the runtime frame-rate patch supports 0, 30 or 60 fps; keeping the game's timing", m->name, e);
     }
     if (!dm_fps_state) return;
+    int no_fstep = dm_fps_state_no_fstep();
     const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET;
-    if (t != 0 && t != 30 && t != 60) { LOG("[RED] DM_FPS_TARGET=%s: must be 0, 30 or 60; using the game's own frame step", e); t = 0; }
-    float f = (float)t; memcpy(dm_fps_state, &f, sizeof f);
+    if (!no_fstep) {
+        if (t != 0 && t != 30 && t != 60) { LOG("[RED] DM_FPS_TARGET=%s: must be 0, 30 or 60; using the game's own frame step", e); t = 0; }
+        float f = (float)t; memcpy(dm_fps_state, &f, sizeof f);
+    } else {
+        float z = 0.0f; memcpy(dm_fps_state, &z, sizeof z);
+    }
     // Render scale of the 3D views (the stubs at Tears of the Kingdom's main+0xd5cc0, Breath of the Wild's main+0x1266880): 1.0 keeps the game's own size and dynamic resolution;
     // another factor fixes the size at that fraction (DM_RENDER_SCALE, 0.5 to 1.0). Independent of the frame step: written at target 0 too
     const char *rs = getenv("DM_RENDER_SCALE"); float sc = 1.0f;
     if (rs) { char *end; sc = strtof(rs, &end); if (end == rs || *end || !(sc >= 0.5f && sc <= 1.0f)) { LOG("[RED] DM_RENDER_SCALE=%s: must be 0.5 to 1.0; keeping the game's size", rs); sc = 1.0f; } else LOG("%s: 3D views rendered at %.2f of the game's size (DM_RENDER_SCALE)", g_fps_mod, sc); }
     memcpy(dm_fps_state + 0x10, &sc, sizeof sc);
+    if (no_fstep) { LOG("%s: render-scale/postfx state page active (host frame step off)", g_fps_mod); return; }
     char cap[32]; snprintf(cap, sizeof cap, ", capped at %d fps", t);
     LOG("%s: frame step %s%s (%s)", g_fps_mod, !t ? "as the game sets it" : "in whole vsyncs decided by the host", t ? cap : "", e ? "DM_FPS_TARGET" : "game profile fps_target");
     // The frame limit (DM_FPS_LIMIT, on Android the profile's fps_limit) caps the step too (hle_fpslock.c dm_fps_step_fold)

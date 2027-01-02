@@ -1,0 +1,5 @@
+# LEGO Jurassic World (01001C100E772000): boots and plays at locked 30 fps with working audio on Android (RMX3371 / SD870 / Turnip, exp@b75baa3); broader testing pending.
+# A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
+status	bring-up
+
+# Feature and memory rows not recorded yet: run polar-tool library-caps (or dm/tools/library_caps.py) on the built Android shader library and record measured memory rows here.

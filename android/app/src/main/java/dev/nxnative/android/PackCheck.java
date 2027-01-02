@@ -23,7 +23,7 @@ import java.util.zip.ZipInputStream;
  * <li>{@link #code} (slower: hashes the modules, so it runs off the main thread): the pack's code was rewritten by this APK's rewriter. The key
  *     scripts/pack_android.py writes as &lt;module&gt;.android.key (rewrite_key: the rewriter's files, the module, the profile's patches.py and game.tsv's build rows) is
  *     computed here (RewriteKey, which also accepts a key made with an earlier rewriter file of identical output, dm/tools/rewriter_equiv, and one of the earlier
- *     formula over the whole game.tsv, the APK's or the pack's copy when its build rows are the APK's) from the tools in the APK (assets/pack/tools.zip) and the folder's module. Another key is not an error: a pack made by an earlier commit
+ *     formula over the whole game.tsv, the APK's or the pack's copy when its build rows are the APK's) from the metadata in the APK (assets/pack/meta.zip) and the folder's module. Another key is not an error: a pack made by an earlier commit
  *     usually runs; the card says so and Prepare again brings the code up to date (the shaders are kept).</li>
  * </ul>
  */
@@ -70,7 +70,7 @@ final class PackCheck {
 
     private static final Map<String, Boolean> codeCache = new HashMap<>();
     private static final Object CODE_LOCK = new Object();
-    private static Map<String, byte[]> tools;   // the rewriter's files from the APK's tools.zip, by repository path
+    private static Map<String, byte[]> tools;   // the rewriter's key inputs from the APK's meta.zip, by repository path
 
     /**
      * True when every module's &lt;module&gt;.android.key in the pack is the key this APK's rewriter makes from the folder's module, false when one differs,
@@ -174,11 +174,11 @@ final class PackCheck {
         return out;
     }
 
-    /** dm/tools/*.py, dm/tools/rewriter_equiv/* and dm/games/&lt;id&gt;/{patches.py,game.tsv} from assets/pack/tools.zip; null without it (-PnxPackEngine=fake) */
+    /** dm/tools/*.py, dm/tools/rewriter_equiv/* and dm/games/&lt;id&gt;/{patches.py,game.tsv} from assets/pack/meta.zip; null without it (-PnxPackEngine=fake) */
     private static synchronized Map<String, byte[]> tools(Context c) {
         if (tools != null) return tools;
         Map<String, byte[]> out = new HashMap<>();
-        try (InputStream in = c.getAssets().open("pack/tools.zip"); ZipInputStream z = new ZipInputStream(in)) {
+        try (InputStream in = c.getAssets().open("pack/meta.zip"); ZipInputStream z = new ZipInputStream(in)) {
             ZipEntry e;
             while ((e = z.getNextEntry()) != null) {
                 String n = e.getName();

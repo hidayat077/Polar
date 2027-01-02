@@ -1,0 +1,30 @@
+# Declarative game patches migrated from dm/games/0100A7C01B792000/patches.py (Phase 5 WU-5C.2).
+title_id = "0100A7C01B792000"
+
+[[obs]]
+build_id = "c6b32f4d3d4243ff190b082b4f6aea18"
+offset = 0x2963aac
+oid = 299
+orig_word = "1e211801"
+why = "view rect aspect division (fdiv s1,s0,s1, width/height from the view rect at view+0x120, perspective arm); divisor s1 adjusted so the ratio becomes the picture shape"
+
+[[obs]]
+build_id = "c6b32f4d3d4243ff190b082b4f6aea18"
+offset = 0x2963b28
+oid = 8235
+orig_word = "1e211808"
+why = "view rect inverse aspect division (fdiv s8,s0,s1, height/width, other axis arm); dividend s0 scaled by 16:9 over the picture shape"
+
+[[obs]]
+build_id = "c6b32f4d3d4243ff190b082b4f6aea18"
+offset = 0x2963840
+oid = 16427
+orig_word = "1e2018a0"
+why = "constrained camera aspect reciprocal division (fdiv s0,s5,s0, 1.0 over the aspect field at info+0x5c); divisor s0 scaled to the picture shape"
+
+[[obs]]
+build_id = "c6b32f4d3d4243ff190b082b4f6aea18"
+offset = 0x296396c
+oid = 26923
+orig_word = "1e601920"
+why = "constrained camera aspect over tan division (fdiv d0,d9,d0, aspect field in d9 over tan); dividend d9 scaled to the picture shape"

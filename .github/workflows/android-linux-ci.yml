@@ -6,7 +6,7 @@ name: android-linux-ci
 on:
   pull_request:
   push:
-    branches: [main, android, experimental/fixes]
+    branches: [main, android, experimental/fixes, experimental/rust]
   workflow_dispatch:
 
 permissions:
@@ -111,10 +111,10 @@ jobs:
         run: |
           cd dm/host/tests
           tests=(
-            t_android_aff t_android_audit t_android_av t_android_blackbox t_android_cap_slim t_android_desc_stamp t_android_dirty_filter
-            t_android_driverpath t_android_eds t_android_famshare t_android_fbsnap t_android_fmtlist
+            t_android_aff t_android_audit t_android_av t_android_blackbox t_android_cap_slim t_android_chunk t_android_desc_stamp t_android_dirty_filter
+            t_android_driverpath t_android_eds t_android_famshare t_android_fbsnap t_android_fence_wait t_android_fmtlist
             t_android_fpenv t_android_framedump t_android_gbar t_android_glitchwatch t_android_gmem t_android_gpl_cache
-            t_android_gw_opt t_android_hangparts t_android_hot t_android_imgmem
+            t_android_gw_opt t_android_hangparts t_android_hot t_android_ibscan t_android_imgmem
             t_android_input t_android_layerreq t_android_livemap t_android_lowram
             t_android_mapbudget t_android_memu t_android_ovl t_android_pace
             t_android_pckeep t_android_pkp_ui43 t_android_place t_android_placefail
@@ -195,3 +195,79 @@ jobs:
             echo "::endgroup::"
           done
           exit $rc
+
+  rust-checks:
+    name: Rust tooling checks (fmt, clippy, tests, arm64 JNI ELF)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Install Python dependencies for parity tests
+        run: python -m pip install lz4 "capstone>=5,<6"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools-rs
+      - name: Rust format check
+        run: cargo fmt --manifest-path tools-rs/Cargo.toml --check
+      - name: Rust clippy check
+        run: cargo clippy --manifest-path tools-rs/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Rust workspace and parity tests
+        run: cargo test --manifest-path tools-rs/Cargo.toml --workspace
+      - name: Check preinstalled NDK
+        id: ndk-pre
+        run: |
+          if [ -d "$ANDROID_HOME/ndk/28.2.13676358" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
+      - name: NDK cache
+        id: ndk
+        if: steps.ndk-pre.outputs.present != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: ndk-28.2.13676358
+      - name: Android NDK 28.2.13676358
+        run: |
+          if [ "${{ steps.ndk-pre.outputs.present }}" != true ] && [ "${{ steps.ndk.outputs.cache-hit }}" != true ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          fi
+      - name: Cross-compile polar-android-jni (aarch64-linux-android, release-ci)
+        run: |
+          NDK_BIN="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android31-clang"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android31-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
+          export CFLAGS_aarch64_linux_android="-fPIC -D__ANDROID_API__=31"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libnxpack.so"
+          cargo build --manifest-path tools-rs/Cargo.toml -p polar-android-jni --target aarch64-linux-android --profile release-ci
+      - name: Verify libnxpack.so ELF 16 KB alignment, SONAME, and JNI + C-ABI exports
+        run: |
+          NDK_BIN="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SO="tools-rs/target/aarch64-linux-android/release-ci/libnxpack.so"
+          test -f "$SO"
+          echo "== Program headers (LOAD alignment must be 0x4000) =="
+          "$NDK_BIN/llvm-readelf" -l "$SO"
+          "$NDK_BIN/llvm-readelf" -l "$SO" | awk '/^[[:space:]]*LOAD[[:space:]]/{ if ($NF != "0x4000") { print "BAD LOAD ALIGN:", $0 > "/dev/stderr"; bad=1 } count++ } END { if (count == 0 || bad) exit 1 }'
+          echo "== Dynamic section (SONAME must be libnxpack.so) =="
+          "$NDK_BIN/llvm-readelf" -d "$SO" | grep -F '(SONAME)' | grep -F '[libnxpack.so]'
+          echo "== Exported JNI and C-ABI symbols =="
+          SYMS=$("$NDK_BIN/llvm-nm" -D --defined-only "$SO")
+          for sym in \
+            Java_dev_nxnative_android_PackNative_init0 \
+            Java_dev_nxnative_android_PackNative_run0 \
+            Java_dev_nxnative_android_PackNative_interrupt0 \
+            dm_pack_init \
+            dm_pack_run \
+            dm_pack_interrupt; do
+            echo "$SYMS" | grep -Eq "[[:space:]]${sym}$" || { echo "::error::missing symbol $sym"; exit 1; }
+            echo "OK: $sym"
+          done

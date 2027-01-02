@@ -1,0 +1,3290 @@
+# Declarative game patches migrated from dm/games/04007EF01F8AE000/patches.py (Phase 5 WU-5C.2).
+title_id = "04007EF01F8AE000"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0xb51e38
+old = "2118221e"
+new = "e112001c"
+reason = "v11 camera and UI (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55b424
+old = "00000000"
+new = "4c1440b9"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55b428
+old = "00000000"
+new = "cd3a9752"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55b42c
+old = "00000000"
+new = "4d5ea772"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55b430
+old = "00000000"
+new = "9f010d6b"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55b434
+old = "00000000"
+new = "c1250054"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55b438
+old = "00000000"
+new = "4c0040b9"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55b43c
+old = "00000000"
+new = "72100014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f604
+old = "00000000"
+new = "2d119152"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f608
+old = "00000000"
+new = "0d51a772"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f60c
+old = "00000000"
+new = "9f010d6b"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f610
+old = "00000000"
+new = "e116fe54"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f614
+old = "00000000"
+new = "5a04c03d"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f618
+old = "00000000"
+new = "1bfdff1c"
+reason = "v11 camera and UI (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f61c
+old = "00000000"
+new = "dbf8ff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55d988
+old = "00000000"
+new = "5a939b4f"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55d98c
+old = "00000000"
+new = "5a04803d"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55d990
+old = "00000000"
+new = "089840b9"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55d994
+old = "00000000"
+new = "40fcff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55b8ec
+old = "00000000"
+new = "089840b9"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55b8f0
+old = "00000000"
+new = "69040014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55ca90
+old = "089840b9"
+new = "65faff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e724
+old = "00000000"
+new = "0b5840f9"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e728
+old = "00000000"
+new = "cae98bd2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e72c
+old = "00000000"
+new = "4aeaadf2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e730
+old = "00000000"
+new = "8a6ec8f2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e734
+old = "00000000"
+new = "aaccedf2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e738
+old = "00000000"
+new = "8c030014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58f568
+old = "00000000"
+new = "7f010aeb"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58f56c
+old = "00000000"
+new = "c1ae0954"
+reason = "v32: b.ne 0x5a2b44 (the part subtree check first; v11 had b.ne 0x586344)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58f570
+old = "00000000"
+new = "c1fbff17"
+reason = "minimap: b 0x58e474 (N_RotCenter keeps the game rotation; v11 wrote 180 to +0x44)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x586344
+old = "00000000"
+new = "890904b4"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x586348
+old = "00000000"
+new = "101d40bd"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58634c
+old = "00000000"
+new = "110d40bd"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x586350
+old = "00000000"
+new = "0822201e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x586354
+old = "00000000"
+new = "81031d54"
+reason = "v15: b.ne 0x5c03c4 (parent off y=0: N_Player_Bg*/N_Target_Bg* check; v11 had b.ne 0x58e474)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58faa4
+old = "00000000"
+new = "2822201e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58faa8
+old = "00000000"
+new = "614eff54"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58faac
+old = "00000000"
+new = "a6520014"
+reason = "v12: b 0x5a4544 (A_Contents check; v11 had mov x10, #0x5f4c)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58fab0
+old = "00000000"
+new = "6aa8aef2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58fab4
+old = "00000000"
+new = "4a6ecef2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58fab8
+old = "00000000"
+new = "ea4deef2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58fabc
+old = "00000000"
+new = "2a000014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58fb64
+old = "00000000"
+new = "7f010aeb"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58fb68
+old = "00000000"
+new = "6048ff54"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58fb6c
+old = "00000000"
+new = "aacaadf2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58fb70
+old = "00000000"
+new = "2a8dcef2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58fb74
+old = "00000000"
+new = "2ac9edf2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58fb78
+old = "00000000"
+new = "73f3ff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58c944
+old = "00000000"
+new = "7f010aeb"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58c948
+old = "00000000"
+new = "60d90054"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58c94c
+old = "00000000"
+new = "0aeaadf2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58c950
+old = "00000000"
+new = "0aaecef2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58c954
+old = "00000000"
+new = "0aeeebf2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58c958
+old = "00000000"
+new = "b31a0014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x593424
+old = "00000000"
+new = "7f010aeb"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x593428
+old = "00000000"
+new = "6082fd54"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59342c
+old = "00000000"
+new = "2d698cd2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x593430
+old = "00000000"
+new = "edcdadf2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x593434
+old = "00000000"
+new = "cde8cdf2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x593438
+old = "00000000"
+new = "4d6eecf2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59343c
+old = "00000000"
+new = "0a590014"
+reason = "v14: b 0x5a9864 (Player_/Target_Fade check; v11 had b 0x58f004)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58f004
+old = "00000000"
+new = "102a221e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58f008
+old = "00000000"
+new = "7f010deb"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58f00c
+old = "00000000"
+new = "c0adff54"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58f010
+old = "00000000"
+new = "0a5ea852"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58f014
+old = "00000000"
+new = "5201271e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58f018
+old = "00000000"
+new = "11c2201e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58f01c
+old = "00000000"
+new = "6dfdff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e5c4
+old = "00000000"
+new = "2aebe818"
+reason = "v11 camera and UI (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e5c8
+old = "00000000"
+new = "5101271e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e5cc
+old = "00000000"
+new = "a6ffff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e5d0
+old = "00000000"
+new = "2022321e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e5d4
+old = "00000000"
+new = "0bf5ff54"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e5d8
+old = "00000000"
+new = "fbffff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e464
+old = "00000000"
+new = "88640114"
+reason = "v28: b 0x5e7684 (the QuestTalk Wdw check before the edge move; v11 had fneg s19, s17)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e468
+old = "00000000"
+new = "0822201e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e46c
+old = "00000000"
+new = "31ce331e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e470
+old = "00000000"
+new = "4228311e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e474
+old = "00000000"
+new = "0318472d"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58e478
+old = "00000000"
+new = "80010014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x58ea74
+old = "0318472d"
+new = "2cffff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5749c4
+old = "00000000"
+new = "091040b9"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5749c8
+old = "00000000"
+new = "2a119152"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5749cc
+old = "00000000"
+new = "0a51a772"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5749d0
+old = "00000000"
+new = "3f010a6b"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5749d4
+old = "00000000"
+new = "81340354"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5749d8
+old = "00000000"
+new = "d3ffff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x574924
+old = "00000000"
+new = "092440b9"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x574928
+old = "00000000"
+new = "ca3a9752"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57492c
+old = "00000000"
+new = "4a5ea772"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x574930
+old = "00000000"
+new = "3f010a6b"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x574934
+old = "00000000"
+new = "81390354"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x574938
+old = "00000000"
+new = "0bffff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x574564
+old = "00000000"
+new = "0008c03d"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x574568
+old = "00000000"
+new = "8182f51c"
+reason = "v11 camera and UI (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57456c
+old = "00000000"
+new = "0090814f"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x574570
+old = "00000000"
+new = "0008803d"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x574574
+old = "00000000"
+new = "bc1a0014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57b064
+old = "00000000"
+new = "008440ad"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57b068
+old = "00000000"
+new = "afeeff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x576b20
+old = "008440ad"
+new = "a9f7ff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x586358
+old = "00000000"
+new = "8ba9ff17"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x570984
+old = "00000000"
+new = "2822201e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57098c
+old = "00000000"
+new = "122840fd"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x570990
+old = "00000000"
+new = "aa9da852"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x570994
+old = "00000000"
+new = "5301271e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x570998
+old = "00000000"
+new = "8b340014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57dbc4
+old = "00000000"
+new = "4022331e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57dbcc
+old = "00000000"
+new = "52060c5e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57dbd0
+old = "00000000"
+new = "0a8ea852"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57dbd4
+old = "00000000"
+new = "5301271e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57dbd8
+old = "00000000"
+new = "4022331e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57dbdc
+old = "00000000"
+new = "1a050014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57f048
+old = "00000000"
+new = "37330114"
+reason = "v18: b 0x5cbd24 (UnitPub check, then the v12 L_List check at 0x5a18a4)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57f04c
+old = "00000000"
+new = "1f2003d5"
+reason = "v11 camera and UI (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57f050
+old = "00000000"
+new = "5301271e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57f054
+old = "00000000"
+new = "2108331e"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x56ce04
+old = "00000000"
+new = "2c2940f9"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x56ce08
+old = "00000000"
+new = "0a3ea8d2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x56ce0c
+old = "00000000"
+new = "0a44e8f2"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x56ce10
+old = "00000000"
+new = "9f010aeb"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x56ce14
+old = "00000000"
+new = "81951d54"
+reason = "v13: b.ne 0x5a80c4 (empty sliding parent check)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x56ce18
+old = "00000000"
+new = "dd0e0014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x570988
+old = "00000000"
+new = "e123fe54"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57dbc8
+old = "00000000"
+new = "eb051554"
+reason = "v12: b.lt 0x5a7c84 (tall-pane overlay check; v11 had b.lt 0x58faac)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57f044
+old = "00000000"
+new = "0bd12554"
+reason = "v18: b.lt 0x5caa64 (under 960 tall: the Fade check; v11 had b.lt 0x58faac)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x57f058
+old = "00000000"
+new = "95420014"
+reason = "v11 camera and UI"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5975ec
+old = "450c251e"
+new = "6e0e0014"
+reason = "scissor 4:3: b 0x59afa4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59afa4
+old = "00000000"
+new = "450c251e"
+reason = "scissor 4:3: fcsel s5, s2, s5, eq (moved)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59afa8
+old = "00000000"
+new = "8a00381e"
+reason = "scissor 4:3: fcvtzs w10, s4 (target height)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59afac
+old = "00000000"
+new = "a900381e"
+reason = "scissor 4:3: fcvtzs w9, s5 (target width)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59afb0
+old = "00000000"
+new = "5f410b71"
+reason = "scissor 4:3: cmp w10, #720"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59afb4
+old = "00000000"
+new = "eb31fe54"
+reason = "scissor 4:3: b.lt 0x5975f0"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59afb8
+old = "00000000"
+new = "4a6d1c53"
+reason = "scissor 4:3: lsl w10, w10, #4 (height x 16)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59afbc
+old = "00000000"
+new = "62050014"
+reason = "scissor 4:3: b 0x59c544"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59c544
+old = "00000000"
+new = "290d090b"
+reason = "scissor 4:3: add w9, w9, w9, lsl #3 (width x 9)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59c548
+old = "00000000"
+new = "3f010a6b"
+reason = "scissor 4:3: cmp w9, w10 (16:9)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59c54c
+old = "00000000"
+new = "2185fd54"
+reason = "scissor 4:3: b.ne 0x5975f0"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59c550
+old = "00000000"
+new = "5583e11c"
+reason = "scissor 4:3: fmov s21, #0.75 (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59c554
+old = "00000000"
+new = "100a351e"
+reason = "scissor 4:3: fmul s16, s16, s21"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59c558
+old = "00000000"
+new = "c608351e"
+reason = "scissor 4:3: fmul s6, s6, s21"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x59c55c
+old = "00000000"
+new = "25ecff17"
+reason = "scissor 4:3: b 0x5975f0"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a18a4
+old = "00000000"
+new = "0ab040b9"
+reason = "v12: ldr w10, [x0, #0xb0]"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a18a8
+old = "00000000"
+new = "5201271e"
+reason = "v12: fmov s18, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a18ac
+old = "00000000"
+new = "8ae98b52"
+reason = "v12: mov w10, #0x5f4c"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a18b0
+old = "00000000"
+new = "8a29ad72"
+reason = "v12: movk w10, #0x694c, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a18b4
+old = "00000000"
+new = "5301271e"
+reason = "v12: fmov s19, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a18b8
+old = "00000000"
+new = "4022331e"
+reason = "v12: fcmp s18, s19"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a18bc
+old = "00000000"
+new = "f2080014"
+reason = "v12: b #0x5a3c84"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a3c84
+old = "00000000"
+new = "40f1f554"
+reason = "v12: b.eq #0x58faac"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a3c88
+old = "00000000"
+new = "0a49de18"
+reason = "v12: mov w10, #0xaaab (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a3c8c
+old = "00000000"
+new = "7eac0114"
+reason = "v32: b 0x60ee84 (the Parts pane check before the stretch; v12 had b #0x57f04c)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a4544
+old = "00000000"
+new = "2c5940f9"
+reason = "v12: ldr x12, [x9, #0xb0]"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a4548
+old = "00000000"
+new = "2ae88bd2"
+reason = "v12: mov x10, #0x5f41"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a454c
+old = "00000000"
+new = "6ae8adf2"
+reason = "v12: movk x10, #0x6f43, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a4550
+old = "00000000"
+new = "ca8dcef2"
+reason = "v12: movk x10, #0x746e, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a4554
+old = "00000000"
+new = "aaccedf2"
+reason = "v12: movk x10, #0x6e65, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a4558
+old = "00000000"
+new = "9f010aeb"
+reason = "v12: cmp x12, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a455c
+old = "00000000"
+new = "da7c0014"
+reason = "v16: b 0x5c38c4 (A_Contents / N_Status parent check; v12 had b 0x5a6864)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a6864
+old = "00000000"
+new = "80e0f354"
+reason = "v12: b.eq #0x58e474"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a6868
+old = "00000000"
+new = "8ae98bd2"
+reason = "v12: mov x10, #0x5f4c"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a686c
+old = "00000000"
+new = "91a4ff17"
+reason = "v12: b #0x58fab0"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a7c84
+old = "00000000"
+new = "53060c5e"
+reason = "v12: mov s19, v18.s[1]"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a7c88
+old = "00000000"
+new = "ea90a852"
+reason = "v12: mov w10, #0x44870000 (1080.0)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a7c8c
+old = "00000000"
+new = "5101271e"
+reason = "v12: fmov s17, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a7c90
+old = "00000000"
+new = "6022311e"
+reason = "v12: fcmp s19, s17"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a7c94
+old = "00000000"
+new = "caf9ea54"
+reason = "v12: b.ge 0x57dbcc"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a7c98
+old = "00000000"
+new = "859fff17"
+reason = "v12: b 0x58faac"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a80c4
+old = "00000000"
+new = "30460014"
+reason = "v15: b 0x5b9984 (sliding parent 0x0 or 422x4; v13 had cbnz x12, 0x58e474)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a80c8
+old = "00000000"
+new = "3122ff17"
+reason = "v13: b 0x57098c"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a9864
+old = "00000000"
+new = "0a8a8dd2"
+reason = "v14: mov x10, #0x6c50"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a9868
+old = "00000000"
+new = "2a2caff2"
+reason = "v14: movk x10, #0x7961, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a986c
+old = "00000000"
+new = "aa4ccef2"
+reason = "v14: movk x10, #0x7265, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a9870
+old = "00000000"
+new = "eacbe8f2"
+reason = "v14: movk x10, #0x465f, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a9874
+old = "00000000"
+new = "7f010aeb"
+reason = "v14: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a9878
+old = "00000000"
+new = "609b0354"
+reason = "v14: b.eq #0x5b0be4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a987c
+old = "00000000"
+new = "b21b0014"
+reason = "v14: b #0x5b0744"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0744
+old = "00000000"
+new = "8a2a8cd2"
+reason = "v14: mov x10, #0x6154"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0748
+old = "00000000"
+new = "4aeeacf2"
+reason = "v14: movk x10, #0x6772, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b074c
+old = "00000000"
+new = "aa8ccef2"
+reason = "v14: movk x10, #0x7465, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0750
+old = "00000000"
+new = "eacbe8f2"
+reason = "v14: movk x10, #0x465f, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0754
+old = "00000000"
+new = "7f010aeb"
+reason = "v14: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0758
+old = "00000000"
+new = "60240054"
+reason = "v14: b.eq #0x5b0be4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b075c
+old = "00000000"
+new = "2a7aff17"
+reason = "v14: b #0x58f004"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0be4
+old = "00000000"
+new = "0cb840b9"
+reason = "v14: ldr w12, [x0, #0xb8]"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0be8
+old = "00000000"
+new = "2a8c8c52"
+reason = "v14: mov w10, #0x6461"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0bec
+old = "00000000"
+new = "aa0ca072"
+reason = "v14: movk w10, #0x65, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0bf0
+old = "00000000"
+new = "9f010a6b"
+reason = "v14: cmp w12, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0bf4
+old = "00000000"
+new = "8120ef54"
+reason = "v14: b.ne #0x58f004"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0bf8
+old = "00000000"
+new = "102a221e"
+reason = "v14: fadd s16, s16, s2"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b0bfc
+old = "00000000"
+new = "7276ff17"
+reason = "v14: b #0x58e5c4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b9984
+old = "00000000"
+new = "4c80dbb4"
+reason = "v15: cbz x12, 0x57098c (0x0 parent: anchor)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b9988
+old = "00000000"
+new = "6a7aa8d2"
+reason = "v15: x10 = 422x4 (Battle_Exp N_IO / N_Animal_IO)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b998c
+old = "00000000"
+new = "0a10e8f2"
+reason = "v15: movk x10, #0x4080, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b9990
+old = "00000000"
+new = "9f010aeb"
+reason = "v15: cmp x12, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b9994
+old = "00000000"
+new = "c07fdb54"
+reason = "v15: b.eq 0x57098c (422x4 parent: anchor)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b9998
+old = "00000000"
+new = "b752ff17"
+reason = "v15: b 0x58e474 (other parents: leave)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c03c4
+old = "00000000"
+new = "2c5940f9"
+reason = "v15: ldr x12, [x9, #0xb0] (parent name)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c03c8
+old = "00000000"
+new = "cae98bd2"
+reason = "v15: x10 = \"N_Player\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c03cc
+old = "00000000"
+new = "0a8aadf2"
+reason = "v15: movk x10, #0x6c50, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c03d0
+old = "00000000"
+new = "2a2ccff2"
+reason = "v15: movk x10, #0x7961, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c03d4
+old = "00000000"
+new = "aa4ceef2"
+reason = "v15: movk x10, #0x7265, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c03d8
+old = "00000000"
+new = "cde98bd2"
+reason = "v15: x13 = \"N_Target\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c03dc
+old = "00000000"
+new = "420a0014"
+reason = "v15: b 0x5c2ce4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c2ce4
+old = "00000000"
+new = "8d2aacf2"
+reason = "v15: movk x13, #0x6154, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c2ce8
+old = "00000000"
+new = "4deeccf2"
+reason = "v15: movk x13, #0x6772, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c2cec
+old = "00000000"
+new = "ad8ceef2"
+reason = "v15: movk x13, #0x7465, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c2cf0
+old = "00000000"
+new = "9f010aeb"
+reason = "v15: cmp x12, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c2cf4
+old = "00000000"
+new = "84114dfa"
+reason = "v15: ccmp x12, x13, #4, ne (N_Player or N_Target)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c2cf8
+old = "00000000"
+new = "611b0854"
+reason = "v21: b.ne 0x5d3064 (other parents: the footer tolerance, then leave; v15 had b.ne 0x58e474)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c2cfc
+old = "00000000"
+new = "62010014"
+reason = "v15: b 0x5c3284"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c3284
+old = "00000000"
+new = "2cb940b9"
+reason = "v15: ldr w12, [x9, #0xb8] (name bytes 8..11)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c3288
+old = "00000000"
+new = "8c5d0012"
+reason = "v15: and w12, w12, #0xffffff"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c328c
+old = "00000000"
+new = "ea4b8852"
+reason = "v15: w10 = \"_Bg\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c3290
+old = "00000000"
+new = "ea0ca072"
+reason = "v15: movk w10, #0x67, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c3294
+old = "00000000"
+new = "9f010a6b"
+reason = "v15: cmp w12, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c3298
+old = "00000000"
+new = "e18ee554"
+reason = "v15: b.ne 0x58e474"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c329c
+old = "00000000"
+new = "bab5fe17"
+reason = "v15: b 0x570984 (N_*_Bg / N_*_Bg_Pos: edge rule as under (0,0))"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c38c4
+old = "00000000"
+new = "805de554"
+reason = "v16: b.eq 0x58e474 (A_Contents children: leave)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c38c8
+old = "00000000"
+new = "cae98bd2"
+reason = "v16: x10 = \"N_Status\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c38cc
+old = "00000000"
+new = "6a8aaef2"
+reason = "v16: movk x10, #0x7453, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c38d0
+old = "00000000"
+new = "2a8ccef2"
+reason = "v16: movk x10, #0x7461, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c38d4
+old = "00000000"
+new = "aa6eeef2"
+reason = "v16: movk x10, #0x7375, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c38d8
+old = "00000000"
+new = "9f010aeb"
+reason = "v16: cmp x12, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c38dc
+old = "00000000"
+new = "520c0014"
+reason = "v16: b 0x5c6a24"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6a24
+old = "00000000"
+new = "011f0054"
+reason = "v17: b.ne 0x5c6e04 (not N_Status: L_UnitIn* check; v16 had b.ne 0x5a6868)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6a28
+old = "00000000"
+new = "2ce14239"
+reason = "v16: ldrb w12, [x9, #0xb8] (name byte 8)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6a2c
+old = "00000000"
+new = "4cd2e334"
+reason = "v16: cbz w12, 0x58e474 (exactly N_Status: leave)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6a30
+old = "00000000"
+new = "8e7fff17"
+reason = "v16: b 0x5a6868"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6e04
+old = "00000000"
+new = "8ae98bd2"
+reason = "v17: x10 = \"L_UnitIn\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6e08
+old = "00000000"
+new = "aacaadf2"
+reason = "v17: movk x10, #0x6e55, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6e0c
+old = "00000000"
+new = "2a8dcef2"
+reason = "v17: movk x10, #0x7469, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6e10
+old = "00000000"
+new = "2ac9edf2"
+reason = "v17: movk x10, #0x6e49, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6e14
+old = "00000000"
+new = "9f010aeb"
+reason = "v17: cmp x12, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6e18
+old = "00000000"
+new = "e0b2e354"
+reason = "v17: b.eq 0x58e474 (children of L_UnitIn*: leave)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5c6e1c
+old = "00000000"
+new = "d22d0014"
+reason = "v20: b 0x5d2564 (MenuItemList check; v17 had b 0x5a6868)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5caa64
+old = "00000000"
+new = "ca288c52"
+reason = "v19: w10 = \"Fade\" (name bytes 0..3)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5caa68
+old = "00000000"
+new = "8aacac72"
+reason = "v19: movk w10, #0x6564, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5caa6c
+old = "00000000"
+new = "7f010a6b"
+reason = "v19: cmp w11, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5caa70
+old = "00000000"
+new = "e181e254"
+reason = "v19: others: as before"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5caa74
+old = "00000000"
+new = "7f1d60f2"
+reason = "v19: name byte 4 is the end"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5caa78
+old = "00000000"
+new = "a181e254"
+reason = "v19: b.ne 0x58faac"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5caa7c
+old = "00000000"
+new = "a20b0014"
+reason = "v19: b 0x5cd904"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cd904
+old = "00000000"
+new = "aa54c918"
+reason = "v19: -180.0 (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cd908
+old = "00000000"
+new = "5301271e"
+reason = "v19: fmov s19, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cd90c
+old = "00000000"
+new = "4228331e"
+reason = "v19: Fade moved 180 down (to the 4:3 bottom edge)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cd910
+old = "00000000"
+new = "5364c91c"
+reason = "v19: fmov s19, #1.5 (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cd914
+old = "00000000"
+new = "2108331e"
+reason = "v19: and stretched 1.5x tall: it covers the 4:3 screen"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cd918
+old = "00000000"
+new = "d702ff17"
+reason = "v19: no further rule"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cbd24
+old = "00000000"
+new = "aaca8dd2"
+reason = "v18: x10 = \"UnitPub\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cbd28
+old = "00000000"
+new = "2a8daef2"
+reason = "v18: movk x10, #0x7469, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cbd2c
+old = "00000000"
+new = "0aaacef2"
+reason = "v18: movk x10, #0x7550, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cbd30
+old = "00000000"
+new = "4a0ce0f2"
+reason = "v18: movk x10, #0x62, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cbd34
+old = "00000000"
+new = "7f010aeb"
+reason = "v18: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cbd38
+old = "00000000"
+new = "a0ebe154"
+reason = "v18: b.eq 0x58faac (UnitPub, the hero art: not stretched)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5cbd3c
+old = "00000000"
+new = "5a2a0014"
+reason = "v22: b 0x5d66a4 (L_SpotDetail and L_Info checks; v18 had b 0x5a18a4)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2564
+old = "00000000"
+new = "aaa98cd2"
+reason = "v20: x10 = \"MenuItem\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2568
+old = "00000000"
+new = "caadaef2"
+reason = "v20: movk x10, #0x756e, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d256c
+old = "00000000"
+new = "2a89cef2"
+reason = "v20: movk x10, #0x7449, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2570
+old = "00000000"
+new = "aaacedf2"
+reason = "v20: movk x10, #0x6d65, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2574
+old = "00000000"
+new = "9f010aeb"
+reason = "v20: cmp x12, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2578
+old = "00000000"
+new = "e0f7dd54"
+reason = "v20: children of MenuItem* (choice lists): leave together"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d257c
+old = "00000000"
+new = "cb010014"
+reason = "v27: b 0x5d2ca8 (children of L_Info; v20 had b 0x5a6868)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d3064
+old = "00000000"
+new = "0c02261e"
+reason = "v21: fmov w12, s16 (parent global y)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d3068
+old = "00000000"
+new = "8c790012"
+reason = "v21: and w12, w12, #0x7fffffff (|y|)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d306c
+old = "00000000"
+new = "0a10a852"
+reason = "v21: mov w10, #0x40800000 (4.0)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d3070
+old = "00000000"
+new = "9f010a6b"
+reason = "v21: cmp w12, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d3074
+old = "00000000"
+new = "89c8ce54"
+reason = "v21: b.ls 0x570984 (|y| <= 4: edge rule as under (0,0))"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d3078
+old = "00000000"
+new = "ffecfe17"
+reason = "v21: b 0x58e474 (others: leave)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x168ed78
+old = "e880a852"
+new = "88050018"
+reason = "v22: mov w8, #0x44340000 (720.0, the 4:3 top edge, for the spot info backdrop; was 540.0) (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d66a4
+old = "00000000"
+new = "8ae98bd2"
+reason = "v22: x10 = \"L_SpotDe\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d66a8
+old = "00000000"
+new = "6a0aaef2"
+reason = "v22: movk x10, #0x7053, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d66ac
+old = "00000000"
+new = "ea8dcef2"
+reason = "v22: movk x10, #0x746f, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d66b0
+old = "00000000"
+new = "8aa8ecf2"
+reason = "v22: movk x10, #0x6544, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d66b4
+old = "00000000"
+new = "7f010aeb"
+reason = "v22: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d66b8
+old = "00000000"
+new = "a09fdc54"
+reason = "v22: b.eq 0x58faac (L_SpotDetail: not stretched)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d66bc
+old = "00000000"
+new = "ca050014"
+reason = "v23: b 0x5d7de4 (L_Info check)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d7de4
+old = "00000000"
+new = "8ae98bd2"
+reason = "v23: x10 = \"L_Info\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d7de8
+old = "00000000"
+new = "2ac9adf2"
+reason = "v23: movk x10, #0x6e49, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d7dec
+old = "00000000"
+new = "caeccdf2"
+reason = "v23: movk x10, #0x6f66, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d7df0
+old = "00000000"
+new = "7f010aeb"
+reason = "v23: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d7df4
+old = "00000000"
+new = "80dcfd54"
+reason = "v28: b.eq 0x5d3984 (RootPane check; v23 had b.eq 0x5d7988)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d7df8
+old = "00000000"
+new = "ab78fe17"
+reason = "v24: b 0x5760a4 name checks (L_EquipL, N_Pos, MenuItem, Viewport, L_Scroll), then the v12 L_List check at 0x5a18a4; v23 had b 0x5a18a4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d7988
+old = "00000000"
+new = "0a4dc418"
+reason = "v23: mov w10, #0x43340000 (180.0) (Screen shape: its value from _SHAPE_WORDS)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d798c
+old = "00000000"
+new = "5301271e"
+reason = "v23: fmov s19, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d7990
+old = "00000000"
+new = "4228331e"
+reason = "v23: fadd s2, s2, s19 (L_Info: 180 up, not stretched)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d7994
+old = "00000000"
+new = "b8dafe17"
+reason = "v23: b 0x58e474 (no further rule)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5760a4
+old = "00000000"
+new = "8ae98bd2"
+reason = "v24: L_EquipL not stretched"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5760a8
+old = "00000000"
+new = "aa28aef2"
+reason = "v24: movk x10, #0x7145, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5760ac
+old = "00000000"
+new = "aa2ecdf2"
+reason = "v24: movk x10, #0x6975, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5760b0
+old = "00000000"
+new = "0a8ee9f2"
+reason = "v24: movk x10, #0x4c70, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5760b4
+old = "00000000"
+new = "7f010aeb"
+reason = "v24: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5760b8
+old = "00000000"
+new = "a0cf0c54"
+reason = "v24: b.eq #0x58faac"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5760bc
+old = "00000000"
+new = "12fb0014"
+reason = "v24: b #0x5b4d04"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b4d04
+old = "00000000"
+new = "cae98bd2"
+reason = "v24: N_Pos not stretched"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b4d08
+old = "00000000"
+new = "0aeaadf2"
+reason = "v24: movk x10, #0x6f50, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b4d0c
+old = "00000000"
+new = "6a0ec0f2"
+reason = "v24: movk x10, #0x73, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b4d10
+old = "00000000"
+new = "0a00e0f2"
+reason = "v24: movk x10, #0x0, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b4d14
+old = "00000000"
+new = "7f010aeb"
+reason = "v24: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b4d18
+old = "00000000"
+new = "a06ced54"
+reason = "v24: b.eq #0x58faac"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5b4d1c
+old = "00000000"
+new = "dac5fe17"
+reason = "v24: b #0x566484"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x566484
+old = "00000000"
+new = "aaa98cd2"
+reason = "v24: MenuItem not stretched"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x566488
+old = "00000000"
+new = "caadaef2"
+reason = "v24: movk x10, #0x756e, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x56648c
+old = "00000000"
+new = "2a89cef2"
+reason = "v24: movk x10, #0x7449, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x566490
+old = "00000000"
+new = "aaacedf2"
+reason = "v24: movk x10, #0x6d65, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x566494
+old = "00000000"
+new = "7f010aeb"
+reason = "v24: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x566498
+old = "00000000"
+new = "a0b01454"
+reason = "v24: b.eq #0x58faac"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x56649c
+old = "00000000"
+new = "2ae6ff17"
+reason = "v24: b #0x55fd44"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55fd44
+old = "00000000"
+new = "ca2a8dd2"
+reason = "v24: Viewport not stretched"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55fd48
+old = "00000000"
+new = "aaecaef2"
+reason = "v24: movk x10, #0x7765, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55fd4c
+old = "00000000"
+new = "0aeecdf2"
+reason = "v24: movk x10, #0x6f70, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55fd50
+old = "00000000"
+new = "4a8eeef2"
+reason = "v24: movk x10, #0x7472, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55fd54
+old = "00000000"
+new = "7f010aeb"
+reason = "v24: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55fd58
+old = "00000000"
+new = "a0ea1754"
+reason = "v24: b.eq #0x58faac"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55fd5c
+old = "00000000"
+new = "bafdff17"
+reason = "v24: b #0x55f444"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f444
+old = "00000000"
+new = "8ae98bd2"
+reason = "v24: L_Scroll not stretched"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f448
+old = "00000000"
+new = "6a6aacf2"
+reason = "v24: movk x10, #0x6353, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f44c
+old = "00000000"
+new = "4aeecdf2"
+reason = "v24: movk x10, #0x6f72, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f450
+old = "00000000"
+new = "8a8dedf2"
+reason = "v24: movk x10, #0x6c6c, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f454
+old = "00000000"
+new = "7f010aeb"
+reason = "v24: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f458
+old = "00000000"
+new = "a0321854"
+reason = "v24: b.eq #0x58faac"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f45c
+old = "00000000"
+new = "52edff17"
+reason = "v26: b 0x55a9a4 (L_UnitIn check; v24 had b 0x5a18a4)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55a9a4
+old = "00000000"
+new = "8ae98bd2"
+reason = "v26: L_UnitIn* (Character Info) not stretched"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55a9a8
+old = "00000000"
+new = "aacaadf2"
+reason = "v26: movk x10, #0x6e55, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55a9ac
+old = "00000000"
+new = "2a8dcef2"
+reason = "v26: movk x10, #0x7469, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55a9b0
+old = "00000000"
+new = "2ac9edf2"
+reason = "v26: movk x10, #0x6e49, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55a9b4
+old = "00000000"
+new = "7f010aeb"
+reason = "v26: cmp x11, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55a9b8
+old = "00000000"
+new = "807e3e54"
+reason = "v29: b.eq #0x5d7988 (L_UnitIn*: not stretched and moved up by the shape shift, as the Right panel beside it; v26 had b.eq 0x58faac)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55a9bc
+old = "00000000"
+new = "ba1b0114"
+reason = "v26: b #0x5a18a4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0xb81c00
+old = "0201271e"
+new = "79daff17"
+reason = "v25: b 0xb785e4 (world-to-screen y: half-height from the shape)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0xb785e4
+old = "00000000"
+new = "0201271e"
+reason = "v25: fmov s2, w8"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0xb785e8
+old = "00000000"
+new = "70d5ec1c"
+reason = "v25: ldr s16, #0xb52094"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0xb785ec
+old = "00000000"
+new = "088ea852"
+reason = "v25: mov w8, #0x44700000"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0xb785f0
+old = "00000000"
+new = "1101271e"
+reason = "v25: fmov s17, w8"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0xb785f4
+old = "00000000"
+new = "100a311e"
+reason = "v25: fmul s16, s16, s17"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0xb785f8
+old = "00000000"
+new = "0008101f"
+reason = "v25: fmadd s0, s0, s16, s2"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0xb785fc
+old = "00000000"
+new = "83250014"
+reason = "v25: b #0xb81c08"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2ca8
+old = "00000000"
+new = "8ae98bd2"
+reason = "v27: children of a parent named exactly L_Info stay in place"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2cac
+old = "00000000"
+new = "2ac9adf2"
+reason = "v27: movk x10, #0x6e49, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2cb0
+old = "00000000"
+new = "caeccdf2"
+reason = "v27: movk x10, #0x6f66, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2cb4
+old = "00000000"
+new = "9f010aeb"
+reason = "v27: cmp x12, x10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2cb8
+old = "00000000"
+new = "e0bddd54"
+reason = "v27: b.eq #0x58e474"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d2cbc
+old = "00000000"
+new = "eb4eff17"
+reason = "v27: b #0x5a6868"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d3984
+old = "00000000"
+new = "2c5940f9"
+reason = "v28: ldr x12, [x9, #0xb0] (parent name; x9 is the parent on the overlay path)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d3988
+old = "00000000"
+new = "4a2a8d52"
+reason = "v29: w10 = \"Righ\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d398c
+old = "00000000"
+new = "ea0cad72"
+reason = "v29: movk w10, #0x6867, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d3990
+old = "00000000"
+new = "9f010a6b"
+reason = "v29: cmp w12, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d3994
+old = "00000000"
+new = "0157dd54"
+reason = "v29: b.ne #0x58e474 (L_Info not under a Right anchor, e.g. the quest window: in place, not stretched)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5d3998
+old = "00000000"
+new = "fc0f0014"
+reason = "v29: b #0x5d7988 (L_Info beside a list, under Right: v23's move up by the shape shift)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5e7684
+old = "00000000"
+new = "0a0040f9"
+reason = "v34: the pane vtable (from the edge move at 0x58e464, which every path to it passes)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5e7688
+old = "00000000"
+new = "0dcf00f0"
+reason = "v34: x13 = the ui2d Window pane vtable (main+0x1fca0a0)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5e768c
+old = "00000000"
+new = "ad810291"
+reason = "v34: add x13, x13, #0xa0"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5e7690
+old = "00000000"
+new = "5f010deb"
+reason = "v34: cmp x10, x13"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5e7694
+old = "00000000"
+new = "e15d0254"
+reason = "v34: b.ne 0x5ec250 (not a window: the move)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5e7698
+old = "00000000"
+new = "0a6c4079"
+reason = "v34: ldrh w10, [x0, #0x36] (top half of its layout y)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5e769c
+old = "00000000"
+new = "ea120014"
+reason = "v34: b 0x5ec244"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5ec244
+old = "00000000"
+new = "4a114051"
+reason = "v34: sub w10, w10, #0x4000"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5ec248
+old = "00000000"
+new = "5f890f71"
+reason = "v34: cmp w10, #0x3e2 (y 452 to 454: QuestTalk Wdw, the only window there)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5ec24c
+old = "00000000"
+new = "4011d154"
+reason = "v34: b.eq 0x58e474 (the turn-in window frame stays in place)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5ec250
+old = "00000000"
+new = "3342211e"
+reason = "v34: fneg s19, s17 (the move, as before)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5ec254
+old = "00000000"
+new = "8588fe17"
+reason = "v34: b 0x58e468"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a2b44
+old = "00000000"
+new = "ec0300aa"
+reason = "v32: x12 = the pane (walk the pane and its ancestors)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a2b48
+old = "00000000"
+new = "2ed100f0"
+reason = "v32: x14 = the ui2d Parts pane vtable (main+0x1fc9398)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a2b4c
+old = "00000000"
+new = "ce610e91"
+reason = "v32: add x14, x14, #0x398"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a2b50
+old = "00000000"
+new = "1f2003d5"
+reason = "v32: nop "
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a2b54
+old = "00000000"
+new = "4fea8dd2"
+reason = "v32: x15 = \"RootPane\""
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a2b58
+old = "00000000"
+new = "ef8daef2"
+reason = "v32: movk x15, #0x746f, lsl #16"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5a2b5c
+old = "00000000"
+new = "02640114"
+reason = "v32: b #0x5fbb64"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5fbb64
+old = "00000000"
+new = "0f2accf2"
+reason = "v32: movk x15, #0x6150, lsl #32"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5fbb68
+old = "00000000"
+new = "cfadecf2"
+reason = "v32: movk x15, #0x656e, lsl #48"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5fbb6c
+old = "00000000"
+new = "8d5940f9"
+reason = "v32: loop: x13 = name"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5fbb70
+old = "00000000"
+new = "bf010feb"
+reason = "v32: cmp x13, x15"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5fbb74
+old = "00000000"
+new = "80f70654"
+reason = "v32: b.eq 0x609a64 (a RootPane: has it a parent?)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5fbb78
+old = "00000000"
+new = "131f0014"
+reason = "v32: b #0x6037c4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x6037c4
+old = "00000000"
+new = "9f0100eb"
+reason = "v32: the pane itself is not tested as a big part"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x6037c8
+old = "00000000"
+new = "60000054"
+reason = "v32: b.eq #0x6037d4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x6037cc
+old = "00000000"
+new = "ee200014"
+reason = "v32: b 0x60bb84 (a big part above?)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x6037d0
+old = "00000000"
+new = "1f2003d5"
+reason = "v32: nop "
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x6037d4
+old = "00000000"
+new = "8c0d40f9"
+reason = "v32: next: its parent"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x6037d8
+old = "00000000"
+new = "6c5bc1b4"
+reason = "v32: cbz x12, 0x586344 (top reached: the rules as before)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x6037dc
+old = "00000000"
+new = "e4e0ff17"
+reason = "v32: b #0x5fbb6c"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x609a64
+old = "00000000"
+new = "8a0d40f9"
+reason = "v32: the RootPane's parent"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x609a68
+old = "00000000"
+new = "6a50c2b5"
+reason = "v32: cbnz x10, 0x58e474 (a RootPane with a parent is a part being built: no rule)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x609a6c
+old = "00000000"
+new = "56e7ff17"
+reason = "v32: b #0x6037c4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60bb84
+old = "00000000"
+new = "8a0140f9"
+reason = "v32: ancestor vtable"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60bb88
+old = "00000000"
+new = "5f010eeb"
+reason = "v32: cmp x10, x14"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60bb8c
+old = "00000000"
+new = "41e2fb54"
+reason = "v32: b.ne 0x6037d4 (not a part)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60bb90
+old = "00000000"
+new = "8d5540b9"
+reason = "v32: its height"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60bb94
+old = "00000000"
+new = "ea90a852"
+reason = "v32: mov w10, #0x44870000 (1080.0)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60bb98
+old = "00000000"
+new = "bf010a6b"
+reason = "v32: cmp w13, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60bb9c
+old = "00000000"
+new = "52030014"
+reason = "v32: b #0x60c8e4"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60c8e4
+old = "00000000"
+new = "8377fb54"
+reason = "v32: b.lo 0x6037d4 (under 1080 tall)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60c8e8
+old = "00000000"
+new = "8d5140b9"
+reason = "v32: its width"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60c8ec
+old = "00000000"
+new = "aa9da852"
+reason = "v32: mov w10, #0x44ed0000 (1896.0)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60c8f0
+old = "00000000"
+new = "bf010a6b"
+reason = "v32: cmp w13, w10"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60c8f4
+old = "00000000"
+new = "0277fb54"
+reason = "v32: b.hs 0x6037d4 (full width, e.g. L_UnitInfo 3400)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60c8f8
+old = "00000000"
+new = "df06fe17"
+reason = "v32: b 0x58e474 (inside a big panel part, e.g. L_Info 1634x1096: no rule)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60ee84
+old = "00000000"
+new = "0d0040f9"
+reason = "v32: the pane vtable (from the overlay stretch, 0x5a3c8c)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60ee88
+old = "00000000"
+new = "cecd00f0"
+reason = "v32: x14 = the Parts pane vtable (main+0x1fc9398)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60ee8c
+old = "00000000"
+new = "ce610e91"
+reason = "v32: add x14, x14, #0x398"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60ee90
+old = "00000000"
+new = "bf010eeb"
+reason = "v32: cmp x13, x14"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60ee94
+old = "00000000"
+new = "c060c054"
+reason = "v32: b.eq 0x58faac (a Parts pane is never stretched; the other rules as before)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x60ee98
+old = "00000000"
+new = "6dc0fd17"
+reason = "v32: b 0x57f04c (the stretch)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0xb52094
+old = "00000000"
+new = "0000403f"
+reason = "Screen shape table: cam (4:3 0.75)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x55f5b8
+old = "00000000"
+new = "0000403f"
+reason = "Screen shape table: squeeze (4:3 0.75)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x560328
+old = "00000000"
+new = "00003443"
+reason = "Screen shape table: shift (4:3 180)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x560398
+old = "00000000"
+new = "000034c3"
+reason = "Screen shape table: nshift (4:3 -180)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x560598
+old = "00000000"
+new = "0000c03f"
+reason = "Screen shape table: fade (4:3 1.5)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x168ee28
+old = "00000000"
+new = "00003444"
+reason = "Screen shape table: top (4:3 720)"
+
+[[variant_cuts]]
+variant = "43"
+build_id = "db93b0125f4850601d61c3edde012f8e"
+offset = 0x5605a8
+old = "00000000"
+new = "abaaaa3f"
+reason = "Screen shape table: stretch (4:3 1.33333)"

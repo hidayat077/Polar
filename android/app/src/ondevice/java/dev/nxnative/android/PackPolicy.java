@@ -36,7 +36,8 @@ final class PackPolicy {
     }
 
     /**
-     * Safe shader worker interpreter count for available memory: each sub-interpreter holds its own copy of the profile tables (~100-250 MB).
+     * Safe shader worker count for available memory: pure-Rust shaders share one process (~214 MiB RSS on OT0),
+     * so 2 GiB free RAM safely allows up to 4 workers while keeping lower tiers cautious on constrained devices.
      * Unknown memory (availBytes &lt;= 0) keeps wanted.
      */
     static int memoryWorkers(int wanted, long availBytes, boolean lowMemory) {
@@ -47,7 +48,6 @@ final class PackPolicy {
         int cap;
         if (availMb < 1024) cap = 1;
         else if (availMb < 2048) cap = 2;
-        else if (availMb < 3072) cap = 3;
         else cap = base;
         return Math.max(1, Math.min(base, cap));
     }

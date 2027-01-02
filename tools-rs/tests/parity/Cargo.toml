@@ -1,0 +1,30 @@
+[package]
+name = "polar-parity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+libc.workspace = true
+libloading.workspace = true
+lz4_flex.workspace = true
+polar-android-jni = { path = "../../crates/polar-android-jni" }
+polar-containers = { path = "../../crates/polar-containers" }
+polar-core = { path = "../../crates/polar-core" }
+polar-nso-rewrite = { path = "../../crates/polar-nso-rewrite" }
+polar-shader-split = { path = "../../crates/polar-shader-split" }
+polar-spv = { path = "../../crates/polar-spv" }
+polar-vk-build = { path = "../../crates/polar-vk-build" }
+serde_json.workspace = true
+zstd.workspace = true
+
+[lints]
+workspace = true

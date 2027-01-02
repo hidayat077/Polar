@@ -278,6 +278,36 @@ int main(void) {
     CHECK(!vka_precompile_debounce_due(50, 29000000000ull, 50, 30), "debounce needs >= 30 s");
     CHECK(vka_precompile_debounce_due(50, 30000000000ull, 50, 30), "debounce triggers at >=50 and >=30s");
 
+    // Auto worker sizing (big + little leaving 1 little core for UI) and thermal offload policy.
+    CHECK(vka_precompile_auto_workers(4, 4, 8, 0) == 7, "SD870 4+4 -> 7 workers (4 fast + 3 little)");
+    CHECK(vka_precompile_auto_workers(2, 6, 8, 0) == 7, "2+6 -> 7 workers capped");
+    CHECK(vka_precompile_auto_workers(4, 2, 6, 0) == 5, "4+2 -> 5 workers (4 fast + 1 little)");
+    CHECK(vka_precompile_auto_workers(4, 1, 5, 0) == 4, "4+1 -> 4 workers (keeps single little core for UI)");
+    CHECK(vka_precompile_auto_workers(4, 4, 8, 2) == 2, "DM_VK_RAM_SAVER>=2 clamps to 2");
+    CHECK(vka_precompile_auto_workers(0, 0, 8, 0) == 4, "homogeneous 8-core fallback -> 4");
+
+    int hot = 0;
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 2, 0.80f, 0, &hot) == 7 && hot == 0, "cool -> all 7 workers");
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 3, 1.15f, 0, &hot) == 5 && hot == 1, "thermal 3 severe -> 5 workers (2 fast + 3 little)");
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 3, 1.08f, 1, &hot) == 5 && hot == 1, "hysteresis holds hot=1 at 1.08");
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 3, 1.01f, 1, &hot) == 7 && hot == 0, "recovers to 7 workers at <=1.02");
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 4, 1.30f, 1, &hot) == 2 && hot == 2, "thermal 4 critical -> 2 workers");
+    CHECK(vka_precompile_thermal_step(7, 4, 4, 3, 1.10f, 2, &hot) == 5 && hot == 1, "recovers critical -> severe at thermal 3");
+    CHECK(vka_precompile_thermal_step(4, 4, 0, 3, 1.20f, 0, &hot) == 2 && hot == 1, "no little cores -> 2 workers on severe");
+
+    // Per-worker CPU affinity masks across cool, severe (thermal offload), and critical states.
+    const uint32_t FAST = 0xf0u, LITTLE = 0x0fu;
+    CHECK(vka_precompile_worker_mask(0, 4, FAST, LITTLE, 0) == FAST, "cool wid 0 -> fast");
+    CHECK(vka_precompile_worker_mask(3, 4, FAST, LITTLE, 0) == FAST, "cool wid 3 -> fast");
+    CHECK(vka_precompile_worker_mask(4, 4, FAST, LITTLE, 0) == LITTLE, "cool wid 4 -> little");
+    CHECK(vka_precompile_worker_mask(6, 4, FAST, LITTLE, 0) == LITTLE, "cool wid 6 -> little");
+    CHECK(vka_precompile_worker_mask(0, 4, FAST, LITTLE, 1) == FAST, "severe wid 0 -> fast");
+    CHECK(vka_precompile_worker_mask(1, 4, FAST, LITTLE, 1) == FAST, "severe wid 1 -> fast");
+    CHECK(vka_precompile_worker_mask(2, 4, FAST, LITTLE, 1) == LITTLE, "severe wid 2 -> offloaded to little");
+    CHECK(vka_precompile_worker_mask(4, 4, FAST, LITTLE, 1) == LITTLE, "severe wid 4 -> little");
+    CHECK(vka_precompile_worker_mask(0, 4, FAST, LITTLE, 2) == LITTLE, "critical wid 0 -> little only");
+    CHECK(vka_precompile_worker_mask(1, 4, FAST, LITTLE, 2) == LITTLE, "critical wid 1 -> little only");
+
     free(bs);
     unlink(path);
     unlink(other);
@@ -400,8 +430,8 @@ int main(void) {
           "variant manifest filename: %s", mpath);
     vka_svar_set sv = {0};
     vka_svar_rec r_vs = {.shader_hash = 0x1111111111111111ull, .stage = 0 /* VS */, .vin_u = 0x5u, .vin_s = 0x2u, .flags = VKA_SVAR_F_GL_DEPTH};
-    vka_svar_rec r_fs = {.shader_hash = 0x2222222222222222ull, .stage = 4 /* FS */, .fout_u = 0x1u, .tex_u = 0x4ull, .alpha_func = 3, .samples = 1, .flags = VKA_SVAR_F_PFB_LATE | VKA_SVAR_F_A2C};
-    vka_svar_rec r_cs = {.shader_hash = 0x7f19e3052ceb6c32ull, .stage = 5 /* CS */, .tex_u = 0x14ull};
+    vka_svar_rec r_fs = {.shader_hash = 0x2222222222222222ull, .stage = 4 /* FS */, .fout_u = 0x1u, .tex_u = {0x4ull, 0}, .alpha_func = 3, .samples = 1, .flags = VKA_SVAR_F_PFB_LATE | VKA_SVAR_F_A2C};
+    vka_svar_rec r_cs = {.shader_hash = 0x7f19e3052ceb6c32ull, .stage = 5 /* CS */, .tex_u = {0x14ull, 0}};
     CHECK(vka_svar_set_add(&sv, &r_vs) == 1, "add VS variant");
     CHECK(vka_svar_set_add(&sv, &r_vs) == 0, "dedup identical VS variant");
     CHECK(vka_svar_set_add(&sv, &r_fs) == 1, "add FS variant");
@@ -428,8 +458,8 @@ int main(void) {
     CHECK(access(mpath, F_OK) == 0 && access(mstale, F_OK) != 0, "kept active manifest and removed stale");
 
     // Regression test for DMSH_VK_STAGE_* indexing in tex_u/tex_s (FS=4 vs TCS=1).
-    uint64_t tu_fs_only[5] = {0, 0, 0, 0, 0x2ull}, ts_zero[5] = {0};
-    uint64_t tu_tcs_only[5] = {0, 0x8ull, 0, 0, 0};
+    vka_bmask tu_fs_only[5] = {{0}, {0}, {0}, {0}, {0x2ull, 0}}, ts_zero[5] = {{0}};
+    vka_bmask tu_tcs_only[5] = {{0}, {0x8ull, 0}, {0}, {0}, {0}};
     CHECK(vka_svar_is_fs_retyped(1, 0, 0, 0, tu_fs_only, ts_zero, 0) == 1, "tex-only FS (index 4) flagged as fs_retyped");
     CHECK(vka_svar_is_fs_retyped(1, 1 /* VKA_FS_RETYPE */, 0x1u, 0, tu_fs_only, ts_zero, 0) == 1, "tex + fout FS flagged as fs_retyped");
     CHECK(vka_svar_is_pre_retyped(0, 0, 0, tu_fs_only, ts_zero) == 0, "FS tex mask (index 4) must not mark pre_retyped");
@@ -445,7 +475,7 @@ int main(void) {
     CHECK(vka_spv_infer_retype(sb.w, spv_test_vin(&sb, 3, 1, 1, 124, 0), 0, 1, 1, 1, &hint) == 1,
           "vin unsigned: hint found");
     CHECK(hint.vin_u == (1u << 3) && hint.vin_s == 0, "vin unsigned: loc 3, got u=%#x s=%#x", hint.vin_u, hint.vin_s);
-    CHECK(!hint.fout_u && !hint.fout_s && !hint.tex_u && !hint.tex_s, "vin unsigned: no other masks");
+    CHECK(!hint.fout_u && !hint.fout_s && !vka_bmask_any(hint.tex_u) && !vka_bmask_any(hint.tex_s), "vin unsigned: no other masks");
 
     // 2. vin positive, signed: int bitcast target, and a signed-only consumer of a uint bitcast.
     spv_test_init(&sb);
@@ -461,28 +491,37 @@ int main(void) {
     spv_test_init(&sb);
     CHECK(vka_spv_infer_retype(sb.w, spv_test_vin(&sb, 2, 1, 0, 109, 0), 0, 1, 1, 1, &hint) == 0,
           "vin negative: OpConvertFToU ignored");
-    CHECK(!hint.vin_u && !hint.vin_s && !hint.fout_u && !hint.fout_s && !hint.tex_u && !hint.tex_s,
+    CHECK(!hint.vin_u && !hint.vin_s && !hint.fout_u && !hint.fout_s && !vka_bmask_any(hint.tex_u) && !vka_bmask_any(hint.tex_s),
           "vin negative: all masks zero");
 
-    // 4. tex positive: stage-relative binding 64+4 with tex_base 64, fetch -> extract -> bitcast.
+    // 4. tex positive: stage-relative binding 128+4 with tex_base 128, fetch -> extract -> bitcast.
     spv_test_init(&sb);
-    CHECK(vka_spv_infer_retype(sb.w, spv_test_tex(&sb, 0, 64 + 4, 2, 95), 64, 0, 1, 0, &hint) == 1,
+    CHECK(vka_spv_infer_retype(sb.w, spv_test_tex(&sb, 0, 128 + 4, 2, 95), 128, 0, 1, 0, &hint) == 1,
           "tex unsigned: hint found");
-    CHECK(hint.tex_u == (1ull << 4) && hint.tex_s == 0, "tex unsigned: bit 4, got u=%#llx s=%#llx",
-          (unsigned long long)hint.tex_u, (unsigned long long)hint.tex_s);
+    CHECK(vka_bmask_eq(hint.tex_u, vka_bmask_bit(4)) && !vka_bmask_any(hint.tex_s), "tex unsigned: bit 4, got u=%#llx:%#llx s=%#llx:%#llx",
+          (unsigned long long)hint.tex_u.hi, (unsigned long long)hint.tex_u.lo,
+          (unsigned long long)hint.tex_s.hi, (unsigned long long)hint.tex_s.lo);
     CHECK(!hint.vin_u && !hint.vin_s && !hint.fout_u && !hint.fout_s, "tex unsigned: no other masks");
+
+    // 4b. tex positive, high half: stage-relative binding 128+77 with tex_base 128 (Hogwarts Legacy range).
+    spv_test_init(&sb);
+    CHECK(vka_spv_infer_retype(sb.w, spv_test_tex(&sb, 0, 128 + 77, 2, 95), 128, 0, 1, 0, &hint) == 1,
+          "tex high-half unsigned: hint found");
+    CHECK(vka_bmask_eq(hint.tex_u, vka_bmask_bit(77)) && !vka_bmask_any(hint.tex_s),
+          "tex high-half unsigned: bit 77, got u=%#llx:%#llx",
+          (unsigned long long)hint.tex_u.hi, (unsigned long long)hint.tex_u.lo);
 
     // 5. tex negatives: filtered sample, out-of-range binding, non-zero descriptor set.
     spv_test_init(&sb);
-    CHECK(vka_spv_infer_retype(sb.w, spv_test_tex(&sb, 0, 64 + 4, 1, 87), 64, 0, 1, 0, &hint) == 1 &&
-          hint.tex_u == (1ull << 4), "OpImageSampleImplicitLod is a texel read like vka_spvpatch.c");
+    CHECK(vka_spv_infer_retype(sb.w, spv_test_tex(&sb, 0, 128 + 4, 1, 87), 128, 0, 1, 0, &hint) == 1 &&
+          vka_bmask_eq(hint.tex_u, vka_bmask_bit(4)), "OpImageSampleImplicitLod is a texel read like vka_spvpatch.c");
     spv_test_init(&sb);
-    CHECK(vka_spv_infer_retype(sb.w, spv_test_tex(&sb, 0, 64 + 64, 2, 95), 64, 0, 1, 0, &hint) == 0,
+    CHECK(vka_spv_infer_retype(sb.w, spv_test_tex(&sb, 0, 128 + 128, 2, 95), 128, 0, 1, 0, &hint) == 0,
           "tex negative: binding outside stage range ignored");
     spv_test_init(&sb);
-    CHECK(vka_spv_infer_retype(sb.w, spv_test_tex(&sb, 1, 64 + 4, 2, 95), 64, 0, 1, 0, &hint) == 0,
+    CHECK(vka_spv_infer_retype(sb.w, spv_test_tex(&sb, 1, 128 + 4, 2, 95), 128, 0, 1, 0, &hint) == 0,
           "tex negative: DescriptorSet != 0 ignored");
-    CHECK(!hint.tex_u && !hint.tex_s, "tex negative: all masks zero");
+    CHECK(!vka_bmask_any(hint.tex_u) && !vka_bmask_any(hint.tex_s), "tex negative: all masks zero");
 
     // 6. fout positive: int -> bitcast to float -> composite construct -> store to Output @5.
     spv_test_init(&sb);
@@ -504,7 +543,7 @@ int main(void) {
     memset(&hint, 0xff, sizeof hint);
     spv_test_init(&sb);
     CHECK(vka_spv_infer_retype(sb.w, 4, 0, 1, 1, 1, &hint) == 0 && !hint.vin_u && !hint.vin_s &&
-          !hint.fout_u && !hint.fout_s && !hint.tex_u && !hint.tex_s, "truncated header");
+          !hint.fout_u && !hint.fout_s && !vka_bmask_any(hint.tex_u) && !vka_bmask_any(hint.tex_s), "truncated header");
     spv_test_init(&sb); sb.w[0] = 0xdeadbeefu;
     CHECK(vka_spv_infer_retype(sb.w, sb.n, 0, 1, 1, 1, &hint) == 0 && !hint.vin_u, "bad magic");
     spv_test_init(&sb); sb.w[3] = 0;
@@ -538,13 +577,13 @@ int main(void) {
           hint.vin_u == (1u << 3) && hint.vin_s == 0, "vin via SC_FUNCTION local inferred");
     spv_test_init(&sb);
     CHECK(vka_spv_infer_retype(sb.w, spv_test_tex_local(&sb), 64, 0, 1, 0, &hint) == 1 &&
-          hint.tex_u == (1ull << 4) && hint.tex_s == 0, "tex via sample-explicit + SC_FUNCTION local inferred");
+          vka_bmask_eq(hint.tex_u, vka_bmask_bit(4)) && !vka_bmask_any(hint.tex_s), "tex via sample-explicit + SC_FUNCTION local inferred");
     spv_test_init(&sb);
     CHECK(vka_spv_infer_retype(sb.w, spv_test_vin_float_used(&sb), 0, 1, 0, 0, &hint) == 0 &&
           !hint.vin_u && !hint.vin_s, "vin also used by OpFMul rejected");
     spv_test_init(&sb);
     CHECK(vka_spv_infer_retype(sb.w, spv_test_tex_float_used(&sb), 64, 0, 1, 0, &hint) == 0 &&
-          !hint.tex_u && !hint.tex_s, "tex fetch also used by OpFMul rejected");
+          !vka_bmask_any(hint.tex_u) && !vka_bmask_any(hint.tex_s), "tex fetch also used by OpFMul rejected");
 
     // Corruption test on variant manifest payload.
     FILE *mcf = fopen(mpath, "r+b");

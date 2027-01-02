@@ -67,6 +67,51 @@ int main(void) {
     assert(!vka_swm_sub_ok(7, 8, 1));
     assert(!vka_swm_sub_ok(0, 1, 1));
 
+    // vka_push_sig_set_ex() and vka_push_sig_ubo_elig(): delta-UBO fast path checks
+    uint16_t base2[2] = {0, 12}, nw2[2] = {12, 8};
+    uint8_t patch_none[2] = {0, 0}, patch_vs[2] = {1, 0};
+    vka_push_sig_set_ex(&s, 0x100, 7, 2, st2, base2, nw2, sp2);
+    assert(s.valid && s.st_base[0] == 0 && s.st_base[1] == 12 && s.st_nw[0] == 12 && s.st_nw[1] == 8);
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2, base2, nw2, sp2, patch_none));
+    assert(vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2, base2, nw2, sp2, patch_vs));
+    uint16_t base2_bad[2] = {0, 11}, nw2_bad[2] = {12, 9};
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2, base2_bad, nw2, sp2, patch_vs));
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2, base2, nw2_bad, sp2, patch_vs));
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2, base2, nw2, sp2_diff, patch_vs));
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 8, 2, st2, base2, nw2, sp2, patch_vs));
+    assert(!vka_push_sig_ubo_elig(&s, 0x200, 7, 2, st2, base2, nw2, sp2, patch_vs));
+    assert(!vka_push_sig_ubo_elig(&s, 0x100, 7, 2, st2_diff, base2, nw2, sp2, patch_vs));
+
+    // vka_treg_mark_seen_word() / vka_treg_bound_on_reg(): narrowed treg() invalidation
+    _Atomic uint64_t seen_word = 0;
+    _Atomic uint32_t bound_gen = 0;
+    const uint64_t bit_a = 1ull << 3, bit_b = 1ull << 17;
+    // (a) registering a never-seen ID does not bump bound_gen (NULL chunk or unset bit)
+    assert(vka_treg_bound_on_reg(NULL, bit_a, 0, &bound_gen) == 0);
+    assert(atomic_load(&bound_gen) == 0);
+    assert(vka_treg_bound_on_reg(&seen_word, bit_a, 0, &bound_gen) == 0);
+    assert(atomic_load(&bound_gen) == 0);
+    // (b) overwriting a previously seen ID bumps bound_gen and clears its seen bit
+    vka_treg_mark_seen_word(&seen_word, bit_a);
+    assert((atomic_load(&seen_word) & bit_a) != 0);
+    vka_treg_mark_seen_word(&seen_word, bit_b);
+    assert(vka_treg_bound_on_reg(&seen_word, bit_a, 0, &bound_gen) == 1);
+    assert(atomic_load(&bound_gen) == 1);
+    assert((atomic_load(&seen_word) & bit_a) == 0);
+    assert((atomic_load(&seen_word) & bit_b) != 0);   // unrelated bit untouched
+    // Subsequent overwrite without re-observing does not bump again
+    assert(vka_treg_bound_on_reg(&seen_word, bit_a, 0, &bound_gen) == 0);
+    assert(atomic_load(&bound_gen) == 1);
+    // (c) replacing a live image/tbuf mapping bumps bound_gen even if not seen
+    assert(vka_treg_bound_on_reg(NULL, bit_a, 1, &bound_gen) == 1);
+    assert(atomic_load(&bound_gen) == 2);
+    assert(vka_treg_bound_on_reg(&seen_word, bit_a, 1, &bound_gen) == 1);
+    assert(atomic_load(&bound_gen) == 3);
+    // (d) high 32-bit g_tgen change always changes packed draw gen
+    uint64_t g0 = ((uint64_t)1u << 32) | atomic_load(&bound_gen);
+    uint64_t g1 = ((uint64_t)2u << 32) | atomic_load(&bound_gen);
+    assert(g0 != g1);
+
     puts("t_android_desc_stamp: PASS");
     return 0;
 }

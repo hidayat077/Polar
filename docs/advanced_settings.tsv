@@ -10,6 +10,10 @@ DMSH_VK_PROGRESS	developer	Diagnostics			text			both
 DMSH_VK_RAW	developer	Diagnostics			text			both							
 DMSH_VK_REQUIRE_ALL	developer	Packing			text			both							
 DMSH_VK_RESULTS	developer	Diagnostics			text			both							
+DMSH_VK_RESULT_SHARDS	developer	Packing			text			both							
+DMSH_VK_VALIDATE	developer	Packing			text			both							
+DMSH_VK_XLATE_BACKEND	developer	Packing			text			both							
+DMSH_VK_XLATE_FALLBACK	developer	Packing			text			both							
 DMSH_VK_XLATE_J	developer	Packing			text			both							
 DM_AB	developer	Diagnostics			text			both							
 DM_ALIAS_SIZE	internal	Diagnostics			text			both						a measuring diagnostic	
@@ -68,8 +72,20 @@ DM_ENTITLEMENTS	developer	Diagnostics			text			both
 DM_ENV_FILE	developer	Diagnostics			text			both							
 DM_ENV_FILE_KEYS	internal	Input			text			both						Mac or iOS only	
 DM_ENV_LAUNCH_KEYS	internal	Input			text			both						Mac or iOS only	
+DM_EOW_NO_BLOOM	developer	Graphics			text			both							
+DM_EOW_NO_DOF	developer	Graphics			text			both							
+DM_EOW_NO_FXAA	developer	Graphics			text			both							
+DM_EOW_NO_POSTFX	developer	Graphics			text			both							
+DM_EOW_NO_SSAO	developer	Graphics			text			both							
+DM_EOW_NO_SSR	developer	Graphics			text			both							
 DM_FASTBOOT	developer	Game			text			both							
 DM_FD_LOG	developer	Diagnostics			text			both							
+DM_FG	developer	Performance			text			both							
+DM_FG_BACKEND	developer	Performance			text			both							
+DM_FG_DUMP	developer	Performance			text			both							
+DM_FG_MIN_FPS	advanced	Performance	Frame generation floor	generated frames look bad when the game runs slowly (raise it); 0 always generates	number	0..120 fps|0,30,45,60	30 fps	game							
+DM_FG_MULT	developer	Performance			text			both							
+DM_FG_TARGET	developer	Performance			text			both							
 DM_FIXED_TIME	developer	Game			text			both							
 DM_FONT_DIR	developer	Diagnostics			text			both							
 DM_FORCE_STRICT	developer	Diagnostics			text			both							
@@ -129,19 +145,13 @@ DM_KBD	developer	Game			text			both
 DM_KBD_PLAYER	internal	Game			text			both						Mac or iOS only	
 DM_KEYS	developer	Input			text			both							
 DM_LANG	advanced	Game	Game language		toggle			game		Game settings > Game language					
+DM_LA_NO_POSTFX	developer	Graphics			text			both							
 DM_LAN_PEERS	developer	Game			text			both							
 DM_LAUNCHER	internal	Game			text			both						Mac or iOS only	
 DM_LINK_VTICK	internal	Game			text			both						Mac or iOS only	
 DM_LOADHASH	developer	Diagnostics			text			both							
 DM_LONGFRAME	developer	Diagnostics			text			both							
 DM_LONGFRAME_THREADS	developer	Diagnostics			text			both							
-DM_LSFG	developer	Performance			text			both							
-DM_LSFG_DLL	developer	Diagnostics			text			both							
-DM_LSFG_DUMP	developer	Performance			text			both							
-DM_LSFG_FLOW	developer	Performance			text			both							
-DM_LSFG_MIN_FPS	advanced	Performance	Frame generation floor	generated frames look bad when the game runs slowly (raise it); 0 always generates	number	0..120 fps|0,30,45,60	30 fps	game							
-DM_LSFG_MULT	developer	Performance			text			both							
-DM_LSFG_TARGET	developer	Performance			text			both							
 DM_MARK_DRAWS	developer	Diagnostics			text			both							
 DM_MARK_KEYS_STOP	developer	Input			text			both							
 DM_MAX_RES	developer	Diagnostics			text			both							
@@ -193,6 +203,7 @@ DM_NVN_CBDUMP	developer	Diagnostics			text			both
 DM_NVN_CBDUMP_KEY	developer	Diagnostics			text			both							
 DM_NVN_CBLOG	developer	Diagnostics			text			both							
 DM_NVN_CLEARLOG	developer	Diagnostics			text			both							
+DM_NVN_CMDCACHE	developer	Graphics			text			both							
 DM_NVN_CMDSTAT	developer	Diagnostics			text			both							
 DM_NVN_COUNT	developer	Diagnostics			text			both							
 DM_NVN_CPUPROF	developer	Diagnostics			text			both							
@@ -459,8 +470,15 @@ DM_THR	developer	Diagnostics			text			both
 DM_THRCPU	internal	Diagnostics			text			both						Mac or iOS only	
 DM_TIME	developer	Game			text			both							
 DM_TIME_OFFSET	developer	Game			text			both							
+DM_TOTK_LOW_GRASS	developer	Graphics			text			both							
+DM_TOTK_LOW_SHADOW	developer	Graphics			text			both							
+DM_TOTK_NO_BLOOM	developer	Graphics			text			both							
+DM_TOTK_NO_DOF	developer	Graphics			text			both							
+DM_TOTK_NO_SSAO	developer	Graphics			text			both							
+DM_TOTK_THROTTLE_PROBES	developer	Graphics			text			both							
 DM_TOUCH_HAPTICS	developer	Input			text			both							
 DM_TOUCH_LOG	developer	Diagnostics			text			both							
+DM_TR1_NO_POSTFX	developer	Graphics			text			both							
 DM_TZ	developer	Game			text			both							
 DM_UDC_SELFTEST	developer	Diagnostics			text			both							
 DM_UE_CVARS	developer	Graphics			text			both							
@@ -493,9 +511,13 @@ DM_VK_BOOT_PRECOMPILE	developer	Graphics			text		On on Turnip where GPL independ
 DM_VK_CAPTURE	internal	Diagnostics			text			both						Mac or iOS only	
 DM_VK_CHUNK	developer	Graphics			text			both							
 DM_VK_CHUNK_PASS	developer	Graphics			text			both							
+DM_VK_CHUNK_PASS_MB	developer	Graphics			text			both							
 DM_VK_CLEAR_BAR_COALESCE	developer	Graphics			text			both							
 DM_VK_CMDFENCE_LAG	developer	Graphics			text			both							
+DM_VK_CMDFENCE_LAG_GUARD	developer	Graphics			text			both							
+DM_VK_CMDFENCE_LAG_MIN_DRAWS	developer	Graphics			text			both							
 DM_VK_CMDFENCE_LAG_SITES	developer	Graphics			text			both							
+DM_VK_CMDFENCE_LAG_WARMUP	developer	Graphics			text			both							
 DM_VK_CMDFENCE_PASS	developer	Graphics			text			both							
 DM_VK_CMDFENCE_TRACE	developer	Graphics			text			both							
 DM_VK_CLASSIC_RP	advanced	Performance	Classic render passes		toggle			game		Game settings > Classic render passes					
@@ -537,6 +559,7 @@ DM_VK_EVENT_PARK_MS	developer	Diagnostics			text			both
 DM_VK_EVENT_WAIT	developer	Graphics			text			both							
 DM_VK_FAM_EVICT	developer	Graphics			text			both							
 DM_VK_FB_LOOP	developer	Diagnostics			text			both							
+DM_VK_FB_VIEW_MEMO	developer	Graphics			text			both							
 DM_VK_FD_ALIAS	developer	Graphics			text			both							
 DM_VK_FG	developer	Graphics			text			both							
 DM_VK_FG_OWNFMT	developer	Diagnostics			text			both							
@@ -670,6 +693,7 @@ DM_VK_PACE_LOG	developer	Diagnostics			text			both
 DM_VK_PACE_PROF	developer	Diagnostics			text			both							
 DM_VK_PARTLOG	developer	Diagnostics			text			both							
 DM_VK_PASS_CLEARS	developer	Graphics			text			both							
+DM_VK_PREP_CLEAR_DEFER	developer	Graphics			text			both							
 DM_VK_PASS_KEEP	developer	Graphics			text			both							
 DM_VK_PASS_THROTTLE	developer	Diagnostics			text			both							
 DM_VK_PCACHE	developer	Diagnostics			text			both							
@@ -823,6 +847,7 @@ DM_VK_VB_FILTER	developer	Graphics			text			both
 DM_VK_VEGETATION	advanced	Graphics	Full vegetation		toggle			game		Game settings > Full vegetation					
 DM_VK_VIEW_LEARN	developer	Graphics			text			both							
 DM_VK_VIN_DYN	developer	Graphics			text		On where the device has it; off with Qualcomm's driver before 512.800	both							
+DM_VK_VIN_REBIND_ON_PIPE	developer	Graphics			text		Off (0) with Turnip, on (1) with other drivers	both							
 DM_VK_VIN_SKIP	developer	Graphics			text			both							
 DM_VK_WALK_MEMO	developer	Graphics			text			both							
 DM_VK_WB_FOLLOW	developer	Graphics			text			both							

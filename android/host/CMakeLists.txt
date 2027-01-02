@@ -72,12 +72,27 @@ file(GLOB HOST_ANDROID_C CONFIGURE_DEPENDS ${HOST}/android/*.c)
 list(APPEND HOST_C ${HOST_ANDROID_C})
 # dm/gfx without Metal: the NVN front (hle_nvn.c and its C helpers), nn::vi, nvdrv, the CPU texture code; android_stub.c answers for nvn_mtl.m, hle_vk.m, hle_gl.m and the other .m files
 file(GLOB GFX_C CONFIGURE_DEPENDS ${GFX}/*.c ${GFX}/nvn/*.c ${GFX}/tex/*.c ${GFX}/vk_android/*.c)   # vk_android: the NVN → Vulkan replay
-# Lossless Scaling frame generation (dm/gfx/vk_android/lsfg, ported from Eden): GPL-3.0-or-later, so a libnxhost.so built with it (the default) is GPL-3.0-or-later as a whole
-# (android/README.md, android/NOTICE.md). -DNX_LSFG=OFF (Gradle -PnxLsfg=false) leaves it out: the rest of nxnative is MIT, and vka_framegen.c then reports "not in this build"
-option(NX_LSFG "Lossless Scaling frame generation (GPL-3.0-or-later)" ON)
-if(NX_LSFG)
-  file(GLOB LSFG_C CONFIGURE_DEPENDS ${GFX}/vk_android/lsfg/*.c)
-  list(APPEND GFX_C ${LSFG_C})
+# ZeroFG 1.3 frame generation (dm/third_party/zerofg, Apache-2.0 OR GPL-2.0-or-later; pacer in dm/gfx/vk_android/vka_fg_pacer.c from Eden, GPL-3.0-or-later).
+# -DNX_ZEROFG=OFF (Gradle -PnxZeroFg=false) leaves it out and vka_framegen.c then reports "not in this build".
+enable_language(CXX)
+option(NX_ZEROFG "ZeroFG frame generation (Apache-2.0 OR GPL-2.0-or-later)" ON)
+set(ZEROFG_CXX)
+if(NX_ZEROFG)
+  # ZeroFG includes <vulkan/vulkan.h> (core compute-only); dm/third_party/vulkan-headers ships vulkan_core.h without vulkan.h,
+  # and passing -I ${CMAKE_SYSROOT}/usr/include directly would break NDK libc++ #include_next ordering.
+  file(MAKE_DIRECTORY "${GEN}/zerofg_vk/vulkan")
+  file(WRITE "${GEN}/zerofg_vk/vulkan/vulkan.h" "#pragma once\n#include <vulkan/vulkan_core.h>\n")
+  set(ZEROFG_PREBUILT_SHADERS ON CACHE STRING "" FORCE)
+  set(ZEROFG_VULKAN_HEADERS_DIR "${GEN}/zerofg_vk" CACHE PATH "" FORCE)
+  set(ZEROFG_DF_DIRECT_RGBA8 ON CACHE BOOL "" FORCE)
+  add_subdirectory(${TP}/zerofg ${CMAKE_CURRENT_BINARY_DIR}/zerofg EXCLUDE_FROM_ALL)
+  target_include_directories(zerofg PUBLIC ${TP}/vulkan-headers/include)
+  target_compile_options(zerofg PRIVATE -O2 -w)
+  set_target_properties(zerofg PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+  set(ZEROFG_CXX ${GFX}/vk_android/vka_zerofg.cc)
 endif()
 
 # libvpx (VP8 / VP9 movies), as the Makefile builds it: its arm64 configuration is plain NEON C
@@ -114,14 +129,14 @@ target_compile_options(opus PRIVATE -O2 -w -fvisibility=hidden)
 function(_nxhost_configure tgt incdir)
   target_include_directories(${tgt} PRIVATE ${incdir} ${GEN} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/dav1d/include ${TP}/opus/include ${TP}/stb_vorbis ${HOST} ${NX_COOP_VENDOR_DIR})
   # DM_NUP_ZSTD: compressed files of a NUP container are decompressed with zstddec (dm/host/nup_image.h)
-  target_compile_definitions(${tgt} PRIVATE _GNU_SOURCE DM_NUP_ZSTD NX_COOP_VENDOR=${NX_COOP_VENDOR} $<$<BOOL:${NX_LSFG}>:NX_LSFG>)
+  target_compile_definitions(${tgt} PRIVATE _GNU_SOURCE DM_NUP_ZSTD NX_COOP_VENDOR=${NX_COOP_VENDOR} $<$<BOOL:${NX_ZEROFG}>:NX_ZEROFG>)
   # Hidden visibility: the assembly reaches C symbols with adrp, which a shared library allows only for symbols it binds itself.
   # -Wno-format: the host prints uint64_t with %ll* (unsigned long long on Darwin, unsigned long on Linux: the same 64 bits).
   # -O2 + ThinLTO + -moutline-atomics across the whole host (HLE/NVN front and Vulkan replay): keeps armv8-a baseline compatibility while using LSE atomics on newer cores.
   target_compile_options(${tgt} PRIVATE -O2 -g -Wall -Wno-unused-function -Wno-format -fvisibility=hidden $<$<COMPILE_LANGUAGE:C>:-moutline-atomics -flto=thin>)
   target_link_options(${tgt} PRIVATE -flto=thin -Wl,--lto-O2 -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--error-limit=0 -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
   set_target_properties(${tgt} PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
-  target_link_libraries(${tgt} PRIVATE vpx dav1d opus zstddec aaudio mediandk android log m dl z)   # libvulkan.so is opened at run time (vka_dev.c)
+  target_link_libraries(${tgt} PRIVATE vpx dav1d opus zstddec $<$<BOOL:${NX_ZEROFG}>:zerofg> aaudio mediandk android log m dl z)   # libvulkan.so is opened at run time (vka_dev.c)
 endfunction()
 
 # The ARM32 bridges header (hle_arm32.c's generated AAPCS-VFP marshallers), generated from the HLE_FORCE/NVN declarations as dm/host/Makefile makes it
@@ -142,7 +157,7 @@ function(nxhost_add tgt game)
   # every build (a seed file added after CMake configured would not be seen by a DEPENDS list); game.py writes the header only when it changes
   set(SEED_H ${GEN}/${game}/vk_prewarm_seed.h)
   add_custom_target(${tgt}_seed COMMAND ${Python3_EXECUTABLE} ${ROOT}/dm/games/game.py seed ${game} ${SEED_H} BYPRODUCTS ${SEED_H} COMMENT "prewarm seed ${game}")
-  add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ASM_OUT} ${GAME_H} ${SEED_H} ${ARM32_BRIDGES_H})
+  add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ZEROFG_CXX} ${ASM_OUT} ${GAME_H} ${SEED_H} ${ARM32_BRIDGES_H})
   add_dependencies(${tgt} ${tgt}_seed)
   _nxhost_configure(${tgt} ${GEN}/${game})
 endfunction()
@@ -157,7 +172,7 @@ function(nxhost_bundle tgt)
     COMMAND ${Python3_EXECUTABLE} ${ROOT}/dm/games/game.py bundle ${BDIR} ${ARGN}
     BYPRODUCTS ${GAME_H} ${SEED_H} ${DATA_C}
     COMMENT "game profiles bundle")
-  add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ASM_OUT} ${GAME_H} ${SEED_H} ${DATA_C} ${ARM32_BRIDGES_H})
+  add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ZEROFG_CXX} ${ASM_OUT} ${GAME_H} ${SEED_H} ${DATA_C} ${ARM32_BRIDGES_H})
   add_dependencies(${tgt} ${tgt}_bundle_gen)
   _nxhost_configure(${tgt} ${BDIR})
 endfunction()
@@ -176,7 +191,6 @@ endif()
 # Custom GPU drivers (DM_VK_DRIVER, android/README.md "Custom GPU drivers"): libadrenotools and liblinkernsbypass (BSD-2-Clause, dm/third_party/libadrenotools), as Eden loads Turnip.
 # libnxadreno.so is the loader; libhook_impl.so and libmain_hook.so are the hooks it loads into a linker namespace of its own (they must keep these names). The host opens
 # libnxadreno.so only when DM_VK_DRIVER names a driver (vka_driver.c): linkernsbypass's constructor patches dlopen's page, so the system driver path loads none of this
-enable_language(CXX)
 set(ADT ${TP}/libadrenotools)
 add_library(nx_linkernsbypass STATIC ${ADT}/lib/linkernsbypass/android_linker_ns.cpp ${ADT}/lib/linkernsbypass/elf_soname_patcher.cpp)
 target_include_directories(nx_linkernsbypass PUBLIC ${ADT}/lib/linkernsbypass)

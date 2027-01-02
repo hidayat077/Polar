@@ -386,7 +386,69 @@ int main(void) {
       vktl_in ws8 = big8; ws8.ws_bytes = 3 * GIB; ws8.img_bytes = 3 * GIB;
       CHECK(vktl_limit(&ws8, &fix, 0) == 3 * GIB, "8 GB tier soft cap never under working set (%llu MiB)", (unsigned long long)(vktl_limit(&ws8, &fix, 0) >> 20));
       vktl_cfg sv1 = fix; sv1.saver = 1; vktl_cfg sv2 = fix; sv2.saver = 2;
-      CHECK(vktl_limit(&big8, &sv1, 0) == sd870 / 4 && vktl_limit(&big8, &sv2, 0) == sd870 / 6, "RAM saver 1/2 still tighten to /4 and /6 on 8 GB tier"); }
+      CHECK(vktl_limit(&big8, &sv1, 0) == sd870 / 4 && vktl_limit(&big8, &sv2, 0) == sd870 / 6, "RAM saver 1/2 still tighten to /4 and /6 on 8 GB tier");
+
+      // Bindless storage-image / storage-texel-buffer slot cap: 65536 default on <= 8.5 GiB, 1M above, env override (clamped >= 4096), bounded by hw_cap
+      CHECK(vktl_bindless_img_slots(sd870, 0, 1u << 20) == 65536u, "8 GB default bindless storage slots: 65536");
+      CHECK(vktl_bindless_img_slots(VKTL_8GB, 0, 1u << 20) == 65536u, "8.5 GiB edge default bindless storage slots: 65536");
+      CHECK(vktl_bindless_img_slots(sd870, 0, 16384u) == 16384u && vktl_bindless_img_slots(sd870, 0, 0) == 0, "hw_cap bounds 8 GB default");
+      CHECK(vktl_bindless_img_slots(VKTL_8GB + MIB, 0, 1u << 20) == (1u << 20), "above 8.5 GiB keeps 1M bindless storage slots");
+      CHECK(vktl_bindless_img_slots(12 * GIB, 0, 500000u) == 500000u && vktl_bindless_img_slots(0, 0, 1u << 20) == (1u << 20), "unknown MemTotal or smaller hw_cap above 8.5 GiB");
+      CHECK(vktl_bindless_img_slots(sd870, 1u << 20, 2u << 20) == (1u << 20), "DM_VK_BINDLESS_IMG_SLOTS=1048576 restores full 1M on 8 GB");
+      CHECK(vktl_bindless_img_slots(sd870, 131072u, 1u << 20) == 131072u, "explicit env override respected");
+      CHECK(vktl_bindless_img_slots(sd870, 100u, 1u << 20) == 4096u, "small env override clamps up to 4096");
+      CHECK(vktl_bindless_img_slots(sd870, 100u, 2048u) == 2048u && vktl_bindless_img_slots(sd870, 2u << 20, 1u << 20) == (1u << 20), "hw_cap always bounds env override");
+
+      // Idle scratch retention cap (vktl_scratch_idle_bytes): 32 MiB on <= 8.5 GiB, 16 MiB with RAM saver, 64 MiB above, DM_VK_SCRATCH_IDLE_MB clamped [8, 256] MiB
+      CHECK(vktl_scratch_idle_bytes(sd870, 0, 0) == 32 * MIB && vktl_scratch_idle_bytes(VKTL_8GB, 0, 0) == 32 * MIB, "8 GB default idle scratch cap: 32 MiB");
+      CHECK(vktl_scratch_idle_bytes(sd870, 1, 0) == 16 * MIB && vktl_scratch_idle_bytes(sd870, 2, 0) == 16 * MIB, "8 GB + RAM saver idle scratch cap: 16 MiB");
+      CHECK(vktl_scratch_idle_bytes(VKTL_8GB + MIB, 0, 0) == 64 * MIB && vktl_scratch_idle_bytes(12 * GIB, 1, 0) == 64 * MIB && vktl_scratch_idle_bytes(0, 0, 0) == 64 * MIB, ">8.5 GiB or unknown keeps 64 MiB idle scratch cap");
+      CHECK(vktl_scratch_idle_bytes(sd870, 0, 64) == 64 * MIB, "DM_VK_SCRATCH_IDLE_MB=64 restores 64 MiB on 8 GB");
+      CHECK(vktl_scratch_idle_bytes(sd870, 0, 2) == 8 * MIB && vktl_scratch_idle_bytes(sd870, 0, 512) == 256 * MIB && vktl_scratch_idle_bytes(sd870, 1, 48) == 48 * MIB, "DM_VK_SCRATCH_IDLE_MB clamped to [8, 256] MiB and overrides saver");
+
+      // Pool-read feedback steady-state backoff (vktl_pfb_next_stride)
+      {
+          uint32_t st = 1, emp = 0, stdy = 0;
+          // Empty readbacks: stay at 1 for 7 readbacks, then double on 8th+ up to 60
+          for (int i = 0; i < 7; i++) st = vktl_pfb_next_stride(st, &emp, &stdy, 0, 0, 3);
+          CHECK(st == 1 && emp == 7, "empty backoff waits 8 readbacks (st=%u emp=%u)", st, emp);
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 0, 0, 3); CHECK(st == 2, "empty 8th -> 2 (got %u)", st);
+          for (int i = 0; i < 10; i++) st = vktl_pfb_next_stride(st, &emp, &stdy, 0, 0, 3);
+          CHECK(st == 60, "empty backoff caps at 60 (got %u)", st);
+          // Resuming steady hits caps stride down from 60 to steady_max (3) immediately
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 3);
+          CHECK(st == 3 && emp == 0 && stdy == 1, "steady hits clamp 60 down to steady_max=3 (got %u)", st);
+          // Any want immediately resets to 1 and clears both streaks
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 1, 3);
+          CHECK(st == 1 && emp == 0 && stdy == 0, "had_wants resets stride to 1");
+          // Steady hits (Witcher 3): stays 1 for 15 readbacks, ramps 2 -> 3 on 16th/17th
+          for (int i = 0; i < 15; i++) st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 3);
+          CHECK(st == 1 && stdy == 15, "steady backoff waits 16 readbacks (st=%u stdy=%u)", st, stdy);
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 3); CHECK(st == 2, "steady 16th -> 2 (got %u)", st);
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 3); CHECK(st == 3, "steady 17th -> 3 (got %u)", st);
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 3); CHECK(st == 3, "steady stays capped at 3 (got %u)", st);
+          // Hard clamp <= VKTL_WS_FRAMES / 2 (4) even if steady_max=10
+          st = 1; emp = 0; stdy = 0;
+          for (int i = 0; i < 20; i++) st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 10);
+          CHECK(st == (uint32_t)(VKTL_WS_FRAMES / 2), "steady_max hard-clamped to VKTL_WS_FRAMES/2=%d (got %u)", VKTL_WS_FRAMES / 2, st);
+          // steady_max=0 restores legacy always-1 while hits occur
+          st = vktl_pfb_next_stride(st, &emp, &stdy, 1, 0, 0);
+          CHECK(st == 1 && stdy == 0, "steady_max=0 keeps stride 1 on hits (got %u)", st);
+
+          // Pool registration reset policy (vktl_pfb_treg_should_reset)
+          CHECK(!vktl_pfb_treg_should_reset(60, 1, 10, 3) && !vktl_pfb_treg_should_reset(3, 1, 0, 3),
+                "treg with live image never resets PFB backoff");
+          CHECK(vktl_pfb_treg_should_reset(60, 0, 0, 3) && vktl_pfb_treg_should_reset(4, 0, 0, 3),
+                "treg without image wakes deep empty backoff (stride > steady_max)");
+          CHECK(!vktl_pfb_treg_should_reset(1, 0, 0, 3) && !vktl_pfb_treg_should_reset(3, 0, 0, 3),
+                "treg without image keeps steady-state stride when pfb_wants == 0 (Witcher 3 streaming)");
+          CHECK(vktl_pfb_treg_should_reset(3, 0, 1, 3) && vktl_pfb_treg_should_reset(2, 0, 50, 3),
+                "treg without image resets immediately when game uses PFB wants (pfb_wants > 0)");
+          CHECK(vktl_pfb_treg_should_reset(1, 0, 0, 0) && vktl_pfb_treg_should_reset(1, 0, 0, 1),
+                "steady_max <= 1 restores legacy reset on unmade treg");
+          CHECK(!vktl_pfb_treg_should_reset(4, 0, 0, 10) && vktl_pfb_treg_should_reset(5, 0, 0, 10),
+                "treg steady_max hard-clamped to VKTL_WS_FRAMES/2");
+      } }
     if (!fails) printf("t_android_texlimit: ok\n");
     return fails != 0;
 }

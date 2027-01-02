@@ -571,6 +571,12 @@ To enroll a cut for any game's own module:
 - **Found on:** the Python tool tests (`discover -s dm/tools/tests`), which hung for 2 hours in a test's small NRO; no game was seen to hang.
 - **Check:** `test_rewrite_parallel.py` checks that SIGTERM is blocked from the fork on and that a worker has the default action unblocked before any job, and sends SIGTERM during pool start and during teardown. The race itself is too rare and too slow to repeat in a test.
 
+## Rust rewriter and packer (`polar-nso-rewrite`)
+
+The Rust workspace at [tools-rs/](../../tools-rs/README.md) ships `polar-nso-rewrite`, a full port of `dm/tools/patch_nso.py`, `patchnso_accel.c`, `nso_code.py`, `nso_asm.py`, `nso_fnmap.py`, `nso_match.py`, `jump_solver.py`, `exefs_patch.py`, `loader_census.py`, `sdk_patches.py`, `fps_target.py`, `scene_res.py`, `nvn_slots_got.py`, the engine detectors/patches, ARM32/Thumb AOT helpers (`arm32_asm.py`, `arm32_thumb.py`, `libarm32_xlate.so` FFI), the per-game patch registry, and the `scripts/pack_android.py` orchestrator. On Android, pure-Rust `libnxpack.so` (`polar-android-jni`) routes `scripts/pack_android.py` natively to `polar_nso_rewrite::pack_android` using lightweight `assets/pack/meta.zip` (no CPython, `python.zip`, `tools.zip`, or `libpatchnso.so` in the APK). Host Python scripts remain in the repository for desktop workflows, CI `Linux checks`, and parity tests.
+
+Use `polar-tool patch-nso` or `polar-tool pack-android` from a `dev-bench` or release build on Linux to run the Rust pipeline directly.
+
 ## Checking a rewriter change
 
 Rewrite every extracted module of every title with the old and the new `patch_nso.py` and compare all outputs; only `build_src.sha256` (the rewriter's own hash) may differ for titles the change is not meant for.

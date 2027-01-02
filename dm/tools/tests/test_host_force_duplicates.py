@@ -38,8 +38,7 @@ def scope_files():
             REPO / 'dm/host/plat/front_android.c']
     android = sorted((REPO / 'dm/host/android').glob('*.c'))
     gfx = (sorted((REPO / 'dm/gfx').glob('*.c')) + sorted((REPO / 'dm/gfx/nvn').glob('*.c'))
-           + sorted((REPO / 'dm/gfx/tex').glob('*.c')) + sorted((REPO / 'dm/gfx/vk_android').glob('*.c'))
-           + sorted((REPO / 'dm/gfx/vk_android/lsfg').glob('*.c')))   # NX_LSFG is ON by default
+           + sorted((REPO / 'dm/gfx/tex').glob('*.c')) + sorted((REPO / 'dm/gfx/vk_android').glob('*.c')))
     return [str(p.relative_to(REPO)) for p in host + plat + android + gfx]
 
 

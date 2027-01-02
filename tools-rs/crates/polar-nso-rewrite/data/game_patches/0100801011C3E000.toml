@@ -1,0 +1,178 @@
+# Declarative game patches migrated from dm/games/0100801011C3E000/patches.py (Phase 5 WU-5C.1).
+title_id = "0100801011C3E000"
+
+[[match_cuts]]
+module = "main"
+name = "60 Hz gameplay timing and presentation"
+
+[[match_cuts.functions]]
+size = 0x2fc
+fingerprints = ["206ac82a5be9e213466e92b3a25d797fecf1966362098c944c9530ef6f38da8a"]
+
+[[match_cuts.functions.cuts]]
+offset = 0x14
+old = "e9030032"
+new = "09008052"
+reason = "select the 60 Hz timing mode"
+
+[[match_cuts.functions.cuts]]
+offset = 0x20
+old = "e90f1f32"
+new = "89078052"
+reason = "set the integer update rate to 60 Hz"
+
+[[match_cuts.functions.cuts]]
+offset = 0x28
+old = "eb031f32"
+new = "2b008052"
+reason = "advance gameplay counters by one 60 Hz unit per update"
+
+[[match_cuts.functions.cuts]]
+offset = 0x34
+old = "093ea852"
+new = "094ea852"
+reason = "set the float update rate to 60 Hz"
+
+[[match_cuts.functions]]
+size = 0xb98
+fingerprints = ["ac5664028e9946e46b7463a5427ad6602391560ff8ef1b28367b194609ab31f2"]
+
+[[match_cuts.functions.cuts]]
+offset = 0x2e4
+old = "e9030032"
+new = "09008052"
+reason = "select the 60 Hz timing mode"
+
+[[match_cuts.functions.cuts]]
+offset = 0x2ec
+old = "e8031f32"
+new = "28008052"
+reason = "advance gameplay counters by one 60 Hz unit per update"
+
+[[match_cuts.functions.cuts]]
+offset = 0x2f8
+old = "e90f1f32"
+new = "89078052"
+reason = "set the integer update rate to 60 Hz"
+
+[[match_cuts.functions.cuts]]
+offset = 0x304
+old = "093ea852"
+new = "094ea852"
+reason = "set the float update rate to 60 Hz"
+
+[[match_cuts.functions]]
+size = 0x22c
+fingerprints = ["b54fe322e129746924ddcc568cdbd1005c8f68852b1ab07aff9b156485f79e10"]
+
+[[match_cuts.functions.cuts]]
+offset = 0x14
+old = "e9030032"
+new = "09008052"
+reason = "select the 60 Hz timing mode"
+
+[[match_cuts.functions.cuts]]
+offset = 0x20
+old = "e9031f32"
+new = "29008052"
+reason = "advance gameplay counters by one 60 Hz unit per update"
+
+[[match_cuts.functions.cuts]]
+offset = 0x2c
+old = "e90f1f32"
+new = "89078052"
+reason = "set the integer update rate to 60 Hz"
+
+[[match_cuts.functions.cuts]]
+offset = 0x38
+old = "093ea852"
+new = "094ea852"
+reason = "set the float update rate to 60 Hz"
+
+[[match_cuts.functions]]
+size = 0x4654
+fingerprints = ["a97ecd278ee46a3202f84ea783505068deaeee51e50ef31286adcf6aede87a84"]
+
+[[match_cuts.functions.cuts]]
+offset = 0x4f0
+old = "3f090071"
+new = "3f050071"
+reason = "compare the current step against the one-unit scene default"
+
+[[match_cuts.functions.cuts]]
+offset = 0x2dcc
+old = "e9031f32"
+new = "29008052"
+reason = "advance gameplay counters by one 60 Hz unit per update"
+
+[[match_cuts.functions.cuts]]
+offset = 0x2dd4
+old = "eb0f1f32"
+new = "8b078052"
+reason = "set the integer update rate to 60 Hz"
+
+[[match_cuts.functions.cuts]]
+offset = 0x2de4
+old = "0a3ea852"
+new = "0a4ea852"
+reason = "set the float update rate to 60 Hz"
+
+[[match_cuts.functions]]
+size = 0x410
+fingerprints = ["688557f846ba9e7f2cdadbbf8df06d8496e64b3c6813c47ddbddabdb41c1b517"]
+
+[[match_cuts.functions.cuts]]
+offset = 0x184
+old = "e9030032"
+new = "09008052"
+reason = "select the 60 Hz timing mode"
+
+[[match_cuts.functions.cuts]]
+offset = 0x190
+old = "e90f1f32"
+new = "89078052"
+reason = "set the integer update rate to 60 Hz"
+
+[[match_cuts.functions.cuts]]
+offset = 0x198
+old = "eb031f32"
+new = "2b008052"
+reason = "advance gameplay counters by one 60 Hz unit per update"
+
+[[match_cuts.functions.cuts]]
+offset = 0x1a4
+old = "093ea852"
+new = "094ea852"
+reason = "set the float update rate to 60 Hz"
+
+[[match_cuts.functions]]
+size = 0x840
+fingerprints = ["1e7cb6b7d1b4a6bab7198963a6932b464c52af060a48569de5c27789fbff7e71"]
+
+[[match_cuts.functions.cuts]]
+offset = 0x48
+old = "ea031f32"
+new = "2a008052"
+reason = "advance gameplay counters by one 60 Hz unit per update"
+
+[[match_cuts.functions.cuts]]
+offset = 0x54
+old = "ea0f1f32"
+new = "8a078052"
+reason = "set the integer update rate to 60 Hz"
+
+[[match_cuts.functions.cuts]]
+offset = 0x60
+old = "0a3ea852"
+new = "0a4ea852"
+reason = "set the float update rate to 60 Hz"
+
+[[match_cuts.functions]]
+size = 0x250
+fingerprints = ["5cd66bcfa602bd682eb9b63684c6ecc50dea18f1f3ddb712c03bf7e4d11786b7"]
+
+[[match_cuts.functions.cuts]]
+offset = 0x2c
+old = "4800c0f2"
+new = "2800c0f2"
+reason = "initialize the KTGL device with a one-vsync interval"

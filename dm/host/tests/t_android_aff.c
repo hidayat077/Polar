@@ -16,13 +16,29 @@ int main(void) {
     CHECK(m.prime == 0x80u, "SD870 prime mask: want 0x80, got %#x", m.prime);
     CHECK(m.little == 0x0fu, "SD870 little mask: want 0x0f, got %#x", m.little);
     CHECK(m.fast == 0xf0u, "SD870 fast mask: want 0xf0, got %#x", m.fast);
+    vka_aff_guest_masks gm = vka_aff_guest_compute(&m);
+    CHECK(gm.crit == 0xf0u && gm.guest == 0x7fu, "SD870 guest masks: want crit=0xf0 guest=0x7f, got %#x/%#x", gm.crit, gm.guest);
 
-    // 4+4 big.LITTLE (only two tiers: 0 mid cores -> replay/enc both get fast_mask)
+    // Wide 3-cluster SoC (1+4+3: >= 4 mid cores -> non-critical guest stays on mid, off little)
+    long wide3[8] = {1800000, 1800000, 1800000, 2600000, 2600000, 2600000, 2600000, 3200000};
+    m = vka_aff_compute(wide3, 8);
+    gm = vka_aff_guest_compute(&m);
+    CHECK(gm.crit == 0xf8u && gm.guest == 0x78u, "wide 1+4+3 guest masks: want crit=0xf8 guest=0x78, got %#x/%#x", gm.crit, gm.guest);
+
+    // 4+4 big.LITTLE (only two tiers: 0 mid cores -> replay/enc both get fast_mask; wide fast keeps guest on fast)
     long bl44[8] = {1800000, 1800000, 1800000, 1800000, 2800000, 2800000, 2800000, 2800000};
     m = vka_aff_compute(bl44, 8);
     CHECK(m.replay == m.fast && m.replay == 0xf0u && m.enc == 0xf0u, "4+4 big.LITTLE: want replay=fast 0xf0, enc 0xf0, got %#x/%#x", m.replay, m.enc);
     CHECK(m.mid == 0 && m.prime == 0xf0u && m.little == 0x0fu && m.fast == 0xf0u,
           "4+4 tiers: mid=%#x prime=%#x little=%#x fast=%#x", m.mid, m.prime, m.little, m.fast);
+    gm = vka_aff_guest_compute(&m);
+    CHECK(gm.crit == 0xf0u && gm.guest == 0xf0u, "4+4 guest masks: want crit=0xf0 guest=0xf0, got %#x/%#x", gm.crit, gm.guest);
+
+    // 2+6 big.LITTLE (narrow fast <= 3 cores -> critical on fast, non-critical spills to fast|little)
+    long bl26[8] = {1800000, 1800000, 1800000, 1800000, 1800000, 1800000, 2600000, 2600000};
+    m = vka_aff_compute(bl26, 8);
+    gm = vka_aff_guest_compute(&m);
+    CHECK(gm.crit == 0xc0u && gm.guest == 0xffu, "2+6 guest masks: want crit=0xc0 guest=0xff, got %#x/%#x", gm.crit, gm.guest);
 
     // 4+1+1 (3 clusters, only 1 mid core -> replay is the exclusive prime core, enc falls back to fast_mask)
     long t411[6] = {1500000, 1500000, 1500000, 1500000, 2400000, 3000000};
@@ -30,12 +46,16 @@ int main(void) {
     CHECK(m.replay == m.prime && m.replay == 0x20u && m.enc == 0x30u, "4+1+1: want replay=prime 0x20, enc 0x30, got %#x/%#x", m.replay, m.enc);
     CHECK(m.mid == 0x10u && m.prime == 0x20u && m.little == 0x0fu && m.fast == 0x30u,
           "4+1+1 tiers: mid=%#x prime=%#x little=%#x fast=%#x", m.mid, m.prime, m.little, m.fast);
+    gm = vka_aff_guest_compute(&m);
+    CHECK(gm.crit == 0x30u && gm.guest == 0x1fu, "4+1+1 guest masks: want crit=0x30 guest=0x1f, got %#x/%#x", gm.crit, gm.guest);
 
     // Homogeneous CPUs -> all zero (untouched)
     long homo[4] = {2000000, 2000000, 2000000, 2000000};
     m = vka_aff_compute(homo, 4);
     CHECK(m.replay == 0 && m.enc == 0 && m.mid == 0 && m.prime == 0 && m.little == 0 && m.fast == 0,
           "homogeneous: want 0, got %#x/%#x/%#x/%#x/%#x/%#x", m.replay, m.enc, m.mid, m.prime, m.little, m.fast);
+    gm = vka_aff_guest_compute(&m);
+    CHECK(gm.crit == 0 && gm.guest == 0, "homogeneous guest masks: want 0/0, got %#x/%#x", gm.crit, gm.guest);
 
     // Unknown / zero frequencies -> all zero
     long zeros[4] = {0, 0, 0, 0};
@@ -90,6 +110,17 @@ int main(void) {
     for (int i = 0; i < VKA_AFF_MID_SHRINK_FRAMES + VKA_AFF_MID_WIN; i++)
         if (vka_aff_mid_step(&ms3, 10.0, 0.0, 0, 33.3, &ac, &aw, &hv) == -1) { shr3 = 1; break; }
     CHECK(shr3 && !ms3.prime_on, "low CPU alone must shrink when wait unreadable");
+
+    // Encoder adaptive policy (TotK: 11.1 ms CPU + 8.3 ms runnable wait on 33.3 ms budget -> expand to fast;
+    // light load 3.5 ms CPU + 0.1 ms wait -> return to mid)
+    vka_aff_mid_state enc_ms = {0};
+    int enc_exp = 0, enc_shr = 0;
+    for (int i = 0; i < VKA_AFF_MID_MIN; i++)
+        if (vka_aff_mid_step(&enc_ms, 11.1, 8.3, 1, 33.3, &ac, &aw, &hv) == 1) enc_exp = 1;
+    CHECK(enc_exp && enc_ms.prime_on && hv, "TotK encoder 11.1 ms + 8.3 ms wait must expand to fast");
+    for (int i = 0; i < VKA_AFF_MID_SHRINK_FRAMES + VKA_AFF_MID_WIN; i++)
+        if (vka_aff_mid_step(&enc_ms, 3.5, 0.1, 1, 33.3, &ac, &aw, &hv) == -1) { enc_shr = 1; break; }
+    CHECK(enc_shr && !enc_ms.prime_on, "light encoder load (< 4 ms) must return to mid");
 
     printf("t_android_aff: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;

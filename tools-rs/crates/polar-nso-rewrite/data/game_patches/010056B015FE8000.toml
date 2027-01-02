@@ -1,0 +1,62 @@
+# Declarative game patches migrated from dm/games/010056B015FE8000/patches.py (Phase 5 WU-5C.1).
+title_id = "010056B015FE8000"
+
+[[cuts]]
+build_id = "3c10ec35c5ef4c3686b4053afb0e58e7"
+offset = 0x591198
+old = "20008052"
+new = "00008052"
+reason = "60 FPS present interval mode: 1 -> 0"
+
+[[cuts]]
+build_id = "3c10ec35c5ef4c3686b4053afb0e58e7"
+offset = 0x9bad68
+old = "41008052"
+new = "21008052"
+reason = "60 FPS NVN present interval: 2 -> 1"
+
+[[cuts]]
+build_id = "3c10ec35c5ef4c3686b4053afb0e58e7"
+offset = 0x9bf528
+old = "ac9999528cd9a772"
+new = "0c0080520cf0a772"
+reason = "handheld lower bound follows preset minimum"
+
+[[cuts]]
+build_id = "3c10ec35c5ef4c3686b4053afb0e58e7"
+offset = 0x9bf534
+old = "cc648a52aceaa772"
+new = "0c0080520cf0a772"
+reason = "docked lower bound follows preset minimum"
+
+[[cuts]]
+build_id = "3c10ec35c5ef4c3686b4053afb0e58e7"
+offset = 0x9bf434
+old = "8c46a8528301271e"
+new = "8c36a8528301271e"
+reason = "dynamic resolution: bad frame cost 45 -> 22.5 ms at 60 fps"
+
+[[cuts]]
+build_id = "3c10ec35c5ef4c3686b4053afb0e58e7"
+offset = 0x9bf484
+old = "ac4781520c40a872"
+new = "ac4781520c30a872"
+reason = "dynamic resolution: optimal frame cost 32.01 -> 16.005 ms at 60 fps (first load)"
+
+[[cuts]]
+build_id = "3c10ec35c5ef4c3686b4053afb0e58e7"
+offset = 0x9bf4d4
+old = "ac4781520c40a87283cc201e8001271e"
+new = "ac4781520c30a87283cc201e8001271e"
+reason = "dynamic resolution: optimal frame cost 32.01 -> 16.005 ms at 60 fps (second load)"
+
+[[cuts]]
+build_id = "3c10ec35c5ef4c3686b4053afb0e58e7"
+offset = 0x9bf4f8
+old = "00d0271e"
+new = "00d0251e"
+reason = "dynamic resolution: good frame cost 30 -> 15 ms at 60 fps"
+
+[[capabilities]]
+build_id = "3c10ec35c5ef4c3686b4053afb0e58e7"
+values = ["DYNAMIC_RESOLUTION"]

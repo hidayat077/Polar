@@ -1,0 +1,9 @@
+# Declarative game patches migrated from dm/games/0100A6301214E000/patches.py (Phase 5 WU-5C.1).
+title_id = "0100A6301214E000"
+
+[[cuts]]
+build_id = "8c08b9719e085f91847b5e0f935d9488"
+offset = 0x32f92d4
+old = "f303002a"
+new = "33008052"
+reason = "QualitySettings.set_vSyncCount wrapper: argument mov w19,w0 → mov w19,#1 (the 60 fps path of the game itself)"

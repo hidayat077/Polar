@@ -15,7 +15,57 @@ enum { VKMB_FIRST_PCT = 40,     // from this share of vm.max_map_count on, the t
        VKMB_STEPS = 3,          // ... up to 3 steps (64 KiB base: 256 KiB at 50 %, 1 MiB at 60 %, 4 MiB at 70 %)
        VKMB_BUDGET_PCT = 75,    // compaction from here (DM_VK_MAPS_BUDGET) ...
        VKMB_TARGET_PCT = 55,    // ... down to here
-       VKMB_MIN_PIECES = 16 };  // a segment of fewer pieces is not worth its compaction (it stamps every page of it: its textures upload again)
+       VKMB_MIN_PIECES = 16,    // a segment of fewer pieces is not worth its compaction (it stamps every page of it: its textures upload again)
+       VKMB_FAST_PERIOD_S = 5,
+       VKMB_SLOW_PERIOD_S = 15,
+       VKMB_MAX_IDLE_S = 60,    // periodic heartbeat scan even without mprotect / placement churn (catches non-pool VMA growth)
+       VKMB_FAST_PCT = 30,      // return to 5 s cadence at >= 30 % of vm.max_map_count (safely below 40 % coarsening)
+       VKMB_MP_SKIP_MIN = 256,
+       VKMB_PLACE_SKIP_MIN = 32,
+       VKMB_BURST_MP = 4096,
+       VKMB_BURST_PLACE = 128 };
+
+// Adaptive /proc/self/maps scan cadence (vka_mem.c maps_main): avoids periodic mmap_lock read-locks colliding with
+// nvn_dirty mprotect() write-locks when VMA usage is safely below VKMB_FIRST_PCT.
+typedef struct {
+    int explicit_period;     // > 0 when DM_VK_MAPS_PERIOD_S is explicitly set (always honored)
+    int has_scan;
+    int last_burst;
+    long last_count, last_max;
+    uint64_t last_mp_calls, last_place_ops;
+} vkmb_sched;
+
+static inline int vkmb_sched_period_s(const vkmb_sched *s) {
+    if (s && s->explicit_period > 0) return s->explicit_period;
+    if (!s || !s->has_scan || s->last_max <= 0 || s->last_count < 0) return VKMB_FAST_PERIOD_S;
+    if (s->last_count * 100 >= (long)VKMB_FAST_PCT * s->last_max || s->last_burst) return VKMB_FAST_PERIOD_S;
+    return VKMB_SLOW_PERIOD_S;
+}
+
+static inline int vkmb_sched_should_scan(const vkmb_sched *s, uint64_t mp_calls, uint64_t place_ops, uint64_t elapsed_s) {
+    if (!s || s->explicit_period > 0 || !s->has_scan || s->last_max <= 0 || s->last_count < 0) return 1;
+    if (s->last_count * 100 >= (long)VKMB_FAST_PCT * s->last_max) return 1;
+    if (elapsed_s >= (uint64_t)VKMB_MAX_IDLE_S) return 1;
+    uint64_t dmp = mp_calls >= s->last_mp_calls ? mp_calls - s->last_mp_calls : mp_calls;
+    uint64_t dpl = place_ops >= s->last_place_ops ? place_ops - s->last_place_ops : place_ops;
+    return dmp >= (uint64_t)VKMB_MP_SKIP_MIN || dpl >= (uint64_t)VKMB_PLACE_SKIP_MIN;
+}
+
+static inline void vkmb_sched_note_scan(vkmb_sched *s, long count, long max, uint64_t mp_calls, uint64_t place_ops) {
+    if (!s) return;
+    if (s->has_scan) {
+        uint64_t dmp = mp_calls >= s->last_mp_calls ? mp_calls - s->last_mp_calls : mp_calls;
+        uint64_t dpl = place_ops >= s->last_place_ops ? place_ops - s->last_place_ops : place_ops;
+        s->last_burst = (dmp >= (uint64_t)VKMB_BURST_MP || dpl >= (uint64_t)VKMB_BURST_PLACE) ? 1 : 0;
+    } else {
+        s->last_burst = 0;
+    }
+    s->has_scan = 1;
+    s->last_count = count;
+    s->last_max = max;
+    s->last_mp_calls = mp_calls;
+    s->last_place_ops = place_ops;
+}
 
 // The tracker's block size at count maps of max (base: its first block size, 64 KiB on Android); 0 = no change asked for (under VKMB_FIRST_PCT, or nothing known)
 static inline size_t vkmb_block(long count, long max, size_t base) {

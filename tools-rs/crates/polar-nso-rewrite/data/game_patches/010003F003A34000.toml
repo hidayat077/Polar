@@ -1,0 +1,27 @@
+# Declarative game patches migrated from dm/games/010003F003A34000/patches.py (Phase 5 WU-5C.1).
+title_id = "010003F003A34000"
+
+[[match_cuts]]
+module = "main"
+name = "one-tick render and simulation periods"
+
+[[match_cuts.functions]]
+size = 0x224
+fingerprints = ["2ceb7798508227178c3b40a4a1cab7d56793ccedf9727f84185b533edc596b94"]
+check = "lets_go_period_table"
+
+[[match_cuts.functions.cuts]]
+offset = 0xc8
+old = "080540f9"
+new = "080140f9"
+reason = "initialize both frame periods from the one-tick entry"
+
+[[match_cuts.functions]]
+size = 0x18
+fingerprints = ["81673279c08d7094e975f22e4d974b45e6b994714cb3257a3ff11ccb06bba883"]
+
+[[match_cuts.functions.cuts]]
+offset = 0x10
+old = "e2030032"
+new = "02008052"
+reason = "select the one-tick simulation period on every update"

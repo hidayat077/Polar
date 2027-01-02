@@ -58,3 +58,31 @@ static inline int vke_free(vke_list *l, uint32_t a, uint32_t n) {
     l->used -= n;
     return 0;
 }
+
+#define VKE_MIB (1ull << 20)
+#define VKE_8GB (8704ull * VKE_MIB)   // <= 8.5 GiB class (matches VKTL_8GB in vka_texlimit.h)
+static inline int vke_is_8gb(uint64_t mem_total) { return mem_total && mem_total <= VKE_8GB; }
+
+// Shared image memory block size in bytes (vka_imgmem.c): 64 MiB above 8.5 GiB, 32 MiB on <= 8.5 GiB, 16 MiB with RAM saver on <= 8.5 GiB.
+// env_mb > 0 (DM_VK_IMGMEM_BLOCK_MB) overrides, clamped to [8, 64] MiB. Bounded above by max_alloc (when > 0) and floored at 4 MiB (unless max_alloc is smaller).
+static inline uint64_t vke_imem_block_bytes(uint64_t mem_total, int ram_saver, int env_mb, uint64_t max_alloc) {
+    uint64_t b;
+    if (env_mb > 0) {
+        int mb = env_mb < 8 ? 8 : env_mb > 64 ? 64 : env_mb;
+        b = (uint64_t)mb * VKE_MIB;
+    } else if (vke_is_8gb(mem_total)) {
+        b = (ram_saver >= 1 ? 16ull : 32ull) * VKE_MIB;
+    } else {
+        b = 64ull * VKE_MIB;
+    }
+    if (max_alloc && b > max_alloc) b = max_alloc;
+    if (b < 4ull * VKE_MIB && (!max_alloc || max_alloc >= 4ull * VKE_MIB)) b = 4ull * VKE_MIB;
+    return b & ~255ull;
+}
+
+// Whether an emptied image memory block should be freed (vka_imgmem.c vka_imem_free): always when another empty block already exists for this memory type,
+// and on <= 8.5 GiB devices also when another active block of the same memory type has >= 4 MiB of free space.
+static inline int vke_imem_should_free_empty(int empties, int other_has_room, int is_8gb) {
+    if (empties > 1) return 1;
+    return empties >= 1 && is_8gb && other_has_room;
+}

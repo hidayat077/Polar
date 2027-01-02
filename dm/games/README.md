@@ -12,7 +12,7 @@ Each game the port knows has a folder `dm/games/<id>/`, named after the base gam
 - **`vk_prewarm.bin`** (optional, Android): the Vulkan replay's prewarm seed, the pipeline keys of our own phone runs (binary, `dm/gfx/vk_android/vka_pwlist.h`), compiled into the host. A first start makes them on background threads while the game shows its logos and menus, instead of on the frame path at its first 3D frame. Made with `dm/tools/vk_prewarm.py seed <id> <run>.keys …` from the `.keys` files beside the pipeline cache of runs of the current host (one per driver); a change to `vka_gkey` makes it unreadable, which `t_android_pwlist` reports ([Pipelines made on the frame path](../../docs/reference/rendering.md#pipelines-made-on-the-frame-path-on-the-vulkan-replay)).
 - **`shader_seen.tsv`** (optional): shader keys a game's Mac runs asked for, for a partial library that holds only those ([Building selected Mac shaders](../../docs/development.md#building-selected-mac-shaders)). No tool reads it on its own, and it is not a shader input.
 - **`shader_first.tsv`** (optional): the starter set, `key<TAB>stage` in the order a first start with no shader library asked for them (made by `dm/tools/starter_list.py` from phone runs; keys only, no game data). At such a start the app seeds the run-time shader layer from it (`dm/gfx/tools/shader_seed.py`, from the player's own game file) so the first shaders are built while the title loads ([android/SHADERS.md](../../android/SHADERS.md#build)).
-- **`shader_files.tsv`** (optional): the RomFS files a full split found any shader in, first appearances or not (`shader_split.py` with `DM_SPLIT_FILES`). The phone's targeted split reads these as well as the files `shader_map.tsv` names, when the map alone misses files that pair shaders found earlier ([Targeted split](../../android/SHADERS.md#targeted-split)). Not a shader input: an out-of-date list only sends the split to its full scan.
+- **`shader_files.tsv`** (recommended for new profiles; optional for existing ones): the RomFS files a full split found any shader in, first appearances or not (`polar-tool shader-split` / `shader_split.py` with `DM_SPLIT_FILES`). The phone's targeted split reads these as well as the files `shader_map.tsv` names, when the map alone misses files that pair shaders found earlier ([Targeted split](../../android/SHADERS.md#targeted-split)). Not a shader input: an out-of-date list only sends the split to its full scan.
 - **`cheats/<build ID>.txt`** (optional, Android): Atmosphère-format cheat files the profile's `cheats` rows name (below), one per main build.
 - **`bench.tsv`** (optional): benchmark routes for `scripts/bench.py` ([A benchmark on the Mac](../../docs/development.md#a-benchmark-on-the-mac)): a name, the scripted input (`DM_KEYS`), the measured window and a description, one route per line.
 - **`vk_capture.tsv`** (a Vulkan game that generates its shaders at run time, Super Mario Galaxy): the keys of the SPIR-V modules it generates.
@@ -177,6 +177,8 @@ One row per profile; the notes are each profile's `README.md`.
 | [Kirby's Dream Buffet](0100A8E016236000/README.md) | `0100A8E016236000` | 1.0.0 | 13.3.0 | HAL Laboratory's engine (Basil, NintendoWare) | NVN |
 | [Kirby's Return to Dream Land Deluxe](01006B601380E000/README.md) | `01006B601380E000` | 1.0.0 (base) | 13.3.5 | HAL Laboratory's engine (NintendoWare G3d / Ui2d / Vfx2) | NVN |
 | [L.A. Noire](0100830004FB6000/README.md) | `0100830004FB6000` | 1.2 | 1.3.1 | Team Bondi's engine (Havok, FMOD) | NVN |
+| [LEGO Horizon Adventures](010073C01AF34000/README.md) | `010073C01AF34000` | 1.4.0 | 16.2.0 | Unreal Engine 5, Wwise, Bink 2 | NVN |
+| [LEGO Jurassic World](01001C100E772000/README.md) | `01001C100E772000` | 1.0.1 | 7.3.2 | Traveller's Tales' engine | NVN |
 | [LEGO Star Wars: The Skywalker Saga](010042D00D900000/README.md) | `010042D00D900000` | 1.10.0 | 12.3.6 | Traveller's Tales' engine | NVN |
 | [Little Nightmares II](010097100EDD6000/README.md) | `010097100EDD6000` | 1.4 | 10.4.1 | Unreal Engine 4, Wwise | NVN |
 | [Little Nightmares III](010066101A55A000/README.md) | `010066101A55A000` | 1.2.1 | 20.5.27 | Unreal Engine 4.27.2, Wwise | NVN |
@@ -315,6 +317,7 @@ One row per profile; the notes are each profile's `README.md`.
 | [Teenage Mutant Ninja Turtles: Shredder's Revenge](0100FE701475A000/README.md) | `0100FE701475A000` | 1.0.9 | 13.3.2 | Tribute Games' ParisEngine / MonoGame | NVN |
 | [The Adventures of Elliot: The Millennium Tales](0400B6302227E000/README.md) | `0400B6302227E000` | v196608 (Switch 2, Mac opening verified) | 20.5.17 (Ounce) | Unreal Engine 5.6.1 | NVN2 |
 | [The Binding of Isaac: Rebirth](01009BC00C38A000/README.md) | `01009BC00C38A000` | 1.0 (base) | 5.5.0 | its own engine | NVN |
+| [The Elder Scrolls V: Skyrim](01000A10041EA000/README.md) | `01000A10041EA000` | 1.1.404 | 14.3.0 | Bethesda Game Studios' Creation Engine | NVN |
 | [The Great Ace Attorney Chronicles](010036E00FB20000/README.md) | `010036E00FB20000` | 1.0.0 (base) | 10.4.1 | Capcom's MT Framework | NVN |
 | [The Invincible](01001C70249B8000/README.md) | `01001C70249B8000` | 1.0.0 (base) | 22.2.4 | Unreal Engine 4.27.2, PhysX 3.4, FMOD | NVN |
 | [The Legend of Heroes: Trails into Reverie](01008CB0156BC000/README.md) | `01008CB0156BC000` | 1.0.4 | 14.3.0 | PhyreEngine (PH3 Switch port) | NVN |
@@ -329,7 +332,8 @@ One row per profile; the notes are each profile's `README.md`.
 | [The Witcher 3: Wild Hunt](0100E67012924000/README.md) | `0100E67012924000` | 4.04b (base) | 15.3.0 | CD PROJEKT RED's REDengine 3 (Saber Interactive port) | NVN |
 | [The Witcher 3: Wild Hunt — Complete Edition](0100A0800E9C4000/README.md) | `0100A0800E9C4000` | 4.04b | 15.3.0 | CD PROJEKT RED's REDengine 3 (Saber Interactive port) | NVN |
 | [Thronebreaker: The Witcher Tales](0100E910103B4000/README.md) | `0100E910103B4000` | 1.0.2 (provisional Mac profile) | 8.2.1 | Unity 2018.4.2f1 IL2CPP, Wwise | NVN |
-| [Trails in the Sky 2nd Chapter](01007A2027548000/README.md) | `01007A2027548000` | 1.0.4 | 21.4.4 | Nihon Falcom's engine | NVN |
+| [Trails in the Sky 1st Chapter](01002C9022770000/README.md) | `01002C9022770000` | 1.0.8 | 21.4.4 | Nihon Falcom's engine | NVN |
+| [Trails in the Sky 2nd Chapter](01007A2027548000/README.md) | `01007A2027548000` | 1.0.4, 1.0.5 | 21.4.4 | Nihon Falcom's engine | NVN |
 | [TRIANGLE STRATEGY](0100CC80140F8000/README.md) | `0100CC80140F8000` | 1.1.1 | 12.3.2 | Unreal Engine 4.27 | NVN |
 | [Troublemaker](01001040220E8000/README.md) | `01001040220E8000` | 1.0.2 (base) | 17.5.6 | Unreal Engine 4.27.2 | NVN |
 | [TRUXTON EXTREME](0400E5502720C000/README.md) | `0400E5502720C000` | 1.0.3 (Switch 2) | 20 (Ounce) | Unity 6000.3.7f1 IL2CPP | NVN2 |

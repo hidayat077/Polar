@@ -1,0 +1,9 @@
+# Declarative game patches migrated from dm/games/0100ECD018EBE000/patches.py (Phase 5 WU-5C.2).
+title_id = "0100ECD018EBE000"
+
+[[cuts]]
+build_id = "0effe4af1dec3a7966b934d4a7c3d2bf"
+offset = 0x2e77a4
+old = "49008052"
+new = "29008052"
+reason = "frame step floor in 60 Hz vsyncs: mov w9,#2 → mov w9,#1 (the game steps by the vsyncs that passed, down to one)"

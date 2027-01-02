@@ -20,6 +20,76 @@ enum { VKTL_KEEP_FRAMES = 2,      // an image used in the current or the previou
 #define VKTL_12GB (12 * 1024 * VKTL_MIB)   // the 12 GB class: the reserve rules below treat MemTotal at or under this differently
 static inline int vktl_is_8gb(uint64_t mem_total) { return mem_total && mem_total <= VKTL_8GB; }
 
+// Bindless storage-image and storage-texel-buffer table length (vka_tex.c bindless_init_once): 1M slots per table allocates ~64 MiB of descriptor BO each on Turnip (~192 MiB
+// across sampled + storage + texel), whereas games only need a fraction of storage/texel slots. On <= 8.5 GiB devices default to 65536 (leaving sampled images at 1M);
+// DM_VK_BINDLESS_IMG_SLOTS (> 0, clamped >= 4096) overrides; always bounded by hw_cap.
+static inline uint32_t vktl_bindless_img_slots(uint64_t mem_total, uint32_t env_ovr, uint32_t hw_cap) {
+    uint32_t want;
+    if (env_ovr > 0) want = env_ovr < 4096u ? 4096u : env_ovr;
+    else want = vktl_is_8gb(mem_total) ? (1u << 16) : (1u << 20);
+    return want < hw_cap ? want : hw_cap;
+}
+
+// Idle scratch block retention cap in bytes (vka_dev.c sblk_trim): 64 MiB above 8.5 GiB, 32 MiB on <= 8.5 GiB, 16 MiB with RAM saver on <= 8.5 GiB.
+// env_mb > 0 (DM_VK_SCRATCH_IDLE_MB, live) overrides, clamped to [8, 256] MiB.
+static inline uint64_t vktl_scratch_idle_bytes(uint64_t mem_total, int ram_saver, int env_mb) {
+    if (env_mb > 0) {
+        int mb = env_mb < 8 ? 8 : env_mb > 256 ? 256 : env_mb;
+        return (uint64_t)mb * VKTL_MIB;
+    }
+    if (vktl_is_8gb(mem_total)) return (ram_saver >= 1 ? 16ull : 32ull) * VKTL_MIB;
+    return 64ull * VKTL_MIB;
+}
+
+// Pool-read feedback readback stride controller (vka_tex.c pfb_consume_locked):
+// - had_wants: new texture(s) needed -> immediately reset stride to 1.
+// - !had_hits: empty readbacks -> double stride up to 60 after 8 consecutive empty readbacks.
+// - had_hits && !had_wants: steady-state bindless pool -> after 16 consecutive steady readbacks, ramp stride up to
+//   steady_max (hard-clamped <= VKTL_WS_FRAMES / 2 = 4 so LRU working-set stamps stay fresh; 0 or 1 disables steady backoff).
+static inline uint32_t vktl_pfb_next_stride(uint32_t stride, uint32_t *empty_streak, uint32_t *steady_streak,
+                                            int had_hits, int had_wants, uint32_t steady_max) {
+    if (stride < 1u) stride = 1u;
+    uint32_t smax = steady_max > (uint32_t)(VKTL_WS_FRAMES / 2) ? (uint32_t)(VKTL_WS_FRAMES / 2) : steady_max;
+    if (had_wants) {
+        if (empty_streak) *empty_streak = 0;
+        if (steady_streak) *steady_streak = 0;
+        return 1u;
+    }
+    if (!had_hits) {
+        if (steady_streak) *steady_streak = 0;
+        if (empty_streak && ++(*empty_streak) >= 8u && stride < 60u) {
+            uint32_t ns = stride * 2u;
+            stride = ns > 60u ? 60u : ns;
+        }
+        return stride;
+    }
+    if (empty_streak) *empty_streak = 0;
+    if (smax <= 1u) {
+        if (steady_streak) *steady_streak = 0;
+        return 1u;
+    }
+    if (stride > smax) stride = smax;
+    if (steady_streak && ++(*steady_streak) >= 16u && stride < smax) {
+        uint32_t ns = stride * 2u;
+        stride = ns > smax ? smax : ns;
+    }
+    return stride;
+}
+
+// Whether a sampled-texture pool registration (treg) should reset PFB readback backoff:
+// - has_img: the serial already has a live image, so write_tex() binds the real view (not PFB_NULL) -> no reset needed.
+// - stride > smax (deep empty-readback backoff up to 60 submissions) or steady backoff disabled (smax <= 1): always reset
+//   so a newly registered PFB_NULL slot is not delayed for seconds.
+// - Within steady-state backoff (stride <= smax <= 4 submissions): reset only when PFB has actually discovered/wanted
+//   pool-only slots in this run (pfb_wants > 0). Games that stream textures via direct bindings (pfb_wants == 0, e.g.
+//   Witcher 3) keep their steady-state stride instead of resetting on every streamed registration.
+static inline int vktl_pfb_treg_should_reset(uint32_t stride, int has_img, uint64_t pfb_wants, uint32_t steady_max) {
+    if (has_img) return 0;
+    uint32_t smax = steady_max > (uint32_t)(VKTL_WS_FRAMES / 2) ? (uint32_t)(VKTL_WS_FRAMES / 2) : steady_max;
+    if (smax <= 1u || stride > smax) return 1;
+    return pfb_wants > 0;
+}
+
 typedef struct {
     uint64_t mem_total, mem_avail;     // /proc/meminfo MemTotal and MemAvailable (0 = not known)
     uint64_t heap_size;                // the image memory type's heap (0 = not known)

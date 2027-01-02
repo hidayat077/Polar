@@ -682,6 +682,55 @@ static inline int vka_gpl_sharded_open_ro(const char *path, uint32_t vendor_id, 
     return 1;
 }
 
+static inline int vka_precompile_auto_workers(int nfast, int nlittle, int ncpu, int ram_saver) {
+    if (ram_saver >= 2) return 2;
+    if (nfast > 0 && nlittle > 0) {
+        int fast_use = nfast > 4 ? 4 : nfast;
+        int little_use = nlittle > 1 ? (nlittle - 1) : 0;   // keep 1 little core free for UI / Skip
+        int total = fast_use + little_use;
+        if (total > 7) total = 7;
+        return total < 1 ? 1 : total;
+    }
+    int w = nfast > 0 ? nfast : (ncpu > 1 ? ncpu / 2 : 1);
+    if (w < 1) w = 1;
+    if (w > 4) w = 4;
+    return w;
+}
+
+// Hysteresis thermal controller for Boot #1 shader precompile:
+//   hot == 0 (cool):     all max_workers active (fast + little)
+//   hot == 1 (severe):   throttle big cores to 2 and offload remaining workers (up to 3) onto cool little cores
+//   hot == 2 (critical): cap to 2 workers and pin them to little cores so big cores cool down
+static inline int vka_precompile_thermal_step(int max_workers, int nfast, int nlittle, int th_st, float th_hr, int was_hot, int *out_hot) {
+    (void)nfast;
+    if (max_workers < 1) max_workers = 1;
+    if (max_workers > 8) max_workers = 8;
+    int hot = was_hot;
+    if (th_st >= 4) {
+        hot = 2;
+    } else if (th_st < 3 || (th_st == 3 && th_hr >= 0.0f && th_hr <= 1.02f)) {
+        hot = 0;
+    } else if (th_st == 3) {
+        if (was_hot >= 2 || th_hr >= 1.15f) hot = 1;
+    }
+    if (out_hot) *out_hot = hot;
+    if (hot == 0) return max_workers;
+    if (hot >= 2) return max_workers < 2 ? max_workers : 2;
+    int little_offload = nlittle >= 2 ? (nlittle - 1 > 3 ? 3 : nlittle - 1) : 0;
+    int cap = 2 + little_offload;
+    return max_workers < cap ? max_workers : cap;
+}
+
+static inline uint32_t vka_precompile_worker_mask(int wid, int nfast, uint32_t fast_mask, uint32_t little_mask, int thermal_hot) {
+    if (!fast_mask && !little_mask) return 0u;
+    if (!little_mask) return fast_mask;
+    if (!fast_mask) return little_mask;
+    if (thermal_hot >= 2) return little_mask;
+    if (thermal_hot == 1) return wid < 2 ? fast_mask : little_mask;
+    int fast_cap = nfast > 0 ? (nfast > 4 ? 4 : nfast) : 4;
+    return wid < fast_cap ? fast_mask : little_mask;
+}
+
 static inline int vka_precompile_target_workers(int max_workers, double elapsed_s, uint64_t avail_mb, long maps, long maps_max, int *abort_early) {
     (void)elapsed_s;
     if (abort_early) *abort_early = 0;

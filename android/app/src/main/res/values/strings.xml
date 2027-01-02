@@ -124,7 +124,6 @@
     <string name="home_hide_defaults_for_all_games">Hide defaults for all games</string>
     <string name="home_import_save">Import save</string>
     <string name="home_keep_both">Keep both</string>
-    <string name="home_lossless_dll_installed">Lossless.dll installed</string>
     <string name="home_more">More</string>
     <string name="home_needed_to_read_a_dump">Needed to read a dump folder where it is. A .nup file works without it, and a dump folder can be copied into the app instead.</string>
     <string name="home_no_game_added">No game added</string>
@@ -133,13 +132,12 @@
     <string name="home_pack">Pack</string>
     <string name="home_pick_a_pack_folder">Pick a pack folder</string>
     <string name="home_pick_it_again">Pick it again</string>
-    <string name="home_pick_lossless_dll">Pick Lossless.dll</string>
     <string name="home_pick_pack_folder">Pick pack folder</string>
     <string name="home_pick_the_pack_folder_android">Pick the pack folder (android-pack, with pack.tsv)</string>
     <string name="home_pick_your_dump_folder_with">Pick your dump folder (with base/, and updates/ if any)</string>
     <string name="home_pick_your_game_s_nup">Pick your game\'s .nup or .nsp file</string>
     <string name="home_play_anyway">Play anyway</string>
-    <string name="home_ported_from_eden_gpl_3">Ported from Eden (GPL-3.0-or-later). Lossless.dll is yours; it is never part of the app.</string>
+    <string name="home_zerofg_credit">ZeroFG 1.3 (Apache-2.0 OR GPL-2.0-or-later). Frame generation shaders are built in; no external files needed.</string>
     <string name="home_reading_the_game_files">Reading the game files…</string>
     <string name="home_ready">Ready</string>
     <string name="home_ready_game_code_update_paused">Ready · game code update paused</string>
@@ -171,7 +169,6 @@
     <string name="settings_add_user">Add user</string>
     <string name="settings_advanced">Advanced</string>
     <string name="settings_allow_installs">Allow installs</string>
-    <string name="settings_built_without_lsfg">" Built without LSFG."</string>
     <string name="settings_can_this_phone_run_your">Can this phone run your games?</string>
     <string name="settings_checking_for_updates">Checking for updates…</string>
     <string name="settings_controller_in_game_panel">Controller: in-game panel</string>
@@ -247,8 +244,12 @@
     <string name="game_enter_text">Enter text</string>
     <string name="game_extra_environment">Extra environment</string>
     <string name="game_for_this_game_only_default">For this game only. Default follows Settings.</string>
-    <string name="game_frame_generation_lossless_scaling_yo">Frame generation (Lossless Scaling, your own Lossless.dll)</string>
-    <string name="game_frame_generation_lsfg">Frame generation (LSFG)</string>
+    <string name="game_frame_generation_zerofg_title">Frame generation (ZeroFG 1.3, built-in)</string>
+    <string name="game_frame_generation_zerofg">Frame generation (ZeroFG)</string>
+    <string name="game_frame_generation_zerofg_note">Frame generation: ZeroFG 1.3 (built-in, no external files needed).</string>
+    <string name="game_fg_backend">Backend</string>
+    <string name="game_fg_backend_auto">Auto</string>
+    <string name="game_fg_backend_compat">Compat</string>
     <string name="game_frames_per_game_frame">Frames per game frame</string>
     <string name="game_full">" (full)"</string>
     <string name="game_full_game_speed">Full game speed</string>
@@ -291,13 +292,11 @@
     <string name="game_link_play">Link Play</string>
     <string name="game_looking_at_the_app_s">Looking at the app\'s storage…</string>
     <string name="game_made_when_first_drawn_may">Made when first drawn: may stutter</string>
-    <string name="game_mode_performance_the_only_shader">Mode: performance (the only shader set Eden\'s LSFG uses)</string>
     <string name="game_motion_clarity">Motion clarity</string>
-    <string name="game_motion_estimation_resolution_lower_i">Motion estimation resolution (lower is faster)</string>
     <string name="game_motion_sensitivity">Motion sensitivity</string>
     <string name="game_needs_prepare_again">" \u00b7 needs Prepare again"</string>
     <string name="game_none">None</string>
-    <string name="game_not_in_this_build_built">Not in this build (built with -PnxLsfg=false).</string>
+    <string name="game_not_in_this_build_built">Not in this build (built with -PnxZeroFg=false).</string>
     <string name="game_not_now">Not now</string>
     <string name="game_building_shaders_label">Building shaders label</string>
     <string name="settings_building_shaders_label">Building shaders label</string>
@@ -558,11 +557,10 @@
     <string name="prepare_delete">Delete</string>
 
     <!-- placeholders: sentences that had variables glued in (MainActivity) -->
-    <string name="settings_about_games">Games in this app:%1$s\n\nBased on nxnative by seedds. LSFG from Eden (GPL-3.0).</string>
+    <string name="settings_about_games">Games in this app:%1$s\n\nBased on nxnative by seedds. ZeroFG 1.3 (Apache-2.0 OR GPL-2.0-or-later).</string>
     <string name="home_the_save_at">The save: %1$s</string>
     <string name="home_copied_into_the_app">Copied into the app: %1$s</string>
     <string name="home_game_now_uses">%1$s now uses %2$s.</string>
-    <string name="home_lossless_dll_not_installed">Lossless.dll not installed: %1$s</string>
     <string name="home_tile_details">Details ›</string>
     <string name="home_checking_name">Checking %1$s…</string>
     <plurals name="home_checking_games">
@@ -837,7 +835,7 @@
     <string name="game_needs_prepare_again_makes_this">Needs Prepare again: makes this 3D scene size from your game files (Storage › Prepare again)</string>
     <string name="home_release_app_only">" · release app only"</string>
     <string name="home_not_in_this_build">Not in this build</string>
-    <string name="home_lossless_dll_missing">" · Lossless.dll missing"</string>
+    <string name="home_on_target_fps">On · %1$d fps</string>
     <string name="home_why">Why?</string>
     <string name="home_shaders_need_one_update">Shaders need one update</string>
     <string name="home_nup">" (.nup)"</string>
@@ -1085,9 +1083,6 @@
     <string name="prepare_pick">Pick…</string>
     <string name="prepare_save_folder">Save folder</string>
     <string name="prepare_pack_and_shader_folder_pack">Pack and shader folder (pack.tsv, shaders/)</string>
-    <string name="game_lossless_dll_picked_by_hand">Lossless.dll: picked by hand</string>
-    <string name="game_that_file_is_not_a">that file is not a Windows DLL</string>
-    <string name="game_lossless_dll_the_copy_picked">Lossless.dll: the copy picked earlier</string>
     <string name="game_join_pc_host_same_wi">Join PC host - same Wi-Fi</string>
     <string name="game_join_pc_host_internet_tailscale">Join PC host - Internet / Tailscale</string>
     <string name="game_join_pc_host_needs_setup">Join PC host - needs setup</string>
@@ -1190,7 +1185,6 @@
     <string name="err_game_cannot_be_used">%1$s cannot be used: %2$s</string>
     <string name="err_game_has_no_romfs">%1$s has no %2$s with a RomFS (the pack is for version %3$s).</string>
     <string name="err_no_romfs_in">No RomFS in %1$s (looked for %2$s, romfs/ and updates/&lt;version&gt;/romfs).</string>
-    <string name="game_put_dll_in_documents">. Put it in Documents/Emulation/bios or Switch2, or pick it.</string>
     <string name="game_by_touch_swipe_or_back">. By touch: swipe in from the right edge, or Back</string>
     <string name="prepare_copying_progress">Copying %1$s: %2$s of %3$s GiB (%4$d %%)\n%5$s\n\nKeep the app open. The copy goes to the app\'s own storage, so it needs no All files access.</string>
     <string name="game_turnip_slow_note">Turnip drivers run this game slowly (low performance). A Qualcomm driver, such as 891.14, or System is faster.</string>
@@ -1213,8 +1207,6 @@
     <string name="game_mapping_for_game_only">For %1$s only, from its next start. Reset: back to Settings\' mapping.</string>
     <string name="game_group_drag_to_move">%1$s: drag to move, a second finger to resize (%2$d %%)</string>
     <string name="game_opacity_pct">Opacity %1$d %%</string>
-    <string name="game_dll_from">Lossless.dll from %1$s</string>
-    <string name="game_dll_could_not_be_copied">Lossless.dll at %1$s could not be copied: %2$s</string>
     <string name="err_dump_has_only_switch_game">This dump has only the Switch game (%1$s). This app version runs its %2$s (%3$s), program %4$s of the game, which this dump does not hold. Dump the game again with its Nintendo Switch 2 Edition upgrade, so that the dump holds program %4$s too, then add that dump.</string>
     <string name="err_app_does_not_include">This app version does not include %1$s (%2$s). Install a build that includes it.</string>
     <string name="err_this_game">this game</string>
