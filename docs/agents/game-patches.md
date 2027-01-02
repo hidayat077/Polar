@@ -30,6 +30,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `engine` | Unity QualitySettings.vSyncCount held at 1 | frame rate | gap | judgement | 1 | [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md) | an IL2CPP player registers the setter by its icall name, so the place can be found in any Unity game; holding it at 1 stays this profile's choice (its logic steps by the count) |
 | `build` → `game` | 3D render scale override (DM_RENDER_SCALE) at main+0x87cc and main+0x8620 | rendering | gap | checked: disassembled main+0x8604..+0x8828 in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; verified on device (RMX3371, exp@c404e42: 55-56 fps at 0.75x PostFX on, 60.0 fps at 0.50x NoPostFX) | 1 | [Trails in the Sky 1st Chapter](../../dm/games/01002C9022770000/README.md) | scales Trails in the Sky 1st Chapter's internal 3D render target size on both init/mode-change and per-frame dynamic-res updates while keeping the window crop sharp |
 | `build` → `game` | 3D render scale override (DM_RENDER_SCALE) in apply_resolution (main+0x2774870) | rendering | gap | checked: disassembled main+0x27743d0, +0x2774870, +0x27ef490, and +0x2752e84 in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending | 1 | [The Legend of Zelda: Echoes of Wisdom](../../dm/games/01008CF01BAAC000/README.md) | scales Echoes of Wisdom's internal 3D render target size while keeping the window crop sharp |
+| `build` → `game` | 3D render scale override (DM_RENDER_SCALE) in BSGraphics::State::UpdateDynamicResolution (main+0xbe1704) | rendering | gap | checked: disassembled UpdateDynamicResolution (main+0xbe16ec..+0xbe1960), SetViewport (+0xbf6288), and ISUpsampleDynamicResolution (+0xe08060, +0xe2b4a0) in 1.1.404 main 0c0cac3fcf0f0beb9dcf79cb68e30739; on-device check pending | 1 | [The Elder Scrolls V: Skyrim](../../dm/games/01000A10041EA000/README.md) | overrides Creation Engine dynamicWidthRatio/dynamicHeightRatio (+0xf4/+0xf8) with 4-pixel quantization against 1600x900 docked / 1280x720 handheld while keeping HUD/menus native |
 | `build` → `game` | 3D render scale override (DM_RENDER_SCALE) in set_res_level (main+0x1023d38) | rendering | gap | checked: disassembled main+0x1023730, +0x10238c0, +0x1023ce0 in 1.1.0 main 909e904af78ac1b8deefe97ab2ccdb51; on-device check pending | 1 | [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md) | scales Link's Awakening's internal 3D render target size while keeping the window crop sharp |
 | `build` → `game` | 60 fps: UGameEngine::GetMaxTickRate returns 60 when the frame limit is on, and the present interval computed in PresentBackBuffer and EndDrawingViewport is 1 | frame rate | gap | checked: disassembled UGameEngine::GetMaxTickRate (main+0x6203fc), appUpdateTimeAndHandleMaxTickRate (+0xf683b4, the GetMaxTickRate virtual at vtable +0x278 and its sleep path), FEngineLoop::Tick (+0xf6aa50: the delta comes from real time and the 0.75/0.25 block only maintains GAverageMS/GAverageFPS), FSwitchNVNViewport::PresentBackBuffer (+0xf465a8) and FSwitchNVNRHI::EndDrawingViewport (+0xf46844), and the NVN CPP slot uses (nvn_slots_got.py on nvnLoadCPPProcs: the builder present-interval setter has no use sites, get/set are used only in those two present blocks) in 1.0.0 main f18acda7a11cb2875beda73d69d915a1. On-device check pending | 1 | [Outlast 2](../../dm/games/0100DE70085E8000/README.md) | UE3's own limiter and the Switch RHI's present paths in this build: appUpdateTimeAndHandleMaxTickRate sleeps out 1/GetMaxTickRate, UGameEngine::GetMaxTickRate returns the MaxTickRate config float at +0x814 while GSystemSettings+0x468 enables limiting (else 0), and both present paths ask nvnWindowSetPresentInterval for 2 on the normal path (1 only on the fullscreen-movie branch); the tick delta is real elapsed time, so 60 keeps the game speed, with no fixed 1/30 step to halve. 60 fps is also the profile's present_interval display + fps_limit 60 in game.tsv |
 | `build` → `game` | dress-up slots: an empty slot skips the call that reads its handle | race | gap | judgement | 1 | [Pokémon Shield](../../dm/games/01008DB008C2C000/README.md) | the game's own dress-up function: its four call sites can be found by the function's fingerprint in another build |
@@ -172,7 +173,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Super Smash Bros. Ultimate](#super-smash-bros-ultimate) | 11 | 0 | 0 | 1 | 0 | `game` |
 | [Taiko Risshiden V DX](#taiko-risshiden-v-dx) | 1 | 0 | 0 | 2 | 0 | `game` |
 | [Teenage Mutant Ninja Turtles: Shredder's Revenge](#teenage-mutant-ninja-turtles-shredders-revenge) | 0 | 0 | 0 | 1 | 0 | `game` |
-| [The Elder Scrolls V: Skyrim](#the-elder-scrolls-v-skyrim) | 0 | 0 | 1 | 0 | 0 | `game` |
+| [The Elder Scrolls V: Skyrim](#the-elder-scrolls-v-skyrim) | 0 | 0 | 2 | 0 | 0 | `game`, `build` → `game` |
 | [The Legend of Heroes: Trails into Reverie](#the-legend-of-heroes-trails-into-reverie) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [The Legend of Zelda: Breath of the Wild](#the-legend-of-zelda-breath-of-the-wild) | 7 | 0 | 5 | 0 | 0 | `build` → `game` ×2 |
 | [The Legend of Zelda: Echoes of Wisdom](#the-legend-of-zelda-echoes-of-wisdom) | 0 | 0 | 3 | 0 | 1 | `build` → `game` ×3 |
@@ -655,7 +656,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 34861 at `+0x7b2e4c`: constructor logical width store (str x8,[x19,#0xbd0], 1280.0 double beside the 720.0 height at +0xbd8); width widened to the picture shape
   - gate 43053 at `+0xa422c4`: render-scale store (str x8,[x19,#0xc18]); the 0.75 perf default restored to 1.0 so the viewport fills the widened window
   - host [mew_wide.c:40](../../dm/host/android/mew_wide.c#L40): build check
-  - host [loader.c:1226](../../dm/host/loader.c#L1226): build check
+  - host [loader.c:1228](../../dm/host/loader.c#L1228): build check
 
 ### Minecraft Dungeons II
 
@@ -964,7 +965,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy Android audio watchdog NOP in main 1.3.1. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x37570/+0x37574 are validated before patching b.mi to nop
 
 - **1.3.1 `main`** `9d08cadc…`
-  - host [loader.c:1261](../../dm/host/loader.c#L1261): build check
+  - host [loader.c:1263](../../dm/host/loader.c#L1263): build check
 
 ### Super Mario Galaxy 2
 
@@ -973,7 +974,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy 2 Android audio watchdog skip in main 1.4.0. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x53d730/+0x53d734 are validated before patching b.pl to unconditional b (inverted polarity vs SMG1)
 
 - **1.4.0 `main`** `4c4513d9…`
-  - host [loader.c:1266](../../dm/host/loader.c#L1266): build check
+  - host [loader.c:1268](../../dm/host/loader.c#L1268): build check
 
 ### Super Smash Bros. Ultimate
 
@@ -1019,7 +1020,12 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 [The Elder Scrolls V: Skyrim](../../dm/games/01000A10041EA000/README.md), `01000A10041EA000`, [patches.py](../../dm/games/01000A10041EA000/patches.py).
 
 - **`game`**, race, at goal, checked: listener and singleton initialization on v0 and 1.1.404.0, a new build-ID copy of the update, and delayed-thread boot tests in upstream nxnative: keep startup input and file I/O outside the Havok router table. Skyrim starts the two helper threads before installing its Havok listener and their entry notifications can arrive after it is installed. The guard follows Skyrim’s singleton initializers
+- **`build` → `game`**, rendering, gap, checked: disassembled UpdateDynamicResolution (main+0xbe16ec..+0xbe1960), SetViewport (+0xbf6288), and ISUpsampleDynamicResolution (+0xe08060, +0xe2b4a0) in 1.1.404 main 0c0cac3fcf0f0beb9dcf79cb68e30739; on-device check pending: 3D render scale override (DM_RENDER_SCALE) in BSGraphics::State::UpdateDynamicResolution (main+0xbe1704). Overrides Creation Engine dynamicWidthRatio/dynamicHeightRatio (+0xf4/+0xf8) with 4-pixel quantization against 1600x900 docked / 1280x720 handheld while keeping HUD/menus native
 
+- **1.1.404 `main`** `0c0cac3f…` ([patches.py:105](../../dm/games/01000A10041EA000/patches.py#L105))
+  - frame step `+0xbe1704`: 3D render scale = host DM_RENDER_SCALE (1.0 = original dynamic resolution)
+  - render scale stub (the launcher offers DM_RENDER_SCALE)
+  - launcher capabilities: NO_FSTEP
 - **function-matched stub** (`main` of builds without STUBS): keep startup input and file I/O outside the Havok router table: a function of 0x360 bytes, `+0x0` in it
 - **function-matched stub** (`main` of builds without STUBS): keep startup input and file I/O outside the Havok router table: a function of 0x358 bytes, `+0x0` in it
 

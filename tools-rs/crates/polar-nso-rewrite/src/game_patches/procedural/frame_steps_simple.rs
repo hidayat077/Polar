@@ -773,3 +773,71 @@ pub fn emit_trails_1st_chapter(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     ctx.tr1_patches = 1;
     Ok(())
 }
+
+/// The Elder Scrolls V: Skyrim 1.1.404 (`0c0cac3fcf0f0beb9dcf79cb68e30739`).
+///
+/// Overrides `BSGraphics::State::dynamicWidthRatio` (`+0xf4`) and `dynamicHeightRatio` (`+0xf8`)
+/// in `BSGraphics::State::UpdateDynamicResolution` (`main+0xbe1704`) from `DM_RENDER_SCALE`
+/// (`dm_fps_state + 0x10`, `0.5..1.0`) using Creation Engine's 4-pixel quantization against
+/// `base * lowPowerRatio` (1280×720 handheld / 1600×900 docked). Sets `NO_FSTEP` so display-mode
+/// FPS caps stay active without host frame-step stubs.
+pub fn emit_skyrim_render_scale(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    let site = 0xbe_1704usize;
+    ctx.site(site, "091001b9", "frame step")?;
+    let start = ctx.here();
+    ctx.emit(0xb901_1009); // orig: str w9, [x0, #0x110]
+    ctx.emit(asm::adrp(11, ctx.here(), state)?);
+    for w in [
+        0xbd40_1161, // ldr s1, [x11, #0x10]       DM_RENDER_SCALE
+        0x1e20_2028, // fcmp s1, #0.0
+        0x5400_046d, // b.le orig (+35 insns)
+        0x1e2e_1003, // fmov s3, #1.0
+        0x1e23_2020, // fcmp s1, s3
+        0x5400_0400, // b.eq orig (+32 insns)
+        0x2944_a80b, // ldp w11, w10, [x0, #0x24]  baseW (1600), baseH (900)
+        0xbd41_0003, // ldr s3, [x0, #0x100]       lowPowerW
+        0xbd41_0404, // ldr s4, [x0, #0x104]       lowPowerH
+        0x1e23_0160, // ucvtf s0, w11
+        0x1e23_0800, // fmul s0, s0, s3
+        0x1e38_0008, // fcvtzs w8, s0
+        0x5302_7d08, // lsr w8, w8, #2             qBaseW
+        0x3400_02e8, // cbz w8, ret_early (+23 insns)
+        0x1e23_0100, // ucvtf s0, w8
+        0x1e21_0802, // fmul s2, s0, s1
+        0x1e38_0048, // fcvtzs w8, s2
+        0x1e23_0102, // ucvtf s2, w8
+        0x5298_b588, // mov w8, #0xc5ac
+        0x72a6_e4e8, // movk w8, #0x3727, lsl #16  1e-5f
+        0x1e27_0105, // fmov s5, w8
+        0x1e25_2842, // fadd s2, s2, s5
+        0x1e20_1840, // fdiv s0, s2, s0            quantized dynamicWidthRatio
+        0x1e23_0142, // ucvtf s2, w10
+        0x1e24_0842, // fmul s2, s2, s4
+        0x1e38_0049, // fcvtzs w9, s2
+        0x5302_7d29, // lsr w9, w9, #2             qBaseH
+        0x3400_0129, // cbz w9, ret_early (+9 insns)
+        0x1e23_0122, // ucvtf s2, w9
+        0x1e21_0843, // fmul s3, s2, s1
+        0x1e38_0069, // fcvtzs w9, s3
+        0x1e23_0123, // ucvtf s3, w9
+        0x1e25_2863, // fadd s3, s3, s5
+        0x1e22_1862, // fdiv s2, s3, s2            quantized dynamicHeightRatio
+        0x2d1e_8800, // stp s0, s2, [x0, #0xf4]    store dynamicWidthRatio / dynamicHeightRatio
+        0xb901_141f, // str wzr, [x0, #0x114]      framesSinceChange = 0
+        0xd65f_03c0, // ret
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), (site + 4) as i64)?);
+    let br = asm::b(site as i64, start)?;
+    ctx.put(
+        site,
+        &[br],
+        "3D render scale = host DM_RENDER_SCALE (1.0 = original dynamic resolution)",
+        "frame_step",
+    )?;
+    ctx.render_scale = 1;
+    ctx.capabilities.insert("NO_FSTEP".to_owned());
+    Ok(())
+}

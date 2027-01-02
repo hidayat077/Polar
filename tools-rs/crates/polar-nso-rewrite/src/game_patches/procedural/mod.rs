@@ -105,6 +105,12 @@ pub const PROCEDURAL_TITLE_IDS: &[&str] = &[
 /// All build-ID gated `FRAME_STEP` entries.
 pub const FRAME_STEPS: &[FrameStepEntry] = &[
     FrameStepEntry {
+        title_id: "01000A10041EA000",
+        build_id: "0c0cac3fcf0f0beb9dcf79cb68e30739",
+        name: "3D render scale override in BSGraphics::State::UpdateDynamicResolution (DM_RENDER_SCALE)",
+        emit: frame_steps_simple::emit_skyrim_render_scale,
+    },
+    FrameStepEntry {
         title_id: "01002B00111A2000",
         build_id: "c3cf52bf2b05d7310884971b50bcccb8",
         name: "60 fps frame step on 1.3.0 (KIDS frame task, frame-rate block and event cutscene counters)",

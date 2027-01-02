@@ -302,6 +302,7 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "EOW_PATCHES")) m->eow_patches = v == 1;
         else if (!strcmp(key, "TR1_PATCHES")) m->tr1_patches = v == 1;
         else if (!strcmp(key, "TOTK_PATCHES")) m->totk_patches = v == 1;
+        else if (!strcmp(key, "NO_FSTEP")) m->no_fstep = v == 1;
         else if (!strcmp(key, "UE_MALLOC_VT")) m->ue_malloc_vt = v;
         else if (!strcmp(key, "UE_MALLOC_SLOT")) m->ue_malloc_slot = (unsigned)v;
         else if (!strcmp(key, "FPS_TARGET_PTR")) m->fps_target_ptr = v;
@@ -371,9 +372,9 @@ static void read_layout(module_t *m, const char *dir) {
 uint8_t *dm_fps_state;
 int dm_fps_step_max;   // the largest step the stubs give the game (STEP_MAX in its fixups table; 0 = FSTEP_MAX): the frame step holds frames and pays back within it (hle_nvn.c)
 static const char *g_fps_mod;   // the module holding the state page (for the log)
-static unsigned g_oot_patches, g_la_patches, g_eow_patches, g_tr1_patches, g_totk_patches;
+static unsigned g_oot_patches, g_la_patches, g_eow_patches, g_tr1_patches, g_totk_patches, g_no_fstep;
 static uint32_t g_totk_flags;
-int dm_fps_state_no_fstep(void) { return g_la_patches || g_eow_patches || g_tr1_patches; }
+int dm_fps_state_no_fstep(void) { return g_no_fstep || g_la_patches || g_eow_patches || g_tr1_patches; }
 static void install_fps_state(module_t *m) {
     size_t used = (m->oot_patches || m->totk_patches) ? 0x48 : 0x40;
     if (m->fps_state_off + used > m->size || m->fps_state_off < m->key_page_off + m->key_page_size) die("%s: frame step state page out of range", m->name);
@@ -383,6 +384,7 @@ static void install_fps_state(module_t *m) {
     g_eow_patches = m->eow_patches;
     g_tr1_patches = m->tr1_patches;
     g_totk_patches = m->totk_patches;
+    g_no_fstep = m->no_fstep;
     g_totk_flags = 0;
 }
 

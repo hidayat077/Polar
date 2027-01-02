@@ -16,6 +16,7 @@ Status: **bring-up** — profile (`game.tsv`, `patches.py`, `readiness.tsv`, sha
 | `mem_reserve 0x228000000`, `mem_alias 0x200000000`, `mem_stack 0x10000000`, `app_pool 0xCD500000`, `sys_resource 0x800000` | `game.tsv` | `main.npdm` declares 8 MiB of system resource and `main` maps its own memory; boot reserves through alias `+6.92 GiB` (`+6.79 GiB` observed on Android) and the opening carriage reaches `+7.11 GiB` |
 | `shader_groups /Data/=data` | `game.tsv` | every RomFS shader is in `Data/` |
 | `depth_mode zero` | `game.tsv` | `nvnDeviceSetDepthMode` selects near-zero depth at boot |
+| `render_base 1600x900 1280x720` | `game.tsv`, `patches.py` | `DM_RENDER_SCALE=0.5`–`1.0` overrides Creation Engine dynamic resolution ratios (`main+0xbe1704`) with 4-pixel quantization while keeping HUD/menus at native resolution |
 | `fps_target 60`, `present_interval display` | `game.tsv` | Skyrim initializes NVN present interval 2 and advances by elapsed time; display pacing enables 60 fps while keeping the launcher's 30 fps choice |
 
 `pad_layout` remains open pending gameplay verification.
@@ -25,6 +26,7 @@ Status: **bring-up** — profile (`game.tsv`, `patches.py`, `readiness.tsv`, sha
 - **Timestamp counter field (`vka_exec.c`, `nvn_mtl.m`, `t_nvn.c`):** Skyrim writes `1` into `NVNcounterData.counter` (`main+0xbffebc`), calls `nvnCommandBufferReportCounter(cb, NVN_COUNTER_TYPE_TIMESTAMP, addr)`, and two frames later spins in `main+0xbffe2c..0xbffe58` (`nn::os::YieldThread` / `svc 0xb(-1)`) until `counter == 0`. `vka_exec.c` previously wrote the non-zero timestamp into `rec[0]` unless `DM_GAME_RENDER_COND` was set, causing `MoviePlayer` to spin forever after frame 2 while `JobListManager` and `main` deadlocked waiting on it. `NVN_COUNTER_TYPE_TIMESTAMP` / `NVN_COUNTER_TYPE_TIMESTAMP_TOP` now always write `counter = 0`, matching Tegra X1 hardware and upstream `nxnative`.
 - **Overlapping pitch-linear texture rows (`vka_tex.c`):** Skyrim's 1280×720 RGBA8 linear texture uses a 3840-byte stride (shorter than the 5120-byte texel row). `linear_copy_row` bounds linear uploads and `ReadTexels` to `t->L.size` (zero-padding bytes past storage end), and `vka_tex_writeback` refuses writeback when `row < width * bpb`.
 - **Havok startup thread guard (`patches.py` + `polar-nso-rewrite`):** excludes `AsyncFileIOThread` and `InputThread` from the Havok thread listener across v0 and `1.1.404`.
+- **3D render scale (`patches.py` + `polar-nso-rewrite`):** build-ID gated `FRAME_STEP` stub at `main+0xbe1704` (`BSGraphics::State::UpdateDynamicResolution`) applies `DM_RENDER_SCALE` (`0.5`–`1.0`) to `dynamicWidthRatio`/`dynamicHeightRatio` (`+0xf4`/`+0xf8`, with `NO_FSTEP` so display-mode FPS caps stay active) while `ISUpsampleDynamicResolution` upscales 3D to full display resolution and keeps HUD/menus native.
 
 ## Files and shaders
 

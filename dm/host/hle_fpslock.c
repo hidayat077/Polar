@@ -756,7 +756,7 @@ static int holds(int t) {
     int ok = ((nier || uq.base) && 60 % t == 0 && 60 / t <= 4) || fb.n || fs_flip.base || half_holds(t)
           || (dm_fps_state && !dm_fps_state_no_fstep() && (t == 30 || t == 60));
     for (int r = 0; r < nrow && !ok; r++) ok = row_holds(rows[r], t);
-    if (!ok && !nrow && !dm_fps_state && nvn_present_display_mode() && 60 % t == 0 && 60 / t <= 4) ok = 1;
+    if (!ok && !nrow && (!dm_fps_state || dm_fps_state_no_fstep()) && nvn_present_display_mode() && 60 % t == 0 && 60 / t <= 4) ok = 1;
     return ok;
 }
 // Which caps this main's limiters hold, as a bit per rate (bit 0: 15, 1: 20, 2: 30, 3: 40, 4: 45, 5: 60); 0 = none, the game keeps its own frame rate

@@ -37,6 +37,8 @@ shader_note	The Elder Scrolls V: Skyrim shaders
 # ---- Graphics ----
 # nvnDeviceSetDepthMode selects near zero at boot.
 depth_mode	zero
+# The 3D scene's base size, docked then handheld (DM_RENDER_SCALE scales it via patches.py).
+render_base	1600x900 1280x720
 
 # Skyrim advances by elapsed time. The display interval paces its frame loop (launcher can still choose 30 fps).
 fps_target	60
