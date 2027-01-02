@@ -94,6 +94,7 @@ typedef struct {
     unsigned la_patches;       // this rewrite of Link's Awakening's main has the optional post-processing toggle stub
     unsigned eow_patches;      // this rewrite of Echoes of Wisdom's main has the optional post-processing toggle stub
     unsigned tr1_patches;      // this rewrite of Trails in the Sky 1st Chapter's main has the optional post-processing toggle stubs
+    unsigned tr2_patches;      // this rewrite of Trails in the Sky 2nd Chapter's main has the optional per-effect post-processing toggle stubs
     unsigned totk_patches;     // this rewrite of Tears of the Kingdom's main has the optional live graphics toggle stubs
     unsigned no_fstep;         // this rewrite's state page holds render-scale/graphics controls only (no host frame-step stubs)
     int64_t patch_off;         // patch area relative to the base; negative = before the base (image too large, see patch_nso.py FAR), and size does not include it

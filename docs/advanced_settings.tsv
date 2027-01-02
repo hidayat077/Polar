@@ -479,6 +479,15 @@ DM_TOTK_THROTTLE_PROBES	developer	Graphics			text			both
 DM_TOUCH_HAPTICS	developer	Input			text			both							
 DM_TOUCH_LOG	developer	Diagnostics			text			both							
 DM_TR1_NO_POSTFX	developer	Graphics			text			both							
+DM_TR2_NO_DOF	developer	Graphics			text			both							
+DM_TR2_NO_FOG	developer	Graphics			text			both							
+DM_TR2_NO_FXAA	developer	Graphics			text			both							
+DM_TR2_NO_GLOW	developer	Graphics			text			both							
+DM_TR2_NO_GODRAY	developer	Graphics			text			both							
+DM_TR2_NO_MOTION_BLUR	developer	Graphics			text			both							
+DM_TR2_NO_SMAA	developer	Graphics			text			both							
+DM_TR2_NO_SSAO	developer	Graphics			text			both							
+DM_TR2_NO_SSR	developer	Graphics			text			both							
 DM_TZ	developer	Game			text			both							
 DM_UDC_SELFTEST	developer	Diagnostics			text			both							
 DM_UE_CVARS	developer	Graphics			text			both							

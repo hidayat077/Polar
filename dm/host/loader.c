@@ -301,6 +301,7 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "LA_PATCHES")) m->la_patches = v == 1;
         else if (!strcmp(key, "EOW_PATCHES")) m->eow_patches = v == 1;
         else if (!strcmp(key, "TR1_PATCHES")) m->tr1_patches = v == 1;
+        else if (!strcmp(key, "TR2_PATCHES")) m->tr2_patches = v == 1;
         else if (!strcmp(key, "TOTK_PATCHES")) m->totk_patches = v == 1;
         else if (!strcmp(key, "NO_FSTEP")) m->no_fstep = v == 1;
         else if (!strcmp(key, "UE_MALLOC_VT")) m->ue_malloc_vt = v;
@@ -372,9 +373,9 @@ static void read_layout(module_t *m, const char *dir) {
 uint8_t *dm_fps_state;
 int dm_fps_step_max;   // the largest step the stubs give the game (STEP_MAX in its fixups table; 0 = FSTEP_MAX): the frame step holds frames and pays back within it (hle_nvn.c)
 static const char *g_fps_mod;   // the module holding the state page (for the log)
-static unsigned g_oot_patches, g_la_patches, g_eow_patches, g_tr1_patches, g_totk_patches, g_no_fstep;
-static uint32_t g_totk_flags, g_eow_flags;
-int dm_fps_state_no_fstep(void) { return g_no_fstep || g_la_patches || g_eow_patches || g_tr1_patches; }
+static unsigned g_oot_patches, g_la_patches, g_eow_patches, g_tr1_patches, g_tr2_patches, g_totk_patches, g_no_fstep;
+static uint32_t g_totk_flags, g_eow_flags, g_tr2_flags;
+int dm_fps_state_no_fstep(void) { return g_no_fstep || g_la_patches || g_eow_patches || g_tr1_patches || g_tr2_patches; }
 static void install_fps_state(module_t *m) {
     size_t used = (m->oot_patches || m->totk_patches) ? 0x48 : 0x40;
     if (m->fps_state_off + used > m->size || m->fps_state_off < m->key_page_off + m->key_page_size) die("%s: frame step state page out of range", m->name);
@@ -383,10 +384,12 @@ static void install_fps_state(module_t *m) {
     g_la_patches = m->la_patches;
     g_eow_patches = m->eow_patches;
     g_tr1_patches = m->tr1_patches;
+    g_tr2_patches = m->tr2_patches;
     g_totk_patches = m->totk_patches;
     g_no_fstep = m->no_fstep;
     g_totk_flags = 0;
     g_eow_flags = 0;
+    g_tr2_flags = 0;
 }
 
 static void totk_flag_write(const char *key, uint32_t bit, uint32_t on, int live) {
@@ -413,6 +416,18 @@ static void eow_flag_write(const char *key, uint32_t mask, uint32_t on, int live
     LOG("%s: Echoes of Wisdom add-ons: %s %s (flags=0x%x%s)", g_fps_mod, key, on ? "on" : "off", g_eow_flags, live ? ", live" : "");
 }
 
+static void tr2_flag_write(const char *key, uint32_t mask, uint32_t on, int live) {
+    if (!dm_fps_state || !g_tr2_patches) {
+        if (on) LOG("[RED] Trails in the Sky 2nd Chapter graphics toggle %s requires a rewritten main with TR2_PATCHES support", key);
+        return;
+    }
+    g_tr2_flags = on ? (g_tr2_flags | mask) : (g_tr2_flags & ~mask);
+    uint8_t *p = dm_fps_state + 0x3c;
+    if (live) dm_guest_write_prepare(p, sizeof g_tr2_flags);
+    memcpy(p, &g_tr2_flags, sizeof g_tr2_flags);
+    LOG("%s: Trails in the Sky 2nd Chapter add-ons: %s %s (flags=0x%x%s)", g_fps_mod, key, on ? "on" : "off", g_tr2_flags, live ? ", live" : "");
+}
+
 static void postfx_patch_write(const char *key, const char *title, unsigned active, uint32_t no_pfx, int live) {
     if (!dm_fps_state || !active) {
         if (no_pfx) LOG("[RED] %s post-processing toggle requires a rewritten main with %s support", title,
@@ -435,6 +450,15 @@ int dm_postfx_ctl_env(const char *key, const char *val) {
     if (!strcmp(key, "DM_EOW_NO_FXAA")) { eow_flag_write(key, 1u << 3, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_EOW_NO_SSR")) { eow_flag_write(key, 1u << 4, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_TR1_NO_POSTFX")) { postfx_patch_write(key, "Trails in the Sky 1st Chapter", g_tr1_patches, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR2_NO_SSAO")) { tr2_flag_write(key, 1u << 0, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR2_NO_SSR")) { tr2_flag_write(key, 1u << 1, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR2_NO_DOF")) { tr2_flag_write(key, 1u << 2, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR2_NO_GLOW")) { tr2_flag_write(key, 1u << 3, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR2_NO_GODRAY")) { tr2_flag_write(key, 1u << 4, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR2_NO_MOTION_BLUR")) { tr2_flag_write(key, 1u << 5, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR2_NO_FOG")) { tr2_flag_write(key, 1u << 6, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR2_NO_SMAA")) { tr2_flag_write(key, 1u << 7, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TR2_NO_FXAA")) { tr2_flag_write(key, 1u << 8, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_TOTK_NO_DOF")) { totk_flag_write(key, 1u << 0, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_TOTK_NO_BLOOM")) { totk_flag_write(key, 1u << 1, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_TOTK_LOW_GRASS")) { totk_flag_write(key, 1u << 2, no_pfx, 1); return 1; }
@@ -474,6 +498,38 @@ static void totk_patches_apply(void) {
 static void tr1_patches_apply(void) {
     const char *np = getenv("DM_TR1_NO_POSTFX");
     postfx_patch_write("DM_TR1_NO_POSTFX", "Trails in the Sky 1st Chapter", g_tr1_patches, (np && !strcmp(np, "1")) ? 1u : 0u, 0);
+}
+
+static void tr2_patches_apply(void) {
+    const char *e_ssao = getenv("DM_TR2_NO_SSAO");
+    const char *e_ssr = getenv("DM_TR2_NO_SSR");
+    const char *e_dof = getenv("DM_TR2_NO_DOF");
+    const char *e_glow = getenv("DM_TR2_NO_GLOW");
+    const char *e_godray = getenv("DM_TR2_NO_GODRAY");
+    const char *e_mb = getenv("DM_TR2_NO_MOTION_BLUR");
+    const char *e_fog = getenv("DM_TR2_NO_FOG");
+    const char *e_smaa = getenv("DM_TR2_NO_SMAA");
+    const char *e_fxaa = getenv("DM_TR2_NO_FXAA");
+    int no_ssao = e_ssao && !strcmp(e_ssao, "1");
+    int no_ssr = e_ssr && !strcmp(e_ssr, "1");
+    int no_dof = e_dof && !strcmp(e_dof, "1");
+    int no_glow = e_glow && !strcmp(e_glow, "1");
+    int no_godray = e_godray && !strcmp(e_godray, "1");
+    int no_mb = e_mb && !strcmp(e_mb, "1");
+    int no_fog = e_fog && !strcmp(e_fog, "1");
+    int no_smaa = e_smaa && !strcmp(e_smaa, "1");
+    int no_fxaa = e_fxaa && !strcmp(e_fxaa, "1");
+    uint32_t flags = (uint32_t)(no_ssao | (no_ssr << 1) | (no_dof << 2) | (no_glow << 3) | (no_godray << 4)
+                                | (no_mb << 5) | (no_fog << 6) | (no_smaa << 7) | (no_fxaa << 8));
+    g_tr2_flags = flags;
+    if (!dm_fps_state || !g_tr2_patches) {
+        if (flags) LOG("[RED] Trails in the Sky 2nd Chapter graphics toggles require a rewritten main with TR2_PATCHES support");
+        return;
+    }
+    memcpy(dm_fps_state + 0x3c, &flags, sizeof flags);
+    LOG("%s: Trails in the Sky 2nd Chapter add-ons: No SSAO %s, No SSR %s, No DoF %s, No Glow %s, No GodRay %s, No MotionBlur %s, No Fog %s, No SMAA %s, No FXAA %s (flags=0x%x)", g_fps_mod,
+        no_ssao ? "on" : "off", no_ssr ? "on" : "off", no_dof ? "on" : "off", no_glow ? "on" : "off", no_godray ? "on" : "off",
+        no_mb ? "on" : "off", no_fog ? "on" : "off", no_smaa ? "on" : "off", no_fxaa ? "on" : "off", flags);
 }
 
 static void eow_patches_apply(void) {
@@ -546,6 +602,7 @@ void dm_fps_state_apply(void) {
     la_patches_apply();
     eow_patches_apply();
     tr1_patches_apply();
+    tr2_patches_apply();
     totk_patches_apply();
     // A 32-bit module's timing page (arm32_xlate's FPS_CUT_MODE, found at the Level-5 frame-interval load): its byte selects the engine's 60 fps interval (1) or its own 30 fps one (0).
     // These modules have no frame step state page, so this runs before the dm_fps_state check; the game keeps its own present interval either way (hle_nvn.c fps_present_cap)

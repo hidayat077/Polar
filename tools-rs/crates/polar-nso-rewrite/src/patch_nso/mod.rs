@@ -1195,6 +1195,7 @@ fn rewrite_file_with_front(
         la_patches,
         eow_patches,
         tr1_patches,
+        tr2_patches,
         totk_patches,
     ) = {
         let mut sctx = StubCtx {
@@ -1216,6 +1217,7 @@ fn rewrite_file_with_front(
             la_patches: 0,
             eow_patches: 0,
             tr1_patches: 0,
+            tr2_patches: 0,
             totk_patches: 0,
             fps_ready: false,
         };
@@ -1228,6 +1230,7 @@ fn rewrite_file_with_front(
             sctx.la_patches,
             sctx.eow_patches,
             sctx.tr1_patches,
+            sctx.tr2_patches,
             sctx.totk_patches,
         )
     };
@@ -1420,6 +1423,9 @@ fn rewrite_file_with_front(
         }
         if tr1_patches != 0 {
             s.push_str("# TR1_PATCHES\t1\n");
+        }
+        if tr2_patches != 0 {
+            s.push_str("# TR2_PATCHES\t1\n");
         }
         if totk_patches != 0 {
             s.push_str("# TOTK_PATCHES\t1\n");

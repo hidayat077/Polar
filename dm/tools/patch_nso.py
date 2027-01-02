@@ -2009,6 +2009,7 @@ OOT_PATCHES = 0
 LA_PATCHES = 0
 EOW_PATCHES = 0
 TR1_PATCHES = 0
+TR2_PATCHES = 0
 TOTK_PATCHES = 0
 if (BUILD_ID in FRAME_STEP or FS_MATCH) and NAME == 'main':
     FS_STATE_OFF = KEY_PAGE_OFF + 0x4000
@@ -2044,8 +2045,8 @@ if FS_STATE_OFF:   # the build's stubs (FRAME_STEP of its patches.py), or those 
                                             put=lambda off, words, why: stub_put(off, words, why + (' [function match]' if FS_MATCH else ''), 'frame_step'),
                                             state=FS_STATE_OFF, render_scale=0, step_max=0, base=FS_MATCH[1] if FS_MATCH else 0, others=FS_MATCH[2] if FS_MATCH else {},
                                             found=FS_MATCH[3] if FS_MATCH else None, capabilities=set(), address=lambda off, lo_off=None: stub_address(off, 'frame step', lo_off),
-                                            counter=lambda reg, off: emit_registered_gate('cntpct', reg, off), build_id=MOD.build_id.hex(), oot_patches=0, la_patches=0, eow_patches=0, tr1_patches=0, totk_patches=0)
-    (FS_MATCH[0]['stub'] if FS_MATCH else FRAME_STEP[BUILD_ID])(fs); RENDER_SCALE = fs.render_scale; STEP_MAX = fs.step_max; FS_CAPABILITIES = fs.capabilities; OOT_PATCHES = fs.oot_patches; LA_PATCHES = fs.la_patches; EOW_PATCHES = fs.eow_patches; TR1_PATCHES = fs.tr1_patches; TOTK_PATCHES = fs.totk_patches
+                                            counter=lambda reg, off: emit_registered_gate('cntpct', reg, off), build_id=MOD.build_id.hex(), oot_patches=0, la_patches=0, eow_patches=0, tr1_patches=0, tr2_patches=0, totk_patches=0)
+    (FS_MATCH[0]['stub'] if FS_MATCH else FRAME_STEP[BUILD_ID])(fs); RENDER_SCALE = fs.render_scale; STEP_MAX = fs.step_max; FS_CAPABILITIES = fs.capabilities; OOT_PATCHES = fs.oot_patches; LA_PATCHES = fs.la_patches; EOW_PATCHES = fs.eow_patches; TR1_PATCHES = fs.tr1_patches; TR2_PATCHES = fs.tr2_patches; TOTK_PATCHES = fs.totk_patches
 
 # ---- Stubs (the modules whose patch file has STUBS of their build) ----
 # A fix of the game's own code that needs more instructions than its sites hold: STUBS[build ID](ctx) in its patches.py assembles them into the patch area and branches there from
@@ -2553,6 +2554,7 @@ with open(P('fixups.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     if LA_PATCHES: f.write('# LA_PATCHES\t1\n')
     if EOW_PATCHES: f.write('# EOW_PATCHES\t1\n')
     if TR1_PATCHES: f.write('# TR1_PATCHES\t1\n')
+    if TR2_PATCHES: f.write('# TR2_PATCHES\t1\n')
     if TOTK_PATCHES: f.write('# TOTK_PATCHES\t1\n')
     if UE_CALLS: f.write(f'# UE_MALLOC_VT\t{UE_VT:#x}\n# UE_MALLOC_SLOT\t{UE_SLOT:#x}\n')   # Unreal's FMallocBinned3 (ue_malloc.py): its vtable and the slot of its name getter, which names the slot layout
     if FPS_TARGET_PTR is not None: f.write(f'# FPS_TARGET_PTR\t{FPS_TARGET_PTR:#x}\n# FPS_TARGET_FIELD\t{FPS_TARGET_FIELD:#x}\n')   # a target frame rate the game steps by (fps_target.py)

@@ -870,13 +870,41 @@ pub fn emit_skyrim_render_scale(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_tr2_postfx_bit(
+    ctx: &mut StubCtx<'_, '_>,
+    site: usize,
+    orig_hex: &str,
+    rebased_orig_word: u32,
+    bit: u32,
+    taken_tgt: i64,
+    fall_tgt: i64,
+    skip_tgt: i64,
+    why: &str,
+    scratch: u32,
+) -> Result<()> {
+    ctx.site(site, orig_hex, "frame step")?;
+    let start = ctx.here();
+    ctx.emit(asm::adrp(scratch, ctx.here(), ctx.state_off as i64)?);
+    ctx.emit(0xb940_3c00 | (scratch << 5) | scratch); // ldr wS, [xS, #0x3c]
+    ctx.emit(0x3700_0060 | ((bit & 0x1f) << 19) | scratch); // tbnz wS, #bit, skip (+3 insns)
+    ctx.emit(rebased_orig_word); // taken -> +3 insns
+    ctx.emit(asm::b(ctx.here(), fall_tgt)?);
+    ctx.emit(asm::b(ctx.here(), skip_tgt)?);
+    ctx.emit(asm::b(ctx.here(), taken_tgt)?);
+    let br = asm::b(site as i64, start)?;
+    ctx.put(site, &[br], why, "frame_step")?;
+    Ok(())
+}
+
 /// Trails in the Sky 2nd Chapter 1.0.5 (`8e4e0e0b4d5d763c5c18efb5a6310fe4`).
 ///
 /// Scales the internal 3D render target size at both the mode/init path (`main+0x9728`) and
 /// the per-frame dynamic-resolution path (`main+0x94f0`) using `DM_RENDER_SCALE`
 /// (`dm_fps_state + 0x10`, `0.5..1.0`) against the active resolution table entry at
-/// `main+0x756ff8` (`960x540` handheld / `1280x720` alt / `1440x810` docked).
-/// Sets `NO_FSTEP` so display-mode FPS caps remain active.
+/// `main+0x756ff8` (`960x540` handheld / `1280x720` alt / `1440x810` docked), and adds
+/// 9 independent live post-processing toggle stubs gated by bits `0..8` of `dm_fps_state + 0x3c`.
+/// Sets `TR2_PATCHES` and `NO_FSTEP` so display-mode FPS caps remain active.
 pub fn emit_trails_2nd_chapter(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     let state = ctx.state_off as i64;
     // 1. Render scale stub at main+0x9728 (1 word: ldp w9, w8, [x8])
@@ -959,6 +987,118 @@ pub fn emit_trails_2nd_chapter(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
         "frame_step",
     )?;
     ctx.render_scale = 1;
+
+    // 2. Independent per-effect post-processing skip stubs (bits 0..8 of dm_fps_state + 0x3c)
+    emit_tr2_postfx_bit(
+        ctx,
+        0x36_8460,
+        "a8011037",
+        0x3710_0068,
+        0,
+        0x36_8494,
+        0x36_8464,
+        0x36_8464,
+        "skip SSAO when DM_TR2_NO_SSAO=1 (engine white clear)",
+        9,
+    )?;
+    emit_tr2_postfx_bit(
+        ctx,
+        0x36_8730,
+        "682000b4",
+        0xb400_0068,
+        1,
+        0x36_8b3c,
+        0x36_8734,
+        0x36_8b3c,
+        "skip SSR when DM_TR2_NO_SSR=1",
+        9,
+    )?;
+    emit_tr2_postfx_bit(
+        ctx,
+        0x36_93d0,
+        "01020054",
+        0x5400_0061,
+        2,
+        0x36_9410,
+        0x36_93d4,
+        0x36_9410,
+        "skip DoF when DM_TR2_NO_DOF=1",
+        9,
+    )?;
+    emit_tr2_postfx_bit(
+        ctx,
+        0x36_95f0,
+        "c8055836",
+        0x3658_0068,
+        3,
+        0x36_96a8,
+        0x36_95f4,
+        0x36_96a8,
+        "skip Glow/Bloom when DM_TR2_NO_GLOW=1",
+        9,
+    )?;
+    emit_tr2_postfx_bit(
+        ctx,
+        0x36_96a8,
+        "e8037836",
+        0x3678_0068,
+        4,
+        0x36_9724,
+        0x36_96ac,
+        0x36_9724,
+        "skip God Rays when DM_TR2_NO_GODRAY=1",
+        9,
+    )?;
+    emit_tr2_postfx_bit(
+        ctx,
+        0x36_972c,
+        "c9020034",
+        0x3400_0069,
+        5,
+        0x36_9784,
+        0x36_9730,
+        0x36_9784,
+        "skip Motion Blur when DM_TR2_NO_MOTION_BLUR=1",
+        10,
+    )?;
+    emit_tr2_postfx_bit(
+        ctx,
+        0x36_7840,
+        "4801a836",
+        0x36a8_0068,
+        6,
+        0x36_7868,
+        0x36_7844,
+        0x36_7868,
+        "skip Volumetric Fog when DM_TR2_NO_FOG=1 (engine disabled path)",
+        9,
+    )?;
+    emit_tr2_postfx_bit(
+        ctx,
+        0x36_9b10,
+        "8801b836",
+        0x36b8_0068,
+        7,
+        0x36_9b40,
+        0x36_9b14,
+        0x36_9b40,
+        "skip SMAA when DM_TR2_NO_SMAA=1",
+        9,
+    )?;
+    emit_tr2_postfx_bit(
+        ctx,
+        0x36_9b44,
+        "c8018036",
+        0x3680_0068,
+        8,
+        0x36_9b7c,
+        0x36_9b48,
+        0x36_9b7c,
+        "skip FXAA when DM_TR2_NO_FXAA=1",
+        9,
+    )?;
+
+    ctx.tr2_patches = 1;
     ctx.capabilities.insert("NO_FSTEP".to_owned());
     Ok(())
 }

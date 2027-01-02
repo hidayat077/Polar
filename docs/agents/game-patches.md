@@ -49,6 +49,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | optional post-processing toggle (DM_LA_NO_POSTFX) in PostProcessPass::render (main+0x1006724) | rendering | gap | checked: disassembled all PostProcess* ctors, vtables, and PostProcessPass::render (+0x10066a0..+0x1006760) in 1.1.0 main 909e904af78ac1b8deefe97ab2ccdb51; on-device check pending | 1 | [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md) | skips Bloom (0x22), SSAO (0x23), FastSSAO (0x24), DoF/tilt-shift (0x25), and FXAA (0x28) while keeping GrayScale/ColorFilter/Fade |
 | `build` → `game` | optional post-processing toggle (DM_TR1_NO_POSTFX) in frame renderer (main+0x2e55f8..+0x2e6988) | rendering | gap | checked: disassembled all debug-marked post-processing guards and skip targets in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; live toggle verified on device (RMX3371, exp@c404e42) | 1 | [Trails in the Sky 1st Chapter](../../dm/games/01002C9022770000/README.md) | skips SSAO, SSR, Volumetric Fog, DoF, Glow/Bloom, God Rays, Motion Blur, TAA, SMAA, and FXAA while keeping ToneMap/ColorCorrect/Deferred/Outline/UI |
 | `build` → `game` | Outlast's UE3 GMalloc vtable store cut and the host allocator in (hle_uemalloc.c) | address space | gap | judgement | 1 | [Outlast: Bundle of Terror](../../dm/games/01008D4007A1E000/README.md) | UE3's 25-slot vtable has no Binned3 name for the engine-wide discovery (ue_malloc.py), and the 8-byte GMalloc object is allocated at run time, so the host installs its vtable at the observation gate on the GMalloc store |
+| `build` → `game` | per-effect post-processing toggles (DM_TR2_NO_SSAO/SSR/DOF/GLOW/GODRAY/MOTION_BLUR/FOG/SMAA/FXAA) in frame renderer (main+0x367840..+0x369b44) | rendering | gap | checked: disassembled all debug-marked and byte-matched post-processing guards and skip targets in 1.0.5 main 8e4e0e0b4d5d763c5c18efb5a6310fe4; on-device check pending | 1 | [Trails in the Sky 2nd Chapter](../../dm/games/01007A2027548000/README.md) | independently toggles SSAO, SSR, DoF, Glow/Bloom, God Rays, Motion Blur, Volumetric Fog, SMAA, and FXAA via a dm_fps_state+0x3c bitmask while keeping ToneMap, Deferred shading, and UI intact |
 | `build` → `game` | PhysX completion task release | race | gap | judgement | 1 | [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md) | a lifetime race in the game's own completion task (its release slot serves this one vtable) |
 | `build` → `game` | present interval 2 → 1 at window creation (+0x71ed08, +0x71f100) and in the operation-mode handler (+0x6edf4) | frame rate | gap | checked: disassembled the NVN fetch loader (main+0x178060, nvn_slots_got.py: builder and setter slots with 2 use sites each), window creation at +0x71e160, the operation-mode handler at +0x6ed30 and the recreate path at +0x720ba0 in 1.0.1 (v65536); FPSLocker Warehouse marks build f04d4fe8bf580369 as needing no patch (no internal-lock or speed flag). On device 2026-12-11 (Adreno 650): runs smoothly at 60 and at a 30 cap, no graphical bugs observed | 1 | [Unravel Two](../../dm/games/0100E5D00CC0C000/README.md) | PhyreEngine's hardcoded present interval: PRendering's window creation asks for 2 through the builder and the setter (main+0x71e160) and its operation-mode handler (main+0x6ed30) repeats 2 for handheld and a cinc value for docked through the setter wrapper (main+0x720b80, sole caller +0x6edf8); the recreate path (main+0x720ba0) preserves the current interval, so these three sites are every place the ask is set. 60 fps is the profile's present_interval display + fps_limit 60 in game.tsv |
 | `build` → `game` | render intervals, the forced-interval flag and the render-wait timeout | frame rate | gap | judgement | 1 | [Fire Emblem: Three Houses](../../dm/games/010055D009F78000/README.md) | the game's own tables, flag and timeout |
@@ -182,7 +183,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 1 | 18 | 4 | 0 | 4 | `build` → `game` ×12 |
 | [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 9 | 0 | 0 | `game`, `build` → `game` |
 | [Trails in the Sky 1st Chapter](#trails-in-the-sky-1st-chapter) | 0 | 0 | 10 | 0 | 0 | `build` → `game` ×2 |
-| [Trails in the Sky 2nd Chapter](#trails-in-the-sky-2nd-chapter) | 0 | 0 | 2 | 0 | 0 | `build` → `game` |
+| [Trails in the Sky 2nd Chapter](#trails-in-the-sky-2nd-chapter) | 0 | 0 | 11 | 0 | 0 | `build` → `game` ×2 |
 | [TRUXTON EXTREME](#truxton-extreme) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [Unravel Two](#unravel-two) | 3 | 5 | 3 | 0 | 1 | `build` → `game` ×4 |
 | [Xenoblade Chronicles 3](#xenoblade-chronicles-3) | 6 | 0 | 0 | 0 | 0 | `build` → `game` |
@@ -658,7 +659,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 34861 at `+0x7b2e4c`: constructor logical width store (str x8,[x19,#0xbd0], 1280.0 double beside the 720.0 height at +0xbd8); width widened to the picture shape
   - gate 43053 at `+0xa422c4`: render-scale store (str x8,[x19,#0xc18]); the 0.75 perf default restored to 1.0 so the viewport fills the widened window
   - host [mew_wide.c:40](../../dm/host/android/mew_wide.c#L40): build check
-  - host [loader.c:1265](../../dm/host/loader.c#L1265): build check
+  - host [loader.c:1322](../../dm/host/loader.c#L1322): build check
 
 ### Minecraft Dungeons II
 
@@ -967,7 +968,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy Android audio watchdog NOP in main 1.3.1. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x37570/+0x37574 are validated before patching b.mi to nop
 
 - **1.3.1 `main`** `9d08cadc…`
-  - host [loader.c:1300](../../dm/host/loader.c#L1300): build check
+  - host [loader.c:1357](../../dm/host/loader.c#L1357): build check
 
 ### Super Mario Galaxy 2
 
@@ -976,7 +977,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy 2 Android audio watchdog skip in main 1.4.0. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x53d730/+0x53d734 are validated before patching b.pl to unconditional b (inverted polarity vs SMG1)
 
 - **1.4.0 `main`** `4c4513d9…`
-  - host [loader.c:1305](../../dm/host/loader.c#L1305): build check
+  - host [loader.c:1362](../../dm/host/loader.c#L1362): build check
 
 ### Super Smash Bros. Ultimate
 
@@ -1174,10 +1175,20 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 [Trails in the Sky 2nd Chapter](../../dm/games/01007A2027548000/README.md), `01007A2027548000`, [patches.py](../../dm/games/01007A2027548000/patches.py).
 
 - **`build` → `game`**, rendering, gap, checked: disassembled main+0x9420..+0x97a4 in 1.0.5 main 8e4e0e0b4d5d763c5c18efb5a6310fe4; on-device check pending: 3D render scale override (DM_RENDER_SCALE) at main+0x9728 and main+0x94f0. Scales Trails in the Sky 2nd Chapter's internal 3D render target size on both init/mode-change and per-frame dynamic-res updates (with NO_FSTEP so display-mode FPS caps stay active) while keeping the UI sharp
+- **`build` → `game`**, rendering, gap, checked: disassembled all debug-marked and byte-matched post-processing guards and skip targets in 1.0.5 main 8e4e0e0b4d5d763c5c18efb5a6310fe4; on-device check pending: per-effect post-processing toggles (DM_TR2_NO_SSAO/SSR/DOF/GLOW/GODRAY/MOTION_BLUR/FOG/SMAA/FXAA) in frame renderer (main+0x367840..+0x369b44). Independently toggles SSAO, SSR, DoF, Glow/Bloom, God Rays, Motion Blur, Volumetric Fog, SMAA, and FXAA via a dm_fps_state+0x3c bitmask while keeping ToneMap, Deferred shading, and UI intact
 
-- **1.0.5 `main`** `8e4e0e0b…` ([patches.py:86](../../dm/games/01007A2027548000/patches.py#L86))
+- **1.0.5 `main`** `8e4e0e0b…` ([patches.py:128](../../dm/games/01007A2027548000/patches.py#L128))
   - frame step `+0x94f0`: 3D dynamic-res scale = host DM_RENDER_SCALE (1.0 = original dynamic resolution)
   - frame step `+0x9728`: 3D render scale = host DM_RENDER_SCALE (1.0 = original resolution)
+  - frame step `+0x367840`: skip Volumetric Fog when DM_TR2_NO_FOG=1 (engine disabled path)
+  - frame step `+0x368460`: skip SSAO when DM_TR2_NO_SSAO=1 (engine white clear)
+  - frame step `+0x368730`: skip SSR when DM_TR2_NO_SSR=1
+  - frame step `+0x3693d0`: skip DoF when DM_TR2_NO_DOF=1
+  - frame step `+0x3695f0`: skip Glow/Bloom when DM_TR2_NO_GLOW=1
+  - frame step `+0x3696a8`: skip God Rays when DM_TR2_NO_GODRAY=1
+  - frame step `+0x36972c`: skip Motion Blur when DM_TR2_NO_MOTION_BLUR=1
+  - frame step `+0x369b10`: skip SMAA when DM_TR2_NO_SMAA=1
+  - frame step `+0x369b44`: skip FXAA when DM_TR2_NO_FXAA=1
   - render scale stub (the launcher offers DM_RENDER_SCALE)
   - launcher capabilities: NO_FSTEP
 

@@ -52,3 +52,13 @@ render_base	1440x810 960x540
 # Display interval pacing exposes live Frame rate cap choices (including 30/60 fps) in Game settings and the in-game Side Panel.
 fps_target	60
 present_interval	display
+# Per-game live graphics toggles (requires rewritten 1.0.5 main with TR2_PATCHES marker; dm/host/loader.c tr2_patches_apply)
+option	DM_TR2_NO_SSAO	Disable ambient occlusion	Uses the engine white-clear path instead of SSAO for extra GPU headroom	live	needs=TR2_PATCHES
+option	DM_TR2_NO_SSR	Disable reflections (SSR)	Skips screen-space reflection passes while keeping reflective surfaces visible	live	needs=TR2_PATCHES
+option	DM_TR2_NO_DOF	Disable depth of field	Skips depth-of-field blur for a sharper distant view and faster GPU	live	needs=TR2_PATCHES
+option	DM_TR2_NO_GLOW	Disable glow / bloom	Skips glow and bloom passes while keeping god rays and tone mapping intact	live	needs=TR2_PATCHES
+option	DM_TR2_NO_GODRAY	Disable god rays	Skips light-shaft god ray passes while keeping glow and motion blur intact	live	needs=TR2_PATCHES
+option	DM_TR2_NO_MOTION_BLUR	Disable motion blur	Skips camera and object motion blur passes for a cleaner moving image	live	needs=TR2_PATCHES
+option	DM_TR2_NO_FOG	Disable volumetric fog	Uses the engine disabled volumetric fog path for extra GPU headroom	live	needs=TR2_PATCHES
+option	DM_TR2_NO_SMAA	Disable SMAA	Skips SMAA anti-aliasing (falls through to FXAA if enabled)	live	needs=TR2_PATCHES
+option	DM_TR2_NO_FXAA	Disable FXAA	Skips FXAA anti-aliasing for a crisper image and faster GPU	live	needs=TR2_PATCHES

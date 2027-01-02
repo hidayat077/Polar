@@ -325,6 +325,7 @@ fn procedural_hooks_gate_by_build_id_and_emit_valid_branches() {
         la_patches: 0,
         eow_patches: 0,
         tr1_patches: 0,
+        tr2_patches: 0,
         totk_patches: 0,
         fps_ready: false,
     };
@@ -396,6 +397,7 @@ fn hal_basil_timing_page_scratch_emits_cleanly() {
         la_patches: 0,
         eow_patches: 0,
         tr1_patches: 0,
+        tr2_patches: 0,
         totk_patches: 0,
         fps_ready: false,
     };
@@ -472,6 +474,7 @@ fn skyrim_render_scale_frame_step_emits_cleanly() {
         la_patches: 0,
         eow_patches: 0,
         tr1_patches: 0,
+        tr2_patches: 0,
         totk_patches: 0,
         fps_ready: false,
     };
@@ -540,6 +543,7 @@ fn eow_per_effect_frame_step_emits_cleanly() {
         la_patches: 0,
         eow_patches: 0,
         tr1_patches: 0,
+        tr2_patches: 0,
         totk_patches: 0,
         fps_ready: false,
     };
@@ -571,7 +575,19 @@ fn trails_2nd_chapter_render_scale_frame_step_emits_cleanly() {
 
     let text_end = 0x73_0120usize;
     let mut img = vec![0u8; 0x8a_0000usize];
-    let sites = [(0x9728usize, 0x2940_2109u32), (0x94f0usize, 0x1e21_1800u32)];
+    let sites = [
+        (0x9728usize, 0x2940_2109u32),    // res_site
+        (0x94f0usize, 0x1e21_1800u32),    // drs_site
+        (0x36_8460usize, 0x3710_01a8u32), // SSAO
+        (0x36_8730usize, 0xb400_2068u32), // SSR
+        (0x36_93d0usize, 0x5400_0201u32), // DoF
+        (0x36_95f0usize, 0x3658_05c8u32), // Glow
+        (0x36_96a8usize, 0x3678_03e8u32), // GodRay
+        (0x36_972cusize, 0x3400_02c9u32), // MotionBlur
+        (0x36_7840usize, 0x36a8_0148u32), // Fog
+        (0x36_9b10usize, 0x36b8_0188u32), // SMAA
+        (0x36_9b44usize, 0x3680_01c8u32), // FXAA
+    ];
     for (site, word) in sites {
         img[site..site + 4].copy_from_slice(&word.to_le_bytes());
     }
@@ -609,13 +625,15 @@ fn trails_2nd_chapter_render_scale_frame_step_emits_cleanly() {
         la_patches: 0,
         eow_patches: 0,
         tr1_patches: 0,
+        tr2_patches: 0,
         totk_patches: 0,
         fps_ready: false,
     };
-    (fs_entry.emit)(&mut ctx).expect("emit Trails 2nd render scale stubs");
+    (fs_entry.emit)(&mut ctx).expect("emit Trails 2nd render scale + per-effect stubs");
     assert_eq!(ctx.render_scale, 1);
+    assert_eq!(ctx.tr2_patches, 1);
     assert!(ctx.capabilities.contains("NO_FSTEP"));
-    assert_eq!(cuts.len(), 2);
+    assert_eq!(cuts.len(), 11);
     for (site, _) in sites {
         let w = u32::from_le_bytes([img[site], img[site + 1], img[site + 2], img[site + 3]]);
         assert_eq!(
@@ -624,6 +642,6 @@ fn trails_2nd_chapter_render_scale_frame_step_emits_cleanly() {
             "site {site:#x} must branch to stub"
         );
     }
-    // 23 (res_site) + 20 (drs_site) = 43 insns
-    assert_eq!(emitter.patch_front.len(), 43 * 4);
+    // 23 (res_site) + 20 (drs_site) + 9 * 7 (postfx bit stubs) = 106 insns
+    assert_eq!(emitter.patch_front.len(), 106 * 4);
 }

@@ -138,7 +138,7 @@ pub const FRAME_STEPS: &[FrameStepEntry] = &[
     FrameStepEntry {
         title_id: "01007A2027548000",
         build_id: "8e4e0e0b4d5d763c5c18efb5a6310fe4",
-        name: "3D render scale override (DM_RENDER_SCALE) with NO_FSTEP",
+        name: "3D render scale (DM_RENDER_SCALE) and 9 live post-processing toggles (DM_TR2_NO_*) with NO_FSTEP",
         emit: frame_steps_simple::emit_trails_2nd_chapter,
     },
     FrameStepEntry {
