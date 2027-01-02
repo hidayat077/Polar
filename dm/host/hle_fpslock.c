@@ -743,7 +743,10 @@ static int row_holds(const lock_t *L, int t) {
     return !mx || 60 / t <= mx;
 }
 static int holds(int t) {
-    int ok = ((nier || uq.base) && 60 % t == 0 && 60 / t <= 4) || fb.n || fs_flip.base || half_holds(t);
+    // A frame step state page (dm_fps_state, e.g. TotK / BotW / OoT) holds 30 or 60 live via dm_fps_step_fold();
+    // render-scale/postfx-only pages (dm_fps_state_no_fstep()) do not control frame pacing
+    int ok = ((nier || uq.base) && 60 % t == 0 && 60 / t <= 4) || fb.n || fs_flip.base || half_holds(t)
+          || (dm_fps_state && !dm_fps_state_no_fstep() && (t == 30 || t == 60));
     for (int r = 0; r < nrow && !ok; r++) ok = row_holds(rows[r], t);
     return ok;
 }

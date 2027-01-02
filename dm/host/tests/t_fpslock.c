@@ -310,6 +310,7 @@ static void sead_rate_check(void) {
 static float step_page(const uint8_t *page) { float f; memcpy(&f, page, sizeof f); return f; }
 static void step_check(void) {
     static uint8_t page[0x40]; dm_fps_state = page;
+    assert(dm_fps_lock_rates() == ((1 << 2) | (1 << 5)));   // frame step state page holds 30 and 60 fps live
     setenv("DM_FPS_TARGET", "60", 1); setenv("DM_FPS_LIMIT", "30", 1);
     dm_fps_step_fold();
     assert(step_page(page) == 30 && dm_fps_limit_step() == 30 && nxhost_fps_limit_get() == 30);   // 2 vsyncs a frame; the limiter does not wait as well
@@ -323,6 +324,7 @@ static void step_check(void) {
     nxhost_fps_limit_set(30); assert(step_page(page) == 30 && dm_fps_limit_step() == 30);   // the limit alone drives the step
     nxhost_fps_limit_set(60); assert(step_page(page) == 60 && dm_fps_limit_step() == 60);
     dm_fps_state = NULL; nxhost_fps_limit_set(30); assert(dm_fps_limit_step() == 0 && nxhost_fps_limit_get() == 30);   // no frame step: the limiter alone
+    assert(dm_fps_lock_rates() == 0);
 }
 
 // A framework's fixed steps per frame (steps_tick): the cap is the steps a frame through its mode, the game's own mode comes back, the frame limit folds in, presentation follows the game
