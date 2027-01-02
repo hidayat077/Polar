@@ -742,12 +742,21 @@ static int row_holds(const lock_t *L, int t) {
     int mx = L->kind == MIN_VSYNCS_I32 ? floor_max(L) : L->kind == STEPS_I32 ? STEPS_MAX : 0;
     return !mx || 60 / t <= mx;
 }
+// Display-mode present pacing (hle_nvn.c): games with present_interval display (e.g. Skyrim) step by elapsed time and
+// hold whole-vsync divisors of 60 (15, 20, 30, 60) through the present interval alone when no engine limiter row applies.
+__attribute__((weak)) int nvn_present_display_mode(void) {
+    const char *m = getenv("DM_PRESENT_INTERVAL");
+    return m ? !strcmp(m, "display") : DM_GAME_PRESENT_DISPLAY;
+}
 static int holds(int t) {
     // A frame step state page (dm_fps_state, e.g. TotK / BotW / OoT) holds 30 or 60 live via dm_fps_step_fold();
-    // render-scale/postfx-only pages (dm_fps_state_no_fstep()) do not control frame pacing
+    // render-scale/postfx-only pages (dm_fps_state_no_fstep()) do not control frame pacing.
+    // Display mode without an engine limiter (hle_nvn.c fps_present_cap) holds whole-vsync caps (15, 20, 30, 60)
+    // through the present interval alone.
     int ok = ((nier || uq.base) && 60 % t == 0 && 60 / t <= 4) || fb.n || fs_flip.base || half_holds(t)
           || (dm_fps_state && !dm_fps_state_no_fstep() && (t == 30 || t == 60));
     for (int r = 0; r < nrow && !ok; r++) ok = row_holds(rows[r], t);
+    if (!ok && !nrow && !dm_fps_state && nvn_present_display_mode() && 60 % t == 0 && 60 / t <= 4) ok = 1;
     return ok;
 }
 // Which caps this main's limiters hold, as a bit per rate (bit 0: 15, 1: 20, 2: 30, 3: 40, 4: 45, 5: 60); 0 = none, the game keeps its own frame rate
