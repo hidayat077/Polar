@@ -155,6 +155,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_desc_stamp
 	$(B)/t_android_fb_view_memo
 	$(B)/t_android_pclear_defer
+	$(B)/t_android_vb_tbdr
 	$(B)/t_android_fbsnap
 	$(B)/t_android_tex_lazy
 	$(B)/t_android_unplace_q
@@ -721,6 +722,9 @@ run: $(B)/t_android_fb_view_memo
 $(B)/t_android_pclear_defer: t_android_pclear_defer.c $(VKA)/vka_pclear_defer.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_pclear_defer.c
 run: $(B)/t_android_pclear_defer
+$(B)/t_android_vb_tbdr: t_android_vb_tbdr.c $(VKA)/vka_vb_batch.h $(VKA)/vka_tbdr_ckpt.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_vb_tbdr.c
+run: $(B)/t_android_vb_tbdr
 $(B)/t_android_fbsnap: t_android_fbsnap.c $(VKA)/vka_fbsnap.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_fbsnap.c
 run: $(B)/t_android_fbsnap

@@ -2641,10 +2641,15 @@ static int tbdr_pass_scan(const uint8_t *p) {
                 guard = 4096;   // unknown -> conservative abort
                 break;
             }
-            if (no_dc && (!has_ds || (d_wrote && s_wrote)) && (c_wrote & all_c) == all_c) break;
+            {
+                int all_wr = (!has_ds || (d_wrote && s_wrote)) && (c_wrote & all_c) == all_c;
+                if (!pass_ended && vka_tbdr_inpass_stop(all_wr, no_dc, disc_on || store_dc_on, guard)) break;
+            }
         } else {
-            if (no_dc && !ended_by_rt) break;
-            if (++post_ops > 128) { if (ended_by_rt) clean_end = 0; break; }
+            int all_wr = (!has_ds || (d_wrote && s_wrote)) && (c_wrote & all_c) == all_c;
+            int plim = vka_tbdr_post_limit(all_wr, no_dc, ended_by_rt, disc_on || store_dc_on);
+            if (!plim) break;
+            if (++post_ops > plim) { if (ended_by_rt) clean_end = 0; break; }
             if (h.op == OP_DISCARD_COLOR) {
                 const p_discard_color *dc = a;
                 ended_by_rt = 0;
@@ -2689,6 +2694,8 @@ static int tbdr_pass_scan(const uint8_t *p) {
             } else if (h.op == OP_CLEAR_TEX && store_dc_on && !no_dc) {
                 ended_by_rt = 0;
                 scan_mark_clear_tex(&out, (const p_clear_tex *)a);
+            } else if (h.op == OP_CLEAR_BUF || h.op == OP_COPY_B2B) {
+                ended_by_rt = 0;   // exec() closes the open pass before buffer fills/copies, so the prior pass cannot resume
             } else if (h.op == OP_VIEWPORTS || h.op == OP_DEPTH_RANGE || h.op == OP_BIND_STATE || h.op == OP_BIND_PROGRAM ||
                        h.op == OP_BIND_VATTR || h.op == OP_BIND_VSTREAM || h.op == OP_BIND_VBUF || h.op == OP_BIND_VBUF1 ||
                        h.op == OP_BIND_UBO || h.op == OP_BIND_UBO_SMALL || h.op == OP_BIND_SSBO || h.op == OP_BIND_TEX ||
@@ -2697,13 +2704,12 @@ static int tbdr_pass_scan(const uint8_t *p) {
                        h.op == OP_STENCIL || h.op == OP_TF_BIND || h.op == OP_TF_STATE || h.op == OP_VP_SWIZZLE ||
                        h.op == OP_PRIM_RESTART || h.op == OP_ALPHA_REF || h.op == OP_PATCH_SIZE || h.op == OP_PUSH_CONST || h.op == OP_COPY_STRIDE ||
                        h.op == OP_REPORT_COUNTER || h.op == OP_REPORT_VALUE || h.op == OP_RESET_COUNTER || h.op == OP_FENCE_SYNC || h.op == OP_SIGNAL_EVENT ||
-                       h.op == OP_BEGIN || h.op == OP_RAST_DISCARD || h.op == OP_BARRIER || h.op == OP_UPDATE_UB ||
-                       h.op == OP_CLEAR_BUF || h.op == OP_COPY_B2B) {
+                       h.op == OP_BEGIN || h.op == OP_RAST_DISCARD || h.op == OP_BARRIER || h.op == OP_UPDATE_UB) {
                 // Pure state, descriptor binding, UBO/buffer, counter, or barrier ops between passes: cannot read attachments
             } else {
                 break;   // draw, dispatch, texture/image copy, DLSS, conditional render, wait, unknown -> stop immediately
             }
-            if (no_dc && (!has_ds || (d_wrote && s_wrote)) && (c_wrote & all_c) == all_c) break;
+            if (all_wr && (no_dc || (!disc_on && !store_dc_on))) break;
         }
         p += h.size;
     }
