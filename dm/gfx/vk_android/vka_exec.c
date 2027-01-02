@@ -21,6 +21,7 @@
 #include "vka_tbdr_ckpt.h"
 #include "vka_chunk.h"
 #include "vka_rcm.h"
+#include "vka_fence_wait.h"
 
 typedef struct { uint64_t serial; p_set_rt rt; int has_rt; p_scissor sc; int has_sc; int64_t copy_stride, copy_img_stride; int rc_skip; vka_dstate d; } qstate;   // what a queue keeps between submissions (d: the draw state, vka_draw.c)
 static qstate S;
@@ -904,7 +905,9 @@ void vka_exec_hang_parts(void) {
 // how long before the hang it was handed to the queue (a device loss leaves the timeline unreadable: fence is then the first after the last one published done)
 enum { NHREC = 16 };
 static struct { uint64_t fence, frame, queue, draws, ops, skipped, t_ns, sub_ns; } g_hrec[NHREC];
-static uint64_t g_sub_draws0, g_sub_ops0, g_sub_skip0, g_sub_t0;
+static uint64_t g_sub_draws0, g_sub_ops0, g_sub_skip0, g_sub_t0, g_sub_new_img0;
+static vka_fw_guard g_fw_guard;
+static int g_lag_pending_full;
 void vka_exec_hang_report(uint64_t fence) {
     vka_fault_dump_flush();   // DM_VK_FAULT_DUMP: the recent draws, before the per-submission lines below
     uint64_t t = now_ns();
@@ -993,6 +996,7 @@ void vka_rp_sub_begin(void) {
     if (vka_hung()) { VRED_ONCE("GPU hang: submissions from now on run their effects without the GPU"); return; }   // no command buffer: mtl_sub_commit takes the CPU path
     { uint64_t tj0 = now_ns(); vka_mem_join_due(); g_t_join += now_ns() - tj0; }   // parts of a pool placed by parts that a range given to the GPU lies across, joined into one (vka_mem.c "Joining parts"): before anything is recorded
     g_sub_draws0 = g_stat_draws; g_sub_ops0 = g_stat_ops; g_sub_skip0 = g_stat_skipped; g_sub_t0 = now_ns(); g_n_sub++; g_rc_rec = 1;
+    { uint64_t ni = 0, nns = 0; vka_tex_new_stats(&ni, &nns); g_sub_new_img0 = ni; }
     if (!g_pool) {
         VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = V.qf};
         VkCommandBuffer cbs[NSLOT];
@@ -1205,7 +1209,8 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
         unsigned kc = (g_slot_i - 1) % NSLOT; post((pop){7, 0, 0, 0, 0, kc + 1});
         if (tscal()) { g_cal_on[kc] = 1; g_cal_draws[kc] = (uint32_t)(g_stat_draws - g_sub_draws0); g_cal_sig[kc] = signal; }
     }
-    if (g_cb && vka_tex_blwb_pending()) post((pop){8, 0, 0, 0, fence, 0});
+    int has_blwb = g_cb && vka_tex_blwb_pending();
+    if (has_blwb) post((pop){8, 0, 0, 0, fence, 0});
     if (g_cb) { oq_sub_commit(); vka_cr_pass_end(); }
     pop *ops = g_npost ? malloc((size_t)g_npost * sizeof *ops) : NULL; if (ops) memcpy(ops, g_post, (size_t)g_npost * sizeof *ops);
     int n = g_npost; g_npost = 0;
@@ -1267,7 +1272,37 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
         }
         if (sr) { vka_fence_cpu(signal, ops, n, post_run); g_cb = VK_NULL_HANDLE; return fence; }
     }
-    if (signal) vka_fence_post(signal, ops, n, post_run);
+    int need_full = 0;
+    {
+        uint64_t sub_draws = g_stat_draws - g_sub_draws0;
+        uint64_t ni = 0, nns = 0; vka_tex_new_stats(&ni, &nns);
+        uint64_t sub_new_img = ni >= g_sub_new_img0 ? ni - g_sub_new_img0 : 0;
+        int guard_on = VKA_ENV("DM_VK_CMDFENCE_LAG_GUARD", 1) != 0;
+        int md = (int)VKA_ENV("DM_VK_CMDFENCE_LAG_MIN_DRAWS", 400); if (md < 0) md = 0;
+        int wu = (int)VKA_ENV("DM_VK_CMDFENCE_LAG_WARMUP", 60); if (wu < 0) wu = 0;
+        unsigned gr = vka_fw_guard_step(&g_fw_guard, sub_frame(), sub_draws, sub_new_img, has_blwb,
+                                        guard_on, (uint32_t)md, (uint32_t)wu, 16u);
+        need_full = gr != 0;
+        if (vka_lag_wait_seen()) {
+            static int was_full = -1, nlog;
+            if (need_full != was_full && nlog < 16) {
+                was_full = need_full; nlog++;
+                if (need_full)
+                    VLOG("cmdfence lag guard: full wait (frame %llu, reason%s%s%s%s, draws %llu, new_img %llu, warmup %u)",
+                         (unsigned long long)sub_frame(),
+                         (gr & VKA_FW_GR_BLWB) ? " blwb" : "",
+                         (gr & VKA_FW_GR_LOW_DRAWS) ? " low_draws" : "",
+                         (gr & VKA_FW_GR_NEW_IMG) ? " new_img" : "",
+                         (gr & VKA_FW_GR_WARMUP) ? " warmup" : "",
+                         (unsigned long long)sub_draws, (unsigned long long)sub_new_img, g_fw_guard.warmup_rem);
+                else
+                    VLOG("cmdfence lag guard: lagged active (frame %llu, draws %llu)",
+                         (unsigned long long)sub_frame(), (unsigned long long)sub_draws);
+            }
+        }
+    }
+    if (!signal) { g_lag_pending_full |= need_full; }
+    else { need_full |= g_lag_pending_full; g_lag_pending_full = 0; vka_fence_post_ex(signal, ops, n, post_run, need_full); }
     if (atomic_load_explicit(&g_synclog, memory_order_relaxed) > 0)
         VLOG("sync sub: frame %llu fence %llu: %llu draws, %d parts, recorded %.2f-%.2f ms, queued", (unsigned long long)g_frame, (unsigned long long)fence,
              (unsigned long long)(g_stat_draws - g_sub_draws0), g_nx + 1, (g_sub_t0 % 1000000000000ull) / 1e6, ms_now());

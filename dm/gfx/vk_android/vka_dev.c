@@ -784,14 +784,15 @@ typedef struct { uint64_t fence; void *ops; int n; void (*run)(void *, int); } p
 static post_rec g_post[POST_RING];
 typedef struct after_rec { struct after_rec *next; uint64_t fence; void (*fn)(void *); void *arg; } after_rec;
 static after_rec *g_after;
-static uint64_t g_fence, g_submitted, g_done;
+static uint64_t g_fence, g_submitted, g_done, g_full_fence;
 static int g_lag_waiters;
+static _Atomic int g_lag_seen;
 static pthread_mutex_t g_fmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_fcv = PTHREAD_COND_INITIALIZER, g_scv = PTHREAD_COND_INITIALIZER;
 
 uint64_t vka_fence_last(void) { pthread_mutex_lock(&g_fmu); uint64_t f = g_fence; pthread_mutex_unlock(&g_fmu); return f; }
 uint64_t vka_fence_next(void) { pthread_mutex_lock(&g_fmu); uint64_t f = ++g_fence; pthread_mutex_unlock(&g_fmu); return f; }
-void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
+void vka_fence_post_ex(uint64_t fence, void *ops, int n, void (*run)(void *, int), int need_full) {
     pthread_mutex_lock(&g_fmu);
     while (g_post[fence % POST_RING].fence && g_post[fence % POST_RING].fence != fence) pthread_cond_wait(&g_fcv, &g_fmu);   // that slot's earlier fence has not completed yet
     {   // (diagnostic) a second record for one fence replaces the first; a record for a fence already done never runs
@@ -800,10 +801,14 @@ void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *, int)) 
         else if (fence <= g_done && atomic_fetch_add(&k, 1) < 8) VRED("fence %llu: completion effects (%d ops) posted after the fence was done (done %llu): they never run", (unsigned long long)fence, n, (unsigned long long)g_done);
     }
     g_post[fence % POST_RING] = (post_rec){fence, ops, n, run};
+    // Publish g_full_fence before g_submitted (both release) so lock-free fast-path readers that observe
+    // g_submitted >= fence with acquire semantics are guaranteed to see this fence's full-wait requirement.
+    if (need_full && fence > g_full_fence) __atomic_store_n(&g_full_fence, fence, __ATOMIC_RELEASE);
     if (fence > g_submitted) __atomic_store_n(&g_submitted, fence, __ATOMIC_RELEASE);
     vka_fw_note_submitted_locked(&g_scv, &g_fcv, g_lag_waiters);
     pthread_mutex_unlock(&g_fmu);
 }
+void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *, int)) { vka_fence_post_ex(fence, ops, n, run, 0); }
 void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
     if (run) run(ops, n); else free(ops);
     pthread_mutex_lock(&g_fmu);
@@ -818,16 +823,21 @@ void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
 }
 uint64_t vka_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }
 uint64_t vka_fence_submitted(void) { pthread_mutex_lock(&g_fmu); uint64_t f = g_submitted; pthread_mutex_unlock(&g_fmu); return f; }
+int vka_lag_wait_seen(void) { return atomic_load_explicit(&g_lag_seen, memory_order_relaxed); }
 int vka_wait_lagged(uint64_t fence, uint64_t lag, uint64_t timeout_ns) {
-    uint64_t target = vka_fw_lag_target(fence, lag);
-    if (vka_fence_submitted() >= fence && vka_done() >= target) return 1;
+    atomic_store_explicit(&g_lag_seen, 1, memory_order_relaxed);
+    uint64_t sub = __atomic_load_n(&g_submitted, __ATOMIC_ACQUIRE);
+    if (sub >= fence) {
+        uint64_t full = __atomic_load_n(&g_full_fence, __ATOMIC_ACQUIRE);
+        if (vka_done() >= vka_fw_effective_target(fence, lag, full)) return 1;
+    }
     if (!timeout_ns) return 0;
     int cw = vka_worker_cpu_wait(fence);   // as vka_wait_done: a parked queue or gate holding this fence back goes on once the worker is stuck
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600000000000ull ? 3600000000000ull : timeout_ns);
     dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
     pthread_mutex_lock(&g_fmu);
-    int ok = vka_fw_wait_lagged_locked(&g_fmu, &g_fcv, &g_submitted, &g_done, &g_lag_waiters, fence, target, &dl);
+    int ok = vka_fw_wait_lagged_locked(&g_fmu, &g_fcv, &g_submitted, &g_done, &g_full_fence, &g_lag_waiters, fence, lag, &dl);
     pthread_mutex_unlock(&g_fmu);
     vka_worker_cpu_wait_end(cw);
     return ok;

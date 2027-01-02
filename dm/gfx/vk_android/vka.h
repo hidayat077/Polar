@@ -216,11 +216,13 @@ uint64_t vka_hang_ns(void);                         // how long a fence may make
 int vka_hung(void);
 int vka_queue_idle(void);                           // vkQueueWaitIdle bounded by the hang time (0 = not idle: hung or timed out)                                 // 1 = a GPU hang was declared (vka_dev.c): nothing more is submitted, waits return at once
 void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *ops, int n));   // effects run by the completion thread when fence completes
+void vka_fence_post_ex(uint64_t fence, void *ops, int n, void (*run)(void *ops, int n), int need_full);   // need_full: lagged waits (vka_wait_lagged) must wait for GPU completion up to fence
 uint64_t vka_done(void);
 uint64_t vka_fence_submitted(void);   // the last fence handed to the queue (recorded and submitted, GPU may still run it)
 void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *ops, int n));   // no GPU behind it (no device, a failed submit): the effects run now and fence is done
 int vka_wait_done(uint64_t fence, uint64_t timeout_ns);
-int vka_wait_lagged(uint64_t fence, uint64_t lag, uint64_t timeout_ns);   // 1 when fence is submitted and fence-lag is done (DM_VK_CMDFENCE_PASS=2)
+int vka_wait_lagged(uint64_t fence, uint64_t lag, uint64_t timeout_ns);   // 1 when fence is submitted and fence-lag (or full_fence guard) is done (DM_VK_CMDFENCE_PASS=2)
+int vka_lag_wait_seen(void);          // 1 once vka_wait_lagged has been called (for rate-limited guard diagnostics)
 int vka_worker_cpu_wait(uint64_t fence);    // vka_worker.c: a CPU thread is about to block on fence (parked queues and gates that hold it back go on once the worker is stuck)
 void vka_worker_cpu_wait_end(int was);      // ... and is no longer blocked (was: what vka_worker_cpu_wait returned)
 uint64_t vka_worker_cpu_blocked(void);       // the highest fence CPU threads block on now (0: none)
@@ -478,6 +480,7 @@ int vka_rp_is_open(void);                            // a render pass is open in
 void vka_tex_rt_wb(vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl);   // vka_draw.c: block-linear colour target in a CPU-visible pool, mirrored back into guest storage
 int vka_tex_blwb_pending(void);
 void vka_tex_blwb_done(uint64_t fence);
+void vka_tex_new_stats(uint64_t *n, uint64_t *ns);   // cumulative new-image count and creation time (vka_tex.c)
 void vka_tex_writeback(VkCommandBuffer cb, uint64_t fence);   // mtl_sub_commit, after the last pass
 int vka_tex_copy_mirror_b2t(vka_img *im, const tex_t *t, unsigned lv_tex, unsigned l0, const NVNcopyRegion *r, uint64_t src_addr, uint64_t span, size_t row, size_t img_stride);
 int vka_tex_copy_mirror_t2t(vka_img *s, const tex_t *st, unsigned sl_tex, unsigned ss, const NVNcopyRegion *sr, vka_img *d, const tex_t *dt, unsigned dl_tex, unsigned ds, const NVNcopyRegion *dr, uint32_t flags, int mirror_fmt_ok);
