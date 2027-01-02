@@ -82,6 +82,7 @@ Currently supported games:
 | [Super Mario Odyssey](../dm/games/0100000000010000/README.md) | 1.4.1 | `0100000000010000` |
 | [Super Meat Boy 3D](../dm/games/040062C02722A000/README.md) | 1.0.0.10 (Switch 2) | `040062C02722A000` |
 | [The Adventures of Elliot: The Millennium Tales](../dm/games/0400B6302227E000/README.md) | v196608 (Switch 2) | `0400B6302227E000` |
+| [The Elder Scrolls V: Skyrim](../dm/games/01000A10041EA000/README.md) | 1.1.404 | `01000A10041EA000` |
 | [The Invincible](../dm/games/01001C70249B8000/README.md) | 1.0.0 | `01001C70249B8000` |
 | [The Legend of Zelda: Breath of the Wild](../dm/games/01007EF00011E000/README.md) | 1.9.0 | `01007EF00011E000` |
 | [The Legend of Zelda: Echoes of Wisdom](../dm/games/01008CF01BAAC000/README.md) | 1.1.0 | `01008CF01BAAC000` |
