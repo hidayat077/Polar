@@ -60,3 +60,9 @@ shader_note	Tears of the Kingdom shaders
 # DM_VK_BOOT_PRECOMPILE=0 / DM_FPS_TARGET=30 (user/launcher settings), DM_VK_RT_WB=0 (breaks terrain normal
 # defragmentation / grass and ground lighting), and DM_VK_INSTANCE=1 (graphical bugs on Adreno 650 / TurnipZ v0.6.0 ZSR).
 game_env	DM_VK_RP_BAR_NARROW=2 DM_VK_CHUNK=1000 DM_VK_CHUNK_PASS=1000 DM_VK_ENC_BATCH=65536 DM_VK_ENC_TAIL=65536 DM_VK_ENC_CSPIN=20 DM_VK_ENC_SPIN=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64
+
+# Per-game live graphics toggles (requires rewritten 1.4.3 main with TOTK_PATCHES marker; dm/host/loader.c totk_patches_apply)
+option	DM_TOTK_NO_DOF	Disable depth of field	Skips distant DoF blur passes for a sharper picture and fewer render passes	live	needs=TOTK_PATCHES
+option	DM_TOTK_NO_BLOOM	Disable bloom	Skips bloom glow passes while keeping HDR tone mapping and exposure intact	live	needs=TOTK_PATCHES
+option	DM_TOTK_LOW_GRASS	Reduce grass distance	Cuts distant grass draw range while keeping full grass density near Link	live	needs=TOTK_PATCHES
+option	DM_TOTK_LOW_SHADOW	Reduce shadow cascades	Limits dynamic shadows to 2 near cascades for major CPU and GPU savings	live	needs=TOTK_PATCHES

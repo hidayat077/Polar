@@ -301,6 +301,7 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "LA_PATCHES")) m->la_patches = v == 1;
         else if (!strcmp(key, "EOW_PATCHES")) m->eow_patches = v == 1;
         else if (!strcmp(key, "TR1_PATCHES")) m->tr1_patches = v == 1;
+        else if (!strcmp(key, "TOTK_PATCHES")) m->totk_patches = v == 1;
         else if (!strcmp(key, "UE_MALLOC_VT")) m->ue_malloc_vt = v;
         else if (!strcmp(key, "UE_MALLOC_SLOT")) m->ue_malloc_slot = (unsigned)v;
         else if (!strcmp(key, "FPS_TARGET_PTR")) m->fps_target_ptr = v;
@@ -370,7 +371,8 @@ static void read_layout(module_t *m, const char *dir) {
 uint8_t *dm_fps_state;
 int dm_fps_step_max;   // the largest step the stubs give the game (STEP_MAX in its fixups table; 0 = FSTEP_MAX): the frame step holds frames and pays back within it (hle_nvn.c)
 static const char *g_fps_mod;   // the module holding the state page (for the log)
-static unsigned g_oot_patches, g_la_patches, g_eow_patches, g_tr1_patches;
+static unsigned g_oot_patches, g_la_patches, g_eow_patches, g_tr1_patches, g_totk_patches;
+static uint32_t g_totk_flags;
 int dm_fps_state_no_fstep(void) { return g_la_patches || g_eow_patches || g_tr1_patches; }
 static void install_fps_state(module_t *m) {
     size_t used = m->oot_patches ? 0x48 : 0x40;
@@ -380,6 +382,20 @@ static void install_fps_state(module_t *m) {
     g_la_patches = m->la_patches;
     g_eow_patches = m->eow_patches;
     g_tr1_patches = m->tr1_patches;
+    g_totk_patches = m->totk_patches;
+    g_totk_flags = 0;
+}
+
+static void totk_flag_write(const char *key, uint32_t bit, uint32_t on, int live) {
+    if (!dm_fps_state || !g_totk_patches) {
+        if (on) LOG("[RED] Tears of the Kingdom graphics toggle %s requires a rewritten main with TOTK_PATCHES support", key);
+        return;
+    }
+    g_totk_flags = on ? (g_totk_flags | bit) : (g_totk_flags & ~bit);
+    uint8_t *p = dm_fps_state + 0x3c;
+    if (live) dm_guest_write_prepare(p, sizeof g_totk_flags);
+    memcpy(p, &g_totk_flags, sizeof g_totk_flags);
+    LOG("%s: Tears of the Kingdom add-ons: %s %s (flags=0x%x%s)", g_fps_mod, key, on ? "on" : "off", g_totk_flags, live ? ", live" : "");
 }
 
 static void postfx_patch_write(const char *key, const char *title, unsigned active, uint32_t no_pfx, int live) {
@@ -399,7 +415,31 @@ int dm_postfx_ctl_env(const char *key, const char *val) {
     if (!strcmp(key, "DM_LA_NO_POSTFX")) { postfx_patch_write(key, "Link's Awakening", g_la_patches, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_EOW_NO_POSTFX")) { postfx_patch_write(key, "Echoes of Wisdom", g_eow_patches, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_TR1_NO_POSTFX")) { postfx_patch_write(key, "Trails in the Sky 1st Chapter", g_tr1_patches, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_NO_DOF")) { totk_flag_write(key, 1u << 0, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_NO_BLOOM")) { totk_flag_write(key, 1u << 1, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_LOW_GRASS")) { totk_flag_write(key, 1u << 2, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_LOW_SHADOW")) { totk_flag_write(key, 1u << 3, no_pfx, 1); return 1; }
     return 0;
+}
+
+static void totk_patches_apply(void) {
+    const char *e_dof = getenv("DM_TOTK_NO_DOF");
+    const char *e_bloom = getenv("DM_TOTK_NO_BLOOM");
+    const char *e_grass = getenv("DM_TOTK_LOW_GRASS");
+    const char *e_shadow = getenv("DM_TOTK_LOW_SHADOW");
+    int no_dof = e_dof && !strcmp(e_dof, "1");
+    int no_bloom = e_bloom && !strcmp(e_bloom, "1");
+    int low_grass = e_grass && !strcmp(e_grass, "1");
+    int low_shadow = e_shadow && !strcmp(e_shadow, "1");
+    uint32_t flags = (uint32_t)(no_dof | (no_bloom << 1) | (low_grass << 2) | (low_shadow << 3));
+    g_totk_flags = flags;
+    if (!dm_fps_state || !g_totk_patches) {
+        if (flags) LOG("[RED] Tears of the Kingdom graphics toggles require a rewritten main with TOTK_PATCHES support");
+        return;
+    }
+    memcpy(dm_fps_state + 0x3c, &flags, sizeof flags);
+    LOG("%s: Tears of the Kingdom add-ons: No DoF %s, No Bloom %s, Low Grass %s, Low Shadow %s", g_fps_mod,
+        no_dof ? "on" : "off", no_bloom ? "on" : "off", low_grass ? "on" : "off", low_shadow ? "on" : "off");
 }
 
 static void tr1_patches_apply(void) {
@@ -458,6 +498,7 @@ void dm_fps_state_apply(void) {
     la_patches_apply();
     eow_patches_apply();
     tr1_patches_apply();
+    totk_patches_apply();
     // A 32-bit module's timing page (arm32_xlate's FPS_CUT_MODE, found at the Level-5 frame-interval load): its byte selects the engine's 60 fps interval (1) or its own 30 fps one (0).
     // These modules have no frame step state page, so this runs before the dm_fps_state check; the game keeps its own present interval either way (hle_nvn.c fps_present_cap)
     g_fps_cut_active = 0;

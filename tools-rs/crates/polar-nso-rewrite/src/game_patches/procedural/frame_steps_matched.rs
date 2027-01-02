@@ -546,5 +546,152 @@ pub fn emit_totk_matched(ctx: &mut StubCtx<'_, '_>, p: &LocatedPayload) -> Resul
         &[b_v2],
         "dynamic resolution only at render scale 1.0 [function match]",
         "frame_step",
-    )
+    )?;
+    if ctx.build_id.starts_with("277178b7dba1b6d4949a84778d4abc58") {
+        emit_totk_gfx_options(ctx)?;
+    }
+    Ok(())
+}
+
+/// Optional live graphics toggles for Tears of the Kingdom 1.4.3 (`277178b7…`), packed in
+/// `dm_fps_state + 0x3c` (bit 0 = DoF, bit 1 = Bloom, bit 2 = 0.55x grass distance, bit 3 = 2-cascade shadow clamp).
+fn emit_totk_gfx_options(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+
+    // 1. Disable Depth of Field (bit 0)
+    for (site, skip_tgt, why) in [
+        (
+            0x00d_7ee8usize,
+            0x00d_7f4ci64,
+            "skip DepthOfField draw when DM_TOTK_NO_DOF=1 [function match]",
+        ),
+        (
+            0x00d_8148usize,
+            0x00d_8228i64,
+            "skip DepthOfField impl when DM_TOTK_NO_DOF=1 [function match]",
+        ),
+    ] {
+        ctx.site(site, "08228252", "frame step")?;
+        let st = ctx.here();
+        ctx.emit(asm::adrp(8, ctx.here(), state)?);
+        ctx.emit(0xb940_3d08); // ldr w8, [x8, #0x3c]
+        ctx.emit(0x3700_0068); // tbnz w8, #0, skip (+3 insns)
+        ctx.emit(0x5282_2208); // mov w8, #0x1110 (orig)
+        ctx.emit(asm::b(ctx.here(), (site + 4) as i64)?);
+        ctx.emit(asm::b(ctx.here(), skip_tgt)?);
+        let b = asm::b(site as i64, st)?;
+        ctx.put(site, &[b], why, "frame_step")?;
+    }
+
+    // 2. Disable Bloom (bit 1)
+    for (site, orig_hex, orig_word, why) in [
+        (
+            0x00d_7f68usize,
+            "0b205f39",
+            0x395f_200bu32,
+            "skip Bloom draw when DM_TOTK_NO_BLOOM=1 [function match]",
+        ),
+        (
+            0x00a_916cusize,
+            "0b215f39",
+            0x395f_210bu32,
+            "skip Bloom hdr_compose bind when DM_TOTK_NO_BLOOM=1 [function match]",
+        ),
+        (
+            0x007_8248usize,
+            "2b215f39",
+            0x395f_212bu32,
+            "clear Bloom scene flag when DM_TOTK_NO_BLOOM=1 [function match]",
+        ),
+    ] {
+        ctx.site(site, orig_hex, "frame step")?;
+        let st = ctx.here();
+        ctx.emit(asm::adrp(11, ctx.here(), state)?);
+        ctx.emit(0xb940_3d6b); // ldr w11, [x11, #0x3c]
+        ctx.emit(0x3708_006b); // tbnz w11, #1, zero (+3 insns)
+        ctx.emit(orig_word); // ldrb w11, [xBase, #0x7c8] (orig)
+        ctx.emit(asm::b(ctx.here(), (site + 4) as i64)?);
+        ctx.emit(0x2a1f_03eb); // mov w11, wzr
+        ctx.emit(asm::b(ctx.here(), (site + 4) as i64)?);
+        let b = asm::b(site as i64, st)?;
+        ctx.put(site, &[b], why, "frame_step")?;
+    }
+
+    // 3. Reduce Grass Distance (bit 2): multiply distance scale s1 by 0.55f
+    for site in [0x1f0_64e4usize, 0x1f0_7240usize, 0x1f0_7f48usize] {
+        ctx.site(site, "81a141bd", "frame step")?;
+        let st = ctx.here();
+        ctx.emit(0xbd41_a181); // ldr s1, [x12, #0x1a0] (orig)
+        ctx.emit(asm::adrp(12, ctx.here(), state)?);
+        ctx.emit(0xb940_3d8c); // ldr w12, [x12, #0x3c]
+        ctx.emit(0x3610_00ac); // tbz w12, #2, done (+5 insns)
+        ctx.emit(0x5299_99ac); // mov w12, #0xcccd
+        ctx.emit(0x72a7_e18c); // movk w12, #0x3f0c, lsl #16 (0.55f)
+        ctx.emit(0x1e27_0190); // fmov s16, w12
+        ctx.emit(0x1e30_0821); // fmul s1, s1, s16
+        ctx.emit(asm::b(ctx.here(), (site + 4) as i64)?);
+        let b = asm::b(site as i64, st)?;
+        ctx.put(
+            site,
+            &[b],
+            "scale grass draw distance x0.55 when DM_TOTK_LOW_GRASS=1 [function match]",
+            "frame_step",
+        )?;
+    }
+
+    // 4. Reduce Shadow Cascades (bit 3): clamp per-frame mCascadeNum reads to <= 2
+    for (site, orig_hex, orig_word, reg) in [
+        (0x007_b7b8usize, "0c2942b9", 0xb942_290cu32, 12u32),
+        (0x007_b81cusize, "0a2942b9", 0xb942_290au32, 10u32),
+        (0x00b_3028usize, "d62a42b9", 0xb942_2ad6u32, 22u32),
+        (0x00b_3744usize, "142842b9", 0xb942_2814u32, 20u32),
+        (0x00c_65f4usize, "e82a42b9", 0xb942_2ae8u32, 8u32),
+        (0x00c_6618usize, "e82a82b9", 0xb982_2ae8u32, 8u32),
+        (0x00f_57f0usize, "c82a42b9", 0xb942_2ac8u32, 8u32),
+        (0x00f_59fcusize, "e82a42b9", 0xb942_2ae8u32, 8u32),
+        (0x00f_5b74usize, "092842b9", 0xb942_2809u32, 9u32),
+        (0x00f_6ce8usize, "da2a42b9", 0xb942_2adau32, 26u32),
+        (0x00f_6f30usize, "c82a42b9", 0xb942_2ac8u32, 8u32),
+        (0x056_8078usize, "b62a42b9", 0xb942_2ab6u32, 22u32),
+        (0x056_8910usize, "688641f9", 0xf941_8668u32, 23u32),
+    ] {
+        ctx.site(site, orig_hex, "frame step")?;
+        let st = ctx.here();
+        ctx.emit(orig_word);
+        ctx.emit(asm::adrp(16, ctx.here(), state)?);
+        ctx.emit(0xb940_3e10); // ldr w16, [x16, #0x3c]
+        ctx.emit(0x3618_0090); // tbz w16, #3, done (+4 insns)
+        ctx.emit(0x7100_081f | (reg << 5)); // cmp wR, #2
+        ctx.emit(0x5400_004d); // b.le done (+2 insns)
+        ctx.emit(0x5280_0040 | reg); // mov wR, #2
+        ctx.emit(asm::b(ctx.here(), (site + 4) as i64)?);
+        let b = asm::b(site as i64, st)?;
+        ctx.put(
+            site,
+            &[b],
+            "clamp dynamic shadow cascades to 2 when DM_TOTK_LOW_SHADOW=1 [function match]",
+            "frame_step",
+        )?;
+    }
+
+    // Keep DepthShadow::draw final-cascade texture latch in sync with active cascade count w26
+    ctx.site(0x00f_5cd4, "881a6c39", "frame step")?;
+    let st = ctx.here();
+    ctx.emit(0x396c_1a88); // ldrb w8, [x20, #0xb06] (orig)
+    ctx.emit(asm::adrp(16, ctx.here(), state)?);
+    ctx.emit(0xb940_3e10); // ldr w16, [x16, #0x3c]
+    ctx.emit(0x3618_0090); // tbz w16, #3, done (+4 insns)
+    ctx.emit(0x6b1a_011f); // cmp w8, w26
+    ctx.emit(0x5400_004d); // b.le done (+2 insns)
+    ctx.emit(0x2a1a_03e8); // mov w8, w26
+    ctx.emit(asm::b(ctx.here(), 0x00f_5cd8)?);
+    let b = asm::b(0x00f_5cd4, st)?;
+    ctx.put(
+        0x00f_5cd4,
+        &[b],
+        "clamp DepthShadow final-cascade latch to active cascade count when DM_TOTK_LOW_SHADOW=1 [function match]",
+        "frame_step",
+    )?;
+    ctx.totk_patches = 1;
+    Ok(())
 }

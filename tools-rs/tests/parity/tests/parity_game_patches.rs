@@ -325,6 +325,7 @@ fn procedural_hooks_gate_by_build_id_and_emit_valid_branches() {
         la_patches: 0,
         eow_patches: 0,
         tr1_patches: 0,
+        totk_patches: 0,
         fps_ready: false,
     };
     (fs_entry.emit)(&mut ctx).expect("emit Metroid Dread stub");
@@ -395,6 +396,7 @@ fn hal_basil_timing_page_scratch_emits_cleanly() {
         la_patches: 0,
         eow_patches: 0,
         tr1_patches: 0,
+        totk_patches: 0,
         fps_ready: false,
     };
     let info = HalBasilInit {
