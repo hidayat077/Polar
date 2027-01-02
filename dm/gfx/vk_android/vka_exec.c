@@ -198,12 +198,12 @@ void vka_rp_queue_activate(uint64_t serial) {
     if (S.serial == serial) return;
     int i = 0; while (i < g_nqs && g_qs[i].serial != S.serial) i++;
     if (S.serial) { if (i == g_nqs && g_nqs < NQS) g_nqs++; if (i < NQS) g_qs[i] = S; }
-    for (i = 0; i < g_nqs; i++) if (g_qs[i].serial == serial) { S = g_qs[i]; return; }
-    memset(&S, 0, sizeof S); S.serial = serial;
+    for (i = 0; i < g_nqs; i++) if (g_qs[i].serial == serial) { S = g_qs[i]; vka_rp_note_rt_change(); return; }
+    memset(&S, 0, sizeof S); S.serial = serial; vka_rp_note_rt_change();
 }
 void vka_rp_queue_forget(uint64_t serial) {
     for (int i = 0; i < g_nqs; i++) if (g_qs[i].serial == serial) { g_qs[i] = g_qs[--g_nqs]; break; }
-    if (S.serial == serial) memset(&S, 0, sizeof S);
+    if (S.serial == serial) { memset(&S, 0, sizeof S); vka_rp_note_rt_change(); }
 }
 // A finalized program leaves the bindings of every queue (upstream nxnative 1440a736, there for Metal): NVN reads a program only when it is bound, so a game may finalize one that a
 // queue still has bound and reuse its memory. Fire Emblem Fortune's Weave does this when its title screen hands over to the opening demo; a binding left in place made the next draw
@@ -2472,7 +2472,12 @@ static int tbdr_pass_scan(const uint8_t *p) {
     p_set_rt post_rt = S.rt;
     uint8_t all_c = 0;
     for (int ci = 0; ci < S.rt.n && ci < 8; ci++) if (S.rt.color[ci]) all_c |= (uint8_t)(1u << ci);
-    int has_ds = S.rt.depth != NULL;
+    int has_d = 0, has_s = 0;
+    if (S.rt.depth) {
+        vka_fmt df;
+        int df_ok = vka_fmt_of(S.rt.has_dview && S.rt.dview.set_format ? S.rt.dview.format : S.rt.depth->d.format, &df);
+        vka_tbdr_ds_aspects(1, df_ok, df_ok ? df.kind : 0u, &has_d, &has_s);
+    }
     int ops = 0;
     int ckpt_ok = 1, nck = 0, saw_bar_in_seg = 0;
     const uint8_t *ck_p[VKA_TBDR_CKPT_MAX];
@@ -2642,11 +2647,11 @@ static int tbdr_pass_scan(const uint8_t *p) {
                 break;
             }
             {
-                int all_wr = (!has_ds || (d_wrote && s_wrote)) && (c_wrote & all_c) == all_c;
+                int all_wr = vka_tbdr_all_written(has_d, has_s, d_wrote, s_wrote, c_wrote, all_c);
                 if (!pass_ended && vka_tbdr_inpass_stop(all_wr, no_dc, disc_on || store_dc_on, guard)) break;
             }
         } else {
-            int all_wr = (!has_ds || (d_wrote && s_wrote)) && (c_wrote & all_c) == all_c;
+            int all_wr = vka_tbdr_all_written(has_d, has_s, d_wrote, s_wrote, c_wrote, all_c);
             int plim = vka_tbdr_post_limit(all_wr, no_dc, ended_by_rt, disc_on || store_dc_on);
             if (!plim) break;
             if (++post_ops > plim) { if (ended_by_rt) clean_end = 0; break; }
@@ -2992,7 +2997,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_CLEAR_BUF: { OPROF_BEGIN(); mdx_write(); vka_draw_ub_bump(); if (g_cb) { const p_clear_buf *cb = a; vka_rw_pre(g_cb); buf_fill(cb->addr, cb->size, cb->value); vka_barrier(g_cb); vka_rw_point(g_cb, 'f', 0, cb->value, cb->addr); } OPROF_END(4); break; }
         case OP_COPY_B2B: { OPROF_BEGIN(); mdx_write(); vka_draw_ub_bump(); if (g_cb) { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); vka_rw_pre(g_cb); buf_copy(s_, d, n); vka_barrier(g_cb); vka_rw_point(g_cb, 'c', 0, s_, d); } OPROF_END(4); break; }
         case OP_UPDATE_UB: { OPROF_BEGIN(); mdx_write(); g_n_ub++; if (g_cb) { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8); if (!vka_rp_ub_defer(d, n, (const uint8_t *)a + 16)) { vka_draw_ub_bump(); if (vka_rp_is_open()) vka_rp_end(); vka_rw_pre(g_cb); buf_update((const uint8_t *)a + 16, d, n); vka_barrier(g_cb); vka_rw_point(g_cb, 'u', 0, n, d); } } OPROF_END(4); break; }
-        case OP_SET_RT: S.rt = *(const p_set_rt *)a; S.has_rt = 1; break;
+        case OP_SET_RT: S.rt = *(const p_set_rt *)a; S.has_rt = 1; vka_rp_note_rt_change(); break;
         case OP_SCISSOR: S.sc = *(const p_scissor *)a; S.has_sc = 1; break;
         case OP_COPY_STRIDE: { const p_copy_stride *cs = a; if (cs->image) S.copy_img_stride = cs->stride; else S.copy_stride = cs->stride; break; }
         case OP_CLEAR_COLOR: { OPROF_BEGIN(); if (!S.rc_skip && g_cb) { const p_clear_color *cc = a; if (S.has_rt && cc->index >= 0 && cc->index < S.rt.n && cc->index < 8 && S.rt.color[cc->index]) vka_rp_discard_clear(S.rt.color[cc->index]->serial); clear_color(a); } OPROF_END(4); break; }

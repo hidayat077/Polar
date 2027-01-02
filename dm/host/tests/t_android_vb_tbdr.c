@@ -87,6 +87,27 @@ static void test_vb_bridge(void) {
 }
 
 static void test_tbdr_policy(void) {
+    // Depth/stencil aspect derivation from vka_fmt.kind (C-4A)
+    int hd = -1, hs = -1;
+    vka_tbdr_ds_aspects(0, 1, 5, &hd, &hs);
+    CHECK(hd == 0 && hs == 0, "no depth RT: want 0/0, got %d/%d", hd, hs);
+    vka_tbdr_ds_aspects(1, 1, 3, &hd, &hs);   // D32F / D16 depth-only
+    CHECK(hd == 1 && hs == 0, "depth-only (kind 3): want 1/0, got %d/%d", hd, hs);
+    vka_tbdr_ds_aspects(1, 1, 4, &hd, &hs);   // S8 stencil-only
+    CHECK(hd == 0 && hs == 1, "stencil-only (kind 4): want 0/1, got %d/%d", hd, hs);
+    vka_tbdr_ds_aspects(1, 1, 5, &hd, &hs);   // D24S8 / D32S8
+    CHECK(hd == 1 && hs == 1, "depth+stencil (kind 5): want 1/1, got %d/%d", hd, hs);
+    vka_tbdr_ds_aspects(1, 0, 0, &hd, &hs);   // unknown format -> conservative fallback
+    CHECK(hd == 1 && hs == 1, "unknown depth fmt fallback: want 1/1, got %d/%d", hd, hs);
+
+    // all_written on depth-only vs depth+stencil vs colour-only
+    CHECK(vka_tbdr_all_written(1, 0, 1, 0, 0x3, 0x3) == 1, "depth-only with d_wrote=1, s_wrote=0 must be all_wr=1");
+    CHECK(vka_tbdr_all_written(1, 0, 0, 0, 0x3, 0x3) == 0, "depth-only with d_wrote=0 must be all_wr=0");
+    CHECK(vka_tbdr_all_written(1, 1, 1, 0, 0x3, 0x3) == 0, "depth+stencil with s_wrote=0 must stay all_wr=0");
+    CHECK(vka_tbdr_all_written(1, 1, 1, 1, 0x3, 0x3) == 1, "depth+stencil with d+s+color written must be all_wr=1");
+    CHECK(vka_tbdr_all_written(0, 1, 0, 1, 0x0, 0x0) == 1, "stencil-only with s_wrote=1 must be all_wr=1");
+    CHECK(vka_tbdr_all_written(0, 0, 0, 0, 0x1, 0x3) == 0, "missing colour target write must be all_wr=0");
+
     // In-pass early stop: NEVER stop when !all_wr (preserves ds_store_none / color_store_none / load_dont_care)
     CHECK(vka_tbdr_inpass_stop(0, 0, 1, 0) == 0, "!all_wr must not stop");
     CHECK(vka_tbdr_inpass_stop(0, 1, 1, 4000) == 0, "!all_wr with no_dc must not stop");

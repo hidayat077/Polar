@@ -24,6 +24,7 @@ static void fbl_pass_begin(void);
 #include "vka_desc_stamp.h"
 #include "vka_pclear_defer.h"
 #include "vka_vb_batch.h"
+#include "vka_seg_cache.h"
 #include "vka_ibscan.h"
 #include <math.h>
 #include <stdio.h>
@@ -119,6 +120,7 @@ void vka_rp_tbdr_stats(char *b, size_t n, double frames) {
 }
 static int g_sb_peek_on = -1, g_ub_peek_on = -1, g_tex_peek_on = -1;
 static uint64_t g_ub_op_gen, g_ub_cpu_gen, g_sub_id;   // ub_op_gen: OP_UPDATE_UB/UB[]/dispatch only; ub_cpu_gen: also bumped at submission start for CPU-visible UBO reads
+static uint64_t g_rt_gen = 1;   // bumped on every S.rt / S.has_rt mutation in vka_exec.c and on submission begin (O(1) rt_same fast-path)
 void vka_draw_ub_bump(void) { g_ub_op_gen++; g_ub_cpu_gen++; }
 static struct { const vka_shader *sh; uint64_t ubo_hash, ub_gen, tgen; int tex_base; } g_tp_memo[64];
 enum { WK_UBO_MAX = 32, WK_INLINE = 32, WK_SLOTS_VF = 16, WK_SLOTS_OTHER = 4,
@@ -140,12 +142,14 @@ typedef struct {
 _Static_assert(sizeof(wk_key) == 64, "wk_key must fit in a single 64-byte cache line");
 typedef struct {
     int cpool; uint8_t chw, chwm, cimg_gmem;   // g_wk.pool/has_write/hw_mask/has_img_or_gmem as stored: restored on a hit
-    uint8_t mi_ok, tm_ok, ds_ok, mi_has_tbuf;   // mi_has_tbuf: the stored walk named a buffer texture as VKA_R_TEX (scopes make_images' mi_ok skip: a tbuf-free stage needs no mi_twgen/global-has_tbuf guard)
+    uint8_t mi_ok, tm_ok, ds_ok, bh_ok, mi_has_tbuf;   // mi_has_tbuf: the stored walk named a buffer texture as VKA_R_TEX (scopes make_images' mi_ok skip: a tbuf-free stage needs no mi_twgen/global-has_tbuf guard)
+    uint16_t bh_rwmask;
     uint64_t mi_tgen, mi_twgen, mi_fr;
     uint64_t tm_tgen, tm_mut_tgen;
     vka_bmask tm_um, tm_sm;
     uint8_t tm_rg;
     uint64_t ds_rp, ds_tgen;
+    uint64_t bh_rp, bh_tgen;
     uint8_t ubo_n;
     uint16_t ubo_ri[WK_UBO_MAX];
     uint8_t ubo_reg[WK_UBO_MAX], ubo_is_ssbo[WK_UBO_MAX];
@@ -188,7 +192,10 @@ static uint64_t g_side_tick;   // LRU tick shared by the side-memos below
 enum { SIDE_SLOTS_VF = 16, SIDE_SLOTS_OTHER = 4,
        SIDE_SLOTS_TOTAL = 2 * SIDE_SLOTS_VF + (VKA_NSTAGE - 2) * SIDE_SLOTS_OTHER };
 static inline int side_cap(int st) { return st < 2 ? SIDE_SLOTS_VF : SIDE_SLOTS_OTHER; }
-static struct { uint64_t tick, sig0, sig1, tgen, rp; uint32_t ntex; uint8_t valid; uint16_t rwmask; } g_ds_memo[VKA_NSTAGE][4], g_bh_memo[VKA_NSTAGE][4];   // ds_sampled_mask / bar_hazard binding-check memos (has_ubo_ind stages); rwmask: bar_hazard's exact pass-write snapshot (Batch 9B: 9 bits)
+typedef struct { uint64_t tick, sig0, sig1, tgen, rp; uint32_t ntex; uint8_t valid; uint16_t rwmask; } pass_memo_ent;
+static pass_memo_ent g_ds_memo_buf[SIDE_SLOTS_TOTAL], g_bh_memo_buf[SIDE_SLOTS_TOTAL];   // ds_sampled_mask / bar_hazard binding-check memos (16 VF / 4 other; rwmask: bar_hazard's exact pass-write snapshot)
+static inline pass_memo_ent *ds_slots(int st) { return st == 0 ? g_ds_memo_buf : st == 1 ? g_ds_memo_buf + SIDE_SLOTS_VF : g_ds_memo_buf + 2 * SIDE_SLOTS_VF + (st - 2) * SIDE_SLOTS_OTHER; }
+static inline pass_memo_ent *bh_slots(int st) { return st == 0 ? g_bh_memo_buf : st == 1 ? g_bh_memo_buf + SIDE_SLOTS_VF : g_bh_memo_buf + 2 * SIDE_SLOTS_VF + (st - 2) * SIDE_SLOTS_OTHER; }
 typedef struct { uint64_t tick, sig0, sig1, tgen; vka_bmask um, sm; uint32_t ntex; int32_t rg; const vka_shader *sh; uint8_t valid, ok; } tm_memo_ent;
 static tm_memo_ent g_tm_memo_buf[SIDE_SLOTS_TOTAL];   // tex_masks memo (non-retyped and retyped stages)
 static inline tm_memo_ent *tm_slots(int st) { return st == 0 ? g_tm_memo_buf : st == 1 ? g_tm_memo_buf + SIDE_SLOTS_VF : g_tm_memo_buf + 2 * SIDE_SLOTS_VF + (st - 2) * SIDE_SLOTS_OTHER; }
@@ -269,6 +276,22 @@ static inline int swm_base(int st) { return st == 0 ? 0 : st == 1 ? SWM_SLOTS_VF
 static inline swm_key *swm_keys(int st) { return g_swm_key + swm_base(st); }
 static inline swm_data *swm_datas(int st) { return g_swm_data + swm_base(st); }
 static uint64_t g_swm_tick, g_swm_stamp;
+static int g_swm_mru[VKA_NSTAGE];   // MRU slot index per stage probed first in swm_match() (-1 = none)
+static vka_segc g_segc;             // recording-thread 4-slot segment cache for ubo_desc_ex() / ssbo_desc()
+static inline uint64_t draw_addr_run(uint64_t addr, uint64_t req, VkBuffer *buf, VkDeviceSize *off, int *is_vmap) {
+    uint64_t mg = vka_mem_gen();
+    uint64_t bu = 0, bo = 0, run = 0;
+    if (vka_segc_lookup(&g_segc, addr, req, mg, &bu, &bo, &run, is_vmap)) {
+        *buf = (VkBuffer)bu; *off = (VkDeviceSize)bo;
+        return run;
+    }
+    uint64_t lo = 0, hi = 0; VkDeviceSize base_off = 0; int vm = 0;
+    run = vka_addr_seg_ex(addr, req, buf, off, &lo, &hi, &base_off, &vm);
+    if (is_vmap) *is_vmap = vm;
+    if (run && hi > lo && *buf != VK_NULL_HANDLE && vka_mem_gen() == mg)
+        vka_segc_insert(&g_segc, lo, hi, mg, (uint64_t)*buf, (uint64_t)base_off, vm);
+    return run;
+}
 typedef struct { uint64_t tgen, mgen, tw_gen; uint32_t sgen; int valid; } swm_gens;
 // Batch 5: hoisted vka_tex_draw_gen() snapshot per draw_body() / vka_dispatch() (invalidated on any op that can mutate g_tgen/g_treg_bound_gen)
 static uint64_t g_draw_tgen; static int g_draw_tgen_valid;
@@ -719,10 +742,15 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     vka_pcd_reset(&g_dcp);
     R_SEEN.n = 0; R_SEEN.ovf = 0;
     g_draw_tgen_valid = 0;
+    g_rt_gen++;
+    memset(g_ds_memo_buf, 0, sizeof g_ds_memo_buf);
+    memset(g_bh_memo_buf, 0, sizeof g_bh_memo_buf);
+    vka_segc_reset(&g_segc);
     // Versioned memos (g_wk_key/g_wk_data, g_swm_key/g_swm_data non-scratch, g_mi_memo, g_tb_list, g_tm_memo, g_ds_memo, g_bh_memo, g_vbmemo, g_tp_memo)
     // persist across submissions; per-submission scratch is guarded by drv_memo_reset(), uses_scratch/sub_id, and g_ub_cpu_gen.
     for (int i = 0; i < VKA_NSTAGE; i++) {
         g_wk_sel[i] = 0;
+        g_swm_mru[i] = -1;
         g_wk_hit[i] = 0; g_wk_tex_hit[i] = 0; g_wk_empty[i] = 0;
         g_wk_tsig0[i] = g_wk_tsig1[i] = 0; g_wk_ntex[i] = 0; g_wk_has_tbuf[i] = 0; g_wk_has_tbuf_img[i] = 0;
         g_wk_rsig0[i] = g_wk_rsig1[i] = 0; g_wk_rsig_ok[i] = 0;
@@ -814,7 +842,7 @@ static struct {
     uint32_t ncolor; VkFormat cf[8]; uint8_t ckind[8]; VkFormat df, sf;
     vka_img *cim[8]; uint32_t clv[8], cl0[8], cln[8]; uint8_t cslot[8]; int nci;   // the colour attachments (DM_VK_NANSCAN, BC alias sync, framedump)
     vka_img *dim; uint32_t dlv, dl0;                                              // depth/stencil attachment (framedump)
-    p_set_rt rt; int has_rt;                             // the targets it was opened for: a later SET_RT of the same targets keeps it open
+    p_set_rt rt; int has_rt; uint64_t rt_gen;            // the targets it was opened for: a later SET_RT of the same targets keeps it open; rt_gen matches g_rt_gen for O(1) rt_same fast-path
     uint32_t cnl[8], dnl; VkExtent2D cext[8], dext;      // each attachment's layers and level size (clears in the pass must cover what they would outside it)
     int swrite;                                          // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim)
     int bar_pending;                                     // a game barrier came inside the pass and was taken there (vka_rp_game_barrier): the draws after it are checked (bar_hazard)
@@ -1550,7 +1578,7 @@ static int rp_begin_impl(const p_set_rt *rt, int has_rt, const p_scissor *sc, in
     memset(&R, 0, sizeof R);
     R_SEEN.n = 0; R_SEEN.ovf = 0;
     vka_fbsnap_pass_begin();
-    if (has_rt) R.rt = *rt; R.has_rt = has_rt;
+    if (has_rt) R.rt = *rt; R.has_rt = has_rt; R.rt_gen = g_rt_gen;
     int n = has_rt ? (rt->n < 8 ? rt->n : 8) : 0;
     for (int i = 0; i < n; i++) {
         ca[i] = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
@@ -1923,6 +1951,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
 }
 int vka_pass_keep(void) { return g_pass_keep; }
 void vka_rp_set_rt(const p_set_rt *rt) { if (R.on && rt && rt_same(rt, 1, &R.rt, R.has_rt)) R.rt_cont = 1; }
+void vka_rp_note_rt_change(void) { g_rt_gen++; }
 // A game barrier (nvnCommandBufferBarrier) with a draw pass open. NVN orders the work before it against the work after it (ORDER_PRIMITIVES / ORDER_FRAGMENTS, the cache
 // invalidations); the replay used to end the pass there and record a full barrier, so every barrier between draws into the same targets cost a pass end, a store and a
 // load of every attachment on a tiler (the next draw reopens it with LOAD). Inside a pass Vulkan already keeps the attachment writes of draws in rasterization order, so
@@ -2356,7 +2385,7 @@ static int ubo_desc_ex(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi,
     if (!size || size > V.ub_range) size = size ? V.ub_range : 65536 < V.ub_range ? 65536 : V.ub_range;
     VkBuffer b; VkDeviceSize o;
     int is_vmap = 0;
-    uint64_t run = vka_addr_run_ex(addr, size, &b, &o, &is_vmap);
+    uint64_t run = draw_addr_run(addr, size, &b, &o, &is_vmap);
     if (run && run < size && is_vmap) { g_vpd.ubo_trunc++; vpd_note(VPD_UBO, addr, size, run); }
     if (UB.n && ub_overlaps(addr, run ? run : size)) {
         uint64_t sz = run && run < size ? run : size;
@@ -2763,7 +2792,7 @@ static void rt_peek(const char *what, int i, const tex_t *t, const vka_img *im, 
 static int ssbo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     VkBuffer b; VkDeviceSize o;
     uint64_t req = size ? size : V.sb_range;
-    int is_vmap = 0; uint64_t run = vka_addr_run_ex(addr, req, &b, &o, &is_vmap);
+    int is_vmap = 0; uint64_t run = draw_addr_run(addr, req, &b, &o, &is_vmap);
     if (!run && addr) {
         // On-demand placement backstop: a storage buffer whose address the host learned only now (a raw pointer in a uniform
         // buffer, KIND_SBUF_UBO — no record-time bind ever named its pool, and a partly block-linear-textured unified pool
@@ -2772,7 +2801,7 @@ static int ssbo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
         // whole (one granule for a pool placed by parts). No memory lock is held here (stage_writes/bind_sets take none;
         // pool_need_phys is thread-safe against the game thread's placements and waits out a placement in progress).
         mtl_pool_need((const void *)(uintptr_t)addr, 1, "a storage buffer (on demand)");
-        run = vka_addr_run_ex(addr, req, &b, &o, &is_vmap);
+        run = draw_addr_run(addr, req, &b, &o, &is_vmap);
     }
     if (!run) {
         g_vpd.ssbo_null++;
@@ -2965,66 +2994,66 @@ static inline void swm_gens_load(swm_gens *g) {
     g->tw_gen = vka_tbuf_wrote_gen();
     g->valid = 1;
 }
+// Checks one swm slot k: returns 2 on exact match, 1 on UBO-patchable match (eligible mode), 0 on miss.
+static inline int swm_slot_check(const vka_dstate *d, int st, const vka_shader *sh, int n, int pool,
+                                 int eligible, uint32_t aref_u32, uint8_t afunc, swm_gens *gs, uint32_t cur_nw,
+                                 swm_key *c, const swm_data *cd) {
+    if (!c->valid || c->sh != sh || c->s_ssbo != d->s_ssbo[st] || c->s_tex != d->s_tex[st] || c->s_push != d->s_push ||
+        !vka_bmask_eq(c->tm_um, g_wk_tm_um[st]) || !vka_bmask_eq(c->tm_sm, g_wk_tm_sm[st]) ||
+        !vka_swm_sub_ok(c->sub_id, g_sub_id, c->uses_scratch) ||
+        c->base_instance != (uint32_t)d->b.base_instance ||
+        c->samples != (uint32_t)d->b.samples || c->tex_base != (uint32_t)d->b.tex_base ||
+        c->samp_base != (uint32_t)d->b.samp_base || c->alpha_ref != aref_u32 || c->alpha_func != afunc ||
+        c->pool != pool || cur_nw + (uint32_t)c->nw > VKA_MAX_DESCS) return 0;
+    if (c->rp_gen != vka_n_rp && (c->in_fb_any || c->fb_loop)) return 0;
+    int exact = 1;
+    if (eligible) {
+        if (c->is_uboind || c->ub_gen != g_ub_op_gen) return 0;
+        exact = (c->s_ubo == d->s_ubo[st]);
+        if (!exact && !(g_ubo_split && c->ubo_patch_ok && c->nw == n)) return 0;
+    } else {
+        if (!c->is_uboind || c->ub_gen != g_ub_cpu_gen) return 0;
+        if (cd->rn != n || cd->rsig0 != g_wk_rsig0[st] || cd->rsig1 != g_wk_rsig1[st]) return 0;
+    }
+    if (!gs->valid) swm_gens_load(gs);
+    if (c->tgen != gs->tgen || c->mgen != gs->mgen || c->sgen != gs->sgen || (c->has_tbuf && c->tw_gen != gs->tw_gen)) {
+        c->valid = 0; c->tick = 0; c->stamp = 0;
+        return 0;
+    }
+    if (!vka_swm_rp_ok(c->rp_gen, vka_n_rp, c->in_fb_any, c->fb_loop,
+                       c->rp_gen != vka_n_rp ? vka_tex_any_in_fb(cd->ims, c->nims) : 0))
+        return 0;
+    return exact ? 2 : 1;
+}
 // Match-only g_swm probe: returns the matching slot (and whether a UBO patch is needed) without mutating g_w.
 // Batch 5: checks tgen/mgen/sgen/tw_gen before calling vka_tex_any_in_fb() so c->ims[] can never dangle across rp_gen.
 static int swm_match(const vka_dstate *d, int st, const vka_shader *sh, int n, int pool,
                      int eligible, int uboind_ok, uint32_t aref_u32, uint8_t afunc,
                      swm_gens *gs, uint32_t cur_nw, int *out_ubo_patch, int *out_slot_idx) {
+    if (!eligible && !uboind_ok) return 0;
     int slot = -1;
     swm_key *ss = swm_keys(st);
     swm_data *ds = swm_datas(st);
     int sc = swm_cap(st);
-    if (eligible) {
-        for (int k = 0; k < sc; k++) {
-            swm_key *c = &ss[k];
-            if (!c->valid || c->is_uboind || c->sh != sh || c->s_ssbo != d->s_ssbo[st] ||
-                c->s_tex != d->s_tex[st] || c->s_push != d->s_push ||
-                !vka_bmask_eq(c->tm_um, g_wk_tm_um[st]) || !vka_bmask_eq(c->tm_sm, g_wk_tm_sm[st]) ||
-                c->ub_gen != g_ub_op_gen || !vka_swm_sub_ok(c->sub_id, g_sub_id, c->uses_scratch) ||
-                c->base_instance != (uint32_t)d->b.base_instance ||
-                c->samples != (uint32_t)d->b.samples || c->tex_base != (uint32_t)d->b.tex_base ||
-                c->samp_base != (uint32_t)d->b.samp_base || c->alpha_ref != aref_u32 || c->alpha_func != afunc ||
-                c->pool != pool || cur_nw + (uint32_t)c->nw > VKA_MAX_DESCS) continue;
-            if (c->rp_gen != vka_n_rp && (c->in_fb_any || c->fb_loop)) continue;
-            int exact = (c->s_ubo == d->s_ubo[st]);
-            if (!exact && !(g_ubo_split && c->ubo_patch_ok && c->nw == n)) continue;
-            if (!gs->valid) swm_gens_load(gs);
-            if (c->tgen != gs->tgen || c->mgen != gs->mgen || c->sgen != gs->sgen || (c->has_tbuf && c->tw_gen != gs->tw_gen)) {
-                c->valid = 0; c->tick = 0; c->stamp = 0;
-                continue;
-            }
-            if (!vka_swm_rp_ok(c->rp_gen, vka_n_rp, c->in_fb_any, c->fb_loop,
-                               c->rp_gen != vka_n_rp ? vka_tex_any_in_fb(ds[k].ims, c->nims) : 0))
-                continue;
-            if (exact) { slot = k; break; }
-            if (slot < 0) slot = k;
+    int mru = g_swm_mru[st];
+    if (mru >= 0 && mru < sc) {
+        int r = swm_slot_check(d, st, sh, n, pool, eligible, aref_u32, afunc, gs, cur_nw, &ss[mru], &ds[mru]);
+        if (r == 2) {
+            slot = mru;
+        } else if (r == 1) {
+            slot = mru;
         }
-    } else if (uboind_ok) {
+    }
+    if (slot < 0 || (eligible && ss[slot].s_ubo != d->s_ubo[st])) {
         for (int k = 0; k < sc; k++) {
-            swm_key *c = &ss[k];
-            if (!c->valid || !c->is_uboind || c->sh != sh ||
-                !vka_bmask_eq(c->tm_um, g_wk_tm_um[st]) || !vka_bmask_eq(c->tm_sm, g_wk_tm_sm[st]) ||
-                c->s_ssbo != d->s_ssbo[st] || c->s_tex != d->s_tex[st] || c->s_push != d->s_push ||
-                c->ub_gen != g_ub_cpu_gen || !vka_swm_sub_ok(c->sub_id, g_sub_id, c->uses_scratch) ||
-                c->base_instance != (uint32_t)d->b.base_instance ||
-                c->samples != (uint32_t)d->b.samples || c->tex_base != (uint32_t)d->b.tex_base ||
-                c->samp_base != (uint32_t)d->b.samp_base || c->alpha_ref != aref_u32 || c->alpha_func != afunc ||
-                c->pool != pool || cur_nw + (uint32_t)c->nw > VKA_MAX_DESCS) continue;
-            if (c->rp_gen != vka_n_rp && (c->in_fb_any || c->fb_loop)) continue;
-            const swm_data *cd = &ds[k];
-            if (cd->rn != n || cd->rsig0 != g_wk_rsig0[st] || cd->rsig1 != g_wk_rsig1[st]) continue;
-            if (!gs->valid) swm_gens_load(gs);
-            if (c->tgen != gs->tgen || c->mgen != gs->mgen || c->sgen != gs->sgen || (c->has_tbuf && c->tw_gen != gs->tw_gen)) {
-                c->valid = 0; c->tick = 0; c->stamp = 0;
-                continue;
-            }
-            if (!vka_swm_rp_ok(c->rp_gen, vka_n_rp, c->in_fb_any, c->fb_loop,
-                               c->rp_gen != vka_n_rp ? vka_tex_any_in_fb(cd->ims, c->nims) : 0))
-                continue;
-            slot = k; break;
+            if (k == mru) continue;
+            int r = swm_slot_check(d, st, sh, n, pool, eligible, aref_u32, afunc, gs, cur_nw, &ss[k], &ds[k]);
+            if (r == 2) { slot = k; break; }
+            if (r == 1 && slot < 0) slot = k;
         }
     }
     if (slot < 0) return 0;
+    g_swm_mru[st] = slot;
     swm_key *m = &ss[slot];
     if (out_ubo_patch) *out_ubo_patch = m->is_uboind ? 0 : (m->s_ubo != d->s_ubo[st]);
     if (out_slot_idx) *out_slot_idx = slot;
@@ -3041,7 +3070,7 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
     swm_key *ss = swm_keys(st);
     swm_data *ds = swm_datas(st);
     int sc = swm_cap(st);
-    uint32_t aref_u32 = 0;
+    uint32_t aref_u32 = 0; memcpy(&aref_u32, &d->alpha_ref, sizeof aref_u32);
     uint8_t afunc = (uint8_t)d->color.alpha_func;
     int vp_rg = st == 5 ? 0 : vka_shader_tex_range(sh);
     vka_bmask vp_mask = st == 5 ? g_vp_cs_active : (vp_rg >= 0 && vp_rg < 5 ? g_vp_ssbo_active[vp_rg] : vka_bmask_zero());
@@ -3064,6 +3093,9 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
             slot_idx = pre_slot;
             ubo_patch = pre_patch;
             matched = 1;
+            g_swm_mru[st] = slot_idx;
+        } else if (pre_slot == -2) {
+            matched = 0;
         } else {
             memcpy(&aref_u32, &d->alpha_ref, sizeof aref_u32);
             matched = swm_match(d, st, sh, n, pool, eligible, uboind_ok, aref_u32, afunc, gs, g_w.n, &ubo_patch, &slot_idx);
@@ -3369,7 +3401,10 @@ static int stage_writes_ex(const vka_dstate *d, int st, const vka_shader *sh, co
             }
         }
         m->valid = (uint8_t)store_ok;
-        if (store_ok && out_stamp) *out_stamp = m->stamp;
+        if (store_ok) {
+            g_swm_mru[st] = ev;
+            if (out_stamp) *out_stamp = m->stamp;
+        }
     }
     return 1;
 }
@@ -3413,7 +3448,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
                     } else {
                         tm_tgen_now = draw_tgen_get(); tm_tgen_loaded = 1;
                         if (wkd[mru].tm_mut_tgen == tm_tgen_now) hit = mru;
-                        else { ek->valid = 0; ek->tick = 0; ek->tm_mutated = 0; wkd[mru].tm_ok = 0; wkd[mru].mi_ok = 0; wkd[mru].ds_ok = 0; }
+                        else { ek->valid = 0; ek->tick = 0; ek->tm_mutated = 0; wkd[mru].tm_ok = 0; wkd[mru].mi_ok = 0; wkd[mru].ds_ok = 0; wkd[mru].bh_ok = 0; }
                     }
                 }
             }
@@ -3424,7 +3459,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
                         ek->tex_base != d_tbase || ek->samp_base != d_sbase || ek->cn < 0 || ek->ub_gen != g_ub_op_gen) continue;
                     if (ek->tm_mutated) {   // tex_masks retyped this slot's r[] in place: only valid while the texture table generation stands
                         if (!tm_tgen_loaded) { tm_tgen_now = draw_tgen_get(); tm_tgen_loaded = 1; }
-                        if (wkd[k].tm_mut_tgen != tm_tgen_now) { ek->valid = 0; ek->tick = 0; ek->tm_mutated = 0; wkd[k].tm_ok = 0; wkd[k].mi_ok = 0; wkd[k].ds_ok = 0; continue; }
+                        if (wkd[k].tm_mut_tgen != tm_tgen_now) { ek->valid = 0; ek->tick = 0; ek->tm_mutated = 0; wkd[k].tm_ok = 0; wkd[k].mi_ok = 0; wkd[k].ds_ok = 0; wkd[k].bh_ok = 0; continue; }
                     }
                     if (ek->s_ubo == d_ubo) { hit = k; break; }
                     if (patch < 0 && g_ubo_split && st != 5 && ek->ubo_idx_ok) patch = k;
@@ -3567,6 +3602,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
             ek->tm_mutated = 0;
             ed->tm_um = vka_bmask_zero(); ed->tm_sm = vka_bmask_zero(); ed->tm_rg = 0;
             ed->ds_ok = 0;
+            ed->bh_ok = 0;
             uint8_t ubo_ok = (st != 5); uint32_t un = 0, ri = 0;
             if (ubo_ok) {
                 uint32_t ssbo_align = s->lib->h->ssbo_align;
@@ -3984,6 +4020,7 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
             int uboind_ok = g_write_memo && !(fbs_bind && st == 1) && st != 5 && !vka_bmask_any(vp_mask) && s->has_ubo_ind && g_wk_rsig_ok[st] && !g_wk.has_write[st] && n <= SWM_MAX && diag_off;
             int ubo_patch = 0, slot_idx = -1;
             if ((!eligible && !uboind_ok) || !swm_match(d, st, s, n, g_wk.pool[st], eligible, uboind_ok, aref_u32, afunc, &gs, total_nw, &ubo_patch, &slot_idx)) {
+                if (eligible || uboind_ok) pre_slots[st] = -2;   // already probed under current state/gs and missed: skip duplicate swm_match() in fallback loop
                 probe_ok = 0; ubo_probe_ok = 0; break;
             }
             swm_key *m = &swm_keys(st)[slot_idx];
@@ -4152,7 +4189,7 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
     g_w.n = 0;
     g_wsig_valid = 1;
     g_non_fs_fbl_color = 0;
-    int any_pool = 0, pre_ok = gs.valid;
+    int any_pool = 0, probe_clean = 1;
     int fbl_need = V.fb_loop || vka_audit_on() || vka_fbsnap_on();
     uint64_t t1_ = g_prof ? cntvct() : 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
@@ -4165,13 +4202,13 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
         int used_hit = 0;
         uint32_t st_off = g_w.n;
         uint32_t fbl_before = (st != 1 && fbl_need) ? vka_tex_fb_loop_take() : 0;
-        if (!stage_writes_ex(d, st, s, g_wk.r[st], n, g_wk.pool[st], st == 5 ? c0 : NULL, &gs, need_dim, &st_stamp, pre_ok ? pre_slots[st] : -1, pre_ok ? pre_patch[st] : 0, &used_hit)) return 0;
+        if (!stage_writes_ex(d, st, s, g_wk.r[st], n, g_wk.pool[st], st == 5 ? c0 : NULL, &gs, need_dim, &st_stamp, probe_clean ? pre_slots[st] : -1, probe_clean ? pre_patch[st] : 0, &used_hit)) return 0;
         if (st != 1 && fbl_need) {
             uint32_t fbl_after = vka_tex_fb_loop_take();
             if (fbl_after & VK_IMAGE_ASPECT_COLOR_BIT) g_non_fs_fbl_color = 1;
             if (fbl_before | fbl_after) vka_tex_fb_loop_or(fbl_before | fbl_after);
         }
-        if (!used_hit) pre_ok = 0;
+        if (!used_hit) probe_clean = 0;
         if (all_clean) {
             if (st_stamp && nst < VKA_DS_MAX_ST && g_w.n >= st_off && g_w.n - st_off <= UINT16_MAX && st_off <= UINT16_MAX) {
                 st_ids[nst] = (uint8_t)st;
@@ -4438,14 +4475,22 @@ static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
             if (g_wk.has_img_or_gmem[st]) return 4;
             continue;
         }
-        int bh_hit = -1;
-        for (int k = 0; k < 4; k++) {
-            typeof(g_bh_memo[0][0]) *c = &g_bh_memo[st][k];
+        wk_key *wek = &wk_keys(st)[g_wk_sel[st]];
+        wk_data *wed = &wk_datas(st)[g_wk_sel[st]];
+        if (R.on && g_wk_tex_hit[st] && wek->valid && wed->bh_ok && wed->bh_rp == vka_n_rp && wed->bh_tgen == tgen && wed->bh_rwmask == rwmask) {
+            if (g_wk.has_img_or_gmem[st]) return 4;
+            continue;
+        }
+        pass_memo_ent *bhs = bh_slots(st);
+        int bhc = side_cap(st), bh_hit = -1;
+        for (int k = 0; k < bhc; k++) {
+            pass_memo_ent *c = &bhs[k];
             if (c->valid && c->ntex == g_wk_ntex[st] && c->sig0 == g_wk_tsig0[st] && c->sig1 == g_wk_tsig1[st] && c->rp == vka_n_rp && c->tgen == tgen && c->rwmask == rwmask) { bh_hit = k; break; }
         }
         if (bh_hit >= 0) {
             if (g_wk.has_img_or_gmem[st]) return 4;
-            g_bh_memo[st][bh_hit].tick = ++g_side_tick;
+            bhs[bh_hit].tick = ++g_side_tick;
+            if (R.on && wek->valid) { wed->bh_ok = 1; wed->bh_rp = vka_n_rp; wed->bh_tgen = tgen; wed->bh_rwmask = (uint16_t)rwmask; }
             continue;
         }
         for (int i = 0; i < g_wk.n[st]; i++) {
@@ -4462,9 +4507,10 @@ static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
                 }
             }
         }
-        typeof(g_bh_memo[0][0]) *c = &g_bh_memo[st][0];
-        for (int k = 1; k < 4; k++) if (g_bh_memo[st][k].tick < c->tick) c = &g_bh_memo[st][k];
-        *c = (typeof(*c)){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = tgen, .rp = vka_n_rp, .ntex = g_wk_ntex[st], .rwmask = rwmask };
+        pass_memo_ent *c = &bhs[0];
+        for (int k = 1; k < bhc; k++) if (bhs[k].tick < c->tick) c = &bhs[k];
+        *c = (pass_memo_ent){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = tgen, .rp = vka_n_rp, .ntex = g_wk_ntex[st], .rwmask = (uint16_t)rwmask };
+        if (R.on && wek->valid) { wed->bh_ok = 1; wed->bh_rp = vka_n_rp; wed->bh_tgen = tgen; wed->bh_rwmask = (uint16_t)rwmask; }
     }
     return 0;
 }
@@ -4474,17 +4520,22 @@ static uint32_t ds_sampled_mask(vka_shader *const sh[VKA_NSTAGE], const vka_dsta
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st] || (st == 1 && d->rast_discard)) continue;
         if (g_wk_ntex[st] == 0) continue;   // Batch 8A: no TEX/TBUF binding -> cannot sample depth / stencil
-        if (R.on) {
-            int ds_hit = -1;
-            for (int k = 0; k < 4; k++) {
-                typeof(g_ds_memo[0][0]) *c = &g_ds_memo[st][k];
-                if (c->valid && c->ntex == g_wk_ntex[st] && c->sig0 == g_wk_tsig0[st] && c->sig1 == g_wk_tsig1[st] && c->rp == vka_n_rp && c->tgen == tgen) { ds_hit = k; break; }
-            }
-            if (ds_hit >= 0) { g_ds_memo[st][ds_hit].tick = ++g_side_tick; continue; }
-        }
         wk_key *wek = &wk_keys(st)[g_wk_sel[st]];
         wk_data *wed = &wk_datas(st)[g_wk_sel[st]];
         if (R.on && g_wk_tex_hit[st] && wek->valid && wed->ds_ok && wed->ds_rp == vka_n_rp && wed->ds_tgen == tgen) continue;
+        if (R.on) {
+            pass_memo_ent *dss = ds_slots(st);
+            int dsc = side_cap(st), ds_hit = -1;
+            for (int k = 0; k < dsc; k++) {
+                pass_memo_ent *c = &dss[k];
+                if (c->valid && c->ntex == g_wk_ntex[st] && c->sig0 == g_wk_tsig0[st] && c->sig1 == g_wk_tsig1[st] && c->rp == vka_n_rp && c->tgen == tgen) { ds_hit = k; break; }
+            }
+            if (ds_hit >= 0) {
+                dss[ds_hit].tick = ++g_side_tick;
+                if (wek->valid) { wed->ds_ok = 1; wed->ds_rp = vka_n_rp; wed->ds_tgen = tgen; }
+                continue;
+            }
+        }
         const vka_res *r = g_wk.r[st];
         uint32_t sm = 0;
         for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid)
@@ -4492,9 +4543,11 @@ static uint32_t ds_sampled_mask(vka_shader *const sh[VKA_NSTAGE], const vka_dsta
         mask |= sm;
         if (!sm) {   // only a zero verdict may be memoized: a hit above means "no depth/stencil sample"
             if (R.on && g_wk.n[st] >= 0) {
-                typeof(g_ds_memo[0][0]) *c = &g_ds_memo[st][0];
-                for (int k = 1; k < 4; k++) if (g_ds_memo[st][k].tick < c->tick) c = &g_ds_memo[st][k];
-                *c = (typeof(*c)){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = tgen, .rp = vka_n_rp, .ntex = g_wk_ntex[st] };
+                pass_memo_ent *dss = ds_slots(st);
+                int dsc = side_cap(st);
+                pass_memo_ent *c = &dss[0];
+                for (int k = 1; k < dsc; k++) if (dss[k].tick < c->tick) c = &dss[k];
+                *c = (pass_memo_ent){ .valid = 1, .tick = ++g_side_tick, .sig0 = g_wk_tsig0[st], .sig1 = g_wk_tsig1[st], .tgen = tgen, .rp = vka_n_rp, .ntex = g_wk_ntex[st] };
             }
             if (R.on && wek->valid) { wed->ds_ok = 1; wed->ds_rp = vka_n_rp; wed->ds_tgen = tgen; }
         }
@@ -5703,7 +5756,15 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (R.on && UB.n && ub_hazard(d, sh, mesh, dw, di)) { g_rpe_ub++; vka_rp_end(); }
     uint32_t ds_mask = 0;
     int ds_checked = 0;
-    int same_rt = (R.on && (g_pass_keep || R.df || R.sf)) ? rt_same(rt, has_rt, &R.rt, R.has_rt) : 0;
+    int same_rt = 0;
+    if (R.on && (g_pass_keep || R.df || R.sf)) {
+        if (R.has_rt == has_rt && R.rt_gen == g_rt_gen) {
+            same_rt = 1;
+        } else if (rt_same(rt, has_rt, &R.rt, R.has_rt)) {
+            same_rt = 1;
+            R.rt_gen = g_rt_gen;
+        }
+    }
     if (R.on && (R.df || R.sf) && same_rt) {   // SetRenderTargets of the same targets between a depth/stencil write and a sample of it (or the other way)
         if ((R.rt_cont && (R.dwrote || R.swrote)) || (R.df && !R.dread) || (R.sf && !R.sread)) { ds_checked = 1; ds_mask = ds_sampled_mask(sh, d); }
         int dw_ = !d->rast_discard && R.df != VK_FORMAT_UNDEFINED && d->ds.dt && d->ds.dw;

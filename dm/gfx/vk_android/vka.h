@@ -288,6 +288,9 @@ int vka_host_span(uint64_t addr, const uint8_t **ptr_out, uint64_t *avail_out); 
 uint64_t vka_canon(uint64_t addr);                    // resolves a mapped virtual pool address to its physical guest address, else returns addr
 int vka_mem_release(uintptr_t lo, uintptr_t hi);    // the host gives [lo, hi) back: segments there are given back first; 0 = the host releases the range itself
 void vka_mem_unplace_drain(void);   // wait until every queued async give-back (DM_VK_UNPLACE_ASYNC) has finished: before the host unmaps a range a pool was finalized over (vka_selftest.c)
+uint64_t vka_mem_gen(void);   // bumps on every physical-segment or virtual-pool mapping change (vka_mem.c)
+uint64_t vka_addr_seg_ex(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off,
+                         uint64_t *out_lo, uint64_t *out_hi, VkDeviceSize *out_base_off, int *is_vmap);   // vka_addr_run_ex + single contiguous segment bounds [out_lo, out_hi) and base offset (0 when unavailable; out_* may be NULL)
 uint64_t vka_addr_run_ex(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, int *is_vmap);   // vka_addr_run, and *is_vmap = 1 when addr lies in a virtual-pool mapping (vka_canon(addr) != addr), else 0 (is_vmap may be NULL)
 uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // bytes from addr (at most len) in the segment that holds addr, 0 = none
 int vka_addr_next(uint64_t cur, uint64_t end, uint64_t *run_lo, uint64_t *run_len, VkBuffer *buf, VkDeviceSize *off);   // next placed (physical or virtual-aliased) run in [cur, end); 0 = none
@@ -822,6 +825,7 @@ void vka_draw_cb_switch(VkCommandBuffer cb);
 void vka_dyn_invalidate(void);                       // the draws' dynamic state is set again in full at the next draw (another pipeline was bound)
 int vka_pass_keep(void);                             // DM_VK_PASS_KEEP=0: a SET_RT ends the pass, as before
 void vka_rp_set_rt(const p_set_rt *rt);              // OP_SET_RT while a pass stays open: notes a continuation of the same targets
+void vka_rp_note_rt_change(void);                    // bumps g_rt_gen whenever S.rt / S.has_rt changes in vka_exec.c (O(1) rt_same fast-path)
 int vka_rp_ub_defer(uint64_t dst, uint64_t n, const void *data);   // OP_UPDATE_UB while a pass is open: 1 = kept for the pass's UBOs and flushed at vka_rp_end
 int vka_rp_open_for(const p_set_rt *rt, int has_rt);   // a pass is open over these targets
 int vka_rp_on(void);                                 // a pass is open
