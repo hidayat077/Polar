@@ -142,7 +142,7 @@ def _emit_totk_gfx_options(ctx):
     """Build-ID gated (1.4.3 main 277178b7…) optional live graphics toggles packed in dm_fps_state + 0x3c:
     - bit 0 (DM_TOTK_NO_DOF): skips DepthOfField in gsys::ModelScene::drawDoF (+0xd7ee8) and dof_impl (+0xd8148)
     - bit 1 (DM_TOTK_NO_BLOOM): forces Bloom::mEnable=0 at drawBloom (+0xd7f68), hdr_compose bind (+0xa916c), and scene flags (+0x78248)
-    - bit 2 (DM_TOTK_LOW_GRASS): scales grass distance factor by 0.55x in the 3 sorted grass patch draw loops (+0x1f064e4, +0x1f07240, +0x1f07f48)
+    - bit 2 (DM_TOTK_LOW_GRASS): scales grass distance factor by 0.45x in the 3 sorted grass patch draw loops (+0x1f064e4, +0x1f07240, +0x1f07f48)
     - bit 3 (DM_TOTK_LOW_SHADOW): clamps dynamic DepthShadow cascade count reads to <= 2 without mutating [DepthShadow+0x228] (+0x7b7b8..+0x568910)
       and clamps the final-cascade texture latch at +0xf5cd4 to active w26"""
     here, emit, fs_site, fs_put, state = ctx.here, ctx.emit, ctx.site, ctx.put, ctx.state
@@ -187,12 +187,12 @@ def _emit_totk_gfx_options(ctx):
         emit(ADRP(12, here(), state))
         emit(0xb9403d8c)       # ldr w12, [x12, #0x3c]
         emit(0x361000ac)       # tbz w12, #2, done (+5 insns)
-        emit(0x529999ac)       # mov w12, #0xcccd
-        emit(0x72a7e18c)       # movk w12, #0x3f0c, lsl #16 (0.55f)
+        emit(0x528ccccc)       # mov w12, #0x6666
+        emit(0x72a7dccc)       # movk w12, #0x3ee6, lsl #16 (0.45f)
         emit(0x1e270190)       # fmov s16, w12
         emit(0x1e300821)       # fmul s1, s1, s16
         emit(B(here(), site + 4))
-        fs_put(site, [B(site, start)], 'scale grass draw distance x0.55 when DM_TOTK_LOW_GRASS=1')
+        fs_put(site, [B(site, start)], 'scale grass draw distance x0.45 when DM_TOTK_LOW_GRASS=1')
 
     # 4. Reduce Shadow Cascades (bit 3): clamp per-frame mCascadeNum reads to <= 2 using scratch x16 without mutating [DepthShadow+0x228]
     for site, orig_hex, orig_word, reg in (
@@ -267,7 +267,7 @@ BINDING = [
             'Splatoon 2 / 3, Kirby, Mario Party, Ocarina, Smash, Metroid Dread, Origami King: no exact match, 2026-11-09)',
      'checked': '1.4.3 main: one function of each fingerprint; the rule rewrites it byte-identical to its former build entry (2026-11-09)'},
     {'what': 'optional live graphics toggles (DM_TOTK_NO_DOF, DM_TOTK_NO_BLOOM, DM_TOTK_LOW_GRASS, DM_TOTK_LOW_SHADOW)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
-     'why': 'four independent live toggles in dm_fps_state +0x3c for DoF (+0xd7ee8, +0xd8148), Bloom (+0xd7f68, +0xa916c, +0x78248), 0.55x grass draw distance (+0x1f064e4, +0x1f07240, +0x1f07f48), '
+     'why': 'four independent live toggles in dm_fps_state +0x3c for DoF (+0xd7ee8, +0xd8148), Bloom (+0xd7f68, +0xa916c, +0x78248), 0.45x grass draw distance (+0x1f064e4, +0x1f07240, +0x1f07f48), '
             'and 2-cascade dynamic shadow clamp (+0x7b7b8..+0x568910, +0xf5cd4) without mutating [DepthShadow+0x228]',
      'checked': 'disassembled all 22 sites and verified register liveness and zero rewriter conflicts on 1.4.3 main 277178b7dba1b6d4949a84778d4abc58; on-device check pending'},
 ]

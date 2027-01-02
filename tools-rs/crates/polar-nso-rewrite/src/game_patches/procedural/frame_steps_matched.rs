@@ -554,7 +554,7 @@ pub fn emit_totk_matched(ctx: &mut StubCtx<'_, '_>, p: &LocatedPayload) -> Resul
 }
 
 /// Optional live graphics toggles for Tears of the Kingdom 1.4.3 (`277178b7…`), packed in
-/// `dm_fps_state + 0x3c` (bit 0 = DoF, bit 1 = Bloom, bit 2 = 0.55x grass distance, bit 3 = 2-cascade shadow clamp).
+/// `dm_fps_state + 0x3c` (bit 0 = DoF, bit 1 = Bloom, bit 2 = 0.45x grass distance, bit 3 = 2-cascade shadow clamp).
 fn emit_totk_gfx_options(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     let state = ctx.state_off as i64;
 
@@ -617,7 +617,7 @@ fn emit_totk_gfx_options(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
         ctx.put(site, &[b], why, "frame_step")?;
     }
 
-    // 3. Reduce Grass Distance (bit 2): multiply distance scale s1 by 0.55f
+    // 3. Reduce Grass Distance (bit 2): multiply distance scale s1 by 0.45f
     for site in [0x1f0_64e4usize, 0x1f0_7240usize, 0x1f0_7f48usize] {
         ctx.site(site, "81a141bd", "frame step")?;
         let st = ctx.here();
@@ -625,8 +625,8 @@ fn emit_totk_gfx_options(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
         ctx.emit(asm::adrp(12, ctx.here(), state)?);
         ctx.emit(0xb940_3d8c); // ldr w12, [x12, #0x3c]
         ctx.emit(0x3610_00ac); // tbz w12, #2, done (+5 insns)
-        ctx.emit(0x5299_99ac); // mov w12, #0xcccd
-        ctx.emit(0x72a7_e18c); // movk w12, #0x3f0c, lsl #16 (0.55f)
+        ctx.emit(0x528c_cccc); // mov w12, #0x6666
+        ctx.emit(0x72a7_dccc); // movk w12, #0x3ee6, lsl #16 (0.45f)
         ctx.emit(0x1e27_0190); // fmov s16, w12
         ctx.emit(0x1e30_0821); // fmul s1, s1, s16
         ctx.emit(asm::b(ctx.here(), (site + 4) as i64)?);
@@ -634,7 +634,7 @@ fn emit_totk_gfx_options(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
         ctx.put(
             site,
             &[b],
-            "scale grass draw distance x0.55 when DM_TOTK_LOW_GRASS=1 [function match]",
+            "scale grass draw distance x0.45 when DM_TOTK_LOW_GRASS=1 [function match]",
             "frame_step",
         )?;
     }
