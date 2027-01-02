@@ -90,6 +90,7 @@ Currently supported games:
 | [The Legend of Zelda: Tears of the Kingdom](../dm/games/0100F2C0115B6000/README.md) | 1.4.3 | `0100F2C0115B6000` |
 | [The Plucky Squire](../dm/games/01006BD018B54000/README.md) | 1.0.8 | `01006BD018B54000` |
 | [Trails in the Sky 1st Chapter](../dm/games/01002C9022770000/README.md) | 1.0.8 | `01002C9022770000` |
+| [Trails in the Sky 2nd Chapter](../dm/games/01007A2027548000/README.md) | 1.0.5 | `01007A2027548000` |
 | [TRIANGLE STRATEGY](../dm/games/0100CC80140F8000/README.md) | 1.1.1 | `0100CC80140F8000` |
 | [Troublemaker](../dm/games/01001040220E8000/README.md) | 1.0.2 | `01001040220E8000` |
 | [TRUXTON EXTREME](../dm/games/0400E5502720C000/README.md) | 1.0.3 (Switch 2) | `0400E5502720C000` |

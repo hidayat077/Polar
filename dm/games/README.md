@@ -333,7 +333,7 @@ One row per profile; the notes are each profile's `README.md`.
 | [The Witcher 3: Wild Hunt — Complete Edition](0100A0800E9C4000/README.md) | `0100A0800E9C4000` | 4.04b | 15.3.0 | CD PROJEKT RED's REDengine 3 (Saber Interactive port) | NVN |
 | [Thronebreaker: The Witcher Tales](0100E910103B4000/README.md) | `0100E910103B4000` | 1.0.2 (provisional Mac profile) | 8.2.1 | Unity 2018.4.2f1 IL2CPP, Wwise | NVN |
 | [Trails in the Sky 1st Chapter](01002C9022770000/README.md) | `01002C9022770000` | 1.0.8 | 21.4.4 | Nihon Falcom's engine | NVN |
-| [Trails in the Sky 2nd Chapter](01007A2027548000/README.md) | `01007A2027548000` | 1.0.4 | 21.4.4 | Nihon Falcom's engine | NVN |
+| [Trails in the Sky 2nd Chapter](01007A2027548000/README.md) | `01007A2027548000` | 1.0.4, 1.0.5 | 21.4.4 | Nihon Falcom's engine | NVN |
 | [TRIANGLE STRATEGY](0100CC80140F8000/README.md) | `0100CC80140F8000` | 1.1.1 | 12.3.2 | Unreal Engine 4.27 | NVN |
 | [Troublemaker](01001040220E8000/README.md) | `01001040220E8000` | 1.0.2 (base) | 17.5.6 | Unreal Engine 4.27.2 | NVN |
 | [TRUXTON EXTREME](0400E5502720C000/README.md) | `0400E5502720C000` | 1.0.3 (Switch 2) | 20 (Ounce) | Unity 6000.3.7f1 IL2CPP | NVN2 |

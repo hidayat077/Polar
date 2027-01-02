@@ -2,11 +2,15 @@
 
 Update 1.0.4 (v393216), SDK 21.4.4, NVN. Nihon Falcom's engine, the same as the Trails in the Sky 1st Chapter remake's (no profile yet: issue [#877](https://github.com/seedds/nxnative/issues/877), PRs [#176](https://github.com/seedds/nxnative/pull/176) and [#1002](https://github.com/seedds/nxnative/pull/1002)). Modules `main`, `subsdk0` (the SDK's movie player) and `sdk`. The base game is a cartridge image (v0, 29.75 GB); the RomFS of 1.0.4 is 134,636 files, 24.6 GB. The 30 DLC NSPs on hand hold a licence and no content.
 
+Packed update 1.0.5 (v458752, display version 1.0.5 in the `.nup` meta block and in `control.nacp`, publisher GungHo Online Entertainment America, Inc.) registered from the `.nup` read in place: a single base package with ExeFS `main`, `main.npdm`, `rtld`, `sdk`, `subsdk0` and a 134,632-file RomFS (the split's count). Its `sdk` and `subsdk0` build IDs are 1.0.4's; only `main` differs (`8e4e0e0b4d5d763c5c18efb5a6310fe4`, from offset 0x40 of the NSO). The NPDM again declares 16 MB of system resource and `movie_en/mp4/sora_2nd_ed.mp4` is present, so the 1.0.4 keys below carry over — unconfirmed until a first boot on this build.
+
+Status (Android): **bring-up** — profile registered from the packed 1.0.5 above, on the same engine and SDK builds as the 1.0.4 below and the 1st Chapter's Android bring-up; not yet run on a phone (unverified on device / CI build pending).
+
 On the Mac (window and HUD, 2026-11-13): the title screen, New Game on Normal, No to the 1st Chapter summary, the opening shot of Grancel, the prologue's cutscenes in Grancel Castle (the guest room, the corridor), then the garden terrace in control ("Look for Cassius"), walking, the save menu (a new save written, then loaded with Continue in a second run), about seven minutes in all. The user, watching the window, judged it good. 60 fps on the title (CPU 16% of a core, 1.1 GB footprint) and 59.2 fps in the garden (CPU 21%, 2.4 GB footprint), p99 frame 25 ms, 4 to 7 of 300 frames dropped. The characters' eyes (the 1st Chapter's white eyes in #176) draw correctly. Sound was on (`DM_AUDIO=1`) and not checked. Not run on the iPhone (see [Open](#open)).
 
 ## What it needs
 
-The provisional profile's guesses held: no key needed changing. The tool and host changes it needed are general ([Found on this game](#found-on-this-game)).
+The provisional profile's guesses held for 1.0.4 on the Mac: no key needed changing. The tool and host changes it needed are general ([Found on this game](#found-on-this-game)). For 1.0.5 the same keys are carried over on the same `sdk`/`subsdk0` builds; unconfirmed until a first boot.
 
 | Setting | Where | Why |
 |---|---|---|
@@ -24,7 +28,8 @@ No `patches.py`: the rewriter needs no cut on the Mac.
 ## Shaders
 
 - **Current:** 11,340 keys: 11,322 GLSLC compiler outputs in `asset/nx/shader/*.nvn` and 18 in `main`. The split reads the 24.6 GB RomFS in about 3.5 minutes; the Mac build of all of them takes about 16 minutes, and all of them translate.
-- `main`'s compute shader at `main+0x7774a8` carries GLSLC's assembly listing after its control section; the split now reads it by its section header ([GLSLC outputs read through their section headers](../../../docs/reference/shaders.md#glslc-outputs-read-through-their-section-headers)). Before, its dispatch in the garden had no compute shader, and the build had one translation failure (`IndexOutOfRangeException`), which went away with the fix (most likely that shader's misread code area; not checked).
+- **1.0.5 split** (read in place from the `.nup`, `polar-tool shader-split`, `J=2`, 351.4 s, 0 `[RED]` lines): the same 11,340 keys (2,116 vertex, 9,181 pixel, 43 compute; 11,322 in `asset/`, 18 in `main`), the same 43 compute answer rows and 2,116 variation pairs. [`shader_facts.tsv`](shader_facts.tsv), [`shader_pairs.tsv`](shader_pairs.tsv) and [`pso_pairs.tsv`](pso_pairs.tsv) are byte-identical to 1.0.4's; in [`shader_map.tsv`](shader_map.tsv) only the 18 `main` rows differ — the same keys at offsets 0x1100 higher in 1.0.5's `main`. The tables are 1.0.5's (`shader_versions v458752`), with [`shader_files.tsv`](shader_files.tsv) from this full split; a 1.0.4 dump has the same shader set, but its `main` offsets differ, so only a matching (full) split is guaranteed for it.
+- `main`'s compute shader at `main+0x7774a8` (1.0.4's `main`; `0x7785a8` in 1.0.5's, per the map above) carries GLSLC's assembly listing after its control section; the split now reads it by its section header ([GLSLC outputs read through their section headers](../../../docs/reference/shaders.md#glslc-outputs-read-through-their-section-headers)). Before, its dispatch in the garden had no compute shader, and the build had one translation failure (`IndexOutOfRangeException`), which went away with the fix (most likely that shader's misread code area; not checked).
 - A compute shader asks for 45,056 bytes of threadgroup memory (`37727c65c9440244`), past Metal's 32 KB: served from a device buffer, as in the 1st Chapter.
 
 ## Mac routes
@@ -44,4 +49,4 @@ General changes first needed here; each applies to every game:
 ## Open
 
 - Not run on the iPhone. The 11.27 GB address region does not fit an iPhone's alias region, so the game would fail at boot there. It needs either the allocator's reservation cut down for this `main` build (the 1st Chapter's way, in #176: ten times to three times), which is bound to the build, or a general mechanism for regions taken with `nn::os::AllocateAddressRegion` (the host's StandardAllocator cap does not reach them, [StandardAllocators over 12 to 62 GB of address space](../../../docs/reference/memory.md#standardallocators-over-12-to-62-gb-of-address-space)), which would hold only if the allocator places nothing by fixed offsets in the region.
-- Only update 1.0.4 is registered; the base game alone (v0) is not checked. No smoke route yet.
+- Updates 1.0.4 (Mac-verified) and packed 1.0.5 (this registration) are registered; the base game alone (v0) is not checked. No smoke route yet. 1.0.5 is not yet run on the Mac or on Android: the memory keys and `depth_mode zero` are 1.0.4's, carried over on the same `sdk`/`subsdk0` builds and the same 16 MB system resource, and a first Android boot still has to confirm the heap/alias layout and the 11.27 GB address region there (the 1st Chapter's Android note). Run `dm/tools/library_caps.py` on the built Android shader library and record feature/memory rows in [`readiness.tsv`](readiness.tsv).
