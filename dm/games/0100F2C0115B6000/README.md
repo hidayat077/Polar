@@ -14,7 +14,7 @@ Update 1.4.3 (v720896) over the base game, SDK 20.5.22. Nintendo EPD's engine (s
 | `tex_dirty_upload on` | `game.tsv` | textures filled from the CPU with no flush at all (the magenta cave, the unlit stone blocks) |
 | Integer output rows | [`shader_facts_manual.tsv`](shader_facts_manual.tsv) | no PC version, so the translator has no output types: agl's BC4 encoder and the Ultrahand mask (`e3fb0bb58a691e10`, R8Uint, from PR #11; the Mac route does not reach it) |
 | `pad_layout full` | `game.tsv` | the 3D gamepad layout: the right stick turns the camera |
-| `game_env` `DM_VK_RP_BAR_NARROW=2 DM_VK_CHUNK=1000 DM_VK_CHUNK_PASS=1000 DM_VK_ENC_BATCH=65536 DM_VK_ENC_TAIL=65536 DM_VK_ENC_CSPIN=20 DM_VK_ENC_SPIN=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64` | `game.tsv` | verified Android Vulkan runtime defaults on SD870 / TurnipZ v0.6.0 ZSR (see [Android](#android)) |
+| `game_env` `DM_VK_RP_BAR_NARROW=2 DM_VK_CHUNK=1000 DM_VK_CHUNK_PASS=1000 DM_VK_ENC_BATCH=65536 DM_VK_ENC_TAIL=65536 DM_VK_ENC_CSPIN=20 DM_VK_ENC_SPIN=0 DM_DIRTY_BLOCK_AT=0 DM_DIRTY_FAULT_RUN_KB=64 DM_VK_CMDFENCE_PASS=2 DM_VK_CMDFENCE_LAG=1` | `game.tsv` | verified Android Vulkan runtime defaults on SD870 / TurnipZ v0.6.0 ZSR (see [Android](#android)) |
 
 ## Frame rate
 
@@ -67,8 +67,15 @@ All runs below were visually clean:
   - Heavy 4,800–5,044 draw areas drop to ~20.9–21.5 fps (`replay` 30.1–32.5 ms, `GPU` 17.6–21.2 ms).
   - Under default `DM_VK_GPU_FLOOR_ADAPT=2`, brief KGSL floor idle during lighter roaming caused transient Adreno DCVS spikes up to 26.0–28.9 ms GPU busy (f1800 GPU p95 23.94 ms).
 - **Optional `DM_VK_GPU_FLOOR_ADAPT=0` A/B** (`6950f69`, warm `thermal 3` `2054/2361 MHz`, 2,329+ frames): steady roaming (~2,777–3,735 draws) 26.4–28.3 fps, frame time p50 36.09–37.33 ms, GPU p50/p95/max locked to 13.58 / 16.35 / 18.36 ms (eliminates DCVS clock-drop spikes at the cost of higher sustained GPU heat; left out of `game_env` as an optional user trade-off).
+- **Per-game live graphics toggles + UI 30 fps cap** (`2de967c` / `7780664`, `DM_RENDER_SCALE=0.75`, all 6 `DM_TOTK_*` toggles enabled, `thermal 3` `2054/2361 MHz`, 1,838+ frames): cut render passes to 132–136 RP/f, full barriers to 111–116/f, inline uniform updates by 25% (181–194/f), and GPU busy p50 to 14.7–16.2 ms, but `nvnSyncWait` at `main+0x2db99c` still serialized CPU recording and GPU execution (5.9–6.5 s / 600 frames = ~10 ms/frame), leaving roaming at 21.3–27.6 fps (80–159 dropped / 300).
+- **Guarded lagged `nvnSyncWait`** (`fd659159`, `DM_RENDER_SCALE=0.75`, all 6 `DM_TOTK_*` toggles, `DM_VK_CMDFENCE_PASS=2 DM_VK_CMDFENCE_LAG=1` with default `DM_VK_CMDFENCE_LAG_GUARD=1`, 3,307 frames, visually clean including loading screen and scene entry):
+  - `main+0x2db99c` SyncWait dropped from 5,874–6,534 ms → **148–162 ms / 600 frames** (−97.5%), with 0 crashes, 0 timeouts, 0 `mprotect` failures, and 0 audio underruns over 30k callbacks.
+  - Sustained roaming at throttled `thermal 3` (`2054/2361 MHz`, ~2,356–2,806 draws): **28.6–30.4 fps** (f2708–f3307: **29.7–30.4 fps**), frame time p50 **33.04–33.31 ms**, dropped **3–31 / 300** (f3000: 3/300). Heavy 3,666–3,802 draw areas held **27.9–29.1 fps** (`GPU` 20.2–20.7 ms).
 
 ### Rejected / omitted A/B switches
+
+- `DM_VK_CMDFENCE_TRACE=1`: diagnostic logging only (omitted from `game_env`).
+- `DM_VK_WORKER_FRAMES=2`: no measurable benefit over default `1` (`game waited 0.0 ms` for the worker); omitted from `game_env`.
 
 - `DM_VK_INSTANCE=1`: rejected — caused graphical bugs on Adreno 650 / TurnipZ v0.6.0 ZSR (keep default `0`).
 - `DM_VK_ENC=0`: rejected — regressed to 17.1–19.4 fps (`vk-replay` 37.7–43.6 ms).
