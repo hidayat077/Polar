@@ -1,0 +1,9 @@
+# Declarative game patches migrated from dm/games/01000A10041EA000/patches.py.
+title_id = "01000A10041EA000"
+
+[[cuts]]
+build_id = "0c0cac3fcf0f0beb9dcf79cb68e30739"
+offset = 0x107a0c4
+old = "e21f0032"
+new = "e2031f2a"
+reason = "Scaleform beginMask(mode=0) stencil clear: mov w2, #0xff → mov w2, wzr (stop 0xff leaking into next frame shadow mask s26)"

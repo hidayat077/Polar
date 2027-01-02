@@ -143,6 +143,20 @@ def zero_shadow_fade(ctx):
     ctx.put(site, [B(site, start)], 'shadow mask: zero fp_c3[4] (up to 16 bytes) before partial active-light fade fill')
 
 
+CUTS = {
+    # Skyrim 1.1.404 (v393216) main: Scaleform::HAL::beginMask(mode=0) at main+0x107a060 (vtable
+    # 0x151caf8) calls nvnCommandBufferClearDepthStencil(cb, 1.0f, 1, 0xff, 0xff) at +0x107a0ac,
+    # filling s26 (1600x900 D24S8) stencil with 0xff before pass 32 draw 1 (UI compass mask)
+    # writes 0x01 into the top-center compass box. The next frame does not clear s26 stencil before
+    # pass 6 (fd8012272d129cc0), so (stencil >> 5) > 0 everywhere outside the compass box: it
+    # skips chandelier PCF (%1163), reads uninitialized fp_c3[4].w (flicker), and leaves a sharp
+    # dark rectangle behind the elk head (compass box 0x01 vs outer 0xff). Clear to 0x00 instead;
+    # mode=0/1/2 UI masking still distinguishes 0x01 inside from 0x00 outside.
+    '0c0cac3fcf0f0beb9dcf79cb68e30739': [
+        (0x107a0c4, 'e21f0032', 'e2031f2a', 'Scaleform beginMask(mode=0) stencil clear: mov w2, #0xff → mov w2, wzr (stop 0xff leaking into next frame shadow mask s26)'),
+    ],
+}
+
 STUBS = {'0c0cac3fcf0f0beb9dcf79cb68e30739': zero_shadow_fade}
 
 # The two listener implementations have different stack frames. Each startup
@@ -175,4 +189,7 @@ BINDING = [
     {'what': 'shadow mask: zero fp_c3[4] (0x40..0x4f) before partial active-light fade fill (main+0xdabfd8)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
      'why': 'Skyrim allocates fp_c3 from the non-zeroing bump ring allocator (main+0xc063b8) and main+0xdac050..+0xdac0d4 writes only active shadow lights (count = *(0x2192c08)+0xc); unwritten slots retain stale 4x4 matrix rows that make fd8012272d129cc0 flicker across the viewport whenever stencil s26 >> 5 > 0',
      'checked': 'disassembled main+0xc063b8 and main+0xdab998..+0xdac2e8 in 1.1.404 main 0c0cac3fcf0f0beb9dcf79cb68e30739; verified DM_VK_SPV_OVERRIDE forcing fp_c3[4]=0.0 eliminates flicker on RMX3371 (glitch_watch 0 events, s12 steady 36.0% max=1.0); patched APK device check pending'},
+    {'what': 'Scaleform beginMask(mode=0) stencil clear 0xff → 0x00 (main+0x107a0c4)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
+     'why': 'Scaleform clears shared depth/stencil s26 to 0xff at main+0x107a0ac before writing 0x01 for the UI compass mask, and the next frame leaves s26 stencil uncleared before pass 6 (fd8012272d129cc0), forcing (s26 >> 5) > 0 outside the compass box (losing chandelier PCF and showing a sharp dark rectangle)',
+     'checked': 'disassembled main+0x107a060..+0x107a280 and verified s26 stencil contents (0x01 inside compass box, 0xff outside) via spv_dbg_stencil.spv; verified preview forcing s26>>5==0 restores full chandelier shadows with 0 glitch_watch events and 0 framedump anomalies on RMX3371; patched APK device check pending'},
 ]
