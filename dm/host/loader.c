@@ -375,7 +375,7 @@ static unsigned g_oot_patches, g_la_patches, g_eow_patches, g_tr1_patches, g_tot
 static uint32_t g_totk_flags;
 int dm_fps_state_no_fstep(void) { return g_la_patches || g_eow_patches || g_tr1_patches; }
 static void install_fps_state(module_t *m) {
-    size_t used = m->oot_patches ? 0x48 : 0x40;
+    size_t used = (m->oot_patches || m->totk_patches) ? 0x48 : 0x40;
     if (m->fps_state_off + used > m->size || m->fps_state_off < m->key_page_off + m->key_page_size) die("%s: frame step state page out of range", m->name);
     dm_fps_state = m->base + m->fps_state_off; g_fps_mod = m->name; dm_fps_step_max = (int)m->step_max;
     g_oot_patches = m->oot_patches;
@@ -419,6 +419,8 @@ int dm_postfx_ctl_env(const char *key, const char *val) {
     if (!strcmp(key, "DM_TOTK_NO_BLOOM")) { totk_flag_write(key, 1u << 1, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_TOTK_LOW_GRASS")) { totk_flag_write(key, 1u << 2, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_TOTK_LOW_SHADOW")) { totk_flag_write(key, 1u << 3, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_THROTTLE_PROBES")) { totk_flag_write(key, 1u << 4, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_TOTK_NO_SSAO")) { totk_flag_write(key, 1u << 5, no_pfx, 1); return 1; }
     return 0;
 }
 
@@ -427,19 +429,26 @@ static void totk_patches_apply(void) {
     const char *e_bloom = getenv("DM_TOTK_NO_BLOOM");
     const char *e_grass = getenv("DM_TOTK_LOW_GRASS");
     const char *e_shadow = getenv("DM_TOTK_LOW_SHADOW");
+    const char *e_probes = getenv("DM_TOTK_THROTTLE_PROBES");
+    const char *e_ssao = getenv("DM_TOTK_NO_SSAO");
     int no_dof = e_dof && !strcmp(e_dof, "1");
     int no_bloom = e_bloom && !strcmp(e_bloom, "1");
     int low_grass = e_grass && !strcmp(e_grass, "1");
     int low_shadow = e_shadow && !strcmp(e_shadow, "1");
-    uint32_t flags = (uint32_t)(no_dof | (no_bloom << 1) | (low_grass << 2) | (low_shadow << 3));
+    int throttle_probes = e_probes && !strcmp(e_probes, "1");
+    int no_ssao = e_ssao && !strcmp(e_ssao, "1");
+    uint32_t flags = (uint32_t)(no_dof | (no_bloom << 1) | (low_grass << 2) | (low_shadow << 3) | (throttle_probes << 4) | (no_ssao << 5));
     g_totk_flags = flags;
     if (!dm_fps_state || !g_totk_patches) {
         if (flags) LOG("[RED] Tears of the Kingdom graphics toggles require a rewritten main with TOTK_PATCHES support");
         return;
     }
+    uint32_t zero = 0;
     memcpy(dm_fps_state + 0x3c, &flags, sizeof flags);
-    LOG("%s: Tears of the Kingdom add-ons: No DoF %s, No Bloom %s, Low Grass %s, Low Shadow %s", g_fps_mod,
-        no_dof ? "on" : "off", no_bloom ? "on" : "off", low_grass ? "on" : "off", low_shadow ? "on" : "off");
+    memcpy(dm_fps_state + 0x40, &zero, sizeof zero);
+    LOG("%s: Tears of the Kingdom add-ons: No DoF %s, No Bloom %s, Low Grass %s, Low Shadow %s, Throttle Probes %s, No SSAO %s", g_fps_mod,
+        no_dof ? "on" : "off", no_bloom ? "on" : "off", low_grass ? "on" : "off", low_shadow ? "on" : "off",
+        throttle_probes ? "on" : "off", no_ssao ? "on" : "off");
 }
 
 static void tr1_patches_apply(void) {

@@ -66,3 +66,5 @@ option	DM_TOTK_NO_DOF	Disable depth of field	Skips distant DoF blur passes for a
 option	DM_TOTK_NO_BLOOM	Disable bloom	Skips bloom glow passes while keeping HDR tone mapping and exposure intact	live	needs=TOTK_PATCHES
 option	DM_TOTK_LOW_GRASS	Reduce grass distance	Cuts distant grass draw range while keeping full grass density near Link	live	needs=TOTK_PATCHES
 option	DM_TOTK_LOW_SHADOW	Reduce shadow cascades	Limits dynamic shadows to 2 near cascades for major CPU and GPU savings	live	needs=TOTK_PATCHES
+option	DM_TOTK_THROTTLE_PROBES	Throttle GI probes	Updates environment cubemap probes at 1 face per 4 frames to cut draws and probe spikes	live	needs=TOTK_PATCHES
+option	DM_TOTK_NO_SSAO	Disable ambient occlusion	Skips SSAO depth-reduce and blur passes for extra GPU and render-pass headroom	live	needs=TOTK_PATCHES

@@ -144,7 +144,9 @@ def _emit_totk_gfx_options(ctx):
     - bit 1 (DM_TOTK_NO_BLOOM): forces Bloom::mEnable=0 at drawBloom (+0xd7f68), hdr_compose bind (+0xa916c), and scene flags (+0x78248)
     - bit 2 (DM_TOTK_LOW_GRASS): scales grass distance factor by 0.45x in the 3 sorted grass patch draw loops (+0x1f064e4, +0x1f07240, +0x1f07f48)
     - bit 3 (DM_TOTK_LOW_SHADOW): clamps dynamic DepthShadow cascade count reads to <= 2 without mutating [DepthShadow+0x228] (+0x7b7b8..+0x568910)
-      and clamps the final-cascade texture latch at +0xf5cd4 to active w26"""
+      and clamps the final-cascade texture latch at +0xf5cd4 to active w26
+    - bit 4 (DM_TOTK_THROTTLE_PROBES): updates environment cubemap probes at 1 face every 4 frames (+0xc0510, +0xc054c, counter at dm_fps_state + 0x40)
+    - bit 5 (DM_TOTK_NO_SSAO): skips SSAO view flags, bind, draw, and lighting AO bind (+0xcbc04, +0xf0f10, +0xf12ac, +0xf6e38, +0xf36c0)"""
     here, emit, fs_site, fs_put, state = ctx.here, ctx.emit, ctx.site, ctx.put, ctx.state
 
     # 1. Disable Depth of Field (bit 0): x8 is dead right before `mov w8, #0x1110`
@@ -234,6 +236,67 @@ def _emit_totk_gfx_options(ctx):
     emit(0x2a1a03e8)           # mov w8, w26
     emit(B(here(), 0x00f5cd8))
     fs_put(0x00f5cd4, [B(0x00f5cd4, start)], 'clamp DepthShadow final-cascade latch to active cascade count when DM_TOTK_LOW_SHADOW=1')
+
+    # 5. Throttle GI / Environment Cubemap Probes (bit 4): 1 face every 4 frames via counter at dm_fps_state + 0x40
+    # +0xc0510 (cbz w23, #0xc0fc0): x8, x9 and NZCV are dead on both fallthrough (+0xc0514) and skip (+0xc0fc0)
+    fs_site(0x00c0510, '97550034')
+    start = here()
+    emit(0x34000157)           # cbz w23, skip (+10 insns)
+    emit(ADRP(8, here(), state))
+    emit(0xb9403d09)           # ldr w9, [x8, #0x3c]
+    emit(0x362000c9)           # tbz w9, #4, go (+6 insns)
+    emit(0xb9404109)           # ldr w9, [x8, #0x40]
+    emit(0x7200053f)           # tst w9, #3
+    emit(0x11000529)           # add w9, w9, #1
+    emit(0xb9004109)           # str w9, [x8, #0x40]
+    emit(0x54000041)           # b.ne skip (+2 insns)
+    emit(B(here(), 0x00c0514))
+    emit(B(here(), 0x00c0fc0))
+    fs_put(0x00c0510, [B(0x00c0510, start)], 'run environment cubemap probe scheduler 1 of every 4 frames when DM_TOTK_THROTTLE_PROBES=1')
+
+    # +0xc054c (ldr w10, [x19, #0x268]): x9 and NZCV are dead before ldrb w9, [x19, #0xb]
+    fs_site(0x00c054c, '6a6a42b9')
+    start = here()
+    emit(0xb9426a6a)           # ldr w10, [x19, #0x268] (orig)
+    emit(ADRP(9, here(), state))
+    emit(0xb9403d29)           # ldr w9, [x9, #0x3c]
+    emit(0x36200089)           # tbz w9, #4, done (+4 insns)
+    emit(0x7100055f)           # cmp w10, #1
+    emit(0x5400004d)           # b.le done (+2 insns)
+    emit(0x5280002a)           # mov w10, #1
+    emit(B(here(), 0x00c0550))
+    fs_put(0x00c054c, [B(0x00c054c, start)], 'clamp environment cubemap probe face budget to 1 per active frame when DM_TOTK_THROTTLE_PROBES=1')
+
+    # 6. Disable Ambient Occlusion / SSAO (bit 5): intercept all 5 reads of mEnableSSAO ([xEnv, #0x650]) in gsys::ModelScene
+    # Sites followed by cbz wR, skip_tgt where wR is dead at both site+8 and skip_tgt (zero extra scratch registers)
+    for site, orig_hex, orig_word, reg, skip_tgt, why in (
+        (0x00cbc04, '31425939', 0x39594231, 17, 0x00cb9e0, 'skip SSAO view flags when DM_TOTK_NO_SSAO=1'),
+        (0x00f0f10, '08415939', 0x39594108, 8, 0x00f0ce4, 'skip SSAO bind 1 when DM_TOTK_NO_SSAO=1'),
+        (0x00f12ac, '08415939', 0x39594108, 8, 0x00f0904, 'skip SSAO bind 2 when DM_TOTK_NO_SSAO=1'),
+        (0x00f6e38, '08415939', 0x39594108, 8, 0x00f6f08, 'clear SSAO lighting bind when DM_TOTK_NO_SSAO=1'),
+    ):
+        fs_site(site, orig_hex)
+        start = here()
+        emit(orig_word)                          # ldrb wR, [xR, #0x650] (orig)
+        emit(0x340000a0 | reg)                   # cbz wR, skip (+5 insns)
+        emit(ADRP(reg, here(), state))
+        emit(0xb9403c00 | (reg << 5) | reg)      # ldr wR, [xR, #0x3c]
+        emit(0x37280040 | reg)                   # tbnz wR, #5, skip (+2 insns)
+        emit(B(here(), site + 8))                # enabled (past cbz wR)
+        emit(B(here(), skip_tgt))                # disabled target
+        fs_put(site, [B(site, start)], why)
+
+    # +0xf36c0 (ldrb w10, [x9, #0x650]): x10 is distinct from base x9 and dead before load; return w10 = 0 when disabled
+    fs_site(0x00f36c0, '2a415939')
+    start = here()
+    emit(ADRP(10, here(), state))
+    emit(0xb9403d4a)           # ldr w10, [x10, #0x3c]
+    emit(0x3728006a)           # tbnz w10, #5, zero (+3 insns)
+    emit(0x3959412a)           # ldrb w10, [x9, #0x650] (orig)
+    emit(B(here(), 0x00f36c4))
+    emit(0x2a1f03ea)           # mov w10, wzr
+    emit(B(here(), 0x00f36c4))
+    fs_put(0x00f36c0, [B(0x00f36c0, start)], 'skip SSAO draw passes when DM_TOTK_NO_SSAO=1')
     ctx.totk_patches = 1
 
 
@@ -266,8 +329,8 @@ BINDING = [
      'why': "the game's own timing object, found by its six functions' fingerprints on any build that keeps them; no engine sibling shares the code (BotW, SMO, MK8D, ACNH, "
             'Splatoon 2 / 3, Kirby, Mario Party, Ocarina, Smash, Metroid Dread, Origami King: no exact match, 2026-11-09)',
      'checked': '1.4.3 main: one function of each fingerprint; the rule rewrites it byte-identical to its former build entry (2026-11-09)'},
-    {'what': 'optional live graphics toggles (DM_TOTK_NO_DOF, DM_TOTK_NO_BLOOM, DM_TOTK_LOW_GRASS, DM_TOTK_LOW_SHADOW)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
-     'why': 'four independent live toggles in dm_fps_state +0x3c for DoF (+0xd7ee8, +0xd8148), Bloom (+0xd7f68, +0xa916c, +0x78248), 0.45x grass draw distance (+0x1f064e4, +0x1f07240, +0x1f07f48), '
-            'and 2-cascade dynamic shadow clamp (+0x7b7b8..+0x568910, +0xf5cd4) without mutating [DepthShadow+0x228]',
-     'checked': 'disassembled all 22 sites and verified register liveness and zero rewriter conflicts on 1.4.3 main 277178b7dba1b6d4949a84778d4abc58; on-device check pending'},
+    {'what': 'optional live graphics toggles (DM_TOTK_NO_DOF, DM_TOTK_NO_BLOOM, DM_TOTK_LOW_GRASS, DM_TOTK_LOW_SHADOW, DM_TOTK_THROTTLE_PROBES, DM_TOTK_NO_SSAO)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
+     'why': 'six independent live toggles in dm_fps_state +0x3c for DoF (+0xd7ee8, +0xd8148), Bloom (+0xd7f68, +0xa916c, +0x78248), 0.45x grass draw distance (+0x1f064e4, +0x1f07240, +0x1f07f48), '
+            '2-cascade dynamic shadow clamp (+0x7b7b8..+0x568910, +0xf5cd4), GI cubemap probe throttle (+0xc0510, +0xc054c, counter +0x40), and SSAO disable (+0xcbc04, +0xf0f10, +0xf12ac, +0xf6e38, +0xf36c0)',
+     'checked': 'disassembled all 29 sites and verified register liveness and zero rewriter conflicts on 1.4.3 main 277178b7dba1b6d4949a84778d4abc58; DoF/Bloom/Grass/Shadow verified on RMX3371, Probes/SSAO pending'},
 ]

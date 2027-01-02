@@ -554,7 +554,8 @@ pub fn emit_totk_matched(ctx: &mut StubCtx<'_, '_>, p: &LocatedPayload) -> Resul
 }
 
 /// Optional live graphics toggles for Tears of the Kingdom 1.4.3 (`277178b7…`), packed in
-/// `dm_fps_state + 0x3c` (bit 0 = DoF, bit 1 = Bloom, bit 2 = 0.45x grass distance, bit 3 = 2-cascade shadow clamp).
+/// `dm_fps_state + 0x3c` (bit 0 = DoF, bit 1 = Bloom, bit 2 = 0.45x grass distance, bit 3 = 2-cascade shadow clamp,
+/// bit 4 = GI cubemap probe throttle, bit 5 = SSAO disable; probe tick counter at `+0x40`).
 fn emit_totk_gfx_options(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     let state = ctx.state_off as i64;
 
@@ -690,6 +691,111 @@ fn emit_totk_gfx_options(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
         0x00f_5cd4,
         &[b],
         "clamp DepthShadow final-cascade latch to active cascade count when DM_TOTK_LOW_SHADOW=1 [function match]",
+        "frame_step",
+    )?;
+
+    // 5. Throttle GI / Environment Cubemap Probes (bit 4): 1 face every 4 frames via counter at dm_fps_state + 0x40
+    ctx.site(0x00c_0510, "97550034", "frame step")?;
+    let st = ctx.here();
+    ctx.emit(0x3400_0157); // cbz w23, skip (+10 insns)
+    ctx.emit(asm::adrp(8, ctx.here(), state)?);
+    ctx.emit(0xb940_3d09); // ldr w9, [x8, #0x3c]
+    ctx.emit(0x3620_00c9); // tbz w9, #4, go (+6 insns)
+    ctx.emit(0xb940_4109); // ldr w9, [x8, #0x40]
+    ctx.emit(0x7200_053f); // tst w9, #3
+    ctx.emit(0x1100_0529); // add w9, w9, #1
+    ctx.emit(0xb900_4109); // str w9, [x8, #0x40]
+    ctx.emit(0x5400_0041); // b.ne skip (+2 insns)
+    ctx.emit(asm::b(ctx.here(), 0x00c_0514)?);
+    ctx.emit(asm::b(ctx.here(), 0x00c_0fc0)?);
+    let b = asm::b(0x00c_0510, st)?;
+    ctx.put(
+        0x00c_0510,
+        &[b],
+        "run environment cubemap probe scheduler 1 of every 4 frames when DM_TOTK_THROTTLE_PROBES=1 [function match]",
+        "frame_step",
+    )?;
+
+    ctx.site(0x00c_054c, "6a6a42b9", "frame step")?;
+    let st = ctx.here();
+    ctx.emit(0xb942_6a6a); // ldr w10, [x19, #0x268] (orig)
+    ctx.emit(asm::adrp(9, ctx.here(), state)?);
+    ctx.emit(0xb940_3d29); // ldr w9, [x9, #0x3c]
+    ctx.emit(0x3620_0089); // tbz w9, #4, done (+4 insns)
+    ctx.emit(0x7100_055f); // cmp w10, #1
+    ctx.emit(0x5400_004d); // b.le done (+2 insns)
+    ctx.emit(0x5280_002a); // mov w10, #1
+    ctx.emit(asm::b(ctx.here(), 0x00c_0550)?);
+    let b = asm::b(0x00c_054c, st)?;
+    ctx.put(
+        0x00c_054c,
+        &[b],
+        "clamp environment cubemap probe face budget to 1 per active frame when DM_TOTK_THROTTLE_PROBES=1 [function match]",
+        "frame_step",
+    )?;
+
+    // 6. Disable Ambient Occlusion / SSAO (bit 5): intercept all 5 reads of mEnableSSAO ([xEnv, #0x650])
+    for (site, orig_hex, orig_word, reg, skip_tgt, why) in [
+        (
+            0x00c_bc04usize,
+            "31425939",
+            0x3959_4231u32,
+            17u32,
+            0x00c_b9e0i64,
+            "skip SSAO view flags when DM_TOTK_NO_SSAO=1 [function match]",
+        ),
+        (
+            0x00f_0f10usize,
+            "08415939",
+            0x3959_4108u32,
+            8u32,
+            0x00f_0ce4i64,
+            "skip SSAO bind 1 when DM_TOTK_NO_SSAO=1 [function match]",
+        ),
+        (
+            0x00f_12acusize,
+            "08415939",
+            0x3959_4108u32,
+            8u32,
+            0x00f_0904i64,
+            "skip SSAO bind 2 when DM_TOTK_NO_SSAO=1 [function match]",
+        ),
+        (
+            0x00f_6e38usize,
+            "08415939",
+            0x3959_4108u32,
+            8u32,
+            0x00f_6f08i64,
+            "clear SSAO lighting bind when DM_TOTK_NO_SSAO=1 [function match]",
+        ),
+    ] {
+        ctx.site(site, orig_hex, "frame step")?;
+        let st = ctx.here();
+        ctx.emit(orig_word);
+        ctx.emit(0x3400_00a0 | reg); // cbz wR, skip (+5 insns)
+        ctx.emit(asm::adrp(reg, ctx.here(), state)?);
+        ctx.emit(0xb940_3c00 | (reg << 5) | reg); // ldr wR, [xR, #0x3c]
+        ctx.emit(0x3728_0040 | reg); // tbnz wR, #5, skip (+2 insns)
+        ctx.emit(asm::b(ctx.here(), (site + 8) as i64)?);
+        ctx.emit(asm::b(ctx.here(), skip_tgt)?);
+        let b = asm::b(site as i64, st)?;
+        ctx.put(site, &[b], why, "frame_step")?;
+    }
+
+    ctx.site(0x00f_36c0, "2a415939", "frame step")?;
+    let st = ctx.here();
+    ctx.emit(asm::adrp(10, ctx.here(), state)?);
+    ctx.emit(0xb940_3d4a); // ldr w10, [x10, #0x3c]
+    ctx.emit(0x3728_006a); // tbnz w10, #5, zero (+3 insns)
+    ctx.emit(0x3959_412a); // ldrb w10, [x9, #0x650] (orig)
+    ctx.emit(asm::b(ctx.here(), 0x00f_36c4)?);
+    ctx.emit(0x2a1f_03ea); // mov w10, wzr
+    ctx.emit(asm::b(ctx.here(), 0x00f_36c4)?);
+    let b = asm::b(0x00f_36c0, st)?;
+    ctx.put(
+        0x00f_36c0,
+        &[b],
+        "skip SSAO draw passes when DM_TOTK_NO_SSAO=1 [function match]",
         "frame_step",
     )?;
     ctx.totk_patches = 1;
