@@ -135,7 +135,7 @@ def stub(ctx, step, read1, read2, fade, swap, view):
     emit(B(here(), view + 0x160))
     fs_put(view + 0x15c, [B(view + 0x15c, start)], 'dynamic resolution only at render scale 1.0')
 
-TOTK_143_BUILD_ID = '277178b7dba1b6d4949a84778d4abc58'
+_TOTK_143_BUILD_ID = '277178b7dba1b6d4949a84778d4abc58'
 
 
 def _emit_totk_gfx_options(ctx):
@@ -307,7 +307,7 @@ def matched_frame_step(ctx):
     parts = [o.get(k) for k in ('game step reader 1', 'game step reader 2', 'menu fade', 'swapchain argument', 'view render size')]
     if None in parts: return
     stub(ctx, ctx.base, *parts)
-    if (getattr(ctx, 'build_id', None) or '').startswith(TOTK_143_BUILD_ID):
+    if (getattr(ctx, 'build_id', None) or '').startswith(_TOTK_143_BUILD_ID):
         _emit_totk_gfx_options(ctx)
 
 # Placed by the functions they patch, on any build that keeps all six (checked on 1.4.3, 2026-11-09: rewritten byte-identical to the build entry it had until then,

@@ -1277,10 +1277,12 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
         uint64_t sub_draws = g_stat_draws - g_sub_draws0;
         uint64_t ni = 0, nns = 0; vka_tex_new_stats(&ni, &nns);
         uint64_t sub_new_img = ni >= g_sub_new_img0 ? ni - g_sub_new_img0 : 0;
-        int guard_on = VKA_ENV("DM_VK_CMDFENCE_LAG_GUARD", 1) != 0;
+        int guard = (int)VKA_ENV("DM_VK_CMDFENCE_LAG_GUARD", 1);
+        int guard_on = guard > 0;
+        int guard_blwb = guard >= 2 ? has_blwb : 0;
         int md = (int)VKA_ENV("DM_VK_CMDFENCE_LAG_MIN_DRAWS", 400); if (md < 0) md = 0;
         int wu = (int)VKA_ENV("DM_VK_CMDFENCE_LAG_WARMUP", 60); if (wu < 0) wu = 0;
-        unsigned gr = vka_fw_guard_step(&g_fw_guard, sub_frame(), sub_draws, sub_new_img, has_blwb,
+        unsigned gr = vka_fw_guard_step(&g_fw_guard, sub_frame(), sub_draws, sub_new_img, guard_blwb,
                                         guard_on, (uint32_t)md, (uint32_t)wu, 16u);
         need_full = gr != 0;
         if (vka_lag_wait_seen()) {

@@ -509,7 +509,7 @@ DM_VK_CHUNK_PASS	developer	Graphics			text			both
 DM_VK_CHUNK_PASS_MB	developer	Graphics			text			both							
 DM_VK_CLEAR_BAR_COALESCE	developer	Graphics			text			both							
 DM_VK_CMDFENCE_LAG	developer	Graphics			text			both							
-DM_VK_CMDFENCE_LAG_GUARD	developer	Graphics			toggle			both							
+DM_VK_CMDFENCE_LAG_GUARD	developer	Graphics			text			both							
 DM_VK_CMDFENCE_LAG_MIN_DRAWS	developer	Graphics			text			both							
 DM_VK_CMDFENCE_LAG_SITES	developer	Graphics			text			both							
 DM_VK_CMDFENCE_LAG_WARMUP	developer	Graphics			text			both							
