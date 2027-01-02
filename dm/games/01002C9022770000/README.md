@@ -16,6 +16,7 @@ Build-ID gated `patches.py` for `1.0.8` (`main=4cabd528adbc28e8f35ec047c0abc4cd`
 | `zip_store .bmp:.mp4:.otf:.png:.metallib` | `game.tsv` | carried over from the 2nd Chapter's profile (same engine and asset layout) |
 | `mem_reserve 0x140000000`, `mem_alias 0x98000000`, `mem_stack 0x10000000`, `app_pool 0xCD500000`, `sys_resource 0x1000000` | `game.tsv` | `main+0x56a440` asks `SetMemoryHeapSize` for `((total - used) & ~0x1fffff) - 0x48200000` (`<= 0x85200000` / 2.08 GiB for `app_pool = 0xCD500000`). The earlier `mem_alias 0x118000000` left `base_heap` at 128 MiB and aborted at `main+0x56a4c8` on Android (RMX3371, `exp` v632). Lowered to `0x98000000` (matching the 2nd Chapter) for a `0x88000000` (2.125 GiB) heap region |
 | `depth_mode zero` | `game.tsv` | confirmed on this build (`[nvn] depth mode near=0 (as D3D / Metal)`) |
+| `fps_target 60`, `present_interval display` | `game.tsv` | the engine sets `mgr+0x2c` / `gfx->set_target_fps` (`main+0x551200`, vtable `+0xd8`) to 60, 30 (`main+0x484c54`), and 20 (`main+0x8914`, `main+0x255744`) and advances at variable frame rate; display pacing enables live Frame rate cap choices (including 30 and 60 fps) in Game settings and the Side Panel alongside `TR1_PATCHES` (`dm_fps_state_no_fstep() == 1`); on-device verification pending |
 | `shader_groups` (RomFS top-level groups) | `game.tsv` | the 2nd Chapter's groups, verified against this RomFS's top level (`asset/`, `asset_de/` … `movie_en/`, `system/` …) |
 
 ## Memory
