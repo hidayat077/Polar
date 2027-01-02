@@ -508,21 +508,18 @@ pub fn emit_echoes_of_wisdom(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     let start2 = ctx.here();
     ctx.emit(asm::adrp(9, ctx.here(), state)?);
     for w in [
-        0xb940_3d29, // ldr w9, [x9, #0x3c]    DM_EOW_NO_POSTFX
-        0x3400_01a9, // cbz w9, orig (+13 insns)
-        0x7100_bd1f, // cmp w8, #0x2f          PostProcessBloom
-        0x5400_01a0, // b.eq skip (+13 insns)
-        0x7100_c11f, // cmp w8, #0x30          PostProcessSsao
-        0x5400_0160, // b.eq skip (+11 insns)
-        0x7100_c51f, // cmp w8, #0x31          PostProcessFastSsao
-        0x5400_0120, // b.eq skip (+9 insns)
-        0x7100_c91f, // cmp w8, #0x32          PostProcessDepthOfField
-        0x5400_00e0, // b.eq skip (+7 insns)
-        0x7100_d91f, // cmp w8, #0x36          PostProcessFxaa
-        0x5400_00a0, // b.eq skip (+5 insns)
-        0x7100_e11f, // cmp w8, #0x38          PostProcessSsr
-        0x5400_0060, // b.eq skip (+3 insns)
-        0x7100_d51f, // orig: cmp w8, #0x35    PostProcessFade
+        0xb940_3d29, // ldr w9, [x9, #0x3c]     EoW graphics bitmask
+        0x3400_0149, // cbz w9, orig (+10 insns)
+        0x7100_bd1f, // cmp w8, #0x2f           PostProcessBloom
+        0x5400_0041, // b.ne +2
+        0x3708_0129, // tbnz w9, #1, skip (+9)  DM_EOW_NO_BLOOM
+        0x7100_c51f, // cmp w8, #0x31           PostProcessFastSsao
+        0x5400_0041, // b.ne +2
+        0x3710_00c9, // tbnz w9, #2, skip (+6)  DM_EOW_NO_SSAO
+        0x7100_d91f, // cmp w8, #0x36           PostProcessFxaa
+        0x5400_0041, // b.ne +2
+        0x3718_0069, // tbnz w9, #3, skip (+3)  DM_EOW_NO_FXAA
+        0x7100_d51f, // orig: cmp w8, #0x35     PostProcessFade
     ] {
         ctx.emit(w);
     }
@@ -532,42 +529,73 @@ pub fn emit_echoes_of_wisdom(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     ctx.put(
         pfx_site,
         &[br2],
-        "skip Bloom/SSAO/FastSSAO/DoF/FXAA/SSR when DM_EOW_NO_POSTFX=1",
+        "skip Bloom (bit 1), FastSSAO (bit 2), and FXAA (bit 3) in PostProcessPass::render",
         "frame_step",
     )?;
 
-    // Render-graph pass executor at main+0x27e1ad4 (1 word: ldrb w8, [x19, #9])
-    let rg_site = 0x27e_1ad4usize;
-    ctx.site(rg_site, "68264039", "frame step")?;
+    // PostProcessDepthOfField::render early return at main+0x27bb310 (1 word: sub sp, sp, #0xf0)
+    let dof_site = 0x27b_b310usize;
+    ctx.site(dof_site, "ffc303d1", "frame step")?;
     let start3 = ctx.here();
     ctx.emit(asm::adrp(9, ctx.here(), state)?);
     for w in [
-        0xb940_3d29, // ldr w9, [x9, #0x3c]     DM_EOW_NO_POSTFX
-        0x3400_01c9, // cbz w9, orig (+14 insns)
-        0x3940_2268, // ldrb w8, [x19, #8]      pass->type
-        0x7100_bd1f, // cmp w8, #0x2f           PostProcessBloom
-        0x5400_01a0, // b.eq skip (+13 insns)
-        0x7100_c11f, // cmp w8, #0x30           PostProcessSsao
-        0x5400_0160, // b.eq skip (+11 insns)
-        0x7100_c51f, // cmp w8, #0x31           PostProcessFastSsao
-        0x5400_0120, // b.eq skip (+9 insns)
-        0x7100_c91f, // cmp w8, #0x32           PostProcessDepthOfField
-        0x5400_00e0, // b.eq skip (+7 insns)
-        0x7100_d91f, // cmp w8, #0x36           PostProcessFxaa
-        0x5400_00a0, // b.eq skip (+5 insns)
-        0x7100_e11f, // cmp w8, #0x38           PostProcessSsr
-        0x5400_0060, // b.eq skip (+3 insns)
-        0x3940_2668, // orig: ldrb w8, [x19, #9]
+        0xb940_3d29, // ldr w9, [x9, #0x3c]     EoW graphics bitmask
+        0x3600_0049, // tbz w9, #0, orig (+2)   bit 0 = DM_EOW_NO_DOF
+        0xd65f_03c0, // ret
+        0xd103_c3ff, // orig: sub sp, sp, #0xf0
     ] {
         ctx.emit(w);
     }
-    ctx.emit(asm::b(ctx.here(), 0x27e_1ad8)?);
-    ctx.emit(asm::b(ctx.here(), 0x27e_1b9c)?);
-    let br3 = asm::b(rg_site as i64, start3)?;
+    ctx.emit(asm::b(ctx.here(), 0x27b_b314)?);
+    let br3 = asm::b(dof_site as i64, start3)?;
     ctx.put(
-        rg_site,
+        dof_site,
         &[br3],
-        "skip Bloom/SSAO/FastSSAO/DoF/FXAA/SSR in render-graph node when DM_EOW_NO_POSTFX=1",
+        "skip PostProcessDepthOfField::render when DM_EOW_NO_DOF=1 (bit 0)",
+        "frame_step",
+    )?;
+
+    // PostProcessSsao::render native white-clear disabled path at main+0x27c1b5c (1 word: ldrb w8, [x21, #0x818])
+    let ssao_site = 0x27c_1b5cusize;
+    ctx.site(ssao_site, "a8626039", "frame step")?;
+    let start4 = ctx.here();
+    ctx.emit(asm::adrp(9, ctx.here(), state)?);
+    for w in [
+        0xb940_3d29, // ldr w9, [x9, #0x3c]       EoW graphics bitmask
+        0x3710_0069, // tbnz w9, #2, disabled (+3) bit 2 = DM_EOW_NO_SSAO
+        0x3960_62a8, // orig: ldrb w8, [x21, #0x818]
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x27c_1b60)?);
+    ctx.emit(asm::b(ctx.here(), 0x27c_1cf8)?);
+    let br4 = asm::b(ssao_site as i64, start4)?;
+    ctx.put(
+        ssao_site,
+        &[br4],
+        "use PostProcessSsao native white-clear disabled path when DM_EOW_NO_SSAO=1 (bit 2)",
+        "frame_step",
+    )?;
+
+    // PostProcessSsr::render native disabled path at main+0x27c3abc (1 word: ldrb w8, [x21, #0x480])
+    let ssr_site = 0x27c_3abcusize;
+    ctx.site(ssr_site, "a8025239", "frame step")?;
+    let start5 = ctx.here();
+    ctx.emit(asm::adrp(9, ctx.here(), state)?);
+    for w in [
+        0xb940_3d29, // ldr w9, [x9, #0x3c]       EoW graphics bitmask
+        0x3720_0069, // tbnz w9, #4, disabled (+3) bit 4 = DM_EOW_NO_SSR
+        0x3952_02a8, // orig: ldrb w8, [x21, #0x480]
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x27c_3ac0)?);
+    ctx.emit(asm::b(ctx.here(), 0x27c_3acc)?);
+    let br5 = asm::b(ssr_site as i64, start5)?;
+    ctx.put(
+        ssr_site,
+        &[br5],
+        "use PostProcessSsr native disabled path when DM_EOW_NO_SSR=1 (bit 4)",
         "frame_step",
     )?;
     ctx.eow_patches = 1;

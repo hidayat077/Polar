@@ -483,3 +483,78 @@ fn skyrim_render_scale_frame_step_emits_cleanly() {
     assert_eq!(w & 0xfc00_0000, 0x1400_0000, "site must branch to stub");
     assert_eq!(emitter.patch_front.len(), 40 * 4);
 }
+
+#[test]
+fn eow_per_effect_frame_step_emits_cleanly() {
+    use polar_nso_rewrite::game_patches::procedural;
+    use polar_nso_rewrite::patch_nso::emit::{PatchEmitter, StubCtx};
+    use polar_nso_rewrite::patch_nso::RewriteTarget;
+
+    let bid = "9f221e1afa65ba5443e955158ab97da8";
+    let fs_entry = procedural::frame_step_for(bid).expect("EoW FRAME_STEP missing");
+    assert_eq!(fs_entry.title_id, "01008CF01BAAC000");
+
+    let text_end = 0x283_6550usize;
+    let mut img = vec![0u8; 0x350_0000usize];
+    let sites = [
+        (0x277_4870usize, 0xd101_83ffu32), // apply_resolution
+        (0x27d_bac0usize, 0x7100_d51fu32), // PostProcessPass::render
+        (0x27b_b310usize, 0xd103_c3ffu32), // PostProcessDepthOfField::render
+        (0x27c_1b5cusize, 0x3960_62a8u32), // PostProcessSsao::render
+        (0x27c_3abcusize, 0x3952_02a8u32), // PostProcessSsr::render
+    ];
+    for (site, word) in sites {
+        img[site..site + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let orig_text = img[..text_end].to_vec();
+    let mut emitter = PatchEmitter::new(
+        RewriteTarget::Android,
+        0x34e_0000,
+        0,
+        0x1_0000,
+        false,
+        None,
+        &orig_text,
+        &[],
+        &[],
+    );
+    let kinds = BTreeMap::new();
+    let windows = Vec::new();
+    let mut cuts = Vec::new();
+    let mut ctx = StubCtx {
+        emitter: &mut emitter,
+        img: &mut img,
+        orig_text: &orig_text,
+        kinds: &kinds,
+        windows: &windows,
+        cuts: &mut cuts,
+        state_off: 0x34d_8000,
+        scratch: 0,
+        render_scale: 0,
+        step_max: 0,
+        base: 0,
+        others: BTreeMap::new(),
+        capabilities: BTreeSet::new(),
+        build_id: format!("{bid}00000000000000000000000000000000"),
+        oot_patches: 0,
+        la_patches: 0,
+        eow_patches: 0,
+        tr1_patches: 0,
+        totk_patches: 0,
+        fps_ready: false,
+    };
+    (fs_entry.emit)(&mut ctx).expect("emit EoW render scale + per-effect stubs");
+    assert_eq!(ctx.render_scale, 1);
+    assert_eq!(ctx.eow_patches, 1);
+    assert_eq!(cuts.len(), 5);
+    for (site, _) in sites {
+        let w = u32::from_le_bytes([img[site], img[site + 1], img[site + 2], img[site + 3]]);
+        assert_eq!(
+            w & 0xfc00_0000,
+            0x1400_0000,
+            "site {site:#x} must branch to stub"
+        );
+    }
+    // 30 (render scale) + 15 (PostProcessPass) + 6 (DoF) + 6 (SSAO) + 6 (SSR) = 63 insns
+    assert_eq!(emitter.patch_front.len(), 63 * 4);
+}

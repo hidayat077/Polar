@@ -143,7 +143,7 @@ pub const FRAME_STEPS: &[FrameStepEntry] = &[
     FrameStepEntry {
         title_id: "01008CF01BAAC000",
         build_id: "9f221e1afa65ba5443e955158ab97da8",
-        name: "3D render scale (DM_RENDER_SCALE) and optional post-processing toggle (DM_EOW_NO_POSTFX)",
+        name: "3D render scale (DM_RENDER_SCALE) and optional live graphics toggles (DM_EOW_NO_DOF/BLOOM/SSAO/FXAA/SSR)",
         emit: frame_steps_simple::emit_echoes_of_wisdom,
     },
     FrameStepEntry {

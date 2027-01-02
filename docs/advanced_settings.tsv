@@ -72,7 +72,12 @@ DM_ENTITLEMENTS	developer	Diagnostics			text			both
 DM_ENV_FILE	developer	Diagnostics			text			both							
 DM_ENV_FILE_KEYS	internal	Input			text			both						Mac or iOS only	
 DM_ENV_LAUNCH_KEYS	internal	Input			text			both						Mac or iOS only	
+DM_EOW_NO_BLOOM	developer	Graphics			text			both							
+DM_EOW_NO_DOF	developer	Graphics			text			both							
+DM_EOW_NO_FXAA	developer	Graphics			text			both							
 DM_EOW_NO_POSTFX	developer	Graphics			text			both							
+DM_EOW_NO_SSAO	developer	Graphics			text			both							
+DM_EOW_NO_SSR	developer	Graphics			text			both							
 DM_FASTBOOT	developer	Game			text			both							
 DM_FD_LOG	developer	Diagnostics			text			both							
 DM_FG	developer	Performance			text			both							

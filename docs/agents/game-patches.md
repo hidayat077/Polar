@@ -43,8 +43,8 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | interval controller: the lower bound and the GPU-time path | frame rate | gap | judgement | 1 | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | sead::GameFrameworkNx's interval controller in this build; Tears of the Kingdom shares sead but not this code |
 | `build` → `game` | job pool wake-up | race | gap | judgement | 1 | [FINAL FANTASY TACTICS - The Ivalice Chronicles](../../dm/games/010038B015560000/README.md) | a lost wake-up in the game's own job pool, not a host or SDK difference |
 | `build` → `game` | malloc region 60 GB → 4 GB and its first arena | address space | gap | judgement | 1 | [Xenoblade Chronicles 3](../../dm/games/010074F013262000/README.md) | Monolith's own allocator; its constants span two functions (a multi-function rule). The cause, an iPhone's address space, is a platform limit |
+| `build` → `game` | optional live graphics toggles (DM_EOW_NO_DOF, DM_EOW_NO_BLOOM, DM_EOW_NO_SSAO, DM_EOW_NO_FXAA, DM_EOW_NO_SSR) | rendering | gap | checked: disassembled PostProcessPass::render (+0x27dba40), PostProcessDepthOfField::render (+0x27bb310), PostProcessSsao::render (+0x27c1b20..+0x27c1fdc), PostProcessSsr::render (+0x27c3a70..+0x27c451c), and render-graph worker (+0x27e1ab8) in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending | 1 | [The Legend of Zelda: Echoes of Wisdom](../../dm/games/01008CF01BAAC000/README.md) | five independent live toggles in dm_fps_state +0x3c for DoF/tilt-shift (+0x27bb310), Bloom/FastSSAO/FXAA (+0x27dbac0), SSAO native white-clear (+0x27c1b5c -> +0x27c1cf8), and SSR native clear (+0x27c3abc -> +0x27c3acc) while keeping GrayScale/ColorFilter/Fade/Silhouette and valid worker command buffers |
 | `build` → `game` | optional live graphics toggles (DM_TOTK_NO_DOF, DM_TOTK_NO_BLOOM, DM_TOTK_LOW_GRASS, DM_TOTK_LOW_SHADOW, DM_TOTK_THROTTLE_PROBES, DM_TOTK_NO_SSAO) | rendering | gap | checked: disassembled all 29 sites and verified register liveness and zero rewriter conflicts on 1.4.3 main 277178b7dba1b6d4949a84778d4abc58; DoF/Bloom/Grass/Shadow verified on RMX3371, Probes/SSAO pending | 1 | [The Legend of Zelda: Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md) | six independent live toggles in dm_fps_state +0x3c for DoF (+0xd7ee8, +0xd8148), Bloom (+0xd7f68, +0xa916c, +0x78248), 0.45x grass draw distance (+0x1f064e4, +0x1f07240, +0x1f07f48), 2-cascade dynamic shadow clamp (+0x7b7b8..+0x568910, +0xf5cd4), GI cubemap probe throttle (+0xc0510, +0xc054c, counter +0x40), and SSAO disable (+0xcbc04, +0xf0f10, +0xf12ac, +0xf6e38, +0xf36c0) |
-| `build` → `game` | optional post-processing toggle (DM_EOW_NO_POSTFX) in PostProcessPass::render (main+0x27dbac0) and render-graph node (main+0x27e1ad4) | rendering | gap | checked: disassembled all PostProcess* ctors, vtables, PostProcessPass::render (+0x27dba60..+0x27dc080), and render-graph executor (+0x27e1ab8..+0x27e1bac) in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending | 1 | [The Legend of Zelda: Echoes of Wisdom](../../dm/games/01008CF01BAAC000/README.md) | skips Bloom (0x2f), SSAO (0x30), FastSSAO (0x31), DoF/tilt-shift (0x32), FXAA (0x36), and SSR (0x38) while keeping GrayScale/ColorFilter/Fade/Silhouette |
 | `build` → `game` | optional post-processing toggle (DM_LA_NO_POSTFX) in PostProcessPass::render (main+0x1006724) | rendering | gap | checked: disassembled all PostProcess* ctors, vtables, and PostProcessPass::render (+0x10066a0..+0x1006760) in 1.1.0 main 909e904af78ac1b8deefe97ab2ccdb51; on-device check pending | 1 | [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md) | skips Bloom (0x22), SSAO (0x23), FastSSAO (0x24), DoF/tilt-shift (0x25), and FXAA (0x28) while keeping GrayScale/ColorFilter/Fade |
 | `build` → `game` | optional post-processing toggle (DM_TR1_NO_POSTFX) in frame renderer (main+0x2e55f8..+0x2e6988) | rendering | gap | checked: disassembled all debug-marked post-processing guards and skip targets in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; live toggle verified on device (RMX3371, exp@c404e42) | 1 | [Trails in the Sky 1st Chapter](../../dm/games/01002C9022770000/README.md) | skips SSAO, SSR, Volumetric Fog, DoF, Glow/Bloom, God Rays, Motion Blur, TAA, SMAA, and FXAA while keeping ToneMap/ColorCorrect/Deferred/Outline/UI |
 | `build` → `game` | Outlast's UE3 GMalloc vtable store cut and the host allocator in (hle_uemalloc.c) | address space | gap | judgement | 1 | [Outlast: Bundle of Terror](../../dm/games/01008D4007A1E000/README.md) | UE3's 25-slot vtable has no Binned3 name for the engine-wide discovery (ue_malloc.py), and the 8-byte GMalloc object is allocated at run time, so the host installs its vtable at the observation gate on the GMalloc store |
@@ -176,7 +176,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [The Elder Scrolls V: Skyrim](#the-elder-scrolls-v-skyrim) | 0 | 0 | 2 | 0 | 0 | `game`, `build` → `game` |
 | [The Legend of Heroes: Trails into Reverie](#the-legend-of-heroes-trails-into-reverie) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [The Legend of Zelda: Breath of the Wild](#the-legend-of-zelda-breath-of-the-wild) | 7 | 0 | 5 | 0 | 0 | `build` → `game` ×2 |
-| [The Legend of Zelda: Echoes of Wisdom](#the-legend-of-zelda-echoes-of-wisdom) | 0 | 0 | 3 | 0 | 1 | `build` → `game` ×3 |
+| [The Legend of Zelda: Echoes of Wisdom](#the-legend-of-zelda-echoes-of-wisdom) | 0 | 0 | 5 | 0 | 1 | `build` → `game` ×3 |
 | [The Legend of Zelda: Link's Awakening](#the-legend-of-zelda-links-awakening) | 1 | 0 | 2 | 0 | 1 | `build` → `game` ×4 |
 | [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 1 | 18 | 4 | 0 | 4 | `build` → `game` ×12 |
 | [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 9 | 0 | 0 | `game`, `build` → `game` |
@@ -656,7 +656,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 34861 at `+0x7b2e4c`: constructor logical width store (str x8,[x19,#0xbd0], 1280.0 double beside the 720.0 height at +0xbd8); width widened to the picture shape
   - gate 43053 at `+0xa422c4`: render-scale store (str x8,[x19,#0xc18]); the 0.75 perf default restored to 1.0 so the viewport fills the widened window
   - host [mew_wide.c:40](../../dm/host/android/mew_wide.c#L40): build check
-  - host [loader.c:1228](../../dm/host/loader.c#L1228): build check
+  - host [loader.c:1265](../../dm/host/loader.c#L1265): build check
 
 ### Minecraft Dungeons II
 
@@ -965,7 +965,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy Android audio watchdog NOP in main 1.3.1. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x37570/+0x37574 are validated before patching b.mi to nop
 
 - **1.3.1 `main`** `9d08cadc…`
-  - host [loader.c:1263](../../dm/host/loader.c#L1263): build check
+  - host [loader.c:1300](../../dm/host/loader.c#L1300): build check
 
 ### Super Mario Galaxy 2
 
@@ -974,7 +974,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, blocked: one build on hand; future updates require offset and original-word verification, judgement: Super Mario Galaxy 2 Android audio watchdog skip in main 1.4.0. JASDriver::updateDSP() kills active DSP channels when subframe_ticks[0] collapses on non-full AI ring refill (< 0.66 ms); both instructions at main+0x53d730/+0x53d734 are validated before patching b.pl to unconditional b (inverted polarity vs SMG1)
 
 - **1.4.0 `main`** `4c4513d9…`
-  - host [loader.c:1268](../../dm/host/loader.c#L1268): build check
+  - host [loader.c:1305](../../dm/host/loader.c#L1305): build check
 
 ### Super Smash Bros. Ultimate
 
@@ -1064,13 +1064,15 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 [The Legend of Zelda: Echoes of Wisdom](../../dm/games/01008CF01BAAC000/README.md), `01008CF01BAAC000`, [patches.py](../../dm/games/01008CF01BAAC000/patches.py).
 
 - **`build` → `game`**, rendering, gap, checked: disassembled main+0x27743d0, +0x2774870, +0x27ef490, and +0x2752e84 in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending: 3D render scale override (DM_RENDER_SCALE) in apply_resolution (main+0x2774870). Scales Echoes of Wisdom's internal 3D render target size while keeping the window crop sharp
-- **`build` → `game`**, rendering, gap, checked: disassembled all PostProcess* ctors, vtables, PostProcessPass::render (+0x27dba60..+0x27dc080), and render-graph executor (+0x27e1ab8..+0x27e1bac) in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending: optional post-processing toggle (DM_EOW_NO_POSTFX) in PostProcessPass::render (main+0x27dbac0) and render-graph node (main+0x27e1ad4). Skips Bloom (0x2f), SSAO (0x30), FastSSAO (0x31), DoF/tilt-shift (0x32), FXAA (0x36), and SSR (0x38) while keeping GrayScale/ColorFilter/Fade/Silhouette
+- **`build` → `game`**, rendering, gap, checked: disassembled PostProcessPass::render (+0x27dba40), PostProcessDepthOfField::render (+0x27bb310), PostProcessSsao::render (+0x27c1b20..+0x27c1fdc), PostProcessSsr::render (+0x27c3a70..+0x27c451c), and render-graph worker (+0x27e1ab8) in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending: optional live graphics toggles (DM_EOW_NO_DOF, DM_EOW_NO_BLOOM, DM_EOW_NO_SSAO, DM_EOW_NO_FXAA, DM_EOW_NO_SSR). Five independent live toggles in dm_fps_state +0x3c for DoF/tilt-shift (+0x27bb310), Bloom/FastSSAO/FXAA (+0x27dbac0), SSAO native white-clear (+0x27c1b5c -> +0x27c1cf8), and SSR native clear (+0x27c3abc -> +0x27c3acc) while keeping GrayScale/ColorFilter/Fade/Silhouette and valid worker command buffers
 - **`build` → `game`**, frame rate, blocked: one build on hand, checked: main 9f221e1afa65ba54 (1.1.0), where the row was found: Grezzo's frame governor enable and last-frame-slow bytes at a fixed address (Echoes of Wisdom). The game's own frame governor, rewritten since Link's Awakening (no least and most bytes): the game manager is a static object the frame task's code names, which a function fingerprint could find
 
-- **1.1.0 `main`** `9f221e1a…` ([patches.py:115](../../dm/games/01008CF01BAAC000/patches.py#L115))
+- **1.1.0 `main`** `9f221e1a…` ([patches.py:142](../../dm/games/01008CF01BAAC000/patches.py#L142))
   - frame step `+0x2774870`: 3D render scale = host DM_RENDER_SCALE (1.0 = original dynamic resolution)
-  - frame step `+0x27dbac0`: skip Bloom/SSAO/FastSSAO/DoF/FXAA/SSR when DM_EOW_NO_POSTFX=1
-  - frame step `+0x27e1ad4`: skip Bloom/SSAO/FastSSAO/DoF/FXAA/SSR in render-graph node when DM_EOW_NO_POSTFX=1
+  - frame step `+0x27bb310`: skip PostProcessDepthOfField::render when DM_EOW_NO_DOF=1 (bit 0)
+  - frame step `+0x27c1b5c`: use PostProcessSsao native white-clear disabled path when DM_EOW_NO_SSAO=1 (bit 2)
+  - frame step `+0x27c3abc`: use PostProcessSsr native disabled path when DM_EOW_NO_SSR=1 (bit 4)
+  - frame step `+0x27dbac0`: skip Bloom (bit 1), FastSSAO (bit 2), and FXAA (bit 3) in PostProcessPass::render
   - render scale stub (the launcher offers DM_RENDER_SCALE)
   - host [hle_fpslock.c:76](../../dm/host/hle_fpslock.c#L76): engine frame limit set to fps_target: Grezzo frame governor enable
 

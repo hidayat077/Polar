@@ -373,7 +373,7 @@ uint8_t *dm_fps_state;
 int dm_fps_step_max;   // the largest step the stubs give the game (STEP_MAX in its fixups table; 0 = FSTEP_MAX): the frame step holds frames and pays back within it (hle_nvn.c)
 static const char *g_fps_mod;   // the module holding the state page (for the log)
 static unsigned g_oot_patches, g_la_patches, g_eow_patches, g_tr1_patches, g_totk_patches, g_no_fstep;
-static uint32_t g_totk_flags;
+static uint32_t g_totk_flags, g_eow_flags;
 int dm_fps_state_no_fstep(void) { return g_no_fstep || g_la_patches || g_eow_patches || g_tr1_patches; }
 static void install_fps_state(module_t *m) {
     size_t used = (m->oot_patches || m->totk_patches) ? 0x48 : 0x40;
@@ -386,6 +386,7 @@ static void install_fps_state(module_t *m) {
     g_totk_patches = m->totk_patches;
     g_no_fstep = m->no_fstep;
     g_totk_flags = 0;
+    g_eow_flags = 0;
 }
 
 static void totk_flag_write(const char *key, uint32_t bit, uint32_t on, int live) {
@@ -400,10 +401,22 @@ static void totk_flag_write(const char *key, uint32_t bit, uint32_t on, int live
     LOG("%s: Tears of the Kingdom add-ons: %s %s (flags=0x%x%s)", g_fps_mod, key, on ? "on" : "off", g_totk_flags, live ? ", live" : "");
 }
 
+static void eow_flag_write(const char *key, uint32_t mask, uint32_t on, int live) {
+    if (!dm_fps_state || !g_eow_patches) {
+        if (on) LOG("[RED] Echoes of Wisdom graphics toggle %s requires a rewritten main with EOW_PATCHES support", key);
+        return;
+    }
+    g_eow_flags = on ? (g_eow_flags | mask) : (g_eow_flags & ~mask);
+    uint8_t *p = dm_fps_state + 0x3c;
+    if (live) dm_guest_write_prepare(p, sizeof g_eow_flags);
+    memcpy(p, &g_eow_flags, sizeof g_eow_flags);
+    LOG("%s: Echoes of Wisdom add-ons: %s %s (flags=0x%x%s)", g_fps_mod, key, on ? "on" : "off", g_eow_flags, live ? ", live" : "");
+}
+
 static void postfx_patch_write(const char *key, const char *title, unsigned active, uint32_t no_pfx, int live) {
     if (!dm_fps_state || !active) {
         if (no_pfx) LOG("[RED] %s post-processing toggle requires a rewritten main with %s support", title,
-                        !strcmp(key, "DM_LA_NO_POSTFX") ? "LA_PATCHES" : !strcmp(key, "DM_EOW_NO_POSTFX") ? "EOW_PATCHES" : "TR1_PATCHES");
+                        !strcmp(key, "DM_LA_NO_POSTFX") ? "LA_PATCHES" : "TR1_PATCHES");
         return;
     }
     uint8_t *p = dm_fps_state + 0x3c;
@@ -415,7 +428,12 @@ static void postfx_patch_write(const char *key, const char *title, unsigned acti
 int dm_postfx_ctl_env(const char *key, const char *val) {
     uint32_t no_pfx = (val && !strcmp(val, "1")) ? 1u : 0u;
     if (!strcmp(key, "DM_LA_NO_POSTFX")) { postfx_patch_write(key, "Link's Awakening", g_la_patches, no_pfx, 1); return 1; }
-    if (!strcmp(key, "DM_EOW_NO_POSTFX")) { postfx_patch_write(key, "Echoes of Wisdom", g_eow_patches, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_POSTFX")) { eow_flag_write(key, 0x1fu, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_DOF")) { eow_flag_write(key, 1u << 0, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_BLOOM")) { eow_flag_write(key, 1u << 1, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_SSAO")) { eow_flag_write(key, 1u << 2, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_FXAA")) { eow_flag_write(key, 1u << 3, no_pfx, 1); return 1; }
+    if (!strcmp(key, "DM_EOW_NO_SSR")) { eow_flag_write(key, 1u << 4, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_TR1_NO_POSTFX")) { postfx_patch_write(key, "Trails in the Sky 1st Chapter", g_tr1_patches, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_TOTK_NO_DOF")) { totk_flag_write(key, 1u << 0, no_pfx, 1); return 1; }
     if (!strcmp(key, "DM_TOTK_NO_BLOOM")) { totk_flag_write(key, 1u << 1, no_pfx, 1); return 1; }
@@ -459,8 +477,27 @@ static void tr1_patches_apply(void) {
 }
 
 static void eow_patches_apply(void) {
-    const char *np = getenv("DM_EOW_NO_POSTFX");
-    postfx_patch_write("DM_EOW_NO_POSTFX", "Echoes of Wisdom", g_eow_patches, (np && !strcmp(np, "1")) ? 1u : 0u, 0);
+    const char *e_all = getenv("DM_EOW_NO_POSTFX");
+    const char *e_dof = getenv("DM_EOW_NO_DOF");
+    const char *e_bloom = getenv("DM_EOW_NO_BLOOM");
+    const char *e_ssao = getenv("DM_EOW_NO_SSAO");
+    const char *e_fxaa = getenv("DM_EOW_NO_FXAA");
+    const char *e_ssr = getenv("DM_EOW_NO_SSR");
+    int all = e_all && !strcmp(e_all, "1");
+    int no_dof = all || (e_dof && !strcmp(e_dof, "1"));
+    int no_bloom = all || (e_bloom && !strcmp(e_bloom, "1"));
+    int no_ssao = all || (e_ssao && !strcmp(e_ssao, "1"));
+    int no_fxaa = all || (e_fxaa && !strcmp(e_fxaa, "1"));
+    int no_ssr = all || (e_ssr && !strcmp(e_ssr, "1"));
+    uint32_t flags = (uint32_t)(no_dof | (no_bloom << 1) | (no_ssao << 2) | (no_fxaa << 3) | (no_ssr << 4));
+    g_eow_flags = flags;
+    if (!dm_fps_state || !g_eow_patches) {
+        if (flags) LOG("[RED] Echoes of Wisdom graphics toggles require a rewritten main with EOW_PATCHES support");
+        return;
+    }
+    memcpy(dm_fps_state + 0x3c, &flags, sizeof flags);
+    LOG("%s: Echoes of Wisdom add-ons: No DoF %s, No Bloom %s, No SSAO %s, No FXAA %s, No SSR %s (flags=0x%x)", g_fps_mod,
+        no_dof ? "on" : "off", no_bloom ? "on" : "off", no_ssao ? "on" : "off", no_fxaa ? "on" : "off", no_ssr ? "on" : "off", flags);
 }
 
 static void la_patches_apply(void) {
