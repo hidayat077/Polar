@@ -46,3 +46,9 @@ shader_note	Trails in the Sky 2nd Chapter shaders
 # ---- Graphics ----
 # the game calls nvnDeviceSetDepthMode with near = 0 at boot (the NSP script's address region check): the pipeline bases made before it runs are made for that mode
 depth_mode	zero
+# The 3D scene's base size, docked then handheld (DM_RENDER_SCALE scales it via patches.py).
+render_base	1440x810 960x540
+# The engine supports 60, 30, and 20 fps targets (main+0x6851d0 / mgr+0x2c) and advances at variable frame rate.
+# Display interval pacing exposes live Frame rate cap choices (including 30/60 fps) in Game settings and the in-game Side Panel.
+fps_target	60
+present_interval	display

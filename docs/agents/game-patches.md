@@ -29,6 +29,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | UE3's GMalloc setup cut and the host allocator in (hle_uemalloc.c) | address space | gap | judgement | 2 | [Outlast 2](../../dm/games/0100DE70085E8000/README.md); [Outlast: Bundle of Terror](../../dm/games/01008D4007A1E000/README.md) | Outlast 2 inlines the allocator setup into GCreateMalloc and its UE3 vtable has no Binned3 name for the engine-wide discovery (ue_malloc.py) |
 | `build` → `engine` | Unity QualitySettings.vSyncCount held at 1 | frame rate | gap | judgement | 1 | [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md) | an IL2CPP player registers the setter by its icall name, so the place can be found in any Unity game; holding it at 1 stays this profile's choice (its logic steps by the count) |
 | `build` → `game` | 3D render scale override (DM_RENDER_SCALE) at main+0x87cc and main+0x8620 | rendering | gap | checked: disassembled main+0x8604..+0x8828 in 1.0.8 main 4cabd528adbc28e8f35ec047c0abc4cd; verified on device (RMX3371, exp@c404e42: 55-56 fps at 0.75x PostFX on, 60.0 fps at 0.50x NoPostFX) | 1 | [Trails in the Sky 1st Chapter](../../dm/games/01002C9022770000/README.md) | scales Trails in the Sky 1st Chapter's internal 3D render target size on both init/mode-change and per-frame dynamic-res updates while keeping the window crop sharp |
+| `build` → `game` | 3D render scale override (DM_RENDER_SCALE) at main+0x9728 and main+0x94f0 | rendering | gap | checked: disassembled main+0x9420..+0x97a4 in 1.0.5 main 8e4e0e0b4d5d763c5c18efb5a6310fe4; on-device check pending | 1 | [Trails in the Sky 2nd Chapter](../../dm/games/01007A2027548000/README.md) | scales Trails in the Sky 2nd Chapter's internal 3D render target size on both init/mode-change and per-frame dynamic-res updates (with NO_FSTEP so display-mode FPS caps stay active) while keeping the UI sharp |
 | `build` → `game` | 3D render scale override (DM_RENDER_SCALE) in apply_resolution (main+0x2774870) | rendering | gap | checked: disassembled main+0x27743d0, +0x2774870, +0x27ef490, and +0x2752e84 in 1.1.0 main 9f221e1afa65ba5443e955158ab97da8; on-device check pending | 1 | [The Legend of Zelda: Echoes of Wisdom](../../dm/games/01008CF01BAAC000/README.md) | scales Echoes of Wisdom's internal 3D render target size while keeping the window crop sharp |
 | `build` → `game` | 3D render scale override (DM_RENDER_SCALE) in BSGraphics::State::UpdateDynamicResolution (main+0xbe1704) | rendering | gap | checked: disassembled UpdateDynamicResolution (main+0xbe16ec..+0xbe1960), SetViewport (+0xbf6288), and ISUpsampleDynamicResolution (+0xe08060, +0xe2b4a0) in 1.1.404 main 0c0cac3fcf0f0beb9dcf79cb68e30739; on-device check pending | 1 | [The Elder Scrolls V: Skyrim](../../dm/games/01000A10041EA000/README.md) | overrides Creation Engine dynamicWidthRatio/dynamicHeightRatio (+0xf4/+0xf8) with 4-pixel quantization against 1600x900 docked / 1280x720 handheld while keeping HUD/menus native |
 | `build` → `game` | 3D render scale override (DM_RENDER_SCALE) in set_res_level (main+0x1023d38) | rendering | gap | checked: disassembled main+0x1023730, +0x10238c0, +0x1023ce0 in 1.1.0 main 909e904af78ac1b8deefe97ab2ccdb51; on-device check pending | 1 | [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md) | scales Link's Awakening's internal 3D render target size while keeping the window crop sharp |
@@ -181,6 +182,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 1 | 18 | 4 | 0 | 4 | `build` → `game` ×12 |
 | [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 9 | 0 | 0 | `game`, `build` → `game` |
 | [Trails in the Sky 1st Chapter](#trails-in-the-sky-1st-chapter) | 0 | 0 | 10 | 0 | 0 | `build` → `game` ×2 |
+| [Trails in the Sky 2nd Chapter](#trails-in-the-sky-2nd-chapter) | 0 | 0 | 2 | 0 | 0 | `build` → `game` |
 | [TRUXTON EXTREME](#truxton-extreme) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [Unravel Two](#unravel-two) | 3 | 5 | 3 | 0 | 1 | `build` → `game` ×4 |
 | [Xenoblade Chronicles 3](#xenoblade-chronicles-3) | 6 | 0 | 0 | 0 | 0 | `build` → `game` |
@@ -1166,6 +1168,18 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - frame step `+0x2e6798`: skip TAA when DM_TR1_NO_POSTFX=1
   - frame step `+0x2e6988`: skip SMAA and FXAA when DM_TR1_NO_POSTFX=1
   - render scale stub (the launcher offers DM_RENDER_SCALE)
+
+### Trails in the Sky 2nd Chapter
+
+[Trails in the Sky 2nd Chapter](../../dm/games/01007A2027548000/README.md), `01007A2027548000`, [patches.py](../../dm/games/01007A2027548000/patches.py).
+
+- **`build` → `game`**, rendering, gap, checked: disassembled main+0x9420..+0x97a4 in 1.0.5 main 8e4e0e0b4d5d763c5c18efb5a6310fe4; on-device check pending: 3D render scale override (DM_RENDER_SCALE) at main+0x9728 and main+0x94f0. Scales Trails in the Sky 2nd Chapter's internal 3D render target size on both init/mode-change and per-frame dynamic-res updates (with NO_FSTEP so display-mode FPS caps stay active) while keeping the UI sharp
+
+- **1.0.5 `main`** `8e4e0e0b…` ([patches.py:86](../../dm/games/01007A2027548000/patches.py#L86))
+  - frame step `+0x94f0`: 3D dynamic-res scale = host DM_RENDER_SCALE (1.0 = original dynamic resolution)
+  - frame step `+0x9728`: 3D render scale = host DM_RENDER_SCALE (1.0 = original resolution)
+  - render scale stub (the launcher offers DM_RENDER_SCALE)
+  - launcher capabilities: NO_FSTEP
 
 ### TRUXTON EXTREME
 

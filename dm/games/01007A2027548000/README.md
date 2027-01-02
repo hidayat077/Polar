@@ -17,8 +17,10 @@ The provisional profile's guesses held for 1.0.4 on the Mac: no key needed chang
 | `sys_resource 0x1000000` | [`game.tsv`](game.tsv) | the NPDM declares 16 MB of system resource: virtual address memory |
 | 5 GB layout: `mem_reserve 0x140000000`, `mem_alias 0x98000000`, `mem_stack 0x10000000`, `app_pool 0xCD500000` | `game.tsv` | `main` asks for a 2.02 GB heap (the NSP script's heap check): a 2.125 GB heap region. The alias region is the iPhone layout; the Mac's is 64 GB ([The Mac's alias region is the Switch's 64 GB](https://github.com/seedds/nxnative/blob/main/docs/reference/memory.md#the-macs-alias-region-is-the-switchs-64-gb)) |
 | `depth_mode zero` | `game.tsv` | the game calls `nvnDeviceSetDepthMode` with near = 0 at boot |
+| `render_base 1440x810 960x540` | `game.tsv`, [`patches.py`](patches.py) | build-ID gated `DM_RENDER_SCALE` (`0.5`–`1.0`) stubs for `1.0.5` (`main=8e4e0e0b4d5d763c5c18efb5a6310fe4`, mirrored in `polar-nso-rewrite`) at `main+0x9728` and `main+0x94f0` using the active entry in `main+0x756ff8` (`960x540` handheld / `1280x720` alt / `1440x810` docked) with `NO_FSTEP`; on-device verification pending |
+| `fps_target 60`, `present_interval display` | `game.tsv` | the engine sets `mgr+0x2c` / `gfx->set_target_fps` (`main+0x6851d0`, vtable `+0xd8`) to 60 and 20 fps targets and advances at variable frame rate; display pacing enables live Frame rate cap choices (including 30 and 60 fps) in Game settings and the Side Panel alongside `NO_FSTEP`; on-device verification pending |
 
-No `patches.py`: the rewriter needs no cut on the Mac.
+[`patches.py`](patches.py) (mirrored in `tools-rs/crates/polar-nso-rewrite` for on-device `:pack`) adds the `1.0.5` `DM_RENDER_SCALE` stubs above with `NO_FSTEP` (no cut was needed on the Mac for 1.0.4).
 
 ## Memory
 

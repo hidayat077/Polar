@@ -167,7 +167,7 @@ fn parity_all_55_game_patches_and_docs_summaries_match_python() {
         serde_json::from_value(py_all["declarative"].clone()).expect("decl map");
     let py_sum: BTreeMap<String, Value> =
         serde_json::from_value(py_all["summaries"].clone()).expect("sum map");
-    assert_eq!(py_sum.len(), 58, "expected 58 Python patches.py files");
+    assert_eq!(py_sum.len(), 59, "expected 59 Python patches.py files");
 
     // 1. Declarative tables (45 TOML files covering 38 declarative + 7 hybrid titles).
     let rs_decl_out = Command::new(polar_tool_bin())
@@ -205,7 +205,7 @@ fn parity_all_55_game_patches_and_docs_summaries_match_python() {
     );
     let rs_rows: Vec<Value> =
         serde_json::from_slice(&rs_docs_out.stdout).expect("parse rust docs json");
-    assert_eq!(rs_rows.len(), 58, "expected 58/58 docs summaries");
+    assert_eq!(rs_rows.len(), 59, "expected 59/59 docs summaries");
     let mut rs_sum: BTreeMap<String, Value> = BTreeMap::new();
     for row in rs_rows {
         let tid = row["title_id"].as_str().expect("title_id").to_owned();
@@ -214,7 +214,7 @@ fn parity_all_55_game_patches_and_docs_summaries_match_python() {
     assert_eq!(
         rs_sum.keys().collect::<Vec<_>>(),
         py_sum.keys().collect::<Vec<_>>(),
-        "58/58 title ID set mismatch"
+        "59/59 title ID set mismatch"
     );
     for (tid, py_val) in &py_sum {
         assert_eq!(&rs_sum[tid], py_val, "docs summary mismatch for {tid}");
@@ -557,4 +557,73 @@ fn eow_per_effect_frame_step_emits_cleanly() {
     }
     // 30 (render scale) + 15 (PostProcessPass) + 6 (DoF) + 6 (SSAO) + 6 (SSR) = 63 insns
     assert_eq!(emitter.patch_front.len(), 63 * 4);
+}
+
+#[test]
+fn trails_2nd_chapter_render_scale_frame_step_emits_cleanly() {
+    use polar_nso_rewrite::game_patches::procedural;
+    use polar_nso_rewrite::patch_nso::emit::{PatchEmitter, StubCtx};
+    use polar_nso_rewrite::patch_nso::RewriteTarget;
+
+    let bid = "8e4e0e0b4d5d763c5c18efb5a6310fe4";
+    let fs_entry = procedural::frame_step_for(bid).expect("Trails 2nd FRAME_STEP missing");
+    assert_eq!(fs_entry.title_id, "01007A2027548000");
+
+    let text_end = 0x73_0120usize;
+    let mut img = vec![0u8; 0x8a_0000usize];
+    let sites = [(0x9728usize, 0x2940_2109u32), (0x94f0usize, 0x1e21_1800u32)];
+    for (site, word) in sites {
+        img[site..site + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let orig_text = img[..text_end].to_vec();
+    let mut emitter = PatchEmitter::new(
+        RewriteTarget::Android,
+        0x89_0000,
+        0,
+        0x1_0000,
+        false,
+        None,
+        &orig_text,
+        &[],
+        &[],
+    );
+    let kinds = BTreeMap::new();
+    let windows = Vec::new();
+    let mut cuts = Vec::new();
+    let mut ctx = StubCtx {
+        emitter: &mut emitter,
+        img: &mut img,
+        orig_text: &orig_text,
+        kinds: &kinds,
+        windows: &windows,
+        cuts: &mut cuts,
+        state_off: 0x88_8000,
+        scratch: 0,
+        render_scale: 0,
+        step_max: 0,
+        base: 0,
+        others: BTreeMap::new(),
+        capabilities: BTreeSet::new(),
+        build_id: format!("{bid}00000000000000000000000000000000"),
+        oot_patches: 0,
+        la_patches: 0,
+        eow_patches: 0,
+        tr1_patches: 0,
+        totk_patches: 0,
+        fps_ready: false,
+    };
+    (fs_entry.emit)(&mut ctx).expect("emit Trails 2nd render scale stubs");
+    assert_eq!(ctx.render_scale, 1);
+    assert!(ctx.capabilities.contains("NO_FSTEP"));
+    assert_eq!(cuts.len(), 2);
+    for (site, _) in sites {
+        let w = u32::from_le_bytes([img[site], img[site + 1], img[site + 2], img[site + 3]]);
+        assert_eq!(
+            w & 0xfc00_0000,
+            0x1400_0000,
+            "site {site:#x} must branch to stub"
+        );
+    }
+    // 23 (res_site) + 20 (drs_site) = 43 insns
+    assert_eq!(emitter.patch_front.len(), 43 * 4);
 }

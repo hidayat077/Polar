@@ -869,3 +869,96 @@ pub fn emit_skyrim_render_scale(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
     ctx.capabilities.insert("NO_FSTEP".to_owned());
     Ok(())
 }
+
+/// Trails in the Sky 2nd Chapter 1.0.5 (`8e4e0e0b4d5d763c5c18efb5a6310fe4`).
+///
+/// Scales the internal 3D render target size at both the mode/init path (`main+0x9728`) and
+/// the per-frame dynamic-resolution path (`main+0x94f0`) using `DM_RENDER_SCALE`
+/// (`dm_fps_state + 0x10`, `0.5..1.0`) against the active resolution table entry at
+/// `main+0x756ff8` (`960x540` handheld / `1280x720` alt / `1440x810` docked).
+/// Sets `NO_FSTEP` so display-mode FPS caps remain active.
+pub fn emit_trails_2nd_chapter(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let state = ctx.state_off as i64;
+    // 1. Render scale stub at main+0x9728 (1 word: ldp w9, w8, [x8])
+    // Note: s1 (1600.0f) and s2 (900.0f) are live here; use s3 and s4 as scratch.
+    let res_site = 0x9728usize;
+    ctx.site(res_site, "09214029", "frame step")?;
+    let start = ctx.here();
+    ctx.emit(0x2940_2109); // orig: ldp w9, w8, [x8]
+    ctx.emit(asm::adrp(11, ctx.here(), state)?);
+    for w in [
+        0xbd40_1163, // ldr s3, [x11, #0x10]      DM_RENDER_SCALE
+        0x1e20_2068, // fcmp s3, #0.0
+        0x5400_024d, // b.le done (+18 insns)
+        0x1e2e_1004, // fmov s4, #1.0
+        0x1e24_2060, // fcmp s3, s4
+        0x5400_01e0, // b.eq done (+15 insns)
+        0x1e23_0124, // ucvtf s4, w9
+        0x1e23_0884, // fmul s4, s4, s3
+        0x1e39_0089, // fcvtzu w9, s4
+        0x121e_7529, // and w9, w9, #~3
+        0x5280_280c, // mov w12, #320
+        0x6b0c_013f, // cmp w9, w12
+        0x1a89_b189, // csel w9, w12, w9, lt
+        0x1e23_0104, // ucvtf s4, w8
+        0x1e23_0884, // fmul s4, s4, s3
+        0x1e39_0088, // fcvtzu w8, s4
+        0x121e_7508, // and w8, w8, #~3
+        0x5280_168c, // mov w12, #180
+        0x6b0c_011f, // cmp w8, w12
+        0x1a88_b188, // csel w8, w12, w8, lt
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x972c)?);
+    let br = asm::b(res_site as i64, start)?;
+    ctx.put(
+        res_site,
+        &[br],
+        "3D render scale = host DM_RENDER_SCALE (1.0 = original resolution)",
+        "frame_step",
+    )?;
+
+    // 1b. Per-frame dynamic-res override at main+0x94f0 (1 word: fdiv s0, s0, s1)
+    let drs_site = 0x94f0usize;
+    ctx.site(drs_site, "0018211e", "frame step")?;
+    let start_drs = ctx.here();
+    ctx.emit(asm::adrp(10, ctx.here(), state)?);
+    for w in [
+        0xbd40_1142, // ldr s2, [x10, #0x10]      DM_RENDER_SCALE
+        0x1e20_2048, // fcmp s2, #0.0
+        0x5400_01ed, // b.le orig (+15 insns)
+        0x1e2e_1003, // fmov s3, #1.0
+        0x1e23_2040, // fcmp s2, s3
+        0x5400_0180, // b.eq orig (+12 insns)
+        0xb941_ea6a, // ldr w10, [x19, #0x1e8]    mode index in res_table
+        0x7100_1d5f, // cmp w10, #7
+        0x5400_0128, // b.hi orig (+9 insns)
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::adrp(11, ctx.here(), 0x75_6000)?);
+    for w in [
+        0x913f_e16b, // add x11, x11, #0xff8      res_table at main+0x756ff8
+        0xd37d_f14a, // lsl x10, x10, #3
+        0xb86a_696a, // ldr w10, [x11, x10]       res_table[idx].w
+        0x1e23_0143, // ucvtf s3, w10
+        0x1e22_0863, // fmul s3, s3, s2           base_w * scale
+        0x1e21_1860, // fdiv s0, s3, s1           (base_w * scale) / s1 (1600.0)
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::b(ctx.here(), 0x94f4)?);
+    ctx.emit(0x1e21_1800); // orig: fdiv s0, s0, s1
+    ctx.emit(asm::b(ctx.here(), 0x94f4)?);
+    let br_drs = asm::b(drs_site as i64, start_drs)?;
+    ctx.put(
+        drs_site,
+        &[br_drs],
+        "3D dynamic-res scale = host DM_RENDER_SCALE (1.0 = original dynamic resolution)",
+        "frame_step",
+    )?;
+    ctx.render_scale = 1;
+    ctx.capabilities.insert("NO_FSTEP".to_owned());
+    Ok(())
+}

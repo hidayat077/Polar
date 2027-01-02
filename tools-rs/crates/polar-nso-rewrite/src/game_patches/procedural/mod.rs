@@ -85,6 +85,7 @@ pub const PROCEDURAL_TITLE_IDS: &[&str] = &[
     "0100453019AA8000",
     "01006BB00C6F0000",
     "01007300020FA000",
+    "01007A2027548000",
     "01007EF00011E000",
     "01008C8012920000",
     "01008CF01BAAC000",
@@ -133,6 +134,12 @@ pub const FRAME_STEPS: &[FrameStepEntry] = &[
         build_id: "4b159f0f7a360669738390ee8657b4f0",
         name: "60 fps frame step (112 sites)",
         emit: t01007300020fa000::emit_frame_step,
+    },
+    FrameStepEntry {
+        title_id: "01007A2027548000",
+        build_id: "8e4e0e0b4d5d763c5c18efb5a6310fe4",
+        name: "3D render scale override (DM_RENDER_SCALE) with NO_FSTEP",
+        emit: frame_steps_simple::emit_trails_2nd_chapter,
     },
     FrameStepEntry {
         title_id: "01007EF00011E000",
