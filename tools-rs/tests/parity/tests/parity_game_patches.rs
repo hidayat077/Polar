@@ -488,6 +488,65 @@ fn skyrim_render_scale_frame_step_emits_cleanly() {
 }
 
 #[test]
+fn skyrim_shadow_fade_zero_stub_emits_cleanly() {
+    use polar_nso_rewrite::game_patches::procedural;
+    use polar_nso_rewrite::patch_nso::emit::{PatchEmitter, StubCtx};
+    use polar_nso_rewrite::patch_nso::RewriteTarget;
+
+    let bid = "0c0cac3fcf0f0beb9dcf79cb68e30739";
+    let stub_entry = procedural::stub_for(bid).expect("Skyrim STUBS entry missing");
+    assert_eq!(stub_entry.title_id, "01000A10041EA000");
+
+    let site = 0xda_bfd8usize;
+    let mut img = vec![0u8; 0xdc_0000];
+    img[site..site + 4].copy_from_slice(&0xf000_9f29u32.to_le_bytes());
+    let orig_text = img.clone();
+
+    let mut emitter = PatchEmitter::new(
+        RewriteTarget::Android,
+        0xdc_0000,
+        0,
+        0x1_0000,
+        false,
+        None,
+        &orig_text,
+        &[],
+        &[],
+    );
+    let kinds = BTreeMap::new();
+    let windows = Vec::new();
+    let mut cuts = Vec::new();
+    let mut ctx = StubCtx {
+        emitter: &mut emitter,
+        img: &mut img,
+        orig_text: &orig_text,
+        kinds: &kinds,
+        windows: &windows,
+        cuts: &mut cuts,
+        state_off: 0xdb_c000,
+        scratch: 0,
+        render_scale: 0,
+        step_max: 0,
+        base: 0,
+        others: BTreeMap::new(),
+        capabilities: BTreeSet::new(),
+        build_id: format!("{bid}00000000000000000000000000000000"),
+        oot_patches: 0,
+        la_patches: 0,
+        eow_patches: 0,
+        tr1_patches: 0,
+        tr2_patches: 0,
+        totk_patches: 0,
+        fps_ready: false,
+    };
+    (stub_entry.emit)(&mut ctx).expect("emit Skyrim shadow fade zero stub");
+    assert_eq!(cuts.len(), 1);
+    let w = u32::from_le_bytes([img[site], img[site + 1], img[site + 2], img[site + 3]]);
+    assert_eq!(w & 0xfc00_0000, 0x1400_0000, "site must branch to stub");
+    assert_eq!(emitter.patch_front.len(), 21 * 4);
+}
+
+#[test]
 fn eow_per_effect_frame_step_emits_cleanly() {
     use polar_nso_rewrite::game_patches::procedural;
     use polar_nso_rewrite::patch_nso::emit::{PatchEmitter, StubCtx};

@@ -182,6 +182,12 @@ pub const FRAME_STEPS: &[FrameStepEntry] = &[
 /// All build-ID gated `STUBS` entries.
 pub const STUBS: &[StubEntry] = &[
     StubEntry {
+        title_id: "01000A10041EA000",
+        build_id: "0c0cac3fcf0f0beb9dcf79cb68e30739",
+        name: "shadow mask: zero fp_c3[4] (up to 16 bytes) before partial active-light fade fill",
+        emit: stubs_simple::emit_skyrim_shadow_fade_zero,
+    },
+    StubEntry {
         title_id: "01008DD013200000",
         build_id: "11c33c7c2dbd3c5491841f67495c7ee8",
         name: "Unity's constant-buffer table locked on the shared device",

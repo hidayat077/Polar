@@ -515,3 +515,48 @@ pub fn emit_skyrim_havok_v0(ctx: &mut StubCtx<'_, '_>, p: &LocatedPayload) -> Re
 pub fn emit_skyrim_havok_11404(ctx: &mut StubCtx<'_, '_>, p: &LocatedPayload) -> Result<()> {
     emit_skyrim_havok_startup_threads(ctx, p, 0x60, 0x88, 0x490)
 }
+
+/// The Elder Scrolls V: Skyrim 1.1.404 (`0c0cac3fcf0f0beb9dcf79cb68e30739`).
+///
+/// Zeroes up to 16 bytes of the shadow-fade uniform vector (`fp_c3[4]`, binding 518, offset
+/// `+0x40..+0x4f`) at `main+0xdabfd8` before the loop at `main+0xdac050..+0xdac0d4` writes only
+/// `count = *(0x2192c08)+0xc` active lights. Skyrim allocates `fp_c3` from the non-zeroing bump
+/// ring allocator (`main+0xc063b8`), so unwritten slots contain stale 4x4 matrix rows that make
+/// fragment shader `fd8012272d129cc0` flicker across the viewport whenever `s26 >> 5 > 0`.
+pub fn emit_skyrim_shadow_fade_zero(ctx: &mut StubCtx<'_, '_>) -> Result<()> {
+    let site = 0xda_bfd8usize;
+    ctx.site(site, "299f00f0", "stub")?; // orig: adrp x9, #0x2192000
+    let start = ctx.here();
+    for w in [
+        0xb940_02ca, // ldr  w10, [x22]        cbuf size in bytes
+        0xf940_06cb, // ldr  x11, [x22, #8]    cbuf base ptr
+        0x8b0a_016b, // add  x11, x11, x10     end = base + size
+        0xeb08_017f, // cmp  x11, x8
+        0x5400_01e9, // b.ls done (+15 insns)
+        0xcb08_016a, // sub  x10, x11, x8      avail = end - x8
+        0xf100_415f, // cmp  x10, #16
+        0x5400_0063, // b.lo tail (+3 insns)
+        0xa900_7d1f, // stp  xzr, xzr, [x8]    zero all 4 floats
+        0x1400_000a, // b    done (+10 insns)
+        0xf100_115f, // cmp  x10, #4           tail:
+        0x5400_0103, // b.lo done (+8 insns)
+        0xb900_011f, // str  wzr, [x8]
+        0xf100_215f, // cmp  x10, #8
+        0x5400_00a3, // b.lo done (+5 insns)
+        0xb900_051f, // str  wzr, [x8, #4]
+        0xf100_315f, // cmp  x10, #12
+        0x5400_0043, // b.lo done (+2 insns)
+        0xb900_091f, // str  wzr, [x8, #8]
+    ] {
+        ctx.emit(w);
+    }
+    ctx.emit(asm::adrp(9, ctx.here(), 0x219_2000)?); // done: orig adrp x9, #0x2192000
+    ctx.emit(asm::b(ctx.here(), (site + 4) as i64)?);
+    let br = asm::b(site as i64, start)?;
+    ctx.put(
+        site,
+        &[br],
+        "shadow mask: zero fp_c3[4] (up to 16 bytes) before partial active-light fade fill",
+        "stub",
+    )
+}

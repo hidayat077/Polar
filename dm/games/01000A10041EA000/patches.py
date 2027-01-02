@@ -104,6 +104,47 @@ def frame_step(ctx):
 
 FRAME_STEP = {'0c0cac3fcf0f0beb9dcf79cb68e30739': frame_step}
 
+
+def zero_shadow_fade(ctx):
+    """Skyrim 1.1.404 (v393216, main 0c0cac3fcf0f0beb9dcf79cb68e30739):
+    Zero the shadow-fade uniform vector (fp_c3[4], binding 518, offset +0x40..+0x4f) before the
+    loop at main+0xdac050..+0xdac0d4 writes only active shadow lights (count = *(0x2192c08)+0xc).
+    Skyrim allocates fp_c3 from the non-zeroing bump ring allocator (main+0xc063b8); when count < 4
+    (including count == 0), unwritten slots retain stale 4x4 matrix rows from earlier draws, and
+    fragment shader fd8012272d129cc0 reads fp_c3[4] whenever stencil s26 >> 5 > 0, causing whole-
+    viewport bright/dark flickering."""
+    site = 0xdabfd8
+    ctx.site(site, '299f00f0')  # adrp x9, #0x2192000
+    start = ctx.here()
+    for w in (
+        0xb94002ca,  # ldr  w10, [x22]        cbuf size in bytes
+        0xf94006cb,  # ldr  x11, [x22, #8]    cbuf base ptr
+        0x8b0a016b,  # add  x11, x11, x10     end = base + size
+        0xeb08017f,  # cmp  x11, x8
+        0x540001e9,  # b.ls done (+15 insns)
+        0xcb08016a,  # sub  x10, x11, x8      avail = end - x8
+        0xf100415f,  # cmp  x10, #16
+        0x54000063,  # b.lo tail (+3 insns)
+        0xa9007d1f,  # stp  xzr, xzr, [x8]    zero all 4 floats
+        0x1400000a,  # b    done (+10 insns)
+        0xf100115f,  # cmp  x10, #4           tail:
+        0x54000103,  # b.lo done (+8 insns)
+        0xb900011f,  # str  wzr, [x8]
+        0xf100215f,  # cmp  x10, #8
+        0x540000a3,  # b.lo done (+5 insns)
+        0xb900051f,  # str  wzr, [x8, #4]
+        0xf100315f,  # cmp  x10, #12
+        0x54000043,  # b.lo done (+2 insns)
+        0xb900091f,  # str  wzr, [x8, #8]
+    ):
+        ctx.emit(w)
+    ctx.emit(ADRP(9, ctx.here(), 0x2192000))  # done: orig adrp x9, #0x2192000
+    ctx.emit(B(ctx.here(), site + 4))
+    ctx.put(site, [B(site, start)], 'shadow mask: zero fp_c3[4] (up to 16 bytes) before partial active-light fade fill')
+
+
+STUBS = {'0c0cac3fcf0f0beb9dcf79cb68e30739': zero_shadow_fade}
+
 # The two listener implementations have different stack frames. Each startup
 # fingerprint checks the call to the file I/O constructor, which places the
 # thread at +0x1310. The input initializer places its thread in static storage.
@@ -131,4 +172,7 @@ BINDING = [
     {'what': '3D render scale override (DM_RENDER_SCALE) in BSGraphics::State::UpdateDynamicResolution (main+0xbe1704)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
      'why': 'overrides Creation Engine dynamicWidthRatio/dynamicHeightRatio (+0xf4/+0xf8) with 4-pixel quantization against 1600x900 docked / 1280x720 handheld while keeping HUD/menus native',
      'checked': 'disassembled UpdateDynamicResolution (main+0xbe16ec..+0xbe1960), SetViewport (+0xbf6288), and ISUpsampleDynamicResolution (+0xe08060, +0xe2b4a0) in 1.1.404 main 0c0cac3fcf0f0beb9dcf79cb68e30739; on-device check pending'},
+    {'what': 'shadow mask: zero fp_c3[4] (0x40..0x4f) before partial active-light fade fill (main+0xdabfd8)', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
+     'why': 'Skyrim allocates fp_c3 from the non-zeroing bump ring allocator (main+0xc063b8) and main+0xdac050..+0xdac0d4 writes only active shadow lights (count = *(0x2192c08)+0xc); unwritten slots retain stale 4x4 matrix rows that make fd8012272d129cc0 flicker across the viewport whenever stencil s26 >> 5 > 0',
+     'checked': 'disassembled main+0xc063b8 and main+0xdab998..+0xdac2e8 in 1.1.404 main 0c0cac3fcf0f0beb9dcf79cb68e30739; verified DM_VK_SPV_OVERRIDE forcing fp_c3[4]=0.0 eliminates flicker on RMX3371 (glitch_watch 0 events, s12 steady 36.0% max=1.0); patched APK device check pending'},
 ]
