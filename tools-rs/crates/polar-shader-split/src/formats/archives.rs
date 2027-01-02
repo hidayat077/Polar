@@ -4,7 +4,7 @@
 //! Heaps (`PAK`/base64), Alchemy (`IGA` LZMA), REDengine 3 (`RDHS`/`FZLC`), CryEngine (`CPCK`/LZSS),
 //! phx (`PDAT`/`PMAP`), `VFS2`/early `VFS3`, `ZIP`/`VZIP`/`VIPER`, Unreal (`UE3`, `UE4/5` inline & archive),
 //! Unity (`Shader`, `ComputeShader`, `TextAsset`), TT Games `ttdat_programs`, Larian `bshd_shaders`,
-//! and UbiArt `IPK` (`.fxb` effect files).
+//! UbiArt `IPK` (`.fxb` effect files), and Bethesda `BSA` (`.fxp` shader packages).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Cursor;
@@ -15,7 +15,7 @@ use polar_containers::{lspk, uepak, unityfs, vfs3};
 use polar_core::romfs::{ReadAt, RomFs};
 use polar_core::{PolarError, Result};
 
-use crate::formats::glslc::{adjacent_shader, glslc_shaders};
+use crate::formats::glslc::{adjacent_shader, fxp_shaders, glslc_shaders};
 use crate::formats::nintendo::bnsh_shaders;
 use crate::formats::{
     lz4_decompress_block, raw_deflate_decompress, zlib_decompress, zlib_decompress_one, zlib_peek,
@@ -4245,6 +4245,166 @@ pub fn ipk_shaders(
             )));
         }
         out.extend_items(glslc_shaders(&data, &label, true, &[], None, None)?)?;
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Bethesda BSA (Skyrim - Shaders.bsa)
+// ============================================================================
+
+/// One entry of a Bethesda BSA archive's directory.
+pub struct BsaEntry {
+    /// Path in the archive (`shadersfx/shaders011.fxp`); BSA folder names use `\` separators,
+    /// replaced here with `/`.
+    pub name: String,
+    /// Stored size in bytes (for a compressed entry, the 4-byte size word and the zlib stream).
+    pub size: u64,
+    /// Absolute offset of the entry's data in the archive.
+    pub offset: u64,
+    /// The size word's `0x4000_0000` bit: the data is a u32 unpacked size then a zlib stream.
+    pub compressed: bool,
+}
+
+/// The directory of a Bethesda BSA archive (version 105, The Elder Scrolls V: Skyrim's
+/// `Skyrim - Shaders.bsa`): a 36-byte little-endian header (folder and file counts at +16/+20,
+/// the file-name block length at +28), then the 24-byte folder records {hash, file count, area,
+/// offset}, then the folder data blocks in their order (a u8 name length and the folder name,
+/// then per file a 16-byte {hash, size, offset} record; a size with bit `0x4000_0000` is a
+/// compressed entry), then the file-name block (each name NUL-terminated, in file order).
+/// `Ok(None)` when the layout does not validate, so a file that is not a BSA is scanned raw as
+/// any other.
+pub fn bsa_entries(reader: &dyn ReadAt) -> Result<Option<Vec<BsaEntry>>> {
+    let total = reader.len();
+    if total < 36 {
+        return Ok(None);
+    }
+    let head = reader.read_range(0, 36)?;
+    if head.get(..4) != Some(b"BSA\0") || le_u32(&head, 4) != Some(105) {
+        return Ok(None);
+    }
+    let rec_start = le_u32(&head, 8).unwrap_or(0) as u64;
+    let folder_count = u64::from(le_u32(&head, 16).unwrap_or(0));
+    let file_count = u64::from(le_u32(&head, 20).unwrap_or(0));
+    let names_len = u64::from(le_u32(&head, 28).unwrap_or(0));
+    if rec_start < 36 || folder_count == 0 || file_count == 0 {
+        return Ok(None);
+    }
+    let records_end = rec_start.saturating_add(folder_count.saturating_mul(24));
+    if records_end > total || records_end - rec_start > (1 << 26) {
+        return Ok(None);
+    }
+    let records = reader.read_range(rec_start, (records_end - rec_start) as usize)?;
+    let mut pos = records_end;
+    let mut staged: Vec<(String, u64, u64, bool)> = Vec::new();
+    for f in 0..folder_count as usize {
+        let rec = &records[f * 24..f * 24 + 24];
+        let count = u64::from(le_u32(rec, 8).unwrap_or(0));
+        let Some(name_len) = reader
+            .read_range(pos, 1)
+            .ok()
+            .filter(|b| !b.is_empty())
+            .map(|b| b[0] as u64)
+        else {
+            return Ok(None);
+        };
+        pos += 1;
+        if name_len == 0 || name_len > 4096 || pos.checked_add(name_len).is_none_or(|e| e > total) {
+            return Ok(None);
+        }
+        let raw_name = reader.read_range(pos, name_len as usize)?;
+        pos += name_len;
+        let Ok(name) = std::str::from_utf8(&raw_name) else {
+            return Ok(None);
+        };
+        let folder = name.trim_end_matches('\0').replace('\\', "/");
+        for _ in 0..count {
+            let Some(st) = reader.read_range(pos, 16).ok().filter(|b| b.len() == 16) else {
+                return Ok(None);
+            };
+            pos += 16;
+            let size_word = le_u32(&st, 8).unwrap_or(0);
+            let compressed = size_word & 0x4000_0000 != 0;
+            let size = u64::from(size_word & 0x3fff_ffff);
+            let offset = u64::from(le_u32(&st, 12).unwrap_or(0));
+            if offset > total || size > total - offset {
+                return Ok(None);
+            }
+            staged.push((folder.clone(), size, offset, compressed));
+        }
+    }
+    if staged.len() as u64 != file_count || pos.checked_add(names_len).is_none_or(|e| e > total) {
+        return Ok(None);
+    }
+    let names_raw = reader.read_range(pos, names_len as usize)?;
+    let mut names: Vec<String> = names_raw
+        .split(|&b| b == 0)
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect();
+    if names.last().is_some_and(|n| n.is_empty()) {
+        names.pop();
+    }
+    if names.len() as u64 != file_count || names.iter().any(|n| n.is_empty()) {
+        return Ok(None);
+    }
+    Ok(Some(
+        staged
+            .into_iter()
+            .zip(names)
+            .map(|((folder, size, offset, compressed), file)| BsaEntry {
+                name: if folder.is_empty() {
+                    file
+                } else {
+                    format!("{folder}/{file}")
+                },
+                size,
+                offset,
+                compressed,
+            })
+            .collect(),
+    ))
+}
+
+/// The `.fxp` shader packages of a BSA archive: each entry its stored bytes or its zlib stream
+/// after the 4-byte unpacked size, scanned for the control-section/code pairs of `fxp_shaders`.
+/// Every other member (meshes, textures, sounds) is left unread.
+pub fn bsa_shaders(
+    ctx: &ScanContext,
+    reader: &dyn ReadAt,
+    rel: &str,
+    entries: &[BsaEntry],
+    out: &mut Shaders,
+) -> Result<()> {
+    for entry in entries {
+        if !entry.name.to_ascii_lowercase().ends_with(".fxp") {
+            continue;
+        }
+        ctx.cancel.check()?;
+        let label = format!("/{rel}/{}", entry.name);
+        let raw = reader
+            .read_range(entry.offset, entry.size as usize)
+            .map_err(|e| PolarError::InvalidInput(format!("{label}: {e}")))?;
+        let data = if entry.compressed {
+            if raw.len() < 4 {
+                return Err(PolarError::InvalidInput(format!(
+                    "{label}: a compressed entry of {} bytes, no size word",
+                    raw.len()
+                )));
+            }
+            let unpacked = u64::from(le_u32(&raw, 0).unwrap_or(0));
+            let data = zlib_decompress(&raw[4..], &label)?;
+            if data.len() as u64 != unpacked {
+                return Err(PolarError::InvalidInput(format!(
+                    "{label}: {} of {} bytes decompressed",
+                    data.len(),
+                    unpacked
+                )));
+            }
+            data
+        } else {
+            raw
+        };
+        out.extend_items(fxp_shaders(&data, &label))?;
     }
     Ok(())
 }

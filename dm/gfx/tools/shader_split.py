@@ -48,6 +48,7 @@
 #   · Heaps (Dead Cells): whole GLSLC outputs in base64 after the GLSL of the engine's shader cache (shaders.cache.nx), inside its PAK archive, see heaps_pak_files and heaps_shaders
 #   · REDengine 3 (The Witcher 3): GLSLC outputs in the RDHS material cache (shadernx.cache) and the FZLC static cache (staticshadernx.cache), see rdhs_shaders and fzlc_shaders
 #   · IPK (Ubisoft UbiArt, Rayman Legends): whole GLSLC outputs in the .fxb effect files of the .ipk archives (big-endian directory, zlib or stored entries), the development build under shaders_dev/ left out, see ipk_entries and ipk_shaders
+#   · BSA (Bethesda, The Elder Scrolls V: Skyrim): a control section and its code area per record in the .fxp shader packages of the .bsa archives (registered game.tsv's Skyrim - Shaders.bsa), see bsa_entries, bsa_shaders and fxp_shaders
 #   · igArchive (Vicarious Visions' Alchemy, Crash Team Racing Nitro-Fueled): whole GLSLC outputs in the shader .igz files of its .pak archives (LZMA in 0x8000-byte blocks), see iga_entries and iga_shaders
 #   · Frostbite (EA SPORTS FC 27): the CompiledBytecode resources of the bundles its superbundle tables (.toc) list, in its cas files (Oodle Leviathan, decoded by the game's own decoder in the
 #       Mac host), each a VNVN record with one code area and control section (frostbite.py), see frostbite_jobs and frostbite_shaders
@@ -2736,6 +2737,21 @@ def gpu_codeonly_shaders(d, label, out):
             out.append((f'{label}#GPU@{c:#x}', st, ctl, code))
     return out
 
+def fxp_shaders(d, label):
+    """Bethesda .fxp shader packages (The Elder Scrolls V: Skyrim's shaders011.fxp inside Skyrim - Shaders.bsa): a record header per shader (a 0x11223344 word in it), then the control section immediately followed by its code area, one single-stage shader per record, of any stage (the records are not vertex/pixel pairs). A control starts with CTL_MAGIC, +0x20 its length and +0x704 the code area length at its end; the triple check (control magic, code header via glslc_stage, check) rejects any magic inside instructions or asset data."""
+    out = []
+    for m in re.finditer(re.escape(CTL_MAGIC), d):
+        c = m.start()
+        if c + 0x708 > len(d): continue
+        nctl = struct.unpack_from('<I', d, c + 0x20)[0]
+        n = struct.unpack_from('<I', d, c + 0x704)[0]
+        if not (0x760 <= nctl <= 1 << 16 and 0x80 <= n <= 1 << 22 and c + nctl + n <= len(d)): continue
+        ctl, code = d[c:c + nctl], d[c + nctl:c + nctl + n]
+        st = glslc_stage(ctl, code)
+        if st and not check(label, st, ctl, code):
+            out.append((f'{label}#FXP@{c:#x}', st, ctl, code))
+    return out
+
 TTDAT = b'TTDAT'   # job tag: TT Games' indexed .nnx_shaders members (ttdat.py)
 def ttdat_jobs(files, parts=64):
     import ttdat
@@ -3625,6 +3641,70 @@ def ipk_shaders(path, rel, entries, out):
             out.extend(glslc_shaders(data, label))
 
 
+def bsa_entries(path):
+    """The directory of a Bethesda BSA archive (version 105, the Switch Skyrim - Shaders.bsa): a 36-byte little-endian header (folder and file counts at +16/+20, the file-name block length at +28), then the 24-byte folder records {hash, file count, area, offset}, then the folder data blocks in their order (a u8 name length and the folder name, then per file a 16-byte {hash, size, offset} record; a size with bit 0x40000000 is a compressed entry: a u32 unpacked size then its zlib stream), then the file-name block (each name NUL-terminated, in file order).
+    → [(path in the archive, absolute offset, stored size, compressed?)] or None when the layout does not validate, so a file that is not a BSA is scanned raw as any other"""
+    with open(path, 'rb') as f:
+        head = f.read(36)
+        if len(head) < 36 or head[:4] != b'BSA\x00': return None
+        version, header_len, _flags, folder_count, file_count, _folder_names, names_len, _file_flags = struct.unpack_from('<8I', head, 4)
+        if version != 105 or header_len < 36 or not folder_count or not file_count: return None
+        size = f.seek(0, 2)
+        records_end = header_len + folder_count * 24
+        if records_end > size: return None
+        f.seek(header_len); records = f.read(folder_count * 24)
+        if len(records) < folder_count * 24: return None
+        staged, pos = [], records_end
+        for i in range(folder_count):
+            count, = struct.unpack_from('<I', records, i * 24 + 8)
+            f.seek(pos); ln_b = f.read(1)
+            if len(ln_b) < 1: return None
+            ln = ln_b[0]; pos += 1
+            if not ln or ln > 4096 or pos + ln > size: return None
+            raw_name = f.read(ln); pos += ln
+            if len(raw_name) < ln: return None
+            try: folder = raw_name.rstrip(b'\x00').decode('utf-8').replace('\\', '/')
+            except UnicodeDecodeError: return None
+            for _ in range(count):
+                st = f.read(16); pos += 16
+                if len(st) < 16: return None
+                _hash, size_word, off = struct.unpack('<QII', st)
+                compressed = bool(size_word & 0x40000000)
+                stored = size_word & 0x3fffffff
+                if off > size or stored > size - off: return None
+                staged.append((folder, off, stored, compressed))
+        if len(staged) != file_count or pos + names_len > size: return None
+        f.seek(pos); names_raw = f.read(names_len)
+        if len(names_raw) < names_len: return None
+        names = names_raw.split(b'\x00')
+        if names and not names[-1]: names.pop()
+        if len(names) != file_count or any(not n for n in names): return None
+        out = []
+        for (folder, off, stored, compressed), name_b in zip(staged, names):
+            try: name = name_b.decode('utf-8')
+            except UnicodeDecodeError: return None
+            out.append((f'{folder}/{name}' if folder else name, off, stored, compressed))
+        return out
+
+
+def bsa_shaders(path, rel, entries, out):
+    """The .fxp shader packages of a BSA archive: each entry its stored bytes or its zlib stream after the 4-byte unpacked size, scanned for the control-section/code pairs of fxp_shaders. Every other member (meshes, textures, sounds) is left unread"""
+    with open(path, 'rb') as f:
+        for name, off, stored_size, compressed in entries:
+            if not name.lower().endswith('.fxp'): continue
+            label = f'/{rel}/{name}'
+            f.seek(off); stored = f.read(stored_size)
+            if len(stored) != stored_size: red(f'{label}: {len(stored)} of {stored_size} bytes stored')
+            if compressed:
+                if len(stored) < 4: red(f'{label}: a compressed entry of {len(stored)} bytes, no size word'); continue
+                unc, = struct.unpack_from('<I', stored)
+                try: data = zlib.decompress(stored[4:])
+                except zlib.error as e: red(f'{label}: invalid zlib stream ({e})'); continue
+                if len(data) != unc: red(f'{label}: {len(data)} of {unc} bytes decompressed')
+            else: data = stored
+            out.extend(fxp_shaders(data, label))
+
+
 GZIP_FLOOR = 1 << 30   # ungzip's budget for any file: deflate reaches about 1000x on repetitive data, and a file over budget counts as unreadable, which stops a registered game's build even if it holds no shaders
 
 def ungzip(d, label):
@@ -4138,7 +4218,7 @@ def civbsf_shaders(d, label):
         out.append((f'{label}#CIVBSF@{entry:#x}', st, ctl, code))
     return out
 
-SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#CIVBSF@', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#CPCK')   # sources whose every shader is a program of one stage: GLSLC outputs, CryEngine's CPCK caches, Firaxis's CIVBSF records, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
+SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#CIVBSF@', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#CPCK', '#FXP@')   # sources whose every shader is a program of one stage: GLSLC outputs, CryEngine's CPCK caches, Firaxis's CIVBSF records, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
 # Unreal Engine 3's shader caches (ue3_shaders, '#UE3@'); MonoGame's effects, whose passes may name no vertex shader and keep the one bound (Celeste: 10 of its 13 effects draw through SpriteBatch's vertex shader, which is in main); Next Level Games'
 # archives (Luigi's Mansion 3 makes 5,317 programs of one stage each at boot); PlatinumGames' shader objects (Bayonetta 3: one stage each, pg_shader); control sections loose in main
 # (Advance Wars 1+2: Re-Boot Camp's Bink shaders, raw_shaders), which no file pairs; YEBIS's effect file (tfxo_shaders); and Sumo's Ninty_NX descriptors and NVNsh records, one stage
@@ -4764,6 +4844,10 @@ def scan_file_in(args):
     if ext == '.ipk':   # a UbiArt IPK archive (Rayman Legends' bundle_nn.ipk): GLSLC outputs in its .fxb effect files (ipk_shaders), when its layout validates
         if (entries := ipk_entries(path)) is not None:
             ipk_shaders(path, rel, entries, found)
+            return rel, uniq_keys(found), var_pairs(found), trees
+    if head[:4] == b'BSA\x00':   # a Bethesda BSA archive (Skyrim - Shaders.bsa): control/code pairs in its .fxp shader packages (fxp_shaders), when its layout validates
+        if (entries := bsa_entries(path)) is not None:
+            bsa_shaders(path, rel, entries, found)
             return rel, uniq_keys(found), var_pairs(found), trees
     if head[:3] == b'PAK':   # a Heaps PAK archive (Dead Cells): only its shader cache is read, not its 2 GB of other files (heaps_pak_files, heaps_shaders)
         with open(path, 'rb') as f:

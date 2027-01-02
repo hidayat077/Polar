@@ -10,11 +10,11 @@ use polar_core::romfs::{ReadAt, RomFs};
 use polar_core::{PolarError, Result};
 
 use crate::formats::archives::{
-    bnd2_shaders, cpck_shaders, fzlc_shaders, heaps_pak_files, heaps_shaders, iga_shaders,
-    ipk_entries, ipk_shaders, mgfx_shaders, monolith_shaders, rdhs_shaders, slct_shaders,
-    snowdrop_shaders, ue3_body, ue3_package, ue3_shaders, ue_modern_pack, unity_shaders,
-    vfs2_shaders, viper_shader, xnb_decompress, BND2, CPCK, FZLC, HEAPS_CACHE, IGA, MGFX, RDHS,
-    SLCT_MAGIC, UE3_TAG, VFS2,
+    bnd2_shaders, bsa_entries, bsa_shaders, cpck_shaders, fzlc_shaders, heaps_pak_files,
+    heaps_shaders, iga_shaders, ipk_entries, ipk_shaders, mgfx_shaders, monolith_shaders,
+    rdhs_shaders, slct_shaders, snowdrop_shaders, ue3_body, ue3_package, ue3_shaders,
+    ue_modern_pack, unity_shaders, vfs2_shaders, viper_shader, xnb_decompress, BND2, CPCK, FZLC,
+    HEAPS_CACHE, IGA, MGFX, RDHS, SLCT_MAGIC, UE3_TAG, VFS2,
 };
 use crate::formats::engines::{
     gfpak_members, gust_gz, hgpak_shaders, idrk_shaders, kt_shaders, mtarc_shaders, nlg_shaders,
@@ -1011,6 +1011,15 @@ fn scan_single_file_inner(
             ));
         }
     }
+    if head.get(..4) == Some(b"BSA\0") {
+        if let Some(entries) = bsa_entries(&fh)? {
+            bsa_shaders(ctx, &fh, out_rel, &entries, out)?;
+            return Ok((
+                var_pairs(&out.seen, &out.bahs_var),
+                FileScanExtra::Trees(unityfs::TypeTreeMap::new()),
+            ));
+        }
+    }
     if ue_modern_pack(romfs, rel_in_romfs) {
         let _ = ctx.log.emit_line(&format!(
             "skipped /{out_rel}: {} bytes, an Unreal modern pak or an IoStore container (the shaders are in the shader code archives)",
@@ -1285,5 +1294,165 @@ mod tests {
         let mut fxb = vec![0u8; 0x1c];
         fxb.extend_from_slice(&glslc_program(1));
         assert!(ipk_entries(&MemReader(fxb)).unwrap().is_none());
+    }
+
+    fn fxp_file(salt: u64) -> Vec<u8> {
+        // A Bethesda .fxp shader package: a record header, then one single-stage shader per
+        // record (a control section immediately followed by its code area).
+        let mut v = vec![0u8; 0x38];
+        for (sph, salt) in [(0x0461, salt), (0x1462, salt + 100)] {
+            let (ctl, code) = glslc_stage_bytes(sph, salt);
+            v.extend_from_slice(&ctl);
+            v.extend_from_slice(&code);
+        }
+        v
+    }
+
+    type BsaTestFolders<'a> = &'a [(&'a str, &'a [(&'a str, Vec<u8>, bool)])];
+
+    fn bsa_archive(folders: BsaTestFolders) -> Vec<u8> {
+        // A BSA version 105 archive: the 36-byte header, the 24-byte folder records, the folder
+        // data blocks (u8 name length, the folder name, then per file {hash, size, offset};
+        // a compressed entry stores a u32 unpacked size then its zlib stream, with the
+        // 0x4000_0000 bit in the size word), the file-name block, then the entries' data.
+        use std::io::Write as _;
+        let mut chunks: Vec<Vec<u8>> = Vec::new();
+        let mut names: Vec<&str> = Vec::new();
+        for (_folder, members) in folders {
+            for (name, raw, compress) in *members {
+                let stored = if *compress {
+                    let mut enc =
+                        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+                    enc.write_all(raw).unwrap();
+                    let mut stream = (raw.len() as u32).to_le_bytes().to_vec();
+                    stream.extend_from_slice(&enc.finish().unwrap());
+                    stream
+                } else {
+                    raw.clone()
+                };
+                chunks.push(stored);
+                names.push(name);
+            }
+        }
+        let names_block: Vec<u8> = names
+            .iter()
+            .flat_map(|n| n.bytes().chain(std::iter::once(0)))
+            .collect();
+        let total_folder_name: usize = folders.iter().map(|(f, _)| f.len() + 1).sum();
+        let folder_data_len: usize = folders
+            .iter()
+            .map(|(f, m)| 1 + f.len() + 1 + 16 * m.len())
+            .sum();
+        let data_base = 36 + 24 * folders.len() + folder_data_len + names_block.len();
+        let mut out = Vec::new();
+        out.extend_from_slice(b"BSA\0");
+        for word in [
+            105,
+            36,
+            3,
+            folders.len() as u32,
+            chunks.len() as u32,
+            total_folder_name as u32,
+            names_block.len() as u32,
+            0,
+        ] {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        // Folder records: hash, file count, area, offset (the offset counts the name block).
+        let mut block_at = (36 + 24 * folders.len()) as u64;
+        for (folder, members) in folders {
+            out.extend_from_slice(&0x1122_3344_5566_7788_u64.to_le_bytes());
+            out.extend_from_slice(&(members.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(block_at + names_block.len() as u64).to_le_bytes());
+            block_at += (1 + folder.len() + 1 + 16 * members.len()) as u64;
+        }
+        // Folder data, with each file's absolute data offset.
+        let mut at = data_base as u32;
+        let mut ci = 0usize;
+        for (folder, members) in folders {
+            out.push((folder.len() + 1) as u8);
+            out.extend_from_slice(folder.as_bytes());
+            out.push(0);
+            for _ in *members {
+                out.extend_from_slice(&0x1122_3344_5566_7788_u64.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes()); // size word, filled below
+                out.extend_from_slice(&at.to_le_bytes());
+                at += chunks[ci].len() as u32;
+                ci += 1;
+            }
+        }
+        out.extend_from_slice(&names_block);
+        for chunk in &chunks {
+            out.extend_from_slice(chunk);
+        }
+        // Fill the size words (the stored length, with the compression bit where compressed).
+        let mut ci = 0usize;
+        let mut p = 36 + 24 * folders.len();
+        for (folder, members) in folders {
+            p += 1 + folder.len() + 1;
+            for (_, _, compress) in *members {
+                let size_word = chunks[ci].len() as u32 | if *compress { 0x4000_0000 } else { 0 };
+                out[p + 8..p + 12].copy_from_slice(&size_word.to_le_bytes());
+                p += 16;
+                ci += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn bsa_fxp_entries_are_scanned() {
+        use polar_core::cancel::CancelToken;
+        use polar_core::env::EnvOverlay;
+        use polar_core::log::LogSink;
+
+        let data = bsa_archive(&[
+            (
+                "shadersfx",
+                &[
+                    ("shaders011.fxp", fxp_file(1), false),
+                    ("notes.txt", b"not a shader package".to_vec(), false),
+                ],
+            ),
+            ("more", &[("shaders012.fxp", fxp_file(2), true)]),
+        ]);
+        let reader = MemReader(data);
+        let entries = bsa_entries(&reader).unwrap().expect("a BSA layout");
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "shadersfx/shaders011.fxp",
+                "shadersfx/notes.txt",
+                "more/shaders012.fxp"
+            ]
+        );
+        assert!(entries[2].compressed);
+
+        let ctx = ScanContext::new(
+            EnvOverlay::empty(),
+            LogSink::in_memory(),
+            CancelToken::new(),
+        );
+        let mut out = Shaders::new(ctx.key_skip, ctx.keep.clone());
+        bsa_shaders(&ctx, &reader, "Skyrim - Shaders.bsa", &entries, &mut out).unwrap();
+        // The stored and the compressed .fxp, a vertex and a pixel stage each; the .txt member
+        // is left out, and single-stage records pair with nothing.
+        assert_eq!(out.len(), 4);
+        let mut stages: Vec<&str> = out.seen.iter().map(|(_, st, _)| *st).collect();
+        stages.sort();
+        assert_eq!(stages, ["ps", "ps", "vs", "vs"]);
+        assert!(out
+            .seen
+            .iter()
+            .all(|(where_label, _, _)| where_label.contains("#FXP@")));
+        assert!(var_pairs(&out.seen, &out.bahs_var).is_empty());
+    }
+
+    #[test]
+    fn bsa_layout_rejects_other_files() {
+        assert!(bsa_entries(&MemReader(vec![0u8; 4096])).unwrap().is_none());
+        assert!(bsa_entries(&MemReader(fxp_file(1))).unwrap().is_none());
     }
 }

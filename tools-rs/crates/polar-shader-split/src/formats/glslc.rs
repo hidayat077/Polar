@@ -1,4 +1,4 @@
-//! GLSLC outputs, NVN shader dumps, MSHD, RFX, GPUCODEONLY, CIVBSF, Needle, PACx 403,
+//! GLSLC outputs, NVN shader dumps, MSHD, Bethesda FXP, RFX, GPUCODEONLY, CIVBSF, Needle, PACx 403,
 //! Sumo (`MuxFDMR`/`Ninty_NX`/`NVNsh`), Phyre, SHAD, and `raw_shaders` (ARM64 relocation & ADRP pairing).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -894,6 +894,47 @@ pub fn phyre_shaders(d: &[u8], label: &str) -> Vec<ShaderItem> {
                 });
             }
         }
+    }
+    out
+}
+
+/// Bethesda `.fxp` shader packages (The Elder Scrolls V: Skyrim's `shaders011.fxp` inside
+/// `Skyrim - Shaders.bsa`): a record header per shader (a `0x11223344` word in it), then the
+/// control section immediately followed by its code area, one single-stage shader per record,
+/// of any stage (the records are not vertex/pixel pairs). A control section starts with
+/// `CTL_MAGIC`, `+0x20` its length and `+0x704` the code area length at its end; the triple
+/// check (control magic, code header via `glslc_stage`, `check`) rejects any magic inside
+/// instructions or asset data.
+pub fn fxp_shaders(d: &[u8], label: &str) -> Vec<ShaderItem> {
+    let mut out = Vec::new();
+    for c in memmem::find_iter(d, &CTL_MAGIC) {
+        if c + 0x708 > d.len() {
+            continue;
+        }
+        let nctl = le_u32(d, c + 0x20).unwrap_or(0) as usize;
+        let n = le_u32(d, c + 0x704).unwrap_or(0) as usize;
+        if !(0x760..=(1 << 16)).contains(&nctl)
+            || !(0x80..=(1 << 22)).contains(&n)
+            || c.checked_add(nctl)
+                .and_then(|e| e.checked_add(n))
+                .is_none_or(|e| e > d.len())
+        {
+            continue;
+        }
+        let ctl = &d[c..c + nctl];
+        let code = &d[c + nctl..c + nctl + n];
+        let Some(st) = glslc_stage(ctl, code) else {
+            continue;
+        };
+        if check(st, ctl, code).is_some() {
+            continue;
+        }
+        out.push(ShaderItem {
+            where_label: format!("{label}#FXP@{c:#x}"),
+            stage: st,
+            ctl: ctl.to_vec(),
+            code: code.to_vec(),
+        });
     }
     out
 }

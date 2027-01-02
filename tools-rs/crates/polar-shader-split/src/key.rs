@@ -52,6 +52,7 @@ pub const SINGLE_STAGE: &[&str] = &[
     "#SUMO@",
     "#NVNSH@",
     "#CPCK",
+    "#FXP@",
 ];
 
 /// Control byte range masked to zero during key hashing (`shader_key_skip` in `game.tsv`).
