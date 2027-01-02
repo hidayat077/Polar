@@ -79,6 +79,7 @@ pub struct MatchStubEntry {
 
 /// Sorted list of all titles that have procedural hooks.
 pub const PROCEDURAL_TITLE_IDS: &[&str] = &[
+    "01000A10041EA000",
     "01002B00111A2000",
     "01002C9022770000",
     "0100453019AA8000",
@@ -183,6 +184,70 @@ pub const STUBS: &[StubEntry] = &[
 
 /// All profile-scoped `MATCH_FRAME_STEP` and `MATCH_STUBS` entries.
 pub static MATCH_STUBS: &[MatchStubEntry] = &[
+    MatchStubEntry {
+        title_id: "01000A10041EA000",
+        module: "main",
+        name: "keep startup input and file I/O outside the Havok router table",
+        is_frame_step: false,
+        fps_required: false,
+        anchor: MatchStubAnchor::Fingerprint(FnSpec {
+            size: 864,
+            fingerprints: &["3cacce1d53cede34e974d96b9862d7ce30edce8969c17358b392ca1c18583d7d"],
+        }),
+        others: &[
+            (
+                "game startup",
+                FnSpec {
+                    size: 6164,
+                    fingerprints: &[
+                        "044ca04724bdb8103c3dd107310f41ec7ec81f0f323771a5d2b3b84dd928a877",
+                    ],
+                },
+            ),
+            (
+                "input singleton initializer",
+                FnSpec {
+                    size: 252,
+                    fingerprints: &[
+                        "62360440d22409d9aea11a473be76ebd7909a90bb1fcad529bbde067378708b7",
+                    ],
+                },
+            ),
+        ],
+        emit: stubs_simple::emit_skyrim_havok_v0,
+    },
+    MatchStubEntry {
+        title_id: "01000A10041EA000",
+        module: "main",
+        name: "keep startup input and file I/O outside the Havok router table",
+        is_frame_step: false,
+        fps_required: false,
+        anchor: MatchStubAnchor::Fingerprint(FnSpec {
+            size: 856,
+            fingerprints: &["d38dcdd2abbcfd0c2a84bce18b3a72fa2e6074151c259827f9dcb5295cdf3947"],
+        }),
+        others: &[
+            (
+                "game startup",
+                FnSpec {
+                    size: 6760,
+                    fingerprints: &[
+                        "2c14c257b4994a5c5c2656956b50e6219229fc0fc42d88771eebf95c37577114",
+                    ],
+                },
+            ),
+            (
+                "input singleton initializer",
+                FnSpec {
+                    size: 268,
+                    fingerprints: &[
+                        "411c3ef2f0cf0268d40416be0c16b16916b3802d19bd793b5fa6bfdf1efc6b68",
+                    ],
+                },
+            ),
+        ],
+        emit: stubs_simple::emit_skyrim_havok_11404,
+    },
     MatchStubEntry {
         title_id: "01002B00111A2000",
         module: "main",

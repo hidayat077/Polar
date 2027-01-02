@@ -1,4 +1,5 @@
 //! Simple `STUBS` and `MATCH_STUBS` emitters:
+//! - The Elder Scrolls V: Skyrim (`01000A10041EA000`)
 //! - Ori and the Will of the Wisps (`01008DD013200000`)
 //! - Unravel Two (`0100E5D00CC0C000`)
 //! - Xenoblade Chronicles X DE (`0100453019AA8000`)
@@ -448,4 +449,69 @@ pub fn emit_storm_connections_100(ctx: &mut StubCtx<'_, '_>, p: &LocatedPayload)
 
 pub fn emit_storm_connections_171(ctx: &mut StubCtx<'_, '_>, p: &LocatedPayload) -> Result<()> {
     emit_storm_connections(ctx, p, 0x164, 0x120)
+}
+
+/// The Elder Scrolls V: Skyrim (`01000A10041EA000`) `MATCH_STUBS` emitter.
+///
+/// Excludes `AsyncFileIOThread` and `InputThread` from Havok's thread listener so late
+/// startup notifications cannot fill the 16-entry memory-router table before `SaveLoad thread`.
+fn emit_skyrim_havok_startup_threads(
+    ctx: &mut StubCtx<'_, '_>,
+    p: &LocatedPayload,
+    frame_size: u32,
+    file_io_ref: usize,
+    input_member: u64,
+) -> Result<()> {
+    const DESCRIPTION: &str = "keep startup input and file I/O outside the Havok router table";
+    let (Some(startup), Some(input_init)) = (
+        p.others.get("game startup").copied().flatten(),
+        p.others
+            .get("input singleton initializer")
+            .copied()
+            .flatten(),
+    ) else {
+        return Ok(());
+    };
+    let file_io_slot = ctx.address(startup + file_io_ref, None, "stub")? as i64;
+    let input_thread = (ctx.address(input_init + 0x10, None, "stub")? + input_member) as i64;
+    let listener = p.base;
+    let prologue = asm::subi(31, 31, frame_size, 0);
+    let prologue_bytes = prologue.to_le_bytes();
+    let prologue_hex = format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        prologue_bytes[0], prologue_bytes[1], prologue_bytes[2], prologue_bytes[3]
+    );
+    ctx.site(listener, &prologue_hex, "stub")?;
+    let start = ctx.here();
+    let skip = start + 4 * 13;
+    ctx.emit(asm::ldrx(8, 1, 0)); // event.thread
+    ctx.emit(asm::adrp(9, ctx.here(), file_io_slot)?);
+    ctx.emit(asm::ldrx(9, 9, ((file_io_slot & 0xfff) / 8) as u32)); // GOT -> file I/O singleton
+    ctx.emit(asm::addi(9, 9, 1, 1));
+    ctx.emit(asm::addi(9, 9, 0x310, 0)); // AsyncFileIOThread member at +0x1310
+    ctx.emit(asm::cmpr(8, 9));
+    ctx.emit(asm::beq(ctx.here(), skip)?);
+    ctx.emit(asm::adrp(9, ctx.here(), input_thread)?);
+    ctx.emit(asm::addi(9, 9, (input_thread & 0xfff) as u32, 0));
+    ctx.emit(asm::cmpr(8, 9));
+    ctx.emit(asm::beq(ctx.here(), skip)?);
+    ctx.emit(prologue);
+    ctx.emit(asm::b(ctx.here(), (listener + 4) as i64)?);
+    if ctx.here() != skip {
+        return Err(PolarError::InvalidInput(
+            "Skyrim havok_startup_threads stub size mismatch".to_owned(),
+        ));
+    }
+    ctx.emit(0x2a1f_03e0); // mov w0, wzr (continue to other listeners)
+    ctx.emit(0xd65f_03c0); // ret
+    let br = asm::b(listener as i64, start)?;
+    ctx.put(listener, &[br], DESCRIPTION, "stub")
+}
+
+pub fn emit_skyrim_havok_v0(ctx: &mut StubCtx<'_, '_>, p: &LocatedPayload) -> Result<()> {
+    emit_skyrim_havok_startup_threads(ctx, p, 0x50, 0x84, 0x498)
+}
+
+pub fn emit_skyrim_havok_11404(ctx: &mut StubCtx<'_, '_>, p: &LocatedPayload) -> Result<()> {
+    emit_skyrim_havok_startup_threads(ctx, p, 0x60, 0x88, 0x490)
 }

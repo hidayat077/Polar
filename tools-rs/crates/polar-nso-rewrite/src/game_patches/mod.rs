@@ -280,7 +280,7 @@ mod tests {
             Err(_) => return,
         };
         assert_eq!(reg.title_ids().len(), 45);
-        assert_eq!(reg.all_title_ids().len(), 57);
+        assert_eq!(reg.all_title_ids().len(), 58);
         assert!(reg.cuts_for("00000000000000000000000000000000").is_none());
         assert_eq!(
             reg.capabilities_for("3c10ec35c5ef4c3686b4053afb0e58e7"),

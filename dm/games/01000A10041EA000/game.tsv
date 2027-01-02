@@ -22,9 +22,10 @@ modules	main sdk
 romfs_marker	Data/Skyrim.esm
 
 # ---- Memory ----
-# The NPDM declares 8 MB of system resource (virtual address memory) and main never sets a heap: a 5 GB block with a 4.375 GB alias region, where the game maps its memory itself (polar-tool profile-guess).
-mem_reserve	0x140000000
-mem_alias	0x118000000
+# The NPDM declares 8 MiB of system resource (virtual address memory) and main maps its memory itself.
+# Boot reserves through alias +6.92 GiB (+6.79 GiB observed on Android) and the opening carriage reaches +7.11 GiB.
+mem_reserve	0x228000000
+mem_alias	0x200000000
 mem_stack	0x10000000
 app_pool	0xCD500000
 sys_resource	0x800000
@@ -32,3 +33,11 @@ sys_resource	0x800000
 # ---- Shader split ----
 shader_groups	/Data/=data
 shader_note	The Elder Scrolls V: Skyrim shaders
+
+# ---- Graphics ----
+# nvnDeviceSetDepthMode selects near zero at boot.
+depth_mode	zero
+
+# Skyrim advances by elapsed time. The display interval paces its frame loop (launcher can still choose 30 fps).
+fps_target	60
+present_interval	display

@@ -2,21 +2,29 @@
 
 Base package `v393216` (display version `1.1.404` by its NACP, `.nup` meta version `1.1.404.0`, publisher `Bethesda`), Nintendo SDK 14.3.0, Bethesda Game Studios' Creation Engine on NVN. Modules `main` and `sdk` only. The `.nup` holds one `base` package: ExeFS `main`, `main.npdm`, `rtld`, `sdk`, and a RomFS of 195 files (`Data/` with the `Skyrim.esm` plugins and 89 `.bsa` archives, 75 of them Creation Club `cc*` content, `BatchFiles/`, and the per-language `Skyrim_*.ini` files).
 
-Status: **bring-up open** — profile registered from the `.nup` read in place (`game.tsv`, `readiness.tsv`, shader tables, `shader_files.tsv`). No Android run has been made yet; no Android shader library has been built or measured.
+Status: **bring-up** — profile (`game.tsv`, `patches.py`, `readiness.tsv`, shader tables, `shader_files.tsv`) and host fixes ported from upstream `nxnative`. Initial Android device test (RMX3371 / SD870 / TurnipZ v0.6.0 ZSR) booted and presented 2 frames before deadlocking on `NVN_COUNTER_TYPE_TIMESTAMP` counter-word polling (`MoviePlayer` spinning in `main+0xbffe50` waiting for `counter == 0`), now fixed in `vka_exec.c`; re-test on device pending.
 
 ## Profile
 
-No `patches.py` and no title-specific rewriter cuts.
+[`patches.py`](patches.py) (mirrored in `tools-rs/crates/polar-nso-rewrite` for on-device `:pack`) adds the upstream Havok startup thread guard: Skyrim starts `AsyncFileIOThread` and `InputThread` before installing its Havok thread listener, and late entry notifications can fill Havok's 16-entry memory-router table before `SaveLoad thread` registers (`Too many threads` trap in `hkFreeListMemorySystem.cpp` at `main+0x10a1d7c` on `1.1.404` / `main+0xf74578` on v0). The guard excludes both startup singletons from that listener by complete function match across v0 and `1.1.404`.
 
 | Setting | Where | Why |
 |---|---|---|
 | `build v393216 1.1.404` | [`game.tsv`](game.tsv) | single `base` package at `v393216`; NACP display version is `1.1.404`. Build IDs from `polar-tool profile-guess` (`main=0c0cac3f…`, `sdk=2aef2cff…`) |
 | `modules main sdk` | `game.tsv` | every module `main` imports from (`polar-tool profile-guess`); there is no `subsdk0` |
 | `romfs_marker Data/Skyrim.esm` | `game.tsv` | the main plugin (249 MB) at the head of `Data/` |
-| `mem_reserve 0x140000000`, `mem_alias 0x118000000`, `mem_stack 0x10000000`, `app_pool 0xCD500000`, `sys_resource 0x800000` | `game.tsv` | `polar-tool profile-guess`: `main.npdm` declares 8 MiB of system resource (virtual address memory) and `main` never sets a heap, so the game maps its own memory in a 5 GiB block with a 4.375 GiB alias region |
+| `mem_reserve 0x228000000`, `mem_alias 0x200000000`, `mem_stack 0x10000000`, `app_pool 0xCD500000`, `sys_resource 0x800000` | `game.tsv` | `main.npdm` declares 8 MiB of system resource and `main` maps its own memory; boot reserves through alias `+6.92 GiB` (`+6.79 GiB` observed on Android) and the opening carriage reaches `+7.11 GiB` |
 | `shader_groups /Data/=data` | `game.tsv` | every RomFS shader is in `Data/` |
+| `depth_mode zero` | `game.tsv` | `nvnDeviceSetDepthMode` selects near-zero depth at boot |
+| `fps_target 60`, `present_interval display` | `game.tsv` | Skyrim initializes NVN present interval 2 and advances by elapsed time; display pacing enables 60 fps while keeping the launcher's 30 fps choice |
 
-No `depth_mode`, `fps_target` or `pad_layout` is set: none of the three was measured from a run of this build, so each stays open below rather than guessed into the profile.
+`pad_layout` remains open pending gameplay verification.
+
+## Android bring-up fixes
+
+- **Timestamp counter field (`vka_exec.c`, `nvn_mtl.m`, `t_nvn.c`):** Skyrim writes `1` into `NVNcounterData.counter` (`main+0xbffebc`), calls `nvnCommandBufferReportCounter(cb, NVN_COUNTER_TYPE_TIMESTAMP, addr)`, and two frames later spins in `main+0xbffe2c..0xbffe58` (`nn::os::YieldThread` / `svc 0xb(-1)`) until `counter == 0`. `vka_exec.c` previously wrote the non-zero timestamp into `rec[0]` unless `DM_GAME_RENDER_COND` was set, causing `MoviePlayer` to spin forever after frame 2 while `JobListManager` and `main` deadlocked waiting on it. `NVN_COUNTER_TYPE_TIMESTAMP` / `NVN_COUNTER_TYPE_TIMESTAMP_TOP` now always write `counter = 0`, matching Tegra X1 hardware and upstream `nxnative`.
+- **Overlapping pitch-linear texture rows (`vka_tex.c`):** Skyrim's 1280×720 RGBA8 linear texture uses a 3840-byte stride (shorter than the 5120-byte texel row). `linear_copy_row` bounds linear uploads and `ReadTexels` to `t->L.size` (zero-padding bytes past storage end), and `vka_tex_writeback` refuses writeback when `row < width * bpb`.
+- **Havok startup thread guard (`patches.py` + `polar-nso-rewrite`):** excludes `AsyncFileIOThread` and `InputThread` from the Havok thread listener across v0 and `1.1.404`.
 
 ## Files and shaders
 
@@ -32,5 +40,5 @@ No `depth_mode`, `fps_target` or `pad_layout` is set: none of the three was meas
 
 ## Open
 
-- First Android Prepare and gameplay testing on SD870 (8 GB RAM, Turnip driver): verify the 5 GiB memory block `main` maps itself against the 8 GB limit, the Bink logo movie, audio, save handling, depth mode and frame pacing (no `depth_mode`/`fps_target` is asserted yet), and pad layout for a 3D first-person game.
-- Build an Android shader library (`polar-tool vk-build`), audit with `polar-tool test-ondevice-shaders`, and record `library-caps` / memory rows in [`readiness.tsv`](readiness.tsv).
+- Re-test on SD870 (8 GB RAM, Turnip driver) after rebuilding the APK with the timestamp counter, overlapping linear-row, and Havok guard fixes: verify the Bink logo movie finishes, title menu and opening carriage ride render cleanly, audio/saves work, frame pacing (60/30 fps), and pad layout.
+- Audit the Android shader library (`polar-tool test-ondevice-shaders`) and record `library-caps` / memory rows in [`readiness.tsv`](readiness.tsv).
